@@ -1,2 +1,2 @@
-# snowflake-ef
-Pet project for testing EF Core for snowflake.
+# salesforce-ef
+Pet project for building an Entity Framework Core provider for Salesforce.
