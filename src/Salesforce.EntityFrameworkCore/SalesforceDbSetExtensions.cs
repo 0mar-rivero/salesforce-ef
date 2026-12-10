@@ -29,8 +29,15 @@ public static class SalesforceDbSetExtensions
                 + "Salesforce External ID field with IsSalesforceExternalId().");
         }
 
-        set.GetService<SalesforceUpsertTracker>().Mark(entity);
-        return set.Add(entity);
+        var entry = set.Add(entity);
+
+        // The mark is on the tracking entry, not the entity: detaching, ChangeTracker.Clear() or context pooling start
+        // a new entry, so a later Add of the same instance is an ordinary insert.
+#pragma warning disable EF1001 // Internal EF Core API
+        set.GetService<SalesforceUpsertTracker>().Mark(entry.GetInfrastructure());
+#pragma warning restore EF1001
+
+        return entry;
     }
 
     /// <inheritdoc cref="Upsert{TEntity}(DbSet{TEntity}, TEntity)" />

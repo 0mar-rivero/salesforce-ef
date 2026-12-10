@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
@@ -37,7 +38,8 @@ public class SalesforceDatabase(
     ISalesforceClient salesforceClient,
     IDiagnosticsLogger<DbLoggerCategory.Database.Command> commandLogger,
     IDiagnosticsLogger<DbLoggerCategory.Update> updateLogger,
-    SalesforceUpsertTracker upsertTracker)
+    SalesforceUpsertTracker upsertTracker,
+    ICurrentDbContext currentContext)
     : Database(dependencies)
 {
     public override int SaveChanges(IList<IUpdateEntry> entries)
@@ -53,6 +55,8 @@ public class SalesforceDatabase(
         {
             return 0;
         }
+
+        CheckUpserts(ordered);
 
         var batches = Batch(ordered);
         if (batches.Count > 1)
@@ -142,8 +146,47 @@ public class SalesforceDatabase(
 
             foreach (var operation in batch.Where(o => o.IsUpsert))
             {
-                // Saved: a later Add of the same instance is an ordinary insert again.
-                upsertTracker.Unmark(operation.Entry.ToEntityEntry().Entity);
+                upsertTracker.Unmark(operation.Entry);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Upserts of the same external Id resolve to the same record, so they would end up tracked twice with one Id.
+    /// Rejected before anything is sent.
+    /// </summary>
+    private void CheckUpserts(List<IUpdateEntry> entries)
+    {
+        var upserts = entries
+            .Where(e => e.EntityState == EntityState.Added && upsertTracker.IsMarked(e))
+            .Select(e => (Entry: e, ExternalId: e.EntityType.FindSalesforceExternalIdProperty()))
+            .Where(u => u.ExternalId != null)
+            .Select(u => (u.Entry, u.ExternalId, Value: u.Entry.GetCurrentValue(u.ExternalId!)))
+            .ToList();
+
+        if (upserts.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var duplicate in upserts.GroupBy(u => (u.Entry.EntityType, u.Value)).Where(g => g.Count() > 1 && g.Key.Value != null))
+        {
+            throw new InvalidOperationException(
+                $"{duplicate.Count()} '{duplicate.Key.EntityType.DisplayName()}' entities are upserted with the same external Id "
+                + $"'{duplicate.Key.Value}'. They would update the same record; upsert one entity per external Id.");
+        }
+
+        foreach (var (entry, externalId, value) in upserts)
+        {
+            var tracked = currentContext.Context.ChangeTracker.Entries()
+                .FirstOrDefault(e => e.Metadata == entry.EntityType
+                                     && e.State != EntityState.Added
+                                     && Equals(e.Property(externalId!.Name).CurrentValue, value));
+            if (tracked != null && value != null)
+            {
+                throw new InvalidOperationException(
+                    $"A '{entry.EntityType.DisplayName()}' with external Id '{value}' is already tracked by this context. "
+                    + "Change that entity instead of upserting another instance.");
             }
         }
     }
@@ -389,7 +432,7 @@ public class SalesforceDatabase(
 
         switch (entry.EntityState)
         {
-            case EntityState.Added when upsertTracker.IsMarked(entry.ToEntityEntry().Entity):
+            case EntityState.Added when upsertTracker.IsMarked(entry):
                 return CreateUpsert(entry, keyProperty, referenceId, objectPath, keys);
 
             case EntityState.Added:

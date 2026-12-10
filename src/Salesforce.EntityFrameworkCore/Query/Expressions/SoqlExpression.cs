@@ -160,15 +160,28 @@ public class SoqlExpression : Expression
     /// </summary>
     public (SoqlField Outer, SoqlField Inner)? Correlation { get; private set; }
 
+    /// <summary>
+    /// Stop reading after this many rows (for <c>First</c>/<c>Single</c> over a <c>FromSoql</c> query, whose text can't
+    /// get a LIMIT).
+    /// </summary>
+    public int? ClientRowLimit { get; private set; }
+
+    public SoqlExpression WithClientRowLimit(int limit)
+    {
+        var copy = Copy();
+        copy.ClientRowLimit = limit;
+        return copy;
+    }
+
     /// <summary>For <c>FromSoql</c>: the SOQL text, with <c>{0}</c>-style placeholders for <see cref="RawArguments"/>.</summary>
     public string? RawSoql { get; private set; }
 
-    public object?[] RawArguments { get; private set; } = [];
+    public IReadOnlyList<Expression> RawArguments { get; private set; } = [];
 
     /// <summary>A hand-written query: nothing can be composed onto it.</summary>
     public bool IsRaw => RawSoql != null;
 
-    public SoqlExpression AsRaw(string soql, object?[] arguments)
+    public SoqlExpression AsRaw(string soql, IReadOnlyList<Expression> arguments)
     {
         var copy = Copy();
         copy.RawSoql = soql;

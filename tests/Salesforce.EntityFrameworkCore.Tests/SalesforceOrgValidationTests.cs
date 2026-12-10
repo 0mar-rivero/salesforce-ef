@@ -34,6 +34,7 @@ public class SalesforceOrgValidationTests
         [
             new SalesforceFieldDescription("Id", "id", Nillable: false, Createable: false, Updateable: false),
             new SalesforceFieldDescription("ProductCode", "string"),
+            new SalesforceFieldDescription("Views__c", "long"),
             new SalesforceFieldDescription("Sku__c", "string", ExternalId: true)
         ]));
 
@@ -104,6 +105,7 @@ public class SalesforceOrgValidationTests
             {
                 b.ToSalesforceObject("Product2");
                 b.Property(p => p.Sku).HasSalesforceFieldName("Sku__c").IsSalesforceExternalId();
+                b.Property(p => p.Views).HasSalesforceFieldName("Views__c");
             });
         }
     }
@@ -130,6 +132,7 @@ public class SalesforceOrgValidationTests
     {
         public string Id { get; set; } = null!;
         public string? Sku { get; set; }
+        public long? Views { get; set; }
     }
 
     private class BadContext(DbContextOptions options) : DbContext(options)

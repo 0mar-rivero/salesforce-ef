@@ -368,8 +368,9 @@ public class SoqlTranslator(
     /// </summary>
     private SoqlNode? TranslateEquals(Expression left, Expression right)
     {
-        var leftType = Unwrap(StripConvert(left).Type);
-        var rightType = Unwrap(StripConvert(right).Type);
+        // Only the boxing to object that Equals(object) adds is ignored; casts written in the query count.
+        var leftType = Unwrap(StripBoxing(left).Type);
+        var rightType = Unwrap(StripBoxing(right).Type);
 
         return leftType != rightType && leftType != typeof(object) && rightType != typeof(object)
             ? new SoqlBool(false)
@@ -397,7 +398,8 @@ public class SoqlTranslator(
             if (node.Expression is { } instance
                 && StripConvert(instance) is StructuralTypeShaperExpression { StructuralType: IEntityType entityType }
                 && entityType.FindProperty(node.Member) == null
-                && entityType.FindNavigation(node.Member) == null)
+                && entityType.FindNavigation(node.Member) == null
+                && entityType.FindComplexProperty(node.Member) == null)
             {
                 reportError(CoreStrings.QueryUnableToTranslateMember(node.Member.Name, entityType.DisplayName()));
             }
@@ -586,6 +588,16 @@ public class SoqlTranslator(
     internal static Expression StripConvert(Expression expression)
     {
         while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
+        {
+            expression = convert.Operand;
+        }
+
+        return expression;
+    }
+
+    private static Expression StripBoxing(Expression expression)
+    {
+        while (expression is UnaryExpression { NodeType: ExpressionType.Convert, Type: var type } convert && type == typeof(object))
         {
             expression = convert.Operand;
         }

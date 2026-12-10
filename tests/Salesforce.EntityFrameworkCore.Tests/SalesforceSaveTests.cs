@@ -199,6 +199,59 @@ public class SalesforceSaveTests
     }
 
     [Fact]
+    public async Task An_entity_detached_after_Upsert_and_added_again_is_inserted()
+    {
+        await using var context = CreateContext();
+        var product = new Product { Sku = "A1", Name = "Widget" };
+        context.Products.Upsert(product);
+        context.Entry(product).State = EntityState.Detached;
+        context.Products.Add(product);
+
+        await context.SaveChangesAsync();
+
+        Assert.Equal(("POST", "sobjects/Product2"), (_calls.Single()[0].Method, _calls.Single()[0].Url));
+    }
+
+    [Fact]
+    public async Task Upserts_cleared_from_the_change_tracker_are_forgotten()
+    {
+        await using var context = CreateContext();
+        var product = new Product { Sku = "A1", Name = "Widget" };
+        context.Products.Upsert(product);
+        context.ChangeTracker.Clear();
+        context.Products.Add(product);
+
+        await context.SaveChangesAsync();
+
+        Assert.Equal("POST", _calls.Single()[0].Method);
+    }
+
+    [Fact]
+    public async Task Upserting_the_same_external_Id_twice_fails_before_sending()
+    {
+        await using var context = CreateContext();
+        context.Products.UpsertRange([new Product { Sku = "A1", Name = "x" }, new Product { Sku = "A1", Name = "y" }]);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("same external Id 'A1'", exception.Message);
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public async Task Upserting_an_external_Id_that_is_already_tracked_fails_before_sending()
+    {
+        await using var context = CreateContext();
+        context.Products.Attach(new Product { Id = "01t1", Sku = "A1", Name = "Loaded" });
+        context.Products.Upsert(new Product { Sku = "A1", Name = "New" });
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("already tracked", exception.Message);
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
     public void Upsert_requires_an_external_Id()
     {
         using var context = CreateContext();

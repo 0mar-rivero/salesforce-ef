@@ -100,6 +100,17 @@ public class SalesforceComplexTypeTests
     }
 
     [Fact]
+    public void Translation_errors_do_not_blame_complex_properties()
+    {
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Where(a => a.BillingAddress.City!.Normalize() == "x").ToList());
+
+        Assert.DoesNotContain("'BillingAddress'", exception.Message);
+    }
+
+    [Fact]
     public void Optional_complex_properties_are_rejected()
     {
         using var context = new OptionalContext(new DbContextOptionsBuilder<OptionalContext>().UseSalesforce(_client).Options);
