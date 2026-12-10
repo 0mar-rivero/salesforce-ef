@@ -32,6 +32,7 @@ public class SoqlTranslator(
     private static readonly MethodInfo StringIsNullOrEmpty = typeof(string).GetMethod(nameof(string.IsNullOrEmpty), [typeof(string)])!;
     private static readonly MethodInfo ObjectEquals = typeof(object).GetMethod(nameof(Equals), [typeof(object), typeof(object)])!;
     private static readonly MethodInfo DateLiteralMethod = typeof(SalesforceDbFunctionsExtensions).GetMethod(nameof(SalesforceDbFunctionsExtensions.DateLiteral))!;
+    private static readonly MethodInfo CurrencyMethod = typeof(SalesforceDbFunctionsExtensions).GetMethod(nameof(SalesforceDbFunctionsExtensions.Currency))!;
 
     /// <summary>
     /// Set when translating a correlated subquery: the outer field and this query's field compared for equality.
@@ -559,6 +560,15 @@ public class SoqlTranslator(
         {
             return StripConvert(call.Arguments[1]) is var literal && literal is ConstantExpression or QueryParameterExpression
                 ? new SoqlDateLiteral(literal)
+                : null;
+        }
+
+        // EF.Functions.Currency("USD", 5000) => USD5000
+        if (stripped is MethodCallExpression currency && currency.Method == CurrencyMethod)
+        {
+            return StripConvert(currency.Arguments[1]) is var isoCode && isoCode is ConstantExpression or QueryParameterExpression
+                   && StripConvert(currency.Arguments[2]) is var amount && amount is ConstantExpression or QueryParameterExpression
+                ? new SoqlCurrencyLiteral(isoCode, amount)
                 : null;
         }
 

@@ -112,6 +112,23 @@ public static partial class SalesforceDbFunctionsExtensions
         => throw new InvalidOperationException(
             $"{nameof(ConvertTimezone)} can only be used in a LINQ query translated by the Salesforce provider.");
 
+    /// <summary>
+    /// An amount in a given currency for filters on currency fields in multi-currency orgs: SOQL's <c>USD5000</c>.
+    /// Salesforce converts it to each record's currency before comparing, so
+    /// <c>Where(o =&gt; o.Amount &gt; EF.Functions.Currency("USD", 5000))</c> finds opportunities worth more than 5,000
+    /// US dollars whatever their own currency.
+    /// </summary>
+    /// <param name="isoCode">A three-letter ISO currency code enabled in the org, e.g. <c>USD</c> or <c>EUR</c>.</param>
+    /// <param name="amount">The amount in that currency.</param>
+    /// <remarks>Only valid in filters inside a query.</remarks>
+    public static decimal Currency(this DbFunctions _, string isoCode, decimal amount)
+        => throw new InvalidOperationException(
+            $"{nameof(Currency)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <summary>Whether <paramref name="isoCode"/> has the form of an ISO 4217 currency code (three capital letters).</summary>
+    public static bool IsValidCurrencyCode(string? isoCode)
+        => isoCode is { Length: 3 } && isoCode.All(char.IsAsciiLetterUpper);
+
     /// <summary>Whether <paramref name="literal"/> is a valid SOQL date literal.</summary>
     public static bool IsValidDateLiteral(string? literal)
         => literal != null && DateLiteralPattern().IsMatch(literal);

@@ -311,6 +311,7 @@ public class SalesforceQuerySqlGenerator
             SoqlField field => field.Expression,
             SoqlValue value => GenerateValue(value, parameterValues),
             SoqlDateLiteral literal => GenerateDateLiteral(literal, parameterValues),
+            SoqlCurrencyLiteral currency => GenerateCurrencyLiteral(currency, parameterValues),
             SoqlLike like => GenerateLike(like, parameterValues),
             SoqlIn @in => GenerateIn(@in.Field, @in.Values.Select(v => GenerateValue(v, parameterValues)).ToList()),
             SoqlInParameter inParameter => parameterValues == null
@@ -365,6 +366,33 @@ public class SalesforceQuerySqlGenerator
             : throw new InvalidOperationException(
                 $"'{text}' is not a valid SOQL date literal. Use values such as TODAY, THIS_MONTH, LAST_N_DAYS:30 or N_YEARS_AGO:2.");
     }
+
+    private static string GenerateCurrencyLiteral(SoqlCurrencyLiteral literal, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (parameterValues == null && (literal.IsoCode is QueryParameterExpression || literal.Amount is QueryParameterExpression))
+        {
+            return string.Join("", new[] { literal.IsoCode, literal.Amount }
+                .Select(e => e is QueryParameterExpression p ? ":" + p.Name : FormatCurrencyPart(ResolveRawValue(e, null))));
+        }
+
+        var isoCode = ResolveRawValue(literal.IsoCode, parameterValues) as string;
+
+        // The code is inserted verbatim, so only three capital letters are accepted.
+        if (!SalesforceDbFunctionsExtensions.IsValidCurrencyCode(isoCode))
+        {
+            throw new InvalidOperationException($"'{isoCode}' is not a valid ISO currency code. Use three capital letters, e.g. USD or EUR.");
+        }
+
+        return isoCode + FormatCurrencyPart(ResolveRawValue(literal.Amount, parameterValues));
+    }
+
+    private static string FormatCurrencyPart(object? value)
+        => value switch
+        {
+            decimal amount => amount.ToString("0.############################", CultureInfo.InvariantCulture),
+            string text => text,
+            _ => throw new InvalidOperationException("A currency literal's amount can't be null.")
+        };
 
     private static string GenerateLike(SoqlLike like, IReadOnlyDictionary<string, object?>? parameterValues)
     {
