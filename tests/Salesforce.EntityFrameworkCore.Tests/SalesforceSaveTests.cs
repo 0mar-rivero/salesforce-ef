@@ -1,0 +1,412 @@
+using System.Net;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using NSubstitute;
+using NSubstitute.ExceptionExtensions;
+using Salesforce.Client;
+
+namespace Salesforce.EntityFrameworkCore.Tests;
+
+public class SalesforceSaveTests
+{
+    private const string Loaded = "2024-01-15T10:30:00.000+0000";
+    private const string Refreshed = "2024-02-01T08:00:00.000+0000";
+
+    private readonly ISalesforceClient _client = Substitute.For<ISalesforceClient>();
+    private readonly List<IReadOnlyList<SalesforceCompositeSubrequest>> _calls = [];
+    private readonly List<string> _logs = [];
+    private Func<SalesforceCompositeSubrequest, SalesforceCompositeSubresponse> _respond;
+    private int _created;
+
+    public SalesforceSaveTests()
+    {
+        _respond = DefaultResponse;
+
+        _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var subrequests = call.Arg<IReadOnlyList<SalesforceCompositeSubrequest>>();
+                _calls.Add(subrequests);
+                return (IReadOnlyList<SalesforceCompositeSubresponse>)subrequests.Select(r => _respond(r)).ToList();
+            });
+
+        _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(JsonSerializer.Deserialize<SalesforceQueryResult>($$"""
+                {"totalSize":1,"done":true,"records":[
+                  {"Id":"001","Name":"Acme","Phone":null,"CreatedDate":"{{Loaded}}","LastModifiedDate":"{{Loaded}}"}]}
+                """)!);
+    }
+
+    private static SalesforceCompositeSubresponse Response(SalesforceCompositeSubrequest request, int status, string json)
+        => new(request.ReferenceId, status, JsonDocument.Parse(json).RootElement.Clone());
+
+    private SalesforceCompositeSubresponse DefaultResponse(SalesforceCompositeSubrequest request)
+        => request.Method switch
+        {
+            "POST" => Response(request, 201, $$"""{"id":"001NEW{{_created++}}","success":true,"errors":[]}"""),
+            "GET" => Response(request, 200, $$"""{"attributes":{"type":"Account"},"CreatedDate":"{{Refreshed}}","LastModifiedDate":"{{Refreshed}}"}"""),
+            _ => Response(request, 204, "null")
+        };
+
+    private static SalesforceCompositeSubresponse Failure(SalesforceCompositeSubrequest request, int status, string errorCode, string message = "failed")
+        => Response(request, status, $$"""[{"errorCode":"{{errorCode}}","message":"{{message}}"}]""");
+
+    private CrmContext CreateContext()
+        => new(new DbContextOptionsBuilder<CrmContext>()
+            .UseSalesforce(_client)
+            .LogTo(_logs.Add, Microsoft.Extensions.Logging.LogLevel.Information)
+            .Options);
+
+    [Fact]
+    public async Task Add_inserts_and_reads_back_store_generated_values_in_one_atomic_request()
+    {
+        await using var context = CreateContext();
+        var account = new Account { Name = "Acme", CreatedDate = DateTime.UnixEpoch };
+        context.Accounts.Add(account);
+
+        Assert.Equal(1, await context.SaveChangesAsync());
+
+        var call = Assert.Single(_calls);
+        await _client.Received(1).ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), true, Arg.Any<CancellationToken>());
+
+        Assert.Equal(("POST", "sobjects/Account"), (call[0].Method, call[0].Url));
+        var body = Assert.IsType<Dictionary<string, object?>>(call[0].Body);
+        // Nulls are omitted so Salesforce applies defaults; system fields are never sent.
+        Assert.Equal(["Name"], body.Keys);
+        Assert.Null(call[0].Headers);
+
+        Assert.Equal(("GET", "sobjects/Account/@{op0.id}?fields=CreatedDate,LastModifiedDate"), (call[1].Method, call[1].Url));
+
+        Assert.Equal("001NEW0", account.Id);
+        Assert.Equal(new DateTime(2024, 2, 1, 8, 0, 0, DateTimeKind.Utc), account.CreatedDate);
+        Assert.Equal(new DateTime(2024, 2, 1, 8, 0, 0, DateTimeKind.Utc), account.LastModifiedDate);
+        Assert.Equal(EntityState.Unchanged, context.Entry(account).State);
+    }
+
+    [Fact]
+    public async Task Values_are_formatted_for_the_REST_API()
+    {
+        await using var context = CreateContext();
+        context.Invoices.Add(new Invoice { Amount = 5m, DueDate = new DateOnly(2024, 3, 1), Status = InvoiceStatus.Paid, OwnerName = "ignored" });
+        await context.SaveChangesAsync();
+
+        var body = Assert.IsType<Dictionary<string, object?>>(_calls.Single().Single().Body);
+        Assert.Equal("2024-03-01", body["Due_Date__c"]);
+        Assert.Equal("Paid", body["Status__c"]);
+        Assert.Equal(5m, body["Amount__c"]);
+        // Relationship fields are read-only.
+        Assert.False(body.ContainsKey("Owner.Name"));
+    }
+
+    [Fact]
+    public async Task Picklist_names_and_times_are_written_in_Salesforce_format()
+    {
+        await using var context = CreateContext();
+        context.Invoices.Add(new Invoice { Amount = 1m, Status = InvoiceStatus.PartiallyPaid, DueTime = new TimeSpan(9, 15, 0) });
+        await context.SaveChangesAsync();
+
+        var body = Assert.IsType<Dictionary<string, object?>>(_calls.Single().Single().Body);
+        Assert.Equal("Partially Paid", body["Status__c"]);
+        Assert.Equal("09:15:00.000Z", body["Due_Time__c"]);
+    }
+
+    [Fact]
+    public async Task Removing_and_re_adding_with_the_same_Id_updates_the_record()
+    {
+        await using var context = CreateContext();
+        var loaded = await context.Accounts.SingleAsync();
+        context.Accounts.Remove(loaded);
+        var replacement = new Account { Id = "001", Name = "Replaced" };
+        context.Accounts.Add(replacement);
+
+        Assert.Equal(1, await context.SaveChangesAsync());
+
+        var call = Assert.Single(_calls);
+        Assert.Equal(("PATCH", "sobjects/Account/001"), (call[0].Method, call[0].Url));
+        // Every writable field is sent, so fields not set on the replacement are cleared.
+        Assert.Equal(new Dictionary<string, object?> { ["Name"] = "Replaced", ["Phone"] = null }, call[0].Body);
+        Assert.Equal("Mon, 15 Jan 2024 10:30:00 GMT", call[0].Headers!["If-Unmodified-Since"]);
+        Assert.Equal("001", replacement.Id);
+        Assert.Equal(EntityState.Unchanged, context.Entry(replacement).State);
+    }
+
+    [Fact]
+    public async Task Changes_saved_before_a_later_request_fails_are_not_saved_again()
+    {
+        var failSecondRequest = true;
+        var calls = 0;
+        _respond = request => failSecondRequest && calls > 0 && request.Body is Dictionary<string, object?> body && (decimal)body["Amount__c"]! == 29m
+            ? Failure(request, 400, "FIELD_CUSTOM_VALIDATION_EXCEPTION", "Amount too high")
+            : DefaultResponse(request);
+        _client.When(c => c.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()))
+            .Do(_ => calls++);
+
+        await using var context = CreateContext();
+        var invoices = Enumerable.Range(0, 30).Select(i => new Invoice { Amount = i }).ToList();
+        context.Invoices.AddRange(invoices);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        Assert.Contains("25 earlier change(s)", exception.Message);
+
+        // The first request's 25 inserts were committed: they keep their Salesforce Ids and are no longer pending.
+        Assert.All(invoices.Take(25), i => Assert.Equal(EntityState.Unchanged, context.Entry(i).State));
+        Assert.All(invoices.Take(25), i => Assert.StartsWith("001NEW", i.Id));
+        Assert.All(invoices.Skip(25), i => Assert.Equal(EntityState.Added, context.Entry(i).State));
+
+        // Retrying only sends the 5 that failed.
+        failSecondRequest = false;
+        Assert.Equal(5, await context.SaveChangesAsync());
+        Assert.Equal(5, _calls[^1].Count);
+        Assert.Equal(30, invoices.Select(i => i.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task Update_sends_changed_fields_with_If_Unmodified_Since_and_refreshes_the_token()
+    {
+        await using var context = CreateContext();
+        var account = await context.Accounts.SingleAsync();
+        account.Name = "Acme Corp";
+
+        Assert.Equal(1, await context.SaveChangesAsync());
+
+        var call = Assert.Single(_calls);
+        Assert.Equal(("PATCH", "sobjects/Account/001"), (call[0].Method, call[0].Url));
+        Assert.Equal(new Dictionary<string, object?> { ["Name"] = "Acme Corp" }, call[0].Body);
+        Assert.Equal("Mon, 15 Jan 2024 10:30:00 GMT", call[0].Headers!["If-Unmodified-Since"]);
+
+        // Only fields changed by updates are re-read (CreatedDate is set once, on insert).
+        Assert.Equal(("GET", "sobjects/Account/001?fields=LastModifiedDate"), (call[1].Method, call[1].Url));
+        Assert.Equal(new DateTime(2024, 2, 1, 8, 0, 0, DateTimeKind.Utc), account.LastModifiedDate);
+
+        // The next save uses the refreshed token.
+        account.Phone = "555";
+        await context.SaveChangesAsync();
+        Assert.Equal("Thu, 01 Feb 2024 08:00:00 GMT", _calls[1][0].Headers!["If-Unmodified-Since"]);
+    }
+
+    [Fact]
+    public async Task Delete_sends_If_Unmodified_Since()
+    {
+        await using var context = CreateContext();
+        context.Accounts.Remove(await context.Accounts.SingleAsync());
+
+        context.SaveChanges();
+
+        var request = _calls.Single().Single();
+        Assert.Equal(("DELETE", "sobjects/Account/001"), (request.Method, request.Url));
+        Assert.Equal("Mon, 15 Jan 2024 10:30:00 GMT", request.Headers!["If-Unmodified-Since"]);
+    }
+
+    [Fact]
+    public async Task Entities_without_concurrency_token_send_no_condition()
+    {
+        await using var context = CreateContext();
+        var invoice = new Invoice { Id = "a01", Amount = 1m };
+        context.Invoices.Attach(invoice);
+        invoice.Amount = 2m;
+
+        await context.SaveChangesAsync();
+
+        var request = _calls.Single().Single();
+        Assert.Null(request.Headers);
+        Assert.Equal(new Dictionary<string, object?> { ["Amount__c"] = 2m }, request.Body);
+    }
+
+    [Fact]
+    public async Task All_changes_are_sent_in_one_request()
+    {
+        await using var context = CreateContext();
+        var existing = await context.Accounts.SingleAsync();
+        existing.Name = "Renamed";
+        context.Accounts.Add(new Account { Name = "New" });
+        context.Invoices.Add(new Invoice { Amount = 1m });
+
+        Assert.Equal(3, await context.SaveChangesAsync());
+
+        Assert.Single(_calls);
+        Assert.DoesNotContain(_logs, l => l.Contains("SaveSpansMultipleRequests"));
+    }
+
+    [Fact]
+    public async Task Large_saves_are_split_into_25_operation_requests_with_a_warning()
+    {
+        await using var context = CreateContext();
+        for (var i = 0; i < 30; i++)
+        {
+            // Invoices have no store-generated fields, so each change is a single subrequest.
+            context.Invoices.Add(new Invoice { Amount = i });
+        }
+
+        Assert.Equal(30, await context.SaveChangesAsync());
+
+        Assert.Equal([25, 5], _calls.Select(c => c.Count));
+        Assert.Contains(_logs, l => l.Contains("SaveSpansMultipleRequests") && l.Contains("30 changes in 2"));
+    }
+
+    [Fact]
+    public async Task An_operation_and_its_refresh_stay_in_the_same_request()
+    {
+        await using var context = CreateContext();
+        for (var i = 0; i < 13; i++)
+        {
+            context.Accounts.Add(new Account { Name = "A" + i });
+        }
+
+        await context.SaveChangesAsync();
+
+        // 13 inserts x (POST + GET) = 26 subrequests: 12 operations (24) fit in the first request.
+        Assert.Equal([24, 2], _calls.Select(c => c.Count));
+    }
+
+    [Fact]
+    public async Task Failure_reports_the_cause_not_the_rolled_back_operations()
+    {
+        _respond = request => request.Body is Dictionary<string, object?> body && !body.ContainsKey("Name")
+            ? Failure(request, 400, "REQUIRED_FIELD_MISSING", "Required fields are missing: [Name]")
+            : Failure(request, 400, "PROCESSING_HALTED", "The transaction was rolled back since another operation in the same transaction failed.");
+
+        await using var context = CreateContext();
+        context.Accounts.Add(new Account { Name = "Valid" });
+        var invalid = new Account();
+        context.Accounts.Add(invalid);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("REQUIRED_FIELD_MISSING", exception.Message);
+        Assert.Contains("No changes were saved", exception.Message);
+        Assert.Same(invalid, exception.Entries.Single().Entity);
+        Assert.Equal("REQUIRED_FIELD_MISSING", Assert.IsType<SalesforceApiException>(exception.InnerException).ErrorCode);
+    }
+
+    [Fact]
+    public async Task Modified_since_loaded_throws_DbUpdateConcurrencyException()
+    {
+        _respond = request => request.Method == "PATCH"
+            ? Response(request, 412, """[{"errorCode":"PRECONDITION_FAILED","message":"The requested entity has been modified."}]""")
+            : Failure(request, 400, "PROCESSING_HALTED");
+
+        await using var context = CreateContext();
+        var account = await context.Accounts.SingleAsync();
+        account.Name = "Mine";
+
+        var exception = await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("was modified in Salesforce after it was loaded", exception.Message);
+        Assert.Same(account, exception.Entries.Single().Entity);
+    }
+
+    [Fact]
+    public async Task Deleted_by_someone_else_throws_DbUpdateConcurrencyException()
+    {
+        _respond = request => Failure(request, 404, "ENTITY_IS_DELETED", "entity is deleted");
+
+        await using var context = CreateContext();
+        context.Accounts.Remove(await context.Accounts.SingleAsync());
+
+        var exception = await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => context.SaveChangesAsync());
+        Assert.Contains("no longer exists", exception.Message);
+    }
+
+    [Fact]
+    public async Task Request_level_errors_surface_as_DbUpdateException()
+    {
+        _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new SalesforceApiException(HttpStatusCode.Forbidden,
+                [new SalesforceError("REQUEST_LIMIT_EXCEEDED", "TotalRequests Limit exceeded.")], null));
+
+        await using var context = CreateContext();
+        context.Accounts.Add(new Account { Name = "A" });
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        Assert.Contains("REQUEST_LIMIT_EXCEEDED", exception.Message);
+    }
+
+    [Fact]
+    public async Task Unchanged_modifications_send_nothing()
+    {
+        await using var context = CreateContext();
+        var account = await context.Accounts.SingleAsync();
+        account.Name = "Acme";
+
+        Assert.Equal(0, await context.SaveChangesAsync());
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public async Task Saves_are_logged_without_ids_unless_sensitive_logging_is_enabled()
+    {
+        await using (var context = CreateContext())
+        {
+            var account = await context.Accounts.SingleAsync();
+            account.Name = "X";
+            await context.SaveChangesAsync();
+        }
+
+        var log = Assert.Single(_logs, l => l.Contains("SalesforceEventId.ExecutedSave"));
+        Assert.Contains("UPDATE Account (Name)", log);
+        Assert.DoesNotContain("001", log);
+
+        _logs.Clear();
+        await using (var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>()
+                         .UseSalesforce(_client)
+                         .EnableSensitiveDataLogging()
+                         .LogTo(_logs.Add, Microsoft.Extensions.Logging.LogLevel.Information)
+                         .Options))
+        {
+            var account = await context.Accounts.SingleAsync();
+            account.Name = "Y";
+            await context.SaveChangesAsync();
+        }
+
+        Assert.Contains(_logs, l => l.Contains("UPDATE Account/001 (Name)"));
+    }
+
+    private class CrmContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Account> Accounts => Set<Account>();
+        public DbSet<Invoice> Invoices => Set<Invoice>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            // CreatedDate and LastModifiedDate are store-generated by convention.
+            modelBuilder.Entity<Account>().Property(a => a.LastModifiedDate).IsConcurrencyToken();
+
+            modelBuilder.Entity<Invoice>(b =>
+            {
+                b.ToSalesforceObject("Invoice__c");
+                b.Property(i => i.Amount).HasSalesforceFieldName("Amount__c");
+                b.Property(i => i.DueDate).HasSalesforceFieldName("Due_Date__c");
+                b.Property(i => i.OwnerName).HasSalesforceFieldName("Owner.Name");
+                b.Property(i => i.Status).HasSalesforceFieldName("Status__c");
+                b.Property(i => i.DueTime).HasSalesforceFieldName("Due_Time__c");
+            });
+        }
+    }
+
+    private class Account
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? Phone { get; set; }
+        public DateTime CreatedDate { get; set; }
+        public DateTime LastModifiedDate { get; set; }
+    }
+
+    private enum InvoiceStatus
+    {
+        Draft,
+        Paid,
+        [System.Text.Json.Serialization.JsonStringEnumMemberName("Partially Paid")]
+        PartiallyPaid
+    }
+
+    private class Invoice
+    {
+        public string Id { get; set; } = null!;
+        public decimal Amount { get; set; }
+        public DateOnly? DueDate { get; set; }
+        public string? OwnerName { get; set; }
+        public InvoiceStatus Status { get; set; }
+        public TimeSpan? DueTime { get; set; }
+    }
+}

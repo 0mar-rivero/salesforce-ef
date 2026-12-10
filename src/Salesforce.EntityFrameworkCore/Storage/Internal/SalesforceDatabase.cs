@@ -1,22 +1,647 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
+using Salesforce.Client;
+using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
+using Salesforce.EntityFrameworkCore.Query.Expressions;
+using Salesforce.EntityFrameworkCore.Query.Internal;
 
 namespace Salesforce.EntityFrameworkCore.Storage.Internal;
 
-public class SalesforceDatabase : Database
+/// <summary>
+/// Persists changes through the Salesforce Composite API with <c>allOrNone</c>, so a <c>SaveChanges</c> call either
+/// fully succeeds or leaves Salesforce unchanged.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The Composite API accepts 25 operations per request. Larger saves are split into several requests; each is
+/// atomic, but earlier requests are not rolled back if a later one fails (a warning is logged when this happens).
+/// </para>
+/// <para>
+/// A concurrency token (a <c>LastModifiedDate</c> or <c>SystemModstamp</c> property configured with
+/// <c>IsConcurrencyToken()</c>) is sent as <c>If-Unmodified-Since</c>; a record changed since it was loaded fails
+/// with <see cref="DbUpdateConcurrencyException"/>. The header has one-second precision.
+/// </para>
+/// <para>
+/// Store-generated properties (e.g. <c>LastModifiedDate</c>) are re-read within the same request, so tracked
+/// entities stay current.
+/// </para>
+/// </remarks>
+public class SalesforceDatabase(
+    DatabaseDependencies dependencies,
+    ISalesforceClient salesforceClient,
+    IDiagnosticsLogger<DbLoggerCategory.Database.Command> commandLogger,
+    IDiagnosticsLogger<DbLoggerCategory.Update> updateLogger)
+    : Database(dependencies)
 {
-    public SalesforceDatabase(DatabaseDependencies dependencies)
-        : base(dependencies)
-    {
-    }
-
     public override int SaveChanges(IList<IUpdateEntry> entries)
-    {
-        return 0; // Not implemented yet
-    }
+        => SaveChangesAsync(entries, async: false, CancellationToken.None).GetAwaiter().GetResult();
 
     public override Task<int> SaveChangesAsync(IList<IUpdateEntry> entries, CancellationToken cancellationToken = default)
+        => SaveChangesAsync(entries, async: true, cancellationToken);
+
+    private async Task<int> SaveChangesAsync(IList<IUpdateEntry> entries, bool async, CancellationToken cancellationToken)
     {
-        return Task.FromResult(0); // Not implemented yet
+        var ordered = Order(entries.Where(IsSaved).ToList());
+        if (ordered.Count == 0)
+        {
+            return 0;
+        }
+
+        var batches = Batch(ordered);
+        if (batches.Count > 1)
+        {
+            updateLogger.SaveSpansMultipleRequests(ordered.Count, batches.Count);
+        }
+
+        // Temporary keys of records inserted by earlier requests, mapped to their Salesforce Ids.
+        var insertedIds = new Dictionary<string, string>();
+        var savedEntries = new List<IUpdateEntry>();
+        var operationIndex = 0;
+
+        try
+        {
+            foreach (var batchEntries in batches)
+            {
+                await SaveBatchAsync(batchEntries).ConfigureAwait(false);
+            }
+        }
+        catch when (savedEntries.Count > 0)
+        {
+            // Earlier requests were committed and can't be rolled back. Mark their entries as saved, so that calling
+            // SaveChanges again (after fixing the problem) only retries the rest instead of inserting duplicates.
+            AcceptChanges(savedEntries);
+            throw;
+        }
+
+        return savedEntries.Count;
+
+        async Task SaveBatchAsync(List<IUpdateEntry> batchEntries)
+        {
+            var saved = savedEntries.Count;
+            var keys = new KeyResolver(insertedIds);
+            var batch = new List<SaveOperation>();
+            foreach (var entry in batchEntries)
+            {
+                if (CreateOperation(entry, operationIndex++, keys) is { } operation)
+                {
+                    batch.Add(operation);
+                    if (operation.TemporaryKey != null)
+                    {
+                        // Later operations in the same request reference the new record as @{opN.id}.
+                        keys.AddPending(operation.TemporaryKey, operation.Subrequests[0].ReferenceId);
+                    }
+                }
+            }
+
+            if (batch.Count == 0)
+            {
+                return;
+            }
+
+            var subrequests = batch.SelectMany(o => o.Subrequests).ToList();
+            IReadOnlyList<SalesforceCompositeSubresponse> results;
+
+            var stopwatch = Stopwatch.StartNew();
+            try
+            {
+                results = async
+                    ? await salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: true, cancellationToken).ConfigureAwait(false)
+                    // On the thread pool, so blocking can't deadlock under a synchronization context.
+                    : Task.Run(() => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: true, cancellationToken), cancellationToken)
+                        .GetAwaiter().GetResult();
+            }
+            catch (SalesforceApiException e)
+            {
+                throw new DbUpdateException(
+                    $"Saving changes to Salesforce failed: {e.Message}{EarlierChangesNote(saved)}",
+                    e,
+                    batch.Select(o => o.Entry).ToList());
+            }
+
+            commandLogger.ExecutedSave(batch.Select(o => o.Describe(commandLogger.ShouldLogSensitiveData())).ToList(), stopwatch.Elapsed);
+
+            var resultsById = results.ToDictionary(r => r.ReferenceId);
+            ThrowIfFailed(batch, resultsById, saved);
+
+            foreach (var operation in batch)
+            {
+                if (operation.ApplyResults(resultsById) is { } id && operation.TemporaryKey != null)
+                {
+                    insertedIds[operation.TemporaryKey] = id;
+                }
+            }
+
+            savedEntries.AddRange(batch.Select(o => o.Entry));
+        }
+    }
+
+    /// <summary>
+    /// Accepts the changes of entries saved by a committed composite request, as EF Core would after a successful
+    /// SaveChanges. There is no public API for this on <see cref="IUpdateEntry"/>.
+    /// </summary>
+    private static void AcceptChanges(IEnumerable<IUpdateEntry> entries)
+    {
+#pragma warning disable EF1001 // Internal EF Core API
+        foreach (var entry in entries)
+        {
+            if (entry is Microsoft.EntityFrameworkCore.ChangeTracking.Internal.InternalEntityEntry internalEntry)
+            {
+                internalEntry.AcceptChanges();
+            }
+        }
+#pragma warning restore EF1001
+    }
+
+    /// <summary>
+    /// An entity removed and re-added with the same key (e.g. <c>Remove(a); Add(new Account { Id = a.Id })</c>):
+    /// EF Core tracks a deleted and an added entry, which together replace the record.
+    /// </summary>
+    private static bool IsReplacement(IUpdateEntry entry)
+        => entry.EntityState == EntityState.Added && entry.SharedIdentityEntry != null;
+
+    private static bool IsSaved(IUpdateEntry entry)
+        => entry.EntityState is EntityState.Added or EntityState.Modified
+           // A deleted entry replaced by an added one with the same key is saved through the added entry.
+           || (entry.EntityState == EntityState.Deleted && entry.SharedIdentityEntry == null);
+
+    /// <summary>
+    /// Inserts first, with parents before children so children can reference them; then updates; then deletes,
+    /// children before parents (deleting a parent may cascade to its children).
+    /// </summary>
+    private static List<IUpdateEntry> Order(List<IUpdateEntry> entries)
+    {
+        var added = entries.Where(e => e.EntityState == EntityState.Added && !IsReplacement(e)).ToList();
+        var addedByTemporaryKey = new Dictionary<string, IUpdateEntry>();
+        foreach (var entry in added)
+        {
+            if (TemporaryKey(entry) is { } key)
+            {
+                addedByTemporaryKey[key] = entry;
+            }
+        }
+
+        var ordered = new List<IUpdateEntry>();
+        var visited = new HashSet<IUpdateEntry>();
+
+        void Visit(IUpdateEntry entry)
+        {
+            if (!visited.Add(entry))
+            {
+                return;
+            }
+
+            foreach (var foreignKey in entry.EntityType.GetForeignKeys())
+            {
+                if (entry.GetCurrentValue(foreignKey.Properties[0]) is string value
+                    && addedByTemporaryKey.TryGetValue(value, out var principal))
+                {
+                    Visit(principal);
+                }
+            }
+
+            ordered.Add(entry);
+        }
+
+        foreach (var entry in added)
+        {
+            Visit(entry);
+        }
+
+        var ranks = new Dictionary<IEntityType, int>();
+        ordered.AddRange(entries.Where(e => e.EntityState == EntityState.Modified || IsReplacement(e)));
+        ordered.AddRange(entries
+            .Where(e => e.EntityState == EntityState.Deleted)
+            .OrderByDescending(e => Rank(e.EntityType, ranks, depth: 0)));
+
+        return ordered;
+    }
+
+    /// <summary>How deep an entity type is in the parent/child hierarchy (0 for types without parents).</summary>
+    private static int Rank(IEntityType entityType, Dictionary<IEntityType, int> ranks, int depth)
+    {
+        if (ranks.TryGetValue(entityType, out var rank))
+        {
+            return rank;
+        }
+
+        // Guards against self-references and cycles.
+        rank = depth > 10
+            ? 0
+            : entityType.GetForeignKeys()
+                .Where(fk => fk.PrincipalEntityType != entityType)
+                .Select(fk => Rank(fk.PrincipalEntityType, ranks, depth + 1) + 1)
+                .DefaultIfEmpty(0)
+                .Max();
+
+        ranks[entityType] = rank;
+        return rank;
+    }
+
+    private static string? TemporaryKey(IUpdateEntry entry)
+    {
+        var key = GetIdProperty(entry.EntityType);
+        return entry.HasTemporaryValue(key) ? entry.GetCurrentValue(key) as string : null;
+    }
+
+    /// <summary>Splits entries into composite requests of at most 25 subrequests.</summary>
+    private static List<List<IUpdateEntry>> Batch(List<IUpdateEntry> entries)
+    {
+        var batches = new List<List<IUpdateEntry>>();
+        var current = new List<IUpdateEntry>();
+        var size = 0;
+
+        foreach (var entry in entries)
+        {
+            // A write and the read-back of its store-generated values must be in the same request.
+            var keyProperty = GetIdProperty(entry.EntityType);
+            var entrySize = 1 + ((IsReplacement(entry) ? EntityState.Modified : entry.EntityState) switch
+            {
+                EntityState.Added => GetRefreshProperties(entry.EntityType, keyProperty, ValueGenerated.OnAdd).Any() ? 1 : 0,
+                EntityState.Modified => GetRefreshProperties(entry.EntityType, keyProperty, ValueGenerated.OnUpdate).Any() ? 1 : 0,
+                _ => 0
+            });
+
+            if (size + entrySize > SalesforceClient.MaxCompositeSubrequests)
+            {
+                batches.Add(current);
+                current = [];
+                size = 0;
+            }
+
+            current.Add(entry);
+            size += entrySize;
+        }
+
+        batches.Add(current);
+        return batches;
+    }
+
+    /// <summary>
+    /// Resolves temporary keys in foreign keys: to <c>@{opN.id}</c> for a parent inserted earlier in the same
+    /// request, or to the Salesforce Id of a parent inserted by an earlier request.
+    /// </summary>
+    private sealed class KeyResolver(Dictionary<string, string> insertedIds)
+    {
+        private readonly Dictionary<string, string> _pending = [];
+
+        public void AddPending(string temporaryKey, string referenceId)
+            => _pending[temporaryKey] = $"@{{{referenceId}.id}}";
+
+        public bool TryResolve(string value, out string resolved)
+            => _pending.TryGetValue(value, out resolved!) || insertedIds.TryGetValue(value, out resolved!);
+    }
+
+    private static void ThrowIfFailed(
+        List<SaveOperation> batch,
+        Dictionary<string, SalesforceCompositeSubresponse> results,
+        int savedBefore)
+    {
+        var failures = batch
+            .SelectMany(o => o.Subrequests.Select(r => (Operation: o, Result: results.GetValueOrDefault(r.ReferenceId))))
+            .Where(f => f.Result is { IsSuccess: false })
+            .ToList();
+
+        if (failures.Count == 0)
+        {
+            return;
+        }
+
+        // With allOrNone, the other operations report PROCESSING_HALTED; the cause is the one that didn't.
+        var (operation, result) = failures.FirstOrDefault(f => !f.Result!.WasRolledBack) is { Result: not null } cause
+            ? cause
+            : failures[0];
+
+        var entry = operation.Entry;
+        var errors = result!.Errors;
+
+        if (operation.State is EntityState.Modified or EntityState.Deleted && IsConcurrencyFailure(result))
+        {
+            throw new DbUpdateConcurrencyException(
+                $"The {entry.EntityType.GetSalesforceObjectName()} record '{operation.Id}' "
+                + (result.HttpStatusCode == (int)HttpStatusCode.PreconditionFailed
+                    ? "was modified in Salesforce after it was loaded."
+                    : "no longer exists in Salesforce.")
+                + " No changes were saved by this request. Reload the entity and retry." + EarlierChangesNote(savedBefore),
+                [entry]);
+        }
+
+        var apiException = new SalesforceApiException((HttpStatusCode)result.HttpStatusCode, errors, null);
+        throw new DbUpdateException(
+            $"Saving {operation.State.ToString().ToLowerInvariant()} '{entry.EntityType.DisplayName()}' to Salesforce object "
+            + $"'{entry.EntityType.GetSalesforceObjectName()}' failed: {apiException.Message} "
+            + "No changes were saved by this request." + EarlierChangesNote(savedBefore),
+            apiException,
+            [entry]);
+    }
+
+    private static bool IsConcurrencyFailure(SalesforceCompositeSubresponse result)
+        => result.HttpStatusCode is (int)HttpStatusCode.PreconditionFailed or (int)HttpStatusCode.NotFound
+           || result.Errors.Any(e => e.ErrorCode is "ENTITY_IS_DELETED");
+
+    private static string EarlierChangesNote(int savedBefore)
+        => savedBefore > 0
+            ? $" {savedBefore} earlier change(s) in this SaveChanges call were saved by a previous composite request and can't be "
+              + "rolled back; they're now marked as saved, so calling SaveChanges again only retries the remaining changes."
+            : "";
+
+    private static SaveOperation? CreateOperation(IUpdateEntry entry, int index, KeyResolver keys)
+    {
+        var entityType = entry.EntityType;
+        var objectName = entityType.GetSalesforceObjectName();
+        var keyProperty = GetIdProperty(entityType);
+        var referenceId = "op" + index.ToString(CultureInfo.InvariantCulture);
+        var objectPath = "sobjects/" + Uri.EscapeDataString(objectName);
+
+        if (IsReplacement(entry))
+        {
+            // The record keeps its Id, so this is an update that replaces every writable field (nulls clear fields).
+            var fields = new Dictionary<string, object?>();
+            foreach (var property in GetWritableProperties(entityType, keyProperty))
+            {
+                if (property.GetAfterSaveBehavior() == PropertySaveBehavior.Save)
+                {
+                    fields[property.GetSalesforceFieldName()] = GetValue(entry, property, keys);
+                }
+            }
+
+            var id = entry.GetCurrentValue(keyProperty) as string
+                     ?? throw new InvalidOperationException($"Cannot replace '{entityType.DisplayName()}' because its Id is not set.");
+            var recordPath = $"{objectPath}/{Uri.EscapeDataString(id)}";
+
+            return new SaveOperation(entry, EntityState.Modified, keyProperty, id, null, referenceId,
+                new SalesforceCompositeSubrequest("PATCH", recordPath, referenceId, fields, GetConcurrencyHeaders(entry.SharedIdentityEntry!)),
+                recordPath, GetRefreshProperties(entityType, keyProperty, ValueGenerated.OnUpdate).ToList(), fields.Keys.ToList());
+        }
+
+        switch (entry.EntityState)
+        {
+            case EntityState.Added:
+            {
+                var fields = new Dictionary<string, object?>();
+                foreach (var property in GetWritableProperties(entityType, keyProperty))
+                {
+                    if (property.GetBeforeSaveBehavior() != PropertySaveBehavior.Save
+                        || (entry.HasTemporaryValue(property) && !property.IsForeignKey()))
+                    {
+                        continue;
+                    }
+
+                    var value = GetValue(entry, property, keys);
+                    if (value != null)
+                    {
+                        // Omitting nulls lets Salesforce apply field defaults.
+                        fields[property.GetSalesforceFieldName()] = value;
+                    }
+                }
+
+                var refresh = GetRefreshProperties(entityType, keyProperty, ValueGenerated.OnAdd)
+                    .Where(p => !fields.ContainsKey(p.GetSalesforceFieldName()))
+                    .ToList();
+
+                return new SaveOperation(entry, EntityState.Added, keyProperty, null, TemporaryKey(entry), referenceId,
+                    new SalesforceCompositeSubrequest("POST", objectPath, referenceId, fields),
+                    $"{objectPath}/@{{{referenceId}.id}}", refresh, fields.Keys.ToList());
+            }
+
+            case EntityState.Modified:
+            {
+                var fields = new Dictionary<string, object?>();
+                foreach (var property in GetWritableProperties(entityType, keyProperty))
+                {
+                    if (entry.IsModified(property) && property.GetAfterSaveBehavior() == PropertySaveBehavior.Save)
+                    {
+                        fields[property.GetSalesforceFieldName()] = GetValue(entry, property, keys);
+                    }
+                }
+
+                if (fields.Count == 0)
+                {
+                    return null;
+                }
+
+                var id = GetId(entry, keyProperty);
+                var recordPath = $"{objectPath}/{Uri.EscapeDataString(id)}";
+
+                return new SaveOperation(entry, EntityState.Modified, keyProperty, id, null, referenceId,
+                    new SalesforceCompositeSubrequest("PATCH", recordPath, referenceId, fields, GetConcurrencyHeaders(entry)),
+                    recordPath, GetRefreshProperties(entityType, keyProperty, ValueGenerated.OnUpdate).ToList(), fields.Keys.ToList());
+            }
+
+            case EntityState.Deleted:
+            {
+                var id = GetId(entry, keyProperty);
+                var recordPath = $"{objectPath}/{Uri.EscapeDataString(id)}";
+
+                return new SaveOperation(entry, EntityState.Deleted, keyProperty, id, null, referenceId,
+                    new SalesforceCompositeSubrequest("DELETE", recordPath, referenceId, Headers: GetConcurrencyHeaders(entry)),
+                    recordPath, [], []);
+            }
+
+            default:
+                return null;
+        }
+    }
+
+    private static object? GetValue(IUpdateEntry entry, IProperty property, KeyResolver keys)
+    {
+        var value = entry.GetCurrentValue(property);
+
+        // A foreign key to a parent inserted in this SaveChanges holds the parent's temporary key.
+        if (property.IsForeignKey() && value is string key)
+        {
+            if (keys.TryResolve(key, out var resolved))
+            {
+                return resolved;
+            }
+
+            if (entry.HasTemporaryValue(property))
+            {
+                throw new InvalidOperationException(
+                    $"'{entry.EntityType.DisplayName()}.{property.Name}' references a record that hasn't been saved. "
+                    + "Add the parent to the context so that it's saved in the same SaveChanges call.");
+            }
+        }
+
+        return ToSalesforceValue(property, value);
+    }
+
+    private static Dictionary<string, string>? GetConcurrencyHeaders(IUpdateEntry entry)
+    {
+        var token = entry.EntityType.GetProperties().FirstOrDefault(p => p.IsConcurrencyToken);
+        var original = token == null ? null : entry.GetOriginalValue(token);
+
+        DateTime? lastModified = original switch
+        {
+            DateTimeOffset dto => dto.UtcDateTime,
+            DateTime { Kind: DateTimeKind.Local } local => local.ToUniversalTime(),
+            DateTime dt => DateTime.SpecifyKind(dt, DateTimeKind.Utc),
+            _ => null
+        };
+
+        return lastModified == null
+            ? null
+            : new Dictionary<string, string>
+            {
+                // RFC 1123 HTTP-date, e.g. "Mon, 15 Jan 2024 10:30:00 GMT".
+                ["If-Unmodified-Since"] = lastModified.Value.ToString("r", CultureInfo.InvariantCulture)
+            };
+    }
+
+    /// <summary>Store-generated properties to re-read after an insert (<see cref="ValueGenerated.OnAdd"/>) or update.</summary>
+    private static IEnumerable<IProperty> GetRefreshProperties(IEntityType entityType, IProperty keyProperty, ValueGenerated when)
+        => entityType.GetProperties().Where(p =>
+            p != keyProperty
+            && (p.ValueGenerated & when) != 0
+            && !p.GetSalesforceFieldName().Contains('.'));
+
+    private static IEnumerable<IProperty> GetWritableProperties(IEntityType entityType, IProperty keyProperty)
+        => entityType.GetProperties().Where(p =>
+            p != keyProperty
+            // Relationship paths such as Owner.Name are read-only.
+            && !p.GetSalesforceFieldName().Contains('.'));
+
+    private static IProperty GetIdProperty(IEntityType entityType)
+    {
+        if (entityType.FindPrimaryKey() is { Properties: [var keyProperty] }
+            && keyProperty.ClrType == typeof(string)
+            && string.Equals(keyProperty.GetSalesforceFieldName(), "Id", StringComparison.OrdinalIgnoreCase))
+        {
+            return keyProperty;
+        }
+
+        throw new NotSupportedException(
+            $"Cannot save '{entityType.DisplayName()}': Salesforce writes require the entity key to be a single string "
+            + "property mapped to the 'Id' field. Configure it with HasKey(e => e.Id).");
+    }
+
+    private static string GetId(IUpdateEntry entry, IProperty keyProperty)
+        => entry.GetOriginalValue(keyProperty) as string is { Length: > 0 } id
+            ? id
+            : throw new InvalidOperationException(
+                $"Cannot update or delete '{entry.EntityType.DisplayName()}' because its Id is not set.");
+
+    /// <summary>Converts a CLR value to a JSON-serializable value in the format the Salesforce REST API expects.</summary>
+    internal static object? ToSalesforceValue(IProperty property, object? value)
+    {
+        var converter = property.GetTypeMapping().Converter;
+        if (value != null && converter != null)
+        {
+            value = converter.ConvertToProvider(value);
+        }
+
+        return value switch
+        {
+            DateTime dt => (dt.Kind switch
+            {
+                DateTimeKind.Local => dt.ToUniversalTime(),
+                DateTimeKind.Unspecified => DateTime.SpecifyKind(dt, DateTimeKind.Utc),
+                _ => dt
+            }).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+            DateTimeOffset dto => dto.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+            DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            TimeOnly t => SalesforceQuerySqlGenerator.FormatTime(t),
+            TimeSpan ts => SalesforceQuerySqlGenerator.FormatTime(ts),
+            Enum e => SalesforcePicklist.ToValue(e),
+            _ => value
+        };
+    }
+
+    /// <summary>One entity's change: the write itself plus, if needed, a read-back of store-generated fields.</summary>
+    private sealed class SaveOperation
+    {
+        private readonly IProperty _keyProperty;
+        private readonly IReadOnlyList<IProperty> _refreshProperties;
+        private readonly IReadOnlyList<string> _fieldNames;
+
+        public SaveOperation(
+            IUpdateEntry entry,
+            EntityState state,
+            IProperty keyProperty,
+            string? id,
+            string? temporaryKey,
+            string referenceId,
+            SalesforceCompositeSubrequest write,
+            string recordPath,
+            IReadOnlyList<IProperty> refreshProperties,
+            IReadOnlyList<string> fieldNames)
+        {
+            Entry = entry;
+            State = state;
+            Id = id;
+            TemporaryKey = temporaryKey;
+            _keyProperty = keyProperty;
+            _refreshProperties = refreshProperties;
+            _fieldNames = fieldNames;
+
+            var subrequests = new List<SalesforceCompositeSubrequest> { write };
+            if (refreshProperties.Count > 0)
+            {
+                var fields = string.Join(",", refreshProperties.Select(p => Uri.EscapeDataString(p.GetSalesforceFieldName())));
+                subrequests.Add(new SalesforceCompositeSubrequest("GET", $"{recordPath}?fields={fields}", referenceId + "_refresh"));
+            }
+
+            Subrequests = subrequests;
+        }
+
+        public IUpdateEntry Entry { get; }
+        public EntityState State { get; }
+        public string? Id { get; }
+
+        /// <summary>For an insert: the temporary key EF Core assigned, which other entries' foreign keys may hold.</summary>
+        public string? TemporaryKey { get; }
+        public IReadOnlyList<SalesforceCompositeSubrequest> Subrequests { get; }
+
+        /// <summary>Writes back store-generated values; returns the new record's Id for an insert.</summary>
+        public string? ApplyResults(Dictionary<string, SalesforceCompositeSubresponse> results)
+        {
+            string? createdId = null;
+            if (State == EntityState.Added
+                && results.TryGetValue(Subrequests[0].ReferenceId, out var created)
+                && created.Body.TryGetProperty("id", out var id))
+            {
+                createdId = id.GetString();
+                Entry.SetStoreGeneratedValue(_keyProperty, createdId);
+            }
+
+            if (Subrequests.Count > 1 && results.TryGetValue(Subrequests[1].ReferenceId, out var refreshed))
+            {
+                foreach (var property in _refreshProperties)
+                {
+                    var value = SalesforceValueReader.ReadField(refreshed.Body, SoqlExpression.CreateField(property));
+                    var converter = property.GetTypeMapping().Converter;
+                    if (value != null && converter != null)
+                    {
+                        value = converter.ConvertFromProvider(value);
+                    }
+
+                    if (value != null || property.IsNullable)
+                    {
+                        Entry.SetStoreGeneratedValue(property, value);
+                    }
+                }
+            }
+
+            return createdId;
+        }
+
+        public string Describe(bool includeId)
+        {
+            var objectName = Entry.EntityType.GetSalesforceObjectName();
+            var target = includeId && Id != null ? $"{objectName}/{Id}" : objectName;
+            var verb = State switch
+            {
+                EntityState.Added => "INSERT",
+                EntityState.Modified => "UPDATE",
+                _ => "DELETE"
+            };
+
+            return _fieldNames.Count > 0 ? $"{verb} {target} ({string.Join(", ", _fieldNames)})" : $"{verb} {target}";
+        }
     }
 }

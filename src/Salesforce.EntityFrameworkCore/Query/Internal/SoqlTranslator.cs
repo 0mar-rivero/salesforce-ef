@@ -1,0 +1,525 @@
+using System.Collections;
+using System.Linq.Expressions;
+using System.Reflection;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Query;
+using Salesforce.EntityFrameworkCore.Query.Expressions;
+
+namespace Salesforce.EntityFrameworkCore.Query.Internal;
+
+/// <summary>A field of a query, found by resolving an expression over the query's shaper.</summary>
+/// <param name="Index">Position in the projection, or -1 for derived items such as date functions.</param>
+/// <param name="IsOuter">The field belongs to an enclosing query (a correlated reference).</param>
+public readonly record struct SoqlFieldReference(SoqlField Field, int Index, bool IsOuter);
+
+/// <summary>
+/// Translates expressions over a query's shaper into SOQL nodes. Lambda parameters must already be replaced by the
+/// shaper (see <see cref="ReplacingExpressionVisitor"/>), so members resolve through entity shapers and value-buffer
+/// reads. Methods return <c>null</c> when an expression can't be translated, which makes EF Core report a clear
+/// translation failure.
+/// </summary>
+public class SoqlTranslator(SoqlExpression soql, Func<Expression, ShapedQueryExpression?>? translateSubquery = null)
+{
+    private static readonly MethodInfo StringStartsWith = typeof(string).GetMethod(nameof(string.StartsWith), [typeof(string)])!;
+    private static readonly MethodInfo StringEndsWith = typeof(string).GetMethod(nameof(string.EndsWith), [typeof(string)])!;
+    private static readonly MethodInfo StringContains = typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])!;
+    private static readonly MethodInfo StringIsNullOrEmpty = typeof(string).GetMethod(nameof(string.IsNullOrEmpty), [typeof(string)])!;
+    private static readonly MethodInfo ObjectEquals = typeof(object).GetMethod(nameof(Equals), [typeof(object), typeof(object)])!;
+    private static readonly MethodInfo DateLiteralMethod = typeof(SalesforceDbFunctionsExtensions).GetMethod(nameof(SalesforceDbFunctionsExtensions.DateLiteral))!;
+
+    /// <summary>
+    /// Set when translating a correlated subquery: the outer field and this query's field compared for equality.
+    /// </summary>
+    public (SoqlField Outer, SoqlField Inner)? Correlation { get; private set; }
+
+    /// <summary>
+    /// Greater than zero while translating an operand of OR or NOT. A correlation there would be turned into an
+    /// always-true condition and drop the rest of the branch, so it's rejected.
+    /// </summary>
+    private int _nonConjunctiveDepth;
+
+    /// <summary>Resolves an expression to a field of this query (or of an enclosing query).</summary>
+    public SoqlFieldReference? Resolve(Expression expression)
+    {
+        expression = StripConvert(expression);
+
+        switch (expression)
+        {
+            case MemberExpression { Expression: { } instance, Member: var member }:
+            {
+                var inner = StripConvert(instance);
+                if (inner is StructuralTypeShaperExpression shaper)
+                {
+                    return FromShaper(shaper, (shaper.StructuralType as IEntityType)?.FindProperty(member));
+                }
+
+                // a.CreatedDate.Year => CALENDAR_YEAR(CreatedDate)
+                if (DatePartFunction(member) is var (function, type)
+                    && Resolve(inner) is { IsOuter: false, Field.IsPlainField: true } date
+                    && IsDateType(date.Field.ProviderClrType)
+                    && (Unwrap(date.Field.ProviderClrType) != typeof(DateOnly) || function is not ("DAY_ONLY" or "HOUR_IN_DAY")))
+                {
+                    return new SoqlFieldReference(
+                        date.Field with { Function = function, ProviderClrType = type, Property = null, Alias = null, IsOptional = false },
+                        -1,
+                        false);
+                }
+
+                return null;
+            }
+
+            case MethodCallExpression call when call.TryGetEFPropertyArguments(out var instance, out var name):
+                return StripConvert(instance) is StructuralTypeShaperExpression efShaper
+                    ? FromShaper(efShaper, (efShaper.StructuralType as IEntityType)?.FindProperty(name))
+                    : null;
+
+            case MethodCallExpression { Method.IsGenericMethod: true } call
+                when call.Method.GetGenericMethodDefinition() == SalesforceShaperMethods.ReadValueMethod
+                     && call.Arguments[0] is ProjectionBindingExpression { QueryExpression: SoqlExpression owner }
+                     && call.Arguments[1] is ConstantExpression { Value: int index }:
+                return owner.QueryId == soql.QueryId && index < soql.Projection.Count
+                    ? new SoqlFieldReference(soql.Projection[index], index, false)
+                    : null;
+
+            default:
+                return null;
+        }
+    }
+
+    private SoqlFieldReference? FromShaper(StructuralTypeShaperExpression shaper, IProperty? property)
+    {
+        if (property == null
+            || shaper.ValueBufferExpression is not ProjectionBindingExpression { Index: { } offset, QueryExpression: SoqlExpression owner })
+        {
+            return null;
+        }
+
+        var isOuter = owner.QueryId != soql.QueryId;
+        var projection = isOuter ? owner.Projection : soql.Projection;
+        var index = offset + property.GetIndex();
+
+        // The projection no longer contains the entity (e.g. after an aggregate Select).
+        return index < projection.Count && projection[index].Property == property
+            ? new SoqlFieldReference(projection[index], index, isOuter)
+            : null;
+    }
+
+    /// <summary>Translates a field of this query (not of an enclosing one).</summary>
+    public SoqlField? TranslateField(Expression expression)
+        => Resolve(expression) is { IsOuter: false } reference ? reference.Field : null;
+
+    /// <summary>Translates a boolean predicate.</summary>
+    public SoqlNode? TranslatePredicate(Expression expression)
+    {
+        expression = StripConvert(expression);
+
+        switch (expression)
+        {
+            case ConstantExpression { Value: bool value }:
+                return new SoqlBool(value);
+
+            case BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse } logical:
+            {
+                var isAnd = logical.NodeType == ExpressionType.AndAlso;
+                var (left, right) = isAnd
+                    ? (TranslatePredicate(logical.Left), TranslatePredicate(logical.Right))
+                    : NonConjunctive(() => (TranslatePredicate(logical.Left), TranslatePredicate(logical.Right)));
+                if (left == null || right == null)
+                {
+                    return null;
+                }
+
+                return (left, right) switch
+                {
+                    (SoqlBool l, _) => l.Value == isAnd ? right : l,
+                    (_, SoqlBool r) => r.Value == isAnd ? left : r,
+                    _ => new SoqlBinary(isAnd ? "AND" : "OR", left, right)
+                };
+            }
+
+            case BinaryExpression binary when ComparisonOperator(binary.NodeType) is { } op:
+                return TranslateComparison(binary.Left, binary.Right, op);
+
+            case UnaryExpression { NodeType: ExpressionType.Not } not:
+            {
+                // !a.IsActive => IsActive = FALSE (reads better and avoids NOT on a bare field)
+                if (TranslateField(not.Operand) is { } boolField && IsBoolean(boolField))
+                {
+                    return new SoqlBinary("=", boolField, new SoqlValue(Expression.Constant(false), boolField.Property));
+                }
+
+                return NonConjunctive(() => TranslatePredicate(not.Operand)) switch
+                {
+                    SoqlBool b => new SoqlBool(!b.Value),
+                    SoqlSemiJoin semiJoin => semiJoin with { Negated = !semiJoin.Negated },
+                    { } operand => new SoqlNot(operand),
+                    null => null
+                };
+            }
+
+            case MethodCallExpression call:
+                return TranslateMethodCall(call);
+
+            default:
+                // A bare boolean member: a.IsActive => IsActive = TRUE
+                if (TranslateField(expression) is { } field && IsBoolean(field))
+                {
+                    return new SoqlBinary("=", field, new SoqlValue(Expression.Constant(true), field.Property));
+                }
+
+                return null;
+        }
+    }
+
+    private SoqlNode? TranslateComparison(Expression leftExpression, Expression rightExpression, string op)
+    {
+        var left = Resolve(leftExpression);
+        var right = Resolve(rightExpression);
+
+        // Correlation with an enclosing query: outer.Id = inner.ParentId (and outer.Id != null).
+        if (left is { IsOuter: true } || right is { IsOuter: true })
+        {
+            return TranslateCorrelation(left, right, leftExpression, rightExpression, op);
+        }
+
+        if (left is { } leftField && TranslateValue(rightExpression, leftField.Field) is { } rightValue)
+        {
+            return new SoqlBinary(op, leftField.Field, rightValue);
+        }
+
+        if (right is { } rightField && TranslateValue(leftExpression, rightField.Field) is { } leftValue)
+        {
+            // Keep the field on the left: SOQL requires "Field op value".
+            return new SoqlBinary(Mirror(op), rightField.Field, leftValue);
+        }
+
+        // SOQL can't compare two fields.
+        return null;
+    }
+
+    private SoqlNode? TranslateCorrelation(
+        SoqlFieldReference? left, SoqlFieldReference? right, Expression leftExpression, Expression rightExpression, string op)
+    {
+        if (_nonConjunctiveDepth > 0)
+        {
+            return null;
+        }
+
+        var (outer, other, otherExpression) = left is { IsOuter: true }
+            ? (left.Value, right, rightExpression)
+            : (right!.Value, left, leftExpression);
+
+        // outer.Id != null: record Ids are never null.
+        if (other == null && StripConvert(otherExpression) is ConstantExpression { Value: null } && outer.Field.Property?.IsPrimaryKey() == true)
+        {
+            return op switch
+            {
+                "!=" => new SoqlBool(true),
+                "=" => new SoqlBool(false),
+                _ => null
+            };
+        }
+
+        if (op == "=" && other is { IsOuter: false, Field.IsPlainField: true } inner
+            && (Correlation == null || (Correlation.Value.Outer == outer.Field && Correlation.Value.Inner == inner.Field)))
+        {
+            Correlation = (outer.Field, inner.Field);
+            return new SoqlBool(true);
+        }
+
+        return null;
+    }
+
+    private T NonConjunctive<T>(Func<T> translate)
+    {
+        _nonConjunctiveDepth++;
+        try
+        {
+            return translate();
+        }
+        finally
+        {
+            _nonConjunctiveDepth--;
+        }
+    }
+
+    private SoqlNode? TranslateMethodCall(MethodCallExpression call)
+    {
+        var method = call.Method;
+
+        // a.Name.StartsWith("x") / EndsWith / Contains
+        if (method == StringStartsWith || method == StringEndsWith || method == StringContains)
+        {
+            var field = call.Object == null ? null : TranslateField(call.Object);
+            if (field == null || TranslateValue(call.Arguments[0], null) is not SoqlValue pattern)
+            {
+                return null;
+            }
+
+            var kind = method == StringStartsWith ? SoqlLikeKind.StartsWith
+                : method == StringEndsWith ? SoqlLikeKind.EndsWith
+                : SoqlLikeKind.Contains;
+            return new SoqlLike(field, pattern, kind);
+        }
+
+        // string.IsNullOrEmpty(a.Name)
+        if (method == StringIsNullOrEmpty && TranslateField(call.Arguments[0]) is { } nullOrEmptyField)
+        {
+            return new SoqlBinary(
+                "OR",
+                new SoqlBinary("=", nullOrEmptyField, new SoqlValue(Expression.Constant(null, typeof(string)), null)),
+                new SoqlBinary("=", nullOrEmptyField, new SoqlValue(Expression.Constant(""), null)));
+        }
+
+        // object.Equals(a, b) (generated by EF Core for relationship correlations) and a.Equals(b)
+        if (method == ObjectEquals)
+        {
+            return TranslateComparison(call.Arguments[0], call.Arguments[1], "=");
+        }
+
+        if (method.Name == nameof(Equals) && call is { Object: not null, Arguments.Count: 1 })
+        {
+            return TranslateComparison(call.Object, call.Arguments[0], "=");
+        }
+
+        // a.Contacts.Any(...) => Id IN (SELECT AccountId FROM Contact WHERE ...)
+        if (method.Name == nameof(Queryable.Any)
+            && (method.DeclaringType == typeof(Queryable) || method.DeclaringType == typeof(Enumerable))
+            && call.Arguments.Count is 1 or 2)
+        {
+            return TranslateSemiJoin(call.Arguments[0], call.Arguments.Count == 2 ? call.Arguments[1] : null);
+        }
+
+        // values.Contains(a.Field): Enumerable.Contains, List<T>.Contains or MemoryExtensions.Contains
+        if (method.Name == nameof(Enumerable.Contains))
+        {
+            var (collection, item) = call switch
+            {
+                { Object: null, Arguments.Count: 2 } => (call.Arguments[0], call.Arguments[1]),
+                { Object: not null, Arguments.Count: 1 } => (call.Object, call.Arguments[0]),
+                _ => (null, null)
+            };
+
+            if (collection != null && item != null && TranslateField(item) is { IsPlainField: true } inField)
+            {
+                return TranslateIn(inField, StripSpanConversion(collection));
+            }
+        }
+
+        return null;
+    }
+
+    private SoqlNode? TranslateSemiJoin(Expression source, Expression? predicate)
+    {
+        if (translateSubquery?.Invoke(source) is not { QueryExpression: SoqlExpression child } subquery
+            || child.IsCount
+            || child.IsAggregate)
+        {
+            return null;
+        }
+
+        // The correlation comes from a navigation (a.Contacts.Any(...)) or is written in Any's predicate
+        // (context.Contacts.Any(c => c.AccountId == a.Id && ...)).
+        var correlation = child.Correlation;
+
+        if (predicate != null)
+        {
+            var lambda = (LambdaExpression)StripQuote(predicate);
+            var body = ReplacingExpressionVisitor.Replace(lambda.Parameters[0], subquery.ShaperExpression, lambda.Body);
+            var predicateTranslator = new SoqlTranslator(child, translateSubquery);
+            var translated = predicateTranslator.TranslatePredicate(body);
+
+            if (predicateTranslator.Correlation is { } predicateCorrelation)
+            {
+                if (correlation != null && correlation != predicateCorrelation)
+                {
+                    return null;
+                }
+
+                correlation = predicateCorrelation;
+            }
+
+            switch (translated)
+            {
+                case null:
+                    return null;
+                case SoqlBool { Value: false }:
+                    return new SoqlBool(false);
+                case SoqlBool { Value: true }:
+                    break;
+                default:
+                    child = child.WithPredicate(translated);
+                    break;
+            }
+        }
+
+        if (correlation is not var (outer, inner))
+        {
+            return null;
+        }
+
+        // The subquery selects only the correlated field: Id IN (SELECT AccountId FROM Contact WHERE ...)
+        return new SoqlSemiJoin(outer, child.WithProjection([inner], []), Negated: false);
+    }
+
+    private static SoqlNode? TranslateIn(SoqlField field, Expression collection)
+    {
+        switch (collection)
+        {
+            case QueryParameterExpression parameter:
+                return new SoqlInParameter(field, new SoqlValue(parameter, field.Property));
+
+            case ConstantExpression { Value: IEnumerable values and not string }:
+                return new SoqlIn(field, values.Cast<object?>()
+                    .Select(v => new SoqlValue(Expression.Constant(v), field.Property))
+                    .ToList());
+
+            case NewArrayExpression { NodeType: ExpressionType.NewArrayInit } array:
+            {
+                var items = array.Expressions.Select(e => TranslateValue(e, field) as SoqlValue).ToList();
+                return items.Any(i => i == null) ? null : new SoqlIn(field, items!);
+            }
+
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// A value must be a constant, a query parameter or a date literal; anything referencing the query is rejected.
+    /// </summary>
+    private static SoqlNode? TranslateValue(Expression expression, SoqlField? comparedTo)
+    {
+        var stripped = StripConvert(expression);
+
+        // DateOnly.FromDateTime(EF.Functions.DateLiteral(...)) for Date fields
+        if (stripped is MethodCallExpression { Method.Name: nameof(DateOnly.FromDateTime), Arguments: [var dateTime] } fromDateTime
+            && fromDateTime.Method.DeclaringType == typeof(DateOnly)
+            && StripConvert(dateTime) is MethodCallExpression { } inner
+            && inner.Method == DateLiteralMethod)
+        {
+            stripped = inner;
+        }
+
+        if (stripped is MethodCallExpression call && call.Method == DateLiteralMethod)
+        {
+            return StripConvert(call.Arguments[1]) is var literal && literal is ConstantExpression or QueryParameterExpression
+                ? new SoqlDateLiteral(literal)
+                : null;
+        }
+
+        // new TimeSpan(10, 30, 0), new DateTime(...): EF Core leaves constructors over constants to the provider.
+        if (stripped is not (ConstantExpression or QueryParameterExpression) && ConstantEvaluator.TryEvaluate(stripped, out var evaluated))
+        {
+            stripped = evaluated;
+        }
+
+        return stripped is ConstantExpression or QueryParameterExpression
+            ? new SoqlValue(stripped, comparedTo?.Property)
+            {
+                TargetType = comparedTo is { Function: not null } ? comparedTo.ProviderClrType : null
+            }
+            : null;
+    }
+
+    /// <summary>Evaluates expressions built only from constants, such as <c>new TimeSpan(10, 30, 0)</c>.</summary>
+    private sealed class ConstantEvaluator : ExpressionVisitor
+    {
+        private bool _evaluatable = true;
+
+        public static bool TryEvaluate(Expression expression, out ConstantExpression constant)
+        {
+            var checker = new ConstantEvaluator();
+            checker.Visit(expression);
+
+            if (!checker._evaluatable)
+            {
+                constant = null!;
+                return false;
+            }
+
+            var value = Expression.Lambda<Func<object?>>(Expression.Convert(expression, typeof(object))).Compile(preferInterpretation: true)();
+            constant = Expression.Constant(value, expression.Type);
+            return true;
+        }
+
+        public override Expression? Visit(Expression? node)
+        {
+            // Anything that depends on the query (shapers, reads, parameters, lambdas) can't be evaluated up front.
+            if (node is ParameterExpression or LambdaExpression or MethodCallExpression || node?.NodeType == ExpressionType.Extension)
+            {
+                _evaluatable = false;
+                return node;
+            }
+
+            return _evaluatable ? base.Visit(node) : node;
+        }
+    }
+
+    private static (string Function, Type Type)? DatePartFunction(MemberInfo member)
+        => member.Name switch
+        {
+            nameof(DateTime.Year) => ("CALENDAR_YEAR", typeof(int)),
+            nameof(DateTime.Month) => ("CALENDAR_MONTH", typeof(int)),
+            nameof(DateTime.Day) => ("DAY_IN_MONTH", typeof(int)),
+            nameof(DateTime.DayOfYear) => ("DAY_IN_YEAR", typeof(int)),
+            nameof(DateTime.Hour) => ("HOUR_IN_DAY", typeof(int)),
+            nameof(DateTime.Date) => ("DAY_ONLY", typeof(DateOnly)),
+            _ => null
+        };
+
+    private static bool IsDateType(Type type)
+        => Unwrap(type) is var t && (t == typeof(DateTime) || t == typeof(DateTimeOffset) || t == typeof(DateOnly));
+
+    private static Type Unwrap(Type type) => Nullable.GetUnderlyingType(type) ?? type;
+
+    private static Expression StripSpanConversion(Expression expression)
+    {
+        // C# 14 binds array.Contains(x) to MemoryExtensions.Contains(ReadOnlySpan<T>, T) via op_Implicit.
+        while (expression is MethodCallExpression { Method.Name: "op_Implicit", Arguments.Count: 1 } implicitCall)
+        {
+            expression = implicitCall.Arguments[0];
+        }
+
+        return StripConvert(expression);
+    }
+
+    internal static Expression StripConvert(Expression expression)
+    {
+        while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
+        {
+            expression = convert.Operand;
+        }
+
+        return expression;
+    }
+
+    internal static Expression StripQuote(Expression expression)
+        => expression is UnaryExpression { NodeType: ExpressionType.Quote } quote ? quote.Operand : expression;
+
+    private static bool IsBoolean(SoqlField field) => Unwrap(field.ProviderClrType) == typeof(bool);
+
+    private static string? ComparisonOperator(ExpressionType nodeType)
+        => nodeType switch
+        {
+            ExpressionType.Equal => "=",
+            ExpressionType.NotEqual => "!=",
+            ExpressionType.GreaterThan => ">",
+            ExpressionType.GreaterThanOrEqual => ">=",
+            ExpressionType.LessThan => "<",
+            ExpressionType.LessThanOrEqual => "<=",
+            _ => null
+        };
+
+    private static string Mirror(string op)
+        => op switch
+        {
+            ">" => "<",
+            ">=" => "<=",
+            "<" => ">",
+            "<=" => ">=",
+            _ => op
+        };
+}

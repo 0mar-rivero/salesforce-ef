@@ -1,0 +1,146 @@
+using System.Reflection;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Storage;
+
+namespace Salesforce.EntityFrameworkCore.Query.Internal;
+
+/// <summary>
+/// Methods called by compiled shapers: value-buffer reads and relationship fixup for includes.
+/// </summary>
+public static class SalesforceShaperMethods
+{
+    public static readonly MethodInfo ReadValueMethod = GetMethod(nameof(ReadValue));
+    public static readonly MethodInfo ReadRequiredAggregateMethod = GetMethod(nameof(ReadRequiredAggregate));
+    public static readonly MethodInfo SliceMethod = GetMethod(nameof(Slice));
+    public static readonly MethodInfo IncludeReferenceMethod = GetMethod(nameof(IncludeReference));
+    public static readonly MethodInfo IncludeCollectionMethod = GetMethod(nameof(IncludeCollection));
+    public static readonly MethodInfo MaterializeCollectionMethod = GetMethod(nameof(MaterializeCollection));
+
+    private static MethodInfo GetMethod(string name)
+        => typeof(SalesforceShaperMethods).GetMethod(name, BindingFlags.Public | BindingFlags.Static)!;
+
+    /// <summary>Reads a value, returning <c>default</c> for null.</summary>
+    public static T? ReadValue<T>(ValueBuffer valueBuffer, int index)
+        => valueBuffer[index] is T value ? value : default;
+
+    /// <summary>Reads an aggregate (MIN/MAX/AVG) into a non-nullable type; null means the input was empty.</summary>
+    public static T ReadRequiredAggregate<T>(ValueBuffer valueBuffer, int index)
+        => valueBuffer[index] is T value ? value : throw new InvalidOperationException("Sequence contains no elements.");
+
+    /// <summary>The values of a joined entity, which start at <paramref name="offset"/>.</summary>
+    public static ValueBuffer Slice(ValueBuffer valueBuffer, int offset)
+    {
+        var values = new object?[valueBuffer.Count - offset];
+        for (var i = 0; i < values.Length; i++)
+        {
+            values[i] = valueBuffer[offset + i];
+        }
+
+        return new ValueBuffer(values);
+    }
+
+    public static TEntity IncludeReference<TEntity, TRelated>(
+        QueryContext queryContext,
+        TEntity entity,
+        TRelated? related,
+        INavigationBase navigation,
+        bool tracking)
+    {
+        if (entity == null)
+        {
+            return entity;
+        }
+
+        if (tracking)
+        {
+            // The state manager fixes up navigations between tracked entities.
+            if (related == null)
+            {
+                queryContext.SetNavigationIsLoaded(entity, navigation);
+            }
+
+            return entity;
+        }
+
+        if (related != null)
+        {
+            SetReference(entity, navigation, related);
+            if (navigation.Inverse is { } inverse)
+            {
+                if (inverse.IsCollection)
+                {
+                    inverse.GetCollectionAccessor()!.Add(related, entity, forMaterialization: true);
+                }
+                else
+                {
+                    SetReference(related, inverse, entity);
+                }
+            }
+        }
+
+        return entity;
+    }
+
+    public static TEntity IncludeCollection<TEntity, TChild>(
+        QueryContext queryContext,
+        TEntity entity,
+        IReadOnlyList<ValueBuffer>? rows,
+        Func<QueryContext, ValueBuffer, TChild> childShaper,
+        INavigationBase navigation,
+        bool tracking)
+    {
+        if (entity == null)
+        {
+            return entity;
+        }
+
+        var accessor = navigation.GetCollectionAccessor()!;
+        accessor.GetOrCreate(entity, forMaterialization: true);
+
+        foreach (var row in rows ?? [])
+        {
+            // Materializing a tracked child fixes up both navigations through the state manager.
+            var child = childShaper(queryContext, row);
+
+            if (!tracking && child != null)
+            {
+                if (!accessor.Contains(entity, child))
+                {
+                    accessor.Add(entity, child, forMaterialization: true);
+                }
+
+                if (navigation.Inverse is { IsCollection: false } inverse)
+                {
+                    SetReference(child, inverse, entity);
+                }
+            }
+        }
+
+        if (tracking)
+        {
+            queryContext.SetNavigationIsLoaded(entity, navigation);
+        }
+
+        return entity;
+    }
+
+    /// <summary>A child collection projected without an Include, e.g. <c>Select(a => new { a.Name, a.Contacts })</c>.</summary>
+    public static List<TChild> MaterializeCollection<TChild>(
+        QueryContext queryContext,
+        IReadOnlyList<ValueBuffer>? rows,
+        Func<QueryContext, ValueBuffer, TChild> childShaper)
+        => (rows ?? []).Select(row => childShaper(queryContext, row)).ToList();
+
+    private static void SetReference(object entity, INavigationBase navigation, object? value)
+    {
+        if (navigation.PropertyInfo is { CanWrite: true } property)
+        {
+            property.SetValue(entity, value);
+        }
+        else if (navigation.FieldInfo is { } field)
+        {
+            field.SetValue(entity, value);
+        }
+    }
+}
