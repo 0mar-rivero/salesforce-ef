@@ -158,6 +158,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        if (field?.ProviderClrType == typeof(byte[]))
+        {
+            AddTranslationErrorDetails($"SOQL can't order by the binary field '{field.Name}'.");
+            return null;
+        }
+
         // Functions (aggregates, date functions) can only be ordered by in grouped queries.
         if (field == null || field.Subquery != null || (field.Function != null && soql.GroupBy.Count == 0))
         {

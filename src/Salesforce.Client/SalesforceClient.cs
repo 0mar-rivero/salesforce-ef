@@ -20,6 +20,12 @@ public interface ISalesforceClient
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Downloads the content of a binary (base64) field. Queries return such fields as a URL, e.g.
+    /// <c>/services/data/v67.0/sobjects/Attachment/00P.../Body</c>.
+    /// </summary>
+    Task<byte[]> DownloadBlobAsync(string blobUrl, CancellationToken cancellationToken = default);
+
     /// <summary>Creates a record and returns its new Salesforce ID.</summary>
     Task<string> CreateAsync(
         string objectName,
@@ -142,6 +148,15 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient
 
         // nextRecordsUrl is server-relative, e.g. "/services/data/v67.0/query/01gXX-2000".
         return GetQueryResultAsync(nextRecordsUrl, cancellationToken);
+    }
+
+    public async Task<byte[]> DownloadBlobAsync(string blobUrl, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(blobUrl);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, blobUrl);
+        using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+        return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<string> CreateAsync(

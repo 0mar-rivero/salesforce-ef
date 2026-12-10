@@ -355,6 +355,9 @@ public class SalesforceDatabase(
             {
                 _ when IsReplacement(entry) => SaveKind.Composite,
                 { EntityState: EntityState.Added } when upsertTracker.IsMarked(entry) => SaveKind.Composite,
+                // Binary content stays on composite requests, whose size limit is documented for it.
+                _ when entry.EntityType.GetFlattenedProperties().Any(p => p.ClrType == typeof(byte[])) && entry.EntityState != EntityState.Deleted
+                    => SaveKind.Composite,
                 { EntityState: EntityState.Added } => SaveKind.CollectionCreate,
                 _ when GetConcurrencyHeaders(entry) != null => SaveKind.Composite,
                 { EntityState: EntityState.Modified } => SaveKind.CollectionUpdate,
@@ -920,6 +923,7 @@ public class SalesforceDatabase(
             TimeOnly t => SalesforceQuerySqlGenerator.FormatTime(t),
             TimeSpan ts => SalesforceQuerySqlGenerator.FormatTime(ts),
             Enum e => SalesforcePicklist.ToValue(e),
+            byte[] bytes => Convert.ToBase64String(bytes),
             _ => value
         };
     }

@@ -189,6 +189,15 @@ public class SalesforceQueryingEnumerable<T>(
                         + "Select every field the entity maps.");
                 }
 
+                // Queries return binary fields as a URL to the content: one more request per value.
+                if (field.ProviderClrType == typeof(byte[])
+                    && SalesforceValueReader.TryGetPath(record, field.ResultName, out var blob)
+                    && blob.ValueKind == JsonValueKind.String && blob.GetString() is { } blobUrl && blobUrl.StartsWith('/'))
+                {
+                    values[i] = await RunAsync(ct => _queryContext.SalesforceClient.DownloadBlobAsync(blobUrl, ct), async).ConfigureAwait(false);
+                    continue;
+                }
+
                 var value = SalesforceValueReader.ReadField(record, field);
 
                 // Fields of an optional parent are null when there is no parent; the entity is then null.

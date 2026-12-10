@@ -242,6 +242,7 @@ public static class SalesforceDatabaseFacadeExtensions
             "date" => clrType == typeof(DateOnly) || clrType == typeof(DateTime) || clrType == typeof(DateTimeOffset),
             "datetime" => clrType == typeof(DateTime) || clrType == typeof(DateTimeOffset),
             "time" => clrType == typeof(TimeOnly) || clrType == typeof(TimeSpan),
+            "base64" => clrType == typeof(byte[]),
             _ => false
         };
 
@@ -257,6 +258,7 @@ public static class SalesforceDatabaseFacadeExtensions
             "date" => "DateOnly",
             "datetime" => "DateTime or DateTimeOffset",
             "time" => "TimeOnly or TimeSpan",
+            "base64" => "byte[]",
             _ => null
         };
 

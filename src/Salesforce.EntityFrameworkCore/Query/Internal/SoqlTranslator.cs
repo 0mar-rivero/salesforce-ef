@@ -229,6 +229,12 @@ public class SoqlTranslator(
         var left = Resolve(leftExpression);
         var right = Resolve(rightExpression);
 
+        if ((left?.Field ?? right?.Field) is { ProviderClrType: var type } binary && type == typeof(byte[]))
+        {
+            reportError?.Invoke($"SOQL can't filter by the binary field '{binary.Name}'.");
+            return null;
+        }
+
         // Correlation with an enclosing query: outer.Id = inner.ParentId (and outer.Id != null).
         if (left is { IsOuter: true } || right is { IsOuter: true })
         {

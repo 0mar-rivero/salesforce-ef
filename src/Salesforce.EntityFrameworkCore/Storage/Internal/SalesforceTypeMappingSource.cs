@@ -34,6 +34,12 @@ public class SalesforceTypeMappingSource : TypeMappingSource
             return base.FindMapping(mappingInfo);
         }
 
+        // Binary (base64) fields, e.g. Attachment.Body, compared by content.
+        if (clrType == typeof(byte[]))
+        {
+            return SalesforceTypeMapping.ForBinary();
+        }
+
         var underlying = Nullable.GetUnderlyingType(clrType) ?? clrType;
         return SupportedTypes.Contains(underlying) || underlying.IsEnum
             ? new SalesforceTypeMapping(clrType)
@@ -46,6 +52,12 @@ public class SalesforceTypeMappingSource : TypeMappingSource
             : base(new CoreTypeMappingParameters(clrType))
         {
         }
+
+        public static SalesforceTypeMapping ForBinary()
+            => new(new CoreTypeMappingParameters(typeof(byte[]), comparer: new ValueComparer<byte[]>(
+                (a, b) => a == null ? b == null : b != null && a.SequenceEqual(b),
+                v => v.Length,
+                v => v.ToArray())));
 
         private SalesforceTypeMapping(CoreTypeMappingParameters parameters) 
             : base(parameters)

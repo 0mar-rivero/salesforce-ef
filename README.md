@@ -197,6 +197,10 @@ Queries are sent in the request URL, which Salesforce limits to about 16,000 cha
 
 Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls work too: they run their HTTP calls on the thread pool, so they can't deadlock under a synchronization context (UI threads, classic ASP.NET), but they block a thread while waiting.
 
+### Binary fields
+
+Binary (base64) fields such as `ContentVersion.VersionData` or `Attachment.Body` map to `byte[]`. Queries return them as a link to the content, so the provider downloads each non-null value: one extra request per record, so select them only when needed (e.g. project the other fields for lists). Inserts and updates send the content as base64 in the composite request, which limits it to what a JSON request can carry (Salesforce documents about 37 MB for `ContentVersion`); larger files need a multipart upload, which isn't supported yet. SOQL can't filter or sort by binary fields.
+
 ## Raw SOQL
 
 For queries LINQ can't express, write SOQL and get tracked entities back:

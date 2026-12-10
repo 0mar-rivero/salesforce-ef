@@ -31,6 +31,7 @@ public class SalesforceScaffolderTests
         new("BillingAddress", "address", Createable: false, Updateable: false),
         new("BillingCity", "string", CompoundFieldName: "BillingAddress"),
         new("Logo__c", "base64"),
+        new("Anything__c", "anyType"),
         new("External_Key__c", "string", ExternalId: true, Custom: true),
         new("Score__c", "double", Createable: false, Updateable: false, Calculated: true, Custom: true),
         new("Parent__c", "reference", RelationshipName: "Parent__r", ReferenceTo: ["Account"], Custom: true),
@@ -127,7 +128,8 @@ public class SalesforceScaffolderTests
         Assert.Contains("public bool IsDeleted { get; set; }", account);
         Assert.Contains("public string? BillingCity { get; set; }", account);
         Assert.DoesNotContain("BillingAddress", account);
-        Assert.Contains("// Skipped: Logo__c (base64) isn't supported by the provider.", account);
+        Assert.Contains("public byte[]? Logo { get; set; }", account);
+        Assert.Contains("// Skipped: Anything__c (anyType) isn't supported by the provider.", account);
         Assert.Contains("public string? ExternalKey { get; set; }", account);
         Assert.Contains("public string? ParentId { get; set; }", account);
         Assert.Contains("public Account? Parent { get; set; }", account);

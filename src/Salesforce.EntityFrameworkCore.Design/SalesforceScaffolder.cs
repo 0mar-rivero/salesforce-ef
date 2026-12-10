@@ -20,7 +20,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
     /// <summary>Field types the provider can't map; such fields are skipped with a comment.</summary>
     private static readonly HashSet<string> UnsupportedTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "base64", "anyType", "complexvalue", "json", "address", "location"
+        "anyType", "complexvalue", "json", "address", "location"
     };
 
     /// <summary>Describes the objects and generates the code.</summary>
@@ -173,11 +173,13 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 "date" => "DateOnly",
                 "datetime" => "DateTime",
                 "time" => "TimeOnly",
+                "base64" => "byte[]",
                 _ => "string"
             };
 
             // Checkboxes are never blank; everything else can be, unless Salesforce says otherwise.
-            return type == "string" || field.Nillable || type == "bool" && field.Nillable ? type + "?" : type;
+            // Reference types are always nullable: a non-nillable field is still absent from a projection or a new entity.
+            return type is "string" or "byte[]" || field.Nillable ? type + "?" : type;
         }
 
         private IEnumerable<string> Configure(
