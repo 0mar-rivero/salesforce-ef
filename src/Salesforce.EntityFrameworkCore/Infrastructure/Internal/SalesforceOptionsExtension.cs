@@ -67,6 +67,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             .TryAdd<IQueryableMethodTranslatingExpressionVisitorFactory, SalesforceQueryableMethodTranslatingExpressionVisitorFactory>()
             .TryAdd<IShapedQueryCompilingExpressionVisitorFactory, SalesforceShapedQueryCompilingExpressionVisitorFactory>()
             .TryAdd<IQueryContextFactory, SalesforceQueryContextFactory>()
+            .TryAdd<IQueryTranslationPreprocessorFactory, SalesforceQueryTranslationPreprocessorFactory>()
             .TryAdd<IDatabase, SalesforceDatabase>()
             .TryAdd<IDatabaseCreator, SalesforceDatabaseCreator>()
             .TryAdd<ITypeMappingSource, SalesforceTypeMappingSource>()

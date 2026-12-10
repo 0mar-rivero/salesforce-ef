@@ -308,6 +308,9 @@ public class SalesforceQuerySqlGenerator
             SoqlNot not => $"(NOT {GeneratePredicate(not.Operand, parameterValues)})",
             // Every record has an Id, so these are always true / always false.
             SoqlBool b => b.Value ? "(Id != null)" : "(Id = null)",
+            SoqlBoolParameter p => parameterValues == null
+                ? ":" + p.Parameter.Name
+                : GeneratePredicate(new SoqlBool(ResolveRawValue(p.Parameter, parameterValues) is true), parameterValues),
             SoqlField field => field.Expression,
             SoqlValue value => GenerateValue(value, parameterValues),
             SoqlDateLiteral literal => GenerateDateLiteral(literal, parameterValues),
@@ -346,6 +349,11 @@ public class SalesforceQuerySqlGenerator
         if (value.Value is QueryParameterExpression parameter && parameterValues == null)
         {
             return ":" + parameter.Name;
+        }
+
+        if (parameterValues == null && value.Value is not ConstantExpression)
+        {
+            return ":" + string.Join("_", ParameterValueExpression.Parameters(value.Value).Select(p => p.Name));
         }
 
         return FormatLiteral(ResolveValue(value, parameterValues));
@@ -459,6 +467,9 @@ public class SalesforceQuerySqlGenerator
                 => parameterValues.TryGetValue(parameter.Name, out var value)
                     ? value
                     : throw new InvalidOperationException($"No value was supplied for query parameter '{parameter.Name}'."),
+            // A value computed from parameters, e.g. @id + "KI": evaluated with this execution's parameter values.
+            _ when parameterValues != null && ParameterValueExpression.IsComputedValue(expression)
+                => ParameterValueExpression.Evaluate(expression, parameterValues),
             _ => throw new NotSupportedException($"SOQL generation for '{expression}' is not supported.")
         };
 

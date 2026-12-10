@@ -172,6 +172,9 @@ public class SoqlTranslator(
             case ConstantExpression { Value: bool value }:
                 return new SoqlBool(value);
 
+            case QueryParameterExpression parameter when parameter.Type == typeof(bool):
+                return new SoqlBoolParameter(parameter);
+
             case BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse } logical:
             {
                 var isAnd = logical.NodeType == ExpressionType.AndAlso;
@@ -578,7 +581,7 @@ public class SoqlTranslator(
             stripped = evaluated;
         }
 
-        return stripped is ConstantExpression or QueryParameterExpression
+        return stripped is ConstantExpression or QueryParameterExpression || ParameterValueExpression.IsComputedValue(stripped)
             ? new SoqlValue(stripped, comparedTo?.Property)
             {
                 TargetType = comparedTo is { Function: not null } ? comparedTo.ProviderClrType : null

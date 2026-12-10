@@ -2,7 +2,7 @@
 
 Planned work, roughly in priority order.
 
-Done so far: currency literals in filters (`EF.Functions.Currency`); child aggregates in projections; composing LINQ onto `FromSoql`; binary fields (`byte[]`); large saves through sObject Collections; scaffolding entities and a `DbContext` from the org (`salesforce-ef` tool); opt-in atomic large saves (Composite Graph); polymorphic lookups (`TYPEOF`); `ConvertTimezone`; NuGet packages built in CI; samples under `samples/`; compound fields as complex types; `ConvertCurrency`; counting groups and distinct values; `ExecuteUpdate`/`ExecuteDelete`; `Distinct`; checking the model against the org (`ValidateSalesforceModelAsync`); upsert by external Id; raw SOQL (`FromSoql`); specification tests checked against Northwind data with a failure baseline in CI; configuration and validation; client credentials and JWT bearer authentication; LINQ→SOQL for objects and their parent/child relationships (includes, relationship paths, semi-joins); aggregates and `GroupBy`; date functions and literals; `queryAll`; automatic splitting of long `IN` lists; change tracking; atomic composite saves (including new parents with children); optimistic concurrency; logging; model validation; retries, timeouts and API-limit tracking; deadlock-safe sync calls; and opt-in live tests.
+Done so far: `EF.Constant` and boolean/computed parameters; currency literals in filters (`EF.Functions.Currency`); child aggregates in projections; composing LINQ onto `FromSoql`; binary fields (`byte[]`); large saves through sObject Collections; scaffolding entities and a `DbContext` from the org (`salesforce-ef` tool); opt-in atomic large saves (Composite Graph); polymorphic lookups (`TYPEOF`); `ConvertTimezone`; NuGet packages built in CI; samples under `samples/`; compound fields as complex types; `ConvertCurrency`; counting groups and distinct values; `ExecuteUpdate`/`ExecuteDelete`; `Distinct`; checking the model against the org (`ValidateSalesforceModelAsync`); upsert by external Id; raw SOQL (`FromSoql`); specification tests checked against Northwind data with a failure baseline in CI; configuration and validation; client credentials and JWT bearer authentication; LINQ→SOQL for objects and their parent/child relationships (includes, relationship paths, semi-joins); aggregates and `GroupBy`; date functions and literals; `queryAll`; automatic splitting of long `IN` lists; change tracking; atomic composite saves (including new parents with children); optimistic concurrency; logging; model validation; retries, timeouts and API-limit tracking; deadlock-safe sync calls; and opt-in live tests.
 
 ## Gaps users will hit quickly
 
@@ -11,7 +11,6 @@ Done so far: currency literals in filters (`EF.Functions.Currency`); child aggre
 - `ExecuteUpdate` with values computed from each record (`o => o.Amount * 2`): would need to fetch the inputs and compute on the client.
 
 ### Query follow-ups
-- `EF.Constant(...)` isn't supported (6 specification tests).
 
 ### Binary fields
 `byte[]` fields are downloaded per record and uploaded as base64 in JSON. Multipart uploads would lift the JSON size limit for large files, and lazy or streamed downloads would avoid loading every blob of a query.
