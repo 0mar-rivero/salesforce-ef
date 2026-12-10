@@ -17,6 +17,23 @@ public static class SalesforceShaperMethods
     public static readonly MethodInfo IncludeCollectionMethod = GetMethod(nameof(IncludeCollection));
     public static readonly MethodInfo MaterializeCollectionMethod = GetMethod(nameof(MaterializeCollection));
     public static readonly MethodInfo DateOnlyToDateTimeMethod = GetMethod(nameof(DateOnlyToDateTime));
+    public static readonly MethodInfo SetPolymorphicMethod = GetMethod(nameof(SetPolymorphic));
+
+    /// <summary>
+    /// Fills a polymorphic lookup property (e.g. <c>Task.What</c>) with the parent that matched the record's parent type
+    /// (the others are null), and records it as loaded, so saving doesn't take it for an assignment.
+    /// </summary>
+    public static object? SetPolymorphic(object? entity, Metadata.Internal.SalesforcePolymorphicProperty property, object?[] parents)
+    {
+        if (entity != null)
+        {
+            var parent = parents.FirstOrDefault(p => p != null);
+            property.SetValue(entity, parent);
+            Storage.Internal.SalesforcePolymorphicSaveInterceptor.Loaded(entity, property, parent);
+        }
+
+        return entity;
+    }
 
     private static MethodInfo GetMethod(string name)
         => typeof(SalesforceShaperMethods).GetMethod(name, BindingFlags.Public | BindingFlags.Static)!;

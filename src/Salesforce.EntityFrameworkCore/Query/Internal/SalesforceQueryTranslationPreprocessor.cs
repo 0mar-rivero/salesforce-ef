@@ -1,4 +1,7 @@
+using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
+using Salesforce.EntityFrameworkCore.Metadata.Internal;
 
 namespace Salesforce.EntityFrameworkCore.Query.Internal;
 
@@ -10,6 +13,49 @@ public class SalesforceQueryTranslationPreprocessor(
 {
     // Every value is inlined as an escaped literal anyway, so a constant changes only the compiled-query cache key.
     protected override bool IsEfConstantSupported => true;
+
+    /// <summary>Query tag prefix asking to include a polymorphic lookup property, e.g. <c>Salesforce:include:What</c>.</summary>
+    public const string PolymorphicIncludeTag = "Salesforce:include:";
+
+    /// <summary>
+    /// <c>Include(t =&gt; t.What)</c> of a polymorphic lookup property, which isn't an EF Core navigation, becomes a query
+    /// tag before EF Core's navigation expansion would reject it. The provider then selects the parent with TYPEOF.
+    /// </summary>
+    public override Expression Process(Expression query)
+        => base.Process(new PolymorphicIncludeRewriter().Visit(query));
+
+    private sealed class PolymorphicIncludeRewriter : ExpressionVisitor
+    {
+        private static readonly System.Reflection.MethodInfo TagWith
+            = typeof(EntityFrameworkQueryableExtensions).GetMethod(nameof(EntityFrameworkQueryableExtensions.TagWith))!;
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (node.Method.DeclaringType == typeof(EntityFrameworkQueryableExtensions) && node.Method.IsGenericMethod)
+            {
+                if (node.Method.Name == nameof(EntityFrameworkQueryableExtensions.Include)
+                    && node.Arguments is [var source, UnaryExpression { Operand: LambdaExpression { Body: MemberExpression { Member: System.Reflection.PropertyInfo property } member } }]
+                    && member.Expression is ParameterExpression
+                    && SalesforcePolymorphicProperty.FindAll(property.DeclaringType!).Any(p => p.Property.Name == property.Name))
+                {
+                    return Expression.Call(
+                        TagWith.MakeGenericMethod(node.Method.GetGenericArguments()[0]),
+                        Visit(source),
+                        Expression.Constant(PolymorphicIncludeTag + property.Name));
+                }
+
+                if (node.Method.Name == nameof(EntityFrameworkQueryableExtensions.ThenInclude)
+                    && node.Arguments[0] is MethodCallExpression { Method.Name: nameof(EntityFrameworkQueryableExtensions.Include) } include
+                    && Visit(include) is MethodCallExpression { Method.Name: nameof(EntityFrameworkQueryableExtensions.TagWith) })
+                {
+                    throw new InvalidOperationException(
+                        "ThenInclude after including a polymorphic lookup isn't supported: SOQL's TYPEOF only selects the parent's own fields.");
+                }
+            }
+
+            return base.VisitMethodCall(node);
+        }
+    }
 }
 
 public class SalesforceQueryTranslationPreprocessorFactory(QueryTranslationPreprocessorDependencies dependencies)

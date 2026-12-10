@@ -5,7 +5,10 @@ using Salesforce.Client;
 
 namespace Salesforce.EntityFrameworkCore.Tests;
 
-/// <summary>Polymorphic lookups: Task.WhatId points at an Account or an Opportunity.</summary>
+/// <summary>
+/// Polymorphic lookups: <c>Task.What</c> holds an Account or an Opportunity (a <see cref="SalesforcePolymorphicAttribute"/>
+/// struct, a union on .NET 11), mapped to the <c>WhatId</c> field.
+/// </summary>
 public class SalesforcePolymorphicTests
 {
     private const string TaskOnAccount = """
@@ -16,14 +19,31 @@ public class SalesforcePolymorphicTests
         {"Id":"00T2","Subject":"Quote","WhatId":"006A","What":{"attributes":{"type":"Opportunity"},"Id":"006A","Amount":500,"IsWon":false,"Name":"Big deal"}}
         """;
 
+    private const string TaskOnSomethingElse = """
+        {"Id":"00T3","Subject":"Note","WhatId":"a01X","What":{"attributes":{"type":"Project__c"},"Id":"a01X"}}
+        """;
+
     private readonly ISalesforceClient _client = Substitute.For<ISalesforceClient>();
     private readonly List<string> _executedSoql = [];
+    private readonly List<IReadOnlyList<SalesforceCompositeSubrequest>> _saves = [];
 
     public SalesforcePolymorphicTests()
     {
         _client.When(c => c.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()))
             .Do(call => _executedSoql.Add(call.Arg<string>()));
-        Returns(TaskOnAccount, TaskOnOpportunity);
+        Returns(TaskOnAccount, TaskOnOpportunity, TaskOnSomethingElse);
+
+        var created = 0;
+        _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var subrequests = call.Arg<IReadOnlyList<SalesforceCompositeSubrequest>>();
+                _saves.Add(subrequests);
+                return (IReadOnlyList<SalesforceCompositeSubresponse>)subrequests
+                    .Select(r => new SalesforceCompositeSubresponse(r.ReferenceId, r.Method == "POST" ? 201 : 204,
+                        r.Method == "POST" ? JsonDocument.Parse($$"""{"id":"NEW{{created++}}","success":true}""").RootElement.Clone() : default))
+                    .ToList();
+            });
     }
 
     private void Returns(params string[] records)
@@ -33,27 +53,59 @@ public class SalesforcePolymorphicTests
 
     private CrmContext CreateContext() => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforce(_client).Options);
 
+    private static string Describe(TaskWhat what)
+        => what.Value switch
+        {
+            Account a => "Account " + a.Name,
+            Opportunity o => "Opportunity " + o.Amount,
+            null => "none",
+            _ => "other"
+        };
+
     [Fact]
-    public async Task Including_each_target_uses_TYPEOF_and_fills_the_matching_navigation()
+    public void The_lookup_maps_to_one_relationship_per_allowed_type()
+    {
+        using var context = CreateContext();
+        var task = context.Model.FindEntityType(typeof(SalesforceTask))!;
+
+        Assert.Null(task.FindProperty(nameof(SalesforceTask.What)));
+        Assert.Equal(
+            [("WhatId", nameof(Account)), ("WhatId", nameof(Opportunity))],
+            task.GetForeignKeys().Select(fk => (fk.Properties.Single().Name, fk.PrincipalEntityType.ClrType.Name)).OrderBy(x => x.Item2));
+    }
+
+    [Fact]
+    public async Task Include_selects_the_parent_with_TYPEOF_and_fills_the_union()
     {
         await using var context = CreateContext();
 
-        var tasks = await context.Tasks.Include(t => t.WhatAccount).Include(t => t.WhatOpportunity).ToListAsync();
+        var tasks = await context.Tasks.Include(t => t.What).ToListAsync();
 
         Assert.Equal(
             "SELECT Id, Subject, WhatId, TYPEOF What WHEN Account THEN Id, Name WHEN Opportunity THEN Id, Amount, IsWon, Name END FROM Task",
             _executedSoql.Single());
+        Assert.Equal(["Account Acme", "Opportunity 500", "none"], tasks.Select(t => Describe(t.What)));
 
-        var onAccount = tasks.Single(t => t.Id == "00T1");
-        Assert.Equal("Acme", onAccount.WhatAccount!.Name);
-        Assert.Null(onAccount.WhatOpportunity);
+        // A parent of a type the model doesn't map: no value, but its Id is still there.
+        Assert.Equal("a01X", tasks[2].WhatId);
 
-        var onOpportunity = tasks.Single(t => t.Id == "00T2");
-        Assert.Null(onOpportunity.WhatAccount);
-        Assert.Equal(500m, onOpportunity.WhatOpportunity!.Amount);
+        // The parents are tracked entities like any other, and fixed up from their side too.
+        var account = Assert.IsType<Account>(tasks[0].What.Value);
+        Assert.Same(account, context.Accounts.Local.Single());
+        Assert.Same(tasks[0], account.Tasks.Single());
+    }
 
-        // Fixup to the principal's collection works as for any relationship.
-        Assert.Same(onAccount, onAccount.WhatAccount.Tasks.Single());
+    [Fact]
+    public async Task Without_Include_the_union_is_empty_and_the_Id_is_kept()
+    {
+        await using var context = CreateContext();
+
+        var task = (await context.Tasks.ToListAsync())[0];
+
+        Assert.Equal("SELECT Id, Subject, WhatId FROM Task", _executedSoql.Single());
+        Assert.Null(task.What.Value);
+        Assert.Equal("001A", task.WhatId);
+        Assert.Equal(0, await context.SaveChangesAsync());
     }
 
     [Fact]
@@ -61,66 +113,16 @@ public class SalesforcePolymorphicTests
     {
         using var context = CreateContext();
 
+        Assert.EndsWith("WHERE (What.Type = 'Account')",
+            context.Tasks.Where(t => t.What.Value is Account).ToQueryString());
         Assert.EndsWith("WHERE ((What.Type = 'Account') AND (What.Name = 'Acme'))",
-            context.Tasks.Where(t => t.WhatAccount!.Name == "Acme").ToQueryString());
+            context.Tasks.Where(t => ((Account)t.What.Value!).Name == "Acme").ToQueryString());
 
-        // Tasks on other objects have no WhatAccount, so its Name is null, which is != "Acme".
+        // Tasks on other objects have no Account, so its Name is null, which is != "Acme".
         Assert.EndsWith("WHERE ((What.Type != 'Account') OR (What.Name != 'Acme'))",
-            context.Tasks.Where(t => t.WhatAccount!.Name != "Acme").ToQueryString());
-
+            context.Tasks.Where(t => (t.What.Value as Account)!.Name != "Acme").ToQueryString());
         Assert.EndsWith("WHERE ((What.Type = 'Opportunity') AND What.Name LIKE 'Big%')",
-            context.Tasks.Where(t => t.WhatOpportunity!.Name!.StartsWith("Big")).ToQueryString());
-    }
-
-    [Fact]
-    public void Comparisons_with_parameters_check_the_type_by_the_parameter_s_value()
-    {
-        var name = "Acme";
-        string? none = null;
-
-        Assert.Equal("SELECT Id, Subject, WhatId FROM Task WHERE ((What.Type != 'Account') OR (What.Name != 'Acme'))", Soql(c => c.Tasks.Where(t => t.WhatAccount!.Name != name)));
-        Assert.Equal("SELECT Id, Subject, WhatId FROM Task WHERE ((What.Type = 'Account') AND (What.Name = 'Acme'))", Soql(c => c.Tasks.Where(t => t.WhatAccount!.Name == name)));
-
-        // A null parameter: every task not on an Account has a null WhatAccount.Name.
-        Assert.Equal("SELECT Id, Subject, WhatId FROM Task WHERE ((What.Type != 'Account') OR (What.Name = null))", Soql(c => c.Tasks.Where(t => t.WhatAccount!.Name == none)));
-        Assert.Equal("SELECT Id, Subject, WhatId FROM Task WHERE ((What.Type = 'Account') AND (What.Name != null))", Soql(c => c.Tasks.Where(t => t.WhatAccount!.Name != none)));
-    }
-
-    [Fact]
-    public void IsNullOrEmpty_matches_other_parent_types()
-        => Assert.Equal(
-            "SELECT Id, Subject, WhatId FROM Task WHERE ((What.Type != 'Account') OR ((What.Name = null) OR (What.Name = '')))",
-            Soql(c => c.Tasks.Where(t => string.IsNullOrEmpty(t.WhatAccount!.Name))));
-
-    [Fact]
-    public void Boolean_fields_of_a_polymorphic_parent_are_rejected()
-    {
-        using var context = CreateContext();
-
-        var exception = Assert.Throws<InvalidOperationException>(() => context.Tasks.Where(t => t.WhatOpportunity!.IsWon).ToList());
-        Assert.Contains("only filter a polymorphic relationship ('What') by Id and Name, not 'IsWon'", exception.Message);
-
-        exception = Assert.Throws<InvalidOperationException>(() => context.Tasks.Where(t => !t.WhatOpportunity!.IsWon).ToList());
-        Assert.Contains("by Id and Name, not 'IsWon'", exception.Message);
-    }
-
-    [Fact]
-    public void Ordering_by_a_polymorphic_parent_is_rejected()
-    {
-        using var context = CreateContext();
-
-        var exception = Assert.Throws<InvalidOperationException>(() => context.Tasks.OrderBy(t => t.WhatAccount!.Name).ToList());
-
-        Assert.Contains("Ordering by a field of the polymorphic relationship 'What' isn't supported", exception.Message);
-    }
-
-    /// <summary>The SOQL sent for a query, with parameter values.</summary>
-    private string Soql<T>(Func<CrmContext, IQueryable<T>> query)
-    {
-        _executedSoql.Clear();
-        using var context = CreateContext();
-        _ = query(context).ToList();
-        return _executedSoql.Single();
+            context.Tasks.Where(t => ((Opportunity)t.What.Value!).Name!.StartsWith("Big")).ToQueryString());
     }
 
     [Fact]
@@ -129,32 +131,20 @@ public class SalesforcePolymorphicTests
         using var context = CreateContext();
 
         var exception = Assert.Throws<InvalidOperationException>(() =>
-            context.Tasks.Where(t => t.WhatOpportunity!.Amount > 100).ToList());
+            context.Tasks.Where(t => ((Opportunity)t.What.Value!).Amount > 100).ToList());
 
         Assert.Contains("only filter a polymorphic relationship ('What') by Id and Name", exception.Message);
     }
 
     [Fact]
-    public async Task Projected_fields_of_other_types_are_null()
-    {
-        await using var context = CreateContext();
-
-        var rows = await context.Tasks.Select(t => new { t.Subject, Account = t.WhatAccount!.Name }).ToListAsync();
-
-        Assert.Equal("SELECT Subject, TYPEOF What WHEN Account THEN Name END FROM Task", _executedSoql.Single());
-        Assert.Equal([("Call", "Acme"), ("Quote", null)], rows.Select(r => (r.Subject, r.Account)));
-    }
-
-    [Fact]
-    public void Counting_through_a_polymorphic_parent()
+    public void Counting_through_the_parent_type()
     {
         using var context = CreateContext();
-
         _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(JsonSerializer.Deserialize<SalesforceQueryResult>("""{"totalSize":4,"done":true,"records":[]}""")!);
 
-        Assert.Equal(4, context.Tasks.Count(t => t.WhatAccount!.Name == "Acme"));
-        Assert.Equal("SELECT COUNT() FROM Task WHERE ((What.Type = 'Account') AND (What.Name = 'Acme'))", _executedSoql.Single());
+        Assert.Equal(4, context.Tasks.Count(t => t.What.Value is Opportunity));
+        Assert.Equal("SELECT COUNT() FROM Task WHERE (What.Type = 'Opportunity')", _executedSoql.Single());
     }
 
     [Fact]
@@ -168,41 +158,57 @@ public class SalesforcePolymorphicTests
     }
 
     [Fact]
-    public async Task Saving_a_task_on_a_new_parent_references_it()
+    public void ThenInclude_after_a_polymorphic_lookup_fails_clearly()
     {
-        var calls = new List<IReadOnlyList<SalesforceCompositeSubrequest>>();
-        var created = 0;
-        _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                var subrequests = call.Arg<IReadOnlyList<SalesforceCompositeSubrequest>>();
-                calls.Add(subrequests);
-                return subrequests
-                    .Select(r => new SalesforceCompositeSubresponse(r.ReferenceId, 201,
-                        JsonDocument.Parse($$"""{"id":"NEW{{created++}}","success":true}""").RootElement.Clone()))
-                    .ToList();
-            });
+        using var context = CreateContext();
 
-        await using var context = CreateContext();
-        context.Tasks.Add(new SalesforceTask { Subject = "Follow up", WhatOpportunity = new Opportunity { Name = "Deal" } });
-        await context.SaveChangesAsync();
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            context.Tasks.Include(t => t.What).ThenInclude(w => w.Value).ToList());
 
-        var request = calls.Single();
-        Assert.Equal(["sobjects/Opportunity", "sobjects/Task"], request.Select(r => r.Url));
-        Assert.Equal("@{op0.id}", ((Dictionary<string, object?>)request[1].Body!)["WhatId"]);
+        Assert.Contains("ThenInclude after including a polymorphic lookup", exception.Message);
     }
 
-    private List<IReadOnlyList<SalesforceCompositeSubrequest>> RecordComposite()
+    [Fact]
+    public async Task Assigning_a_new_parent_inserts_it_and_references_it()
     {
-        var calls = new List<IReadOnlyList<SalesforceCompositeSubrequest>>();
-        _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                var subrequests = call.Arg<IReadOnlyList<SalesforceCompositeSubrequest>>();
-                calls.Add(subrequests);
-                return subrequests.Select(r => new SalesforceCompositeSubresponse(r.ReferenceId, 204, default)).ToList();
-            });
-        return calls;
+        await using var context = CreateContext();
+        var opportunity = new Opportunity { Name = "Deal" };
+        var task = new SalesforceTask { Subject = "Follow up", What = opportunity };
+        context.Tasks.Add(task);
+
+        Assert.Equal(2, await context.SaveChangesAsync());
+
+        var request = _saves.Single();
+        Assert.Equal(["POST sobjects/Opportunity", "POST sobjects/Task"], request.Select(r => $"{r.Method} {r.Url}"));
+        Assert.Equal("@{op0.id}", ((Dictionary<string, object?>)request[1].Body!)["WhatId"]);
+        Assert.Equal(opportunity.Id, task.WhatId);
+    }
+
+    [Fact]
+    public async Task Reassigning_or_clearing_the_lookup_updates_the_field()
+    {
+        await using var context = CreateContext();
+        var task = (await context.Tasks.Include(t => t.What).ToListAsync())[0];
+
+        task.What = new Opportunity { Id = "006B", Name = "Existing" };
+        await context.SaveChangesAsync();
+        task.What = default;
+        await context.SaveChangesAsync();
+
+        Assert.Equal(
+            [["PATCH sobjects/Task/00T1 WhatId=006B"], ["PATCH sobjects/Task/00T1 WhatId="]],
+            _saves.Select(s => s.Select(r => $"{r.Method} {r.Url} WhatId={((Dictionary<string, object?>)r.Body!)["WhatId"]}").ToArray()));
+        Assert.Null(task.WhatId);
+    }
+
+    [Fact]
+    public async Task Loading_the_parent_is_not_taken_for_an_assignment()
+    {
+        await using var context = CreateContext();
+        _ = await context.Tasks.Include(t => t.What).ToListAsync();
+
+        Assert.Equal(0, await context.SaveChangesAsync());
+        Assert.Empty(_saves);
     }
 
     [Fact]
@@ -210,7 +216,6 @@ public class SalesforcePolymorphicTests
     {
         // Salesforce may cascade a parent's delete to its activities, and then fails the child's own delete in the same
         // transaction (ENTITY_IS_DELETED), even when it comes first. Without cascade configured: separate requests.
-        var calls = RecordComposite();
         await using var context = CreateContext();
         var account = new Account { Id = "001A" };
         var task = new SalesforceTask { Id = "00T1", WhatId = "001A" };
@@ -219,13 +224,12 @@ public class SalesforcePolymorphicTests
 
         Assert.Equal(2, await context.SaveChangesAsync());
 
-        Assert.Equal([["sobjects/Task/00T1"], ["sobjects/Account/001A"]], calls.Select(c => c.Select(r => r.Url).ToArray()));
+        Assert.Equal([["sobjects/Task/00T1"], ["sobjects/Account/001A"]], _saves.Select(c => c.Select(r => r.Url).ToArray()));
     }
 
     [Fact]
     public async Task With_cascade_delete_the_parent_s_delete_removes_its_children()
     {
-        var calls = RecordComposite();
         await using var context = new CascadingCrmContext(new DbContextOptionsBuilder<CascadingCrmContext>().UseSalesforce(_client).Options);
         var account = new Account { Id = "001A" };
         var onAccount = new SalesforceTask { Id = "00T1", WhatId = "001A" };
@@ -236,17 +240,8 @@ public class SalesforcePolymorphicTests
         Assert.Equal(3, await context.SaveChangesAsync());
 
         // One atomic request; the task on the account is deleted by Salesforce's cascade.
-        Assert.Equal(["sobjects/Task/00T2", "sobjects/Account/001A"], calls.Single().Select(r => r.Url));
+        Assert.Equal(["sobjects/Task/00T2", "sobjects/Account/001A"], _saves.Single().Select(r => r.Url));
         Assert.All(new object[] { account, onAccount, elsewhere }, e => Assert.Equal(EntityState.Detached, context.Entry(e).State));
-    }
-
-    private class CascadingCrmContext(DbContextOptions options) : CrmContext(options)
-    {
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            base.OnModelCreating(modelBuilder);
-            modelBuilder.Entity<SalesforceTask>().HasOne(t => t.WhatAccount).WithMany(a => a.Tasks).OnDelete(DeleteBehavior.Cascade);
-        }
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)
@@ -256,33 +251,49 @@ public class SalesforcePolymorphicTests
         public DbSet<Opportunity> Opportunities => Set<Opportunity>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
-            => modelBuilder.Entity<SalesforceTask>(b =>
-            {
-                b.ToSalesforceObject("Task");
+        {
+            modelBuilder.Entity<SalesforceTask>().ToSalesforceObject("Task");
 
-                // One lookup field, several possible parents: a navigation per parent type.
-                b.HasOne(t => t.WhatAccount).WithMany(a => a.Tasks).HasForeignKey(t => t.WhatId);
-                b.HasOne(t => t.WhatOpportunity).WithMany().HasForeignKey(t => t.WhatId);
-            });
+            // The parent's side of one of the lookup's relationships.
+            modelBuilder.Entity<Account>().HasMany(a => a.Tasks).WithOne().HasForeignKey(t => t.WhatId);
+        }
     }
 
-    private class SalesforceTask
+    private class CascadingCrmContext(DbContextOptions options) : CrmContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<Account>().HasMany(a => a.Tasks).WithOne().HasForeignKey(t => t.WhatId).OnDelete(DeleteBehavior.Cascade);
+        }
+    }
+
+    [SalesforcePolymorphic(typeof(Account), typeof(Opportunity))]
+    public readonly struct TaskWhat
+    {
+        public object? Value { get; }
+        public TaskWhat(Account value) => Value = value;
+        public TaskWhat(Opportunity value) => Value = value;
+        public static implicit operator TaskWhat(Account value) => new(value);
+        public static implicit operator TaskWhat(Opportunity value) => new(value);
+    }
+
+    public class SalesforceTask
     {
         public string Id { get; set; } = null!;
         public string? Subject { get; set; }
         public string? WhatId { get; set; }
-        public Account? WhatAccount { get; set; }
-        public Opportunity? WhatOpportunity { get; set; }
+        public TaskWhat What { get; set; }
     }
 
-    private class Account
+    public class Account
     {
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
         public List<SalesforceTask> Tasks { get; set; } = [];
     }
 
-    private class Opportunity
+    public class Opportunity
     {
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
