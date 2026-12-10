@@ -164,12 +164,9 @@ public class SalesforceDatabase(
             {
                 results = group.Kind switch
                 {
-                    SaveKind.CollectionCreate => await RunAsync(ct => salesforceClient.CreateRecordsAsync(
-                        batch.Select(o => new SalesforceNewRecord(o.ObjectName, o.Fields)).ToList(), allOrNone: true, ct)).ConfigureAwait(false),
-                    SaveKind.CollectionUpdate => await RunAsync(ct => salesforceClient.UpdateRecordsAsync(
-                        batch.Select(o => new SalesforceRecord(o.ObjectName, o.Id!, o.Fields)).ToList(), allOrNone: true, ct)).ConfigureAwait(false),
-                    _ => await RunAsync(ct => salesforceClient.DeleteRecordsAsync(
-                        batch.Select(o => o.Id!).ToList(), allOrNone: true, ct)).ConfigureAwait(false)
+                    SaveKind.CollectionCreate => await CreateRecords(batch.Select(o => new SalesforceNewRecord(o.ObjectName, o.Fields)).ToList()).ConfigureAwait(false),
+                    SaveKind.CollectionUpdate => await UpdateRecords(batch.Select(o => new SalesforceRecord(o.ObjectName, o.Id!, o.Fields)).ToList()).ConfigureAwait(false),
+                    _ => await DeleteRecords(batch.Select(o => o.Id!).ToList()).ConfigureAwait(false)
                 };
             }
             catch (SalesforceApiException e)
@@ -217,7 +214,7 @@ public class SalesforceDatabase(
             {
                 if (useGraph)
                 {
-                    var graph = await RunAsync(ct => salesforceClient.ExecuteGraphAsync(subrequests, ct)).ConfigureAwait(false);
+                    var graph = await RunAsync(ct => salesforceClient.ExecuteGraphAsync(subrequests, ct), (c, ct) => c.ExecuteGraph(subrequests, ct)).ConfigureAwait(false);
                     results = graph.Responses;
                     if (!graph.IsSuccessful && results.All(r => r.IsSuccess))
                     {
@@ -227,7 +224,9 @@ public class SalesforceDatabase(
                 }
                 else
                 {
-                    results = await RunAsync(ct => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: true, ct)).ConfigureAwait(false);
+                    results = await RunAsync(
+                        ct => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: true, ct),
+                        (c, ct) => c.ExecuteComposite(subrequests, allOrNone: true, ct)).ConfigureAwait(false);
                 }
             }
             catch (SalesforceApiException e)
@@ -267,8 +266,11 @@ public class SalesforceDatabase(
                 {
                     try
                     {
-                        var records = await RunAsync(ct => salesforceClient.RetrieveRecordsAsync(
-                            group.Key.ObjectName, chunk.Select(r => r.Id!).ToList(), chunk[0].Operation.RefreshFieldNames, ct)).ConfigureAwait(false);
+                        var ids = chunk.Select(r => r.Id!).ToList();
+                        var fields = chunk[0].Operation.RefreshFieldNames;
+                        var records = await RunAsync(
+                            ct => salesforceClient.RetrieveRecordsAsync(group.Key.ObjectName, ids, fields, ct),
+                            (c, ct) => c.RetrieveRecords(group.Key.ObjectName, ids, fields, ct)).ConfigureAwait(false);
                         foreach (var ((operation, _), record) in chunk.Zip(records))
                         {
                             if (record.ValueKind == System.Text.Json.JsonValueKind.Object)
@@ -287,11 +289,18 @@ public class SalesforceDatabase(
             }
         }
 
-        // On the thread pool when synchronous, so blocking can't deadlock under a synchronization context.
-        async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> call)
-            => async
-                ? await call(cancellationToken).ConfigureAwait(false)
-                : Task.Run(() => call(cancellationToken), cancellationToken).GetAwaiter().GetResult();
+        Task<IReadOnlyList<SalesforceRecordResult>> CreateRecords(List<SalesforceNewRecord> records)
+            => RunAsync(ct => salesforceClient.CreateRecordsAsync(records, allOrNone: true, ct), (c, ct) => c.CreateRecords(records, allOrNone: true, ct));
+
+        Task<IReadOnlyList<SalesforceRecordResult>> UpdateRecords(List<SalesforceRecord> records)
+            => RunAsync(ct => salesforceClient.UpdateRecordsAsync(records, allOrNone: true, ct), (c, ct) => c.UpdateRecords(records, allOrNone: true, ct));
+
+        Task<IReadOnlyList<SalesforceRecordResult>> DeleteRecords(List<string> ids)
+            => RunAsync(ct => salesforceClient.DeleteRecordsAsync(ids, allOrNone: true, ct), (c, ct) => c.DeleteRecords(ids, allOrNone: true, ct));
+
+        // Synchronous SaveChanges uses synchronous I/O when the client supports it (see SalesforceCalls).
+        Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> call, Func<ISalesforceSyncClient, CancellationToken, T> syncCall)
+            => SalesforceCalls.RunAsync(salesforceClient, async, call, syncCall, cancellationToken);
     }
 
     private enum SaveKind

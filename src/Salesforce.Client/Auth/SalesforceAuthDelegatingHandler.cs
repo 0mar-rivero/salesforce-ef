@@ -62,6 +62,49 @@ public class SalesforceAuthDelegatingHandler(
         return await base.SendAsync(retry, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Synchronous sends (from synchronous EF Core calls). Only a token request (on a cache miss or a 401, about once
+    /// an hour) blocks on asynchronous work.
+    /// </summary>
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var authenticator = GetAuthenticator();
+        var cacheKey = GetCacheKey(authenticator);
+
+        var pending = cache.GetOrCreateAsync(
+            cacheKey,
+            authenticator,
+            static async (state, ct) => await state.GetTokenAsync(ct).ConfigureAwait(false),
+            _cacheOptions,
+            cancellationToken: cancellationToken);
+        var token = pending.IsCompletedSuccessfully ? pending.Result : Wait(pending.AsTask(), cancellationToken);
+
+        Authorize(request, token);
+
+        var response = base.Send(request, cancellationToken);
+        if (response.StatusCode is not HttpStatusCode.Unauthorized)
+        {
+            return response;
+        }
+
+        response.Dispose();
+
+        token = Wait(authenticator.GetTokenAsync(cancellationToken), cancellationToken);
+        Wait(cache.SetAsync(cacheKey, token, _cacheOptions, cancellationToken: cancellationToken).AsTask(), cancellationToken);
+
+        var retry = CloneRequest(request);
+        Authorize(retry, token);
+
+        return base.Send(retry, cancellationToken);
+    }
+
+    // On the thread pool, so blocking can't deadlock under a synchronization context.
+    private static T Wait<T>(Task<T> task, CancellationToken cancellationToken)
+        => Task.Run(() => task, cancellationToken).GetAwaiter().GetResult();
+
+    private static void Wait(Task task, CancellationToken cancellationToken)
+        => Task.Run(() => task, cancellationToken).GetAwaiter().GetResult();
+
     private static void Authorize(HttpRequestMessage request, SalesforceToken token)
     {
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.AccessToken);

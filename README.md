@@ -198,7 +198,7 @@ Queries are sent in the request URL, which Salesforce limits to about 16,000 cha
 
 ### Async and sync
 
-Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls work too: they run their HTTP calls on the thread pool, so they can't deadlock under a synchronization context (UI threads, classic ASP.NET), but they block a thread while waiting.
+Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls (`ToList`, `SaveChanges`, `ExecuteUpdate`) use synchronous HTTP (`HttpClient.Send`) through the same authentication, retry and limit-tracking handlers, so they don't block on async work and can't deadlock under a synchronization context. Fetching a new access token (about once an hour) is the exception: it runs on the thread pool. A custom `ISalesforceClient` gets synchronous I/O by also implementing `ISalesforceSyncClient`; otherwise synchronous calls run its async methods on the thread pool.
 
 ### Binary fields
 

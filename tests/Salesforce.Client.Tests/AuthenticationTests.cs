@@ -108,6 +108,62 @@ public class AuthenticationTests
     }
 
     [Fact]
+    public void Synchronous_calls_go_through_auth_retries_and_limit_tracking_with_synchronous_IO()
+    {
+        var syncSends = new List<string>();
+        var queries = 0;
+        var handler = new SyncStubHandler(
+            request => request.RequestUri!.AbsolutePath == "/services/oauth2/token"
+                ? Token(instanceUrl: "https://acme.my.salesforce.com")
+                : throw new InvalidOperationException("Data requests must be synchronous."),
+            request =>
+            {
+                syncSends.Add($"{request.RequestUri!.Host}{request.RequestUri.AbsolutePath} {request.Headers.Authorization}");
+
+                // The first attempt fails transiently; the resilience pipeline retries it synchronously.
+                if (queries++ == 0)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                }
+
+                var response = Json(HttpStatusCode.OK, """{"totalSize":0,"done":true,"records":[]}""");
+                response.Headers.Add("Sforce-Limit-Info", "api-usage=42/15000");
+                return response;
+            });
+
+        using var services = new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://login.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig
+                {
+                    Flow = AuthenticationFlowType.JwtBearer, ClientId = "consumer-key", Username = "integration@acme.com", PrivateKey = PrivateKeyPem
+                };
+                c.Resilience.RetryDelay = TimeSpan.FromMilliseconds(1);
+            })
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => handler))
+            .BuildServiceProvider();
+
+        var client = (ISalesforceSyncClient)services.GetRequiredService<ISalesforceClient>();
+        client.ExecuteSoql("SELECT Id FROM Account");
+
+        Assert.Equal(2, syncSends.Count);
+        Assert.All(syncSends, s => Assert.Equal("acme.my.salesforce.com/services/data/v67.0/query Bearer jwt-token", s));
+        Assert.Equal(42, services.GetRequiredService<SalesforceApiLimits>().Used);
+    }
+
+    private sealed class SyncStubHandler(
+        Func<HttpRequestMessage, HttpResponseMessage> respondAsync,
+        Func<HttpRequestMessage, HttpResponseMessage> respondSync) : HttpMessageHandler
+    {
+        protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+            => respondSync(request);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(respondAsync(request));
+    }
+
+    [Fact]
     public async Task QueryAll_uses_the_queryAll_resource()
     {
         Uri? requested = null;

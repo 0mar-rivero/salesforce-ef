@@ -18,14 +18,17 @@ public static class SalesforceBulkOperations
     public static readonly MethodInfo ExecuteMethod = typeof(SalesforceBulkOperations).GetMethod(nameof(Execute))!;
     public static readonly MethodInfo ExecuteAsyncMethod = typeof(SalesforceBulkOperations).GetMethod(nameof(ExecuteAsync))!;
 
-    // On the thread pool, so blocking can't deadlock under a synchronization context.
+    // Synchronous calls complete synchronously (see SalesforceCalls), so waiting here doesn't block on async work.
     public static int Execute(SalesforceQueryContext queryContext, SoqlBulkOperationExpression operation)
-        => Task.Run(() => ExecuteAsync(queryContext, operation)).GetAwaiter().GetResult();
+        => ExecuteAsync(queryContext, operation, async: false).GetAwaiter().GetResult();
 
-    public static async Task<int> ExecuteAsync(SalesforceQueryContext queryContext, SoqlBulkOperationExpression operation)
+    public static Task<int> ExecuteAsync(SalesforceQueryContext queryContext, SoqlBulkOperationExpression operation)
+        => ExecuteAsync(queryContext, operation, async: true);
+
+    private static async Task<int> ExecuteAsync(SalesforceQueryContext queryContext, SoqlBulkOperationExpression operation, bool async)
     {
         var cancellationToken = queryContext.CancellationToken;
-        var ids = await QueryIdsAsync(queryContext, operation.IdQuery, cancellationToken).ConfigureAwait(false);
+        var ids = await QueryIdsAsync(queryContext, operation.IdQuery, async, cancellationToken).ConfigureAwait(false);
 
         var objectName = operation.IdQuery.ObjectName;
         var fields = operation.Setters.ToDictionary(
@@ -44,11 +47,14 @@ public static class SalesforceBulkOperations
             IReadOnlyList<SalesforceRecordResult> results;
             try
             {
+                var records = chunk.Select(id => new SalesforceRecord(objectName, id, fields)).ToList();
                 results = operation.Kind == SoqlBulkOperationKind.Delete
-                    ? await client.DeleteRecordsAsync(chunk, allOrNone: true, cancellationToken).ConfigureAwait(false)
-                    : await client.UpdateRecordsAsync(
-                        chunk.Select(id => new SalesforceRecord(objectName, id, fields)).ToList(), allOrNone: true, cancellationToken)
-                        .ConfigureAwait(false);
+                    ? await SalesforceCalls.RunAsync(client, async,
+                        ct => client.DeleteRecordsAsync(chunk, allOrNone: true, ct),
+                        (sync, ct) => sync.DeleteRecords(chunk, allOrNone: true, ct), cancellationToken).ConfigureAwait(false)
+                    : await SalesforceCalls.RunAsync(client, async,
+                        ct => client.UpdateRecordsAsync(records, allOrNone: true, ct),
+                        (sync, ct) => sync.UpdateRecords(records, allOrNone: true, ct), cancellationToken).ConfigureAwait(false);
             }
             catch (SalesforceApiException e)
             {
@@ -84,7 +90,7 @@ public static class SalesforceBulkOperations
             e);
 
     private static async Task<List<string>> QueryIdsAsync(
-        SalesforceQueryContext queryContext, SoqlExpression idQuery, CancellationToken cancellationToken)
+        SalesforceQueryContext queryContext, SoqlExpression idQuery, bool async, CancellationToken cancellationToken)
     {
         var ids = new List<string>();
         var idField = idQuery.Projection[0];
@@ -93,7 +99,9 @@ public static class SalesforceBulkOperations
         foreach (var batch in new SalesforceQuerySqlGenerator().GenerateBatches(idQuery, queryContext.Parameters))
         {
             var stopwatch = Stopwatch.StartNew();
-            var result = await queryContext.QueryExecutor.ExecuteAsync(batch, queryContext.Parameters, cancellationToken).ConfigureAwait(false);
+            var result = async
+                ? await queryContext.QueryExecutor.ExecuteAsync(batch, queryContext.Parameters, cancellationToken).ConfigureAwait(false)
+                : queryContext.QueryExecutor.Execute(batch, queryContext.Parameters, cancellationToken);
             logger.ExecutedQuery(logger.ShouldLogSensitiveData() ? batch.Text : new SalesforceQuerySqlGenerator().Generate(idQuery), stopwatch.Elapsed);
 
             while (true)
@@ -111,7 +119,9 @@ public static class SalesforceBulkOperations
                     break;
                 }
 
-                result = await queryContext.SalesforceClient.GetNextRecordsAsync(next, cancellationToken).ConfigureAwait(false);
+                result = await SalesforceCalls.RunAsync(queryContext.SalesforceClient, async,
+                    ct => queryContext.SalesforceClient.GetNextRecordsAsync(next, ct),
+                    (sync, ct) => sync.GetNextRecords(next, ct), cancellationToken).ConfigureAwait(false);
             }
         }
 

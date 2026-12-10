@@ -46,9 +46,13 @@ public sealed partial class SalesforceLimitInfoHandler(
     private readonly ILogger _logger = logger ?? NullLogger<SalesforceLimitInfoHandler>.Instance;
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        => Track(await base.SendAsync(request, cancellationToken).ConfigureAwait(false));
 
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+        => Track(base.Send(request, cancellationToken));
+
+    private HttpResponseMessage Track(HttpResponseMessage response)
+    {
         if (response.Headers.TryGetValues("Sforce-Limit-Info", out var values)
             && ApiUsage().Match(string.Join(",", values)) is { Success: true } match)
         {
