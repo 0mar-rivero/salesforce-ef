@@ -51,7 +51,12 @@ public class SalesforceDatabase(
 
     private async Task<int> SaveChangesAsync(IList<IUpdateEntry> entries, bool async, CancellationToken cancellationToken)
     {
-        var ordered = Order(entries.Where(IsSaved).ToList());
+        var toSave = entries.Where(IsSaved).ToList();
+
+        // Children whose parent is deleted in this save through a cascading relationship: Salesforce deletes them with
+        // the parent, and deleting them explicitly in the same transaction fails (ENTITY_IS_DELETED).
+        var cascaded = FindCascadedDeletes(toSave);
+        var ordered = Order(toSave.Where(e => !cascaded.ContainsKey(e)).ToList());
         if (ordered.Count == 0)
         {
             return 0;
@@ -59,20 +64,29 @@ public class SalesforceDatabase(
 
         CheckUpserts(ordered);
 
-        var batches = Batch(ordered, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true);
+        // Other deleted children of deleted parents: Salesforce may still cascade, so they go in an earlier request.
+        var deleteParents = FindDeletedParents(toSave, cascaded);
+        bool StartsNewRequest(IUpdateEntry entry, List<IUpdateEntry> current)
+            => entry.EntityState == EntityState.Deleted && current.Any(c => deleteParents.GetValueOrDefault(c)?.Contains(entry) == true);
+
+        var batches = Batch(ordered, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true, StartsNewRequest);
         var options = contextOptions.FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>();
 
-        // Opt-in: a save that doesn't fit one composite request is sent as an all-or-nothing composite graph instead.
-        var useGraph = batches.Count > 1 && options?.UseCompositeGraph == true;
+        // Large: doesn't fit one composite request by size (not just split to order deletes).
+        var isLarge = batches.Count > 1
+                      && Batch(ordered, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true, static (_, _) => false).Count > 1;
+
+        // Opt-in: a large save is sent as an all-or-nothing composite graph instead.
+        var useGraph = isLarge && options?.UseCompositeGraph == true;
         List<SaveGroup> groups;
         if (useGraph)
         {
-            groups = Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false).Select(b => new SaveGroup(SaveKind.Graph, b)).ToList();
+            groups = Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false, StartsNewRequest).Select(b => new SaveGroup(SaveKind.Graph, b)).ToList();
         }
-        else if (batches.Count > 1 && options?.UseSObjectCollections != false)
+        else if (isLarge && options?.UseSObjectCollections != false)
         {
             // Otherwise, a large save sends what it can through sObject Collections: 200 records per request.
-            groups = PlanCollections(ordered);
+            groups = PlanCollections(ordered, StartsNewRequest);
         }
         else
         {
@@ -83,6 +97,23 @@ public class SalesforceDatabase(
         {
             updateLogger.SaveSpansMultipleRequests(ordered.Count, groups.Count);
         }
+
+        // Concurrency checks that can't run in the same transaction as their delete: cascaded children (never sent) and
+        // deletes after the first request that deletes anything (an earlier request may already have deleted children).
+        // They run first, so a conflict stops the save before anything is committed.
+        var firstDeletes = groups.FirstOrDefault(g => g.Entries.Any(e => e.EntityState == EntityState.Deleted))?.Entries ?? [];
+        var preGuards = cascaded.Keys
+            .Concat(ordered.Where(e => e.EntityState == EntityState.Deleted && !firstDeletes.Contains(e)))
+            .Select(e => (Entry: e, Headers: GetConcurrencyHeaders(e)))
+            .Where(g => g.Headers != null)
+            .ToList();
+        if (preGuards.Count > 0)
+        {
+            await CheckBeforeDeletingAsync(preGuards!).ConfigureAwait(false);
+        }
+
+        // Checked already: deleting their children first may change them legitimately (e.g. roll-up summaries).
+        var checkedEarlier = preGuards.Select(g => g.Entry).ToHashSet();
 
         // Temporary keys of records inserted by earlier requests, mapped to their Salesforce Ids.
         var insertedIds = new Dictionary<string, string>();
@@ -102,11 +133,78 @@ public class SalesforceDatabase(
         {
             // Earlier requests were committed and can't be rolled back. Mark their entries as saved, so that calling
             // SaveChanges again (after fixing the problem) only retries the rest instead of inserting duplicates.
+            AddCascaded();
             AcceptChanges(savedEntries);
             throw;
         }
 
+        AddCascaded();
         return savedEntries.Count;
+
+        async Task CheckBeforeDeletingAsync(List<(IUpdateEntry Entry, Dictionary<string, string> Headers)> guards)
+        {
+            foreach (var chunk in guards.Chunk(SalesforceClient.MaxCompositeSubrequests))
+            {
+                var subrequests = chunk.Select((g, i) => new SalesforceCompositeSubrequest(
+                    "PATCH",
+                    $"sobjects/{Uri.EscapeDataString(g.Entry.EntityType.GetSalesforceObjectName())}/{Uri.EscapeDataString(GetId(g.Entry, GetIdProperty(g.Entry.EntityType)))}",
+                    "pre" + i.ToString(CultureInfo.InvariantCulture),
+                    new Dictionary<string, object?>(),
+                    g.Headers)).ToList();
+
+                IReadOnlyList<SalesforceCompositeSubresponse> results;
+                try
+                {
+                    results = await RunAsync(
+                        ct => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: true, ct),
+                        (c, ct) => c.ExecuteComposite(subrequests, allOrNone: true, ct)).ConfigureAwait(false);
+                }
+                catch (SalesforceApiException e)
+                {
+                    throw new DbUpdateException($"Saving changes to Salesforce failed: {e.Message}", e, chunk.Select(g => g.Entry).ToList());
+                }
+
+                var failed = chunk.Zip(results).Where(p => !p.Second.IsSuccess).ToList();
+                if ((failed.FirstOrDefault(p => !p.Second.WasRolledBack) is { First.Entry: not null } cause ? cause : failed.FirstOrDefault())
+                    is { First.Entry: { } entry, Second: { } result })
+                {
+                    var objectName = entry.EntityType.GetSalesforceObjectName();
+                    if (IsConcurrencyFailure(result))
+                    {
+                        throw new DbUpdateConcurrencyException(
+                            $"The {objectName} record '{GetId(entry, GetIdProperty(entry.EntityType))}' "
+                            + (result.HttpStatusCode == (int)HttpStatusCode.PreconditionFailed ? "was modified in Salesforce after it was loaded." : "no longer exists in Salesforce.")
+                            + " Nothing was saved. Reload the entity and retry.",
+                            [entry]);
+                    }
+
+                    var apiException = new SalesforceApiException((HttpStatusCode)result.HttpStatusCode, result.Errors, null);
+                    throw new DbUpdateException(
+                        $"Checking '{entry.EntityType.DisplayName()}' before deleting it failed: {apiException.Message} Nothing was saved.",
+                        apiException,
+                        [entry]);
+                }
+            }
+        }
+
+        // Records deleted by Salesforce's cascade count as saved once their (root) parent's delete is.
+        void AddCascaded()
+        {
+            var saved = savedEntries.ToHashSet();
+            foreach (var (child, _) in cascaded)
+            {
+                var root = child;
+                while (cascaded.TryGetValue(root, out var parent))
+                {
+                    root = parent;
+                }
+
+                if (saved.Contains(root))
+                {
+                    savedEntries.Add(child);
+                }
+            }
+        }
 
         List<SaveOperation> CreateOperations(List<IUpdateEntry> batchEntries, bool referenceEarlierInserts)
         {
@@ -116,6 +214,11 @@ public class SalesforceDatabase(
             {
                 if (CreateOperation(entry, operationIndex++, keys) is { } operation)
                 {
+                    if (checkedEarlier.Contains(entry))
+                    {
+                        operation.Guard = null;
+                    }
+
                     batch.Add(operation);
                     if (operation.TemporaryKey != null && referenceEarlierInserts)
                     {
@@ -204,9 +307,13 @@ public class SalesforceDatabase(
             }
 
             // In a graph, only the writes: store-generated values are read back after it commits.
-            var subrequests = useGraph
-                ? batch.SelectMany(o => o.Guard == null ? [o.Write] : new[] { o.Guard, o.Write }).ToList()
-                : batch.SelectMany(o => o.Subrequests).ToList();
+            // Delete guards go right before the deletes (after the other writes): Salesforce fails a DELETE that follows
+            // another DELETE and an update in the same transaction (ENTITY_IS_DELETED) when guards and deletes alternate.
+            var subrequests = batch.Where(o => o.State != EntityState.Deleted)
+                .SelectMany(o => useGraph || o.Refresh == null ? [o.Write] : new[] { o.Write, o.Refresh })
+                .Concat(batch.Where(o => o.Guard != null).Select(o => o.Guard!))
+                .Concat(batch.Where(o => o.State == EntityState.Deleted).Select(o => o.Write))
+                .ToList();
             IReadOnlyList<SalesforceCompositeSubresponse> results;
 
             var stopwatch = Stopwatch.StartNew();
@@ -319,7 +426,7 @@ public class SalesforceDatabase(
     /// records in one collection can't reference each other) and object, then updates and deletes without concurrency
     /// tokens. Upserts, replacements and concurrency-checked changes go in composite requests, in order.
     /// </summary>
-    private List<SaveGroup> PlanCollections(List<IUpdateEntry> ordered)
+    private List<SaveGroup> PlanCollections(List<IUpdateEntry> ordered, Func<IUpdateEntry, List<IUpdateEntry>, bool> startsNewRequest)
     {
         var inserts = ordered.Where(e => e.EntityState == EntityState.Added && !IsReplacement(e)).ToList();
         var insertsByKey = new Dictionary<string, IUpdateEntry>();
@@ -381,7 +488,7 @@ public class SalesforceDatabase(
         {
             if (composite.Count > 0)
             {
-                groups.AddRange(Batch(composite, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true)
+                groups.AddRange(Batch(composite, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true, startsNewRequest)
                     .Select(b => new SaveGroup(SaveKind.Composite, b)));
                 composite = [];
             }
@@ -403,7 +510,8 @@ public class SalesforceDatabase(
             object key = kind == SaveKind.CollectionCreate
                 ? (kind, levels[entry], entry.EntityType.GetSalesforceObjectName())
                 : kind;
-            if (!Equals(key, currentKey) || groups[^1].Entries.Count == SalesforceClient.MaxCollectionRecords)
+            if (!Equals(key, currentKey) || groups[^1].Entries.Count == SalesforceClient.MaxCollectionRecords
+                || startsNewRequest(entry, groups[^1].Entries))
             {
                 groups.Add(new SaveGroup(kind, []));
                 currentKey = key;
@@ -550,11 +658,174 @@ public class SalesforceDatabase(
             Visit(entry);
         }
 
-        var ranks = new Dictionary<IEntityType, int>();
         ordered.AddRange(entries.Where(e => e.EntityState == EntityState.Modified || IsReplacement(e)));
-        ordered.AddRange(entries
-            .Where(e => e.EntityState == EntityState.Deleted)
-            .OrderByDescending(e => Rank(e.EntityType, ranks, depth: 0)));
+        ordered.AddRange(OrderDeletes(entries.Where(e => e.EntityState == EntityState.Deleted).ToList()));
+
+        return ordered;
+    }
+
+    /// <summary>
+    /// Deleted records whose parent is deleted in the same save through a relationship configured with
+    /// <see cref="DeleteBehavior.Cascade"/>, mapped to that parent. Salesforce deletes them with the parent.
+    /// </summary>
+    private static Dictionary<IUpdateEntry, IUpdateEntry> FindCascadedDeletes(List<IUpdateEntry> entries)
+    {
+        var deleted = DeletedById(entries);
+        var cascaded = new Dictionary<IUpdateEntry, IUpdateEntry>();
+        foreach (var entry in deleted.Values)
+        {
+            foreach (var foreignKey in entry.EntityType.GetForeignKeys().Where(fk => fk.DeleteBehavior == DeleteBehavior.Cascade))
+            {
+                if (entry.GetOriginalValue(foreignKey.Properties[0]) is string parentId
+                    && deleted.TryGetValue(parentId, out var parent) && parent != entry
+                    && foreignKey.PrincipalEntityType.IsAssignableFrom(parent.EntityType))
+                {
+                    cascaded[entry] = parent;
+                    break;
+                }
+            }
+        }
+
+        // Records on a cascade cycle have no parent outside it to be deleted with, so they're deleted explicitly. Records
+        // whose chain only leads into a cycle stay cascaded (to a cycle member, now deleted explicitly).
+        var onCycle = new HashSet<IUpdateEntry>();
+        foreach (var start in cascaded.Keys)
+        {
+            var path = new List<IUpdateEntry>();
+            var index = new Dictionary<IUpdateEntry, int>();
+            for (var current = start; cascaded.ContainsKey(current) && !onCycle.Contains(current); current = cascaded[current])
+            {
+                if (index.TryGetValue(current, out var cycleStart))
+                {
+                    onCycle.UnionWith(path.Skip(cycleStart));
+                    break;
+                }
+
+                index[current] = path.Count;
+                path.Add(current);
+            }
+        }
+
+        foreach (var entry in onCycle)
+        {
+            cascaded.Remove(entry);
+        }
+
+        return cascaded;
+    }
+
+    /// <summary>
+    /// For each deleted record that's sent, the sent deleted records it references. A cascaded parent (never sent) is
+    /// replaced by the record whose delete cascades to it, since that delete is what removes the parent.
+    /// </summary>
+    private static Dictionary<IUpdateEntry, HashSet<IUpdateEntry>> FindDeletedParents(
+        List<IUpdateEntry> entries, Dictionary<IUpdateEntry, IUpdateEntry> cascaded)
+    {
+        var deleted = DeletedById(entries);
+        var parents = new Dictionary<IUpdateEntry, HashSet<IUpdateEntry>>();
+        foreach (var entry in deleted.Values.Where(e => !cascaded.ContainsKey(e)))
+        {
+            foreach (var property in entry.EntityType.GetForeignKeys().Select(fk => fk.Properties[0]).Distinct())
+            {
+                if (entry.GetOriginalValue(property) is not string parentId || !deleted.TryGetValue(parentId, out var parent))
+                {
+                    continue;
+                }
+
+                while (cascaded.TryGetValue(parent, out var root))
+                {
+                    parent = root;
+                }
+
+                if (parent != entry)
+                {
+                    (parents.TryGetValue(entry, out var set) ? set : parents[entry] = []).Add(parent);
+                }
+            }
+        }
+
+        return parents;
+    }
+
+    private static Dictionary<string, IUpdateEntry> DeletedById(List<IUpdateEntry> entries)
+    {
+        var deleted = new Dictionary<string, IUpdateEntry>();
+        foreach (var entry in entries.Where(e => e.EntityState == EntityState.Deleted))
+        {
+            if (entry.GetOriginalValue(GetIdProperty(entry.EntityType)) is string id)
+            {
+                deleted[id] = entry;
+            }
+        }
+
+        return deleted;
+    }
+
+    /// <summary>
+    /// Deletes children before parents: Salesforce cascades some deletes (deleting a Contact deletes its Tasks), so a
+    /// child deleted after its parent would no longer exist. Records that reference another deleted record (by any
+    /// lookup, polymorphic ones included) go first; otherwise deeper types go first.
+    /// </summary>
+    private static List<IUpdateEntry> OrderDeletes(List<IUpdateEntry> deleted)
+    {
+        var ranks = new Dictionary<IEntityType, int>();
+        var byRank = deleted.OrderByDescending(e => Rank(e.EntityType, ranks, depth: 0)).ToList();
+
+        var byId = new Dictionary<string, IUpdateEntry>();
+        foreach (var entry in deleted)
+        {
+            if (entry.GetOriginalValue(GetIdProperty(entry.EntityType)) is string id)
+            {
+                byId[id] = entry;
+            }
+        }
+
+        // Each record's children among the deleted records.
+        var children = new Dictionary<IUpdateEntry, List<IUpdateEntry>>();
+        foreach (var entry in byRank)
+        {
+            foreach (var property in entry.EntityType.GetForeignKeys().Select(fk => fk.Properties[0]).Distinct())
+            {
+                if (entry.GetOriginalValue(property) is string parentId
+                    && byId.TryGetValue(parentId, out var parent)
+                    && parent != entry)
+                {
+                    (children.TryGetValue(parent, out var list) ? list : children[parent] = []).Add(entry);
+                }
+            }
+        }
+
+        // Children first (post-order), iteratively: a long chain of records mustn't overflow the stack.
+        var ordered = new List<IUpdateEntry>();
+        var visited = new HashSet<IUpdateEntry>();
+        var stack = new Stack<(IUpdateEntry Entry, int Child)>();
+
+        foreach (var root in byRank)
+        {
+            if (!visited.Add(root))
+            {
+                continue;
+            }
+
+            stack.Push((root, 0));
+            while (stack.Count > 0)
+            {
+                var (entry, next) = stack.Pop();
+                var entryChildren = children.GetValueOrDefault(entry) ?? [];
+                if (next < entryChildren.Count)
+                {
+                    stack.Push((entry, next + 1));
+                    if (visited.Add(entryChildren[next]))
+                    {
+                        stack.Push((entryChildren[next], 0));
+                    }
+                }
+                else
+                {
+                    ordered.Add(entry);
+                }
+            }
+        }
 
         return ordered;
     }
@@ -587,7 +858,8 @@ public class SalesforceDatabase(
     }
 
     /// <summary>Splits entries into requests of at most <paramref name="maxSize"/> subrequests.</summary>
-    private static List<List<IUpdateEntry>> Batch(List<IUpdateEntry> entries, int maxSize, bool countRefreshes)
+    private static List<List<IUpdateEntry>> Batch(
+        List<IUpdateEntry> entries, int maxSize, bool countRefreshes, Func<IUpdateEntry, List<IUpdateEntry>, bool> startsNewRequest)
     {
         var batches = new List<List<IUpdateEntry>>();
         var current = new List<IUpdateEntry>();
@@ -608,7 +880,7 @@ public class SalesforceDatabase(
             var guardSize = entry.EntityState == EntityState.Deleted && GetConcurrencyHeaders(entry) != null ? 1 : 0;
             var entrySize = 1 + refreshSize + guardSize;
 
-            if (size + entrySize > maxSize)
+            if (size + entrySize > maxSize || (current.Count > 0 && startsNewRequest(entry, current)))
             {
                 batches.Add(current);
                 current = [];
@@ -1032,7 +1304,7 @@ public class SalesforceDatabase(
         /// <c>DELETE</c>, which Salesforce doesn't accept conditional headers on (it fails with an internal error). A
         /// changed record fails the PATCH with 412, and allOrNone rolls the delete back; an empty PATCH changes nothing.
         /// </summary>
-        public SalesforceCompositeSubrequest? Guard { get; init; }
+        public SalesforceCompositeSubrequest? Guard { get; set; }
 
         /// <summary>Writes back store-generated values; returns the new record's Id for an insert.</summary>
         public string? ApplyResults(Dictionary<string, SalesforceCompositeSubresponse> results)

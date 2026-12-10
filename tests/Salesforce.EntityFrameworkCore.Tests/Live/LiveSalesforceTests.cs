@@ -455,6 +455,42 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal("changed synchronously", check.Accounts.Single(a => a.Id == account.Id).Description);
     }
 
+    [LiveFact]
+    public async Task Deleting_parents_with_their_children()
+    {
+        // Salesforce cascades an account's delete to its contacts, and fails a contact's own delete in the same
+        // transaction. Without cascade configured, the contacts go in an earlier request; with it, they're left to
+        // Salesforce.
+        foreach (var cascade in new[] { false, true })
+        {
+            await using var context = cascade
+                ? new CascadingLiveContext(new DbContextOptionsBuilder<CascadingLiveContext>().UseSalesforce(LiveSettings.CreateConfig()).Options)
+                : CreateContext();
+            var account = new LiveAccount { Name = $"{_runName}-cascade-{cascade}" };
+            account.Contacts.AddRange([new LiveContact { LastName = "One" }, new LiveContact { LastName = "Two" }]);
+            context.Add(account);
+            await context.SaveChangesAsync();
+            _createdIds.Add(account.Id);
+
+            context.RemoveRange(account.Contacts);
+            context.Remove(account);
+            Assert.Equal(3, await context.SaveChangesAsync());
+
+            await using var check = CreateContext();
+            Assert.False(await check.Accounts.AnyAsync(a => a.Id == account.Id));
+            Assert.Equal(0, await check.Contacts.CountAsync(c => c.AccountId == account.Id));
+        }
+    }
+
+    private class CascadingLiveContext(DbContextOptions options) : LiveContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<LiveContact>().HasOne(c => c.Account).WithMany(a => a.Contacts).OnDelete(DeleteBehavior.Cascade);
+        }
+    }
+
     [LiveJwtFact]
     public async Task Authenticates_with_the_JWT_bearer_flow()
     {

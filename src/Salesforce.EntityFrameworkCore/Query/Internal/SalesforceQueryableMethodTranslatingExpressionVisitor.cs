@@ -520,8 +520,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector,
         bool optional)
     {
+        // After Take/Skip (e.g. Include(...).Take(n), which EF Core translates as Take then join), only an optional
+        // join is allowed: it adds parent fields to the same rows, while an inner join would filter them.
         if (!TryGetComposable(outer, out var soql)
-            || soql.HasLimitOrOffset
+            || (soql.HasLimitOrOffset && !optional)
             || soql.IsAggregate
             || inner.QueryExpression is not SoqlExpression { IsCount: false, Predicate: null, HasLimitOrOffset: false, Blocks.Count: 1, Orderings.Count: 0 } innerSoql
             || innerSoql.Projection.Any(f => f.Subquery != null)

@@ -65,7 +65,7 @@ $env:SALESFORCE_CLIENT_SECRET = "..."   # or --username and --private-key-file f
 salesforce-ef scaffold --objects Account,Contact,Opportunity,Task,Invoice__c --output Models --namespace Crm.Models --context CrmContext
 ```
 
-It writes one class per object and a `DbContext` with the mappings: field types and nullability, `__c` names, read-only fields as store-generated, `LastModifiedDate` as a concurrency token, the external Id (when there's only one), and relationships between the scaffolded objects, polymorphic lookups included (`--enums` makes picklists enums). Compound fields (addresses) come out as their component fields, and unsupported fields (`base64`) are listed in a comment. The classes are `partial`; customize the model in `OnModelCreatingPartial` so you can regenerate. The secret is only read from the environment, never from arguments.
+It writes one class per object and a `DbContext` with the mappings: field types and nullability, `__c` names, read-only fields as store-generated, `LastModifiedDate` as a concurrency token, the external Id (when there's only one), and relationships between the scaffolded objects, polymorphic lookups included, with `OnDelete(DeleteBehavior.Cascade)` where Salesforce cascades deletes (`--enums` makes picklists enums). Fields that can be updated but not set on insert aren't sent on inserts. Compound fields (addresses) come out as their component fields, and unsupported fields (`base64`) are listed in a comment. The classes are `partial`; customize the model in `OnModelCreatingPartial` so you can regenerate. The secret is only read from the environment, never from arguments.
 
 Entities map to sObjects by CLR type name and to fields by property name. Override either with explicit mappings:
 
@@ -153,7 +153,9 @@ modelBuilder.Entity<SalesforceTask>(b =>
 
 Including them selects `TYPEOF What WHEN Account THEN ... WHEN Opportunity THEN ... END`, and only the navigation matching the record's parent type is filled. Filters such as `t.WhatAccount.Name == "Acme"` also check the type (`What.Type = 'Account'`); SOQL only allows filtering and ordering a polymorphic relationship by `Id` and `Name`, and a polymorphic parent's own relationships can't be followed. When only one of the possible parents is mapped, mark the relationship with `.IsSalesforcePolymorphic()` after `HasForeignKey`, so the provider still uses `TYPEOF`.
 
-Saving a parent and its new children in one `SaveChanges` works: the children reference the parent's insert within the same composite request, and children are deleted before their parents.
+Saving a parent and its new children in one `SaveChanges` works: the children reference the parent's insert within the same composite request.
+
+**Deleting a parent with its children:** Salesforce deletes some children together with their parent, such as an Account's contacts and opportunities, master-detail children, and activities. It then fails the child's own delete in the same transaction (`ENTITY_IS_DELETED`). Configure such relationships with `OnDelete(DeleteBehavior.Cascade)` (the scaffolder does this from the org's metadata). The provider then sends only the parent's delete and marks the children deleted with it, in one atomic request. For other relationships it can't know whether Salesforce cascades, so children are deleted in an earlier request than their parents.
 
 ### 5. Samples
 
@@ -384,6 +386,8 @@ Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
 - `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync` and `DownloadBlobAsync`. Custom implementations must add them.
 - Saves that don't fit one composite request now use sObject Collections by default. Store-generated values of those records are read back in a separate request after the write commits: if that read fails, the save still succeeds but the values (such as a `LastModifiedDate` concurrency token) aren't refreshed. Opt out with `UseSObjectCollectionsForLargeSaves(false)`.
+- Relationships default to `DeleteBehavior.ClientNoAction` instead of EF Core's Cascade-for-required-foreign-keys: whether children are deleted with their parent is up to Salesforce. Configure `OnDelete(DeleteBehavior.Cascade)` explicitly where Salesforce cascades; EF Core then also deletes tracked children with their parent.
+- When a parent and its children are deleted in separate requests, the concurrency checks of the later deletes run first, so a conflict stops the save before anything is deleted. Other failures of a parent's delete (e.g. a validation rule) still leave its children deleted.
 - Concurrency-checked deletes send an empty conditional `PATCH` before the `DELETE` in the same all-or-nothing request, since Salesforce fails `DELETE` with conditional headers (verified against an org).
 - Each `UseSalesforce` overload gained an optional `Action<SalesforceDbContextOptionsBuilder>` parameter. Source-compatible, but code compiled against the earlier version must be recompiled.
 

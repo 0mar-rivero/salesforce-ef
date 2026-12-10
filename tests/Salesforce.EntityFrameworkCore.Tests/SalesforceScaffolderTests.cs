@@ -38,8 +38,8 @@ public class SalesforceScaffolderTests
         new("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"])
     ],
     [
-        new("Contacts", "Contact", "AccountId"),
-        new("Tasks", "Task", "WhatId"),
+        new("Contacts", "Contact", "AccountId", CascadeDelete: true),
+        new("Tasks", "Task", "WhatId", CascadeDelete: true),
         new("Children__r", "Account", "Parent__c"),
         new(null, "AccountHistory", "AccountId")
     ], Label: "Account");
@@ -158,7 +158,7 @@ public class SalesforceScaffolderTests
         Assert.Contains("b.Navigation(e => e.Children).HasSalesforceRelationshipName(\"Children__r\");", context);
 
         // Polymorphic: a navigation per scaffolded target, marked so a single mapped target still uses TYPEOF.
-        Assert.Contains("b.HasOne(e => e.WhatAccount).WithMany(p => p.Tasks).HasForeignKey(e => e.WhatId).IsSalesforcePolymorphic();", context);
+        Assert.Contains("b.HasOne(e => e.WhatAccount).WithMany(p => p.Tasks).HasForeignKey(e => e.WhatId).OnDelete(DeleteBehavior.Cascade).IsSalesforcePolymorphic();", context);
         Assert.Contains("b.HasOne(e => e.WhatOpportunity).WithMany(p => p.Tasks).HasForeignKey(e => e.WhatId).IsSalesforcePolymorphic();", context);
         Assert.Contains("b.HasOne(e => e.WhoContact).WithMany(p => p.Tasks).HasForeignKey(e => e.WhoId).IsSalesforcePolymorphic();", context);
         // WhatId → What is inferred, like AccountId → Account.
