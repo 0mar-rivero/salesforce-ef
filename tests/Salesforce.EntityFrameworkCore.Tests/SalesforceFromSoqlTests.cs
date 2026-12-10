@@ -139,9 +139,9 @@ public class SalesforceFromSoqlTests
     [Fact]
     public async Task Arguments_are_parameters_so_the_query_is_compiled_once()
     {
-        await using var context = CreateContext();
-        var cache = (Microsoft.Extensions.Caching.Memory.MemoryCache)Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions
-            .GetService<Microsoft.Extensions.Caching.Memory.IMemoryCache>(context);
+        // A cache of its own: EF Core's shared compiled-query cache also counts other tests' queries running in parallel.
+        var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        await using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>().UseSalesforce(_client).UseMemoryCache(cache).Options);
         await context.Accounts.FromSoql($"SELECT Id, Name FROM Account WHERE Name = {"warm-up"}").ToListAsync();
         var cached = cache.Count;
         Assert.True(cached > 0, "The warm-up query should be in EF Core's compiled-query cache.");

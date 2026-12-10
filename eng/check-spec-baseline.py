@@ -6,22 +6,24 @@ them; this script fails when a test outside the baseline fails (a regression), o
 baseline must be updated so the improvement is kept).
 
 Usage:
-    python eng/check-spec-baseline.py <results.trx> [--update]
+    python eng/check-spec-baseline.py <results.trx> [--framework net10.0|net11.0] [--update]
 
---update rewrites the baseline from the results.
+Each EF Core version has its own suite and baseline (SpecificationTestBaseline.<framework>.txt); --framework defaults
+to net10.0. --update rewrites the baseline from the results.
 """
 
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-BASELINE = Path(__file__).resolve().parent.parent / "tests" / "Salesforce.EntityFrameworkCore.Tests" / "SpecificationTestBaseline.txt"
+TESTS = Path(__file__).resolve().parent.parent / "tests" / "Salesforce.EntityFrameworkCore.Tests"
+BASELINE = TESTS / "SpecificationTestBaseline.net10.0.txt"
 HEADER = """\
 # EF Core specification tests (Salesforce.EntityFrameworkCore.Query.*) that are expected to fail, one per line.
 # Most use LINQ that SOQL can't express and correctly fail translation.
 # Checked in CI by eng/check-spec-baseline.py; regenerate with:
-#   dotnet test tests/Salesforce.EntityFrameworkCore.Tests --filter "FullyQualifiedName~Salesforce.EntityFrameworkCore.Query." --logger "trx;LogFileName=spec.trx" --results-directory TestResults
-#   python eng/check-spec-baseline.py TestResults/spec.trx --update
+#   dotnet test tests/Salesforce.EntityFrameworkCore.Tests -f <framework> --filter "FullyQualifiedName~Salesforce.EntityFrameworkCore.Query." --logger "trx;LogFileName=spec.trx" --results-directory TestResults
+#   python eng/check-spec-baseline.py TestResults/spec.trx --framework <framework> --update
 """
 
 
@@ -45,9 +47,13 @@ def read_baseline():
 
 
 def main(argv):
+    global BASELINE
     if len(argv) < 2:
         print(__doc__)
         return 2
+
+    if "--framework" in argv:
+        BASELINE = TESTS / f"SpecificationTestBaseline.{argv[argv.index('--framework') + 1]}.txt"
 
     results = read_results(argv[1])
     if not results:

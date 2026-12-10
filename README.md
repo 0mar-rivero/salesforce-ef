@@ -5,6 +5,8 @@ This is a pet project for building an Entity Framework Core provider for Salesfo
 - `Salesforce.Client`: Salesforce REST API client (authentication, SOQL queries with pagination, record create/update/delete, error mapping). No EF Core dependency.
 - `Salesforce.EntityFrameworkCore`: the EF Core provider. It translates LINQ to SOQL and saves changes through the sObject REST API.
 
+The packages target .NET 10 (with EF Core 10) and .NET 11 (with EF Core 11); NuGet picks the build matching your app.
+
 ## Getting started
 
 ### 1. Create an External Client App / Connected App
@@ -357,7 +359,7 @@ Tests use a mocked Salesforce client or mocked HTTP handlers; no org is needed.
 dotnet test salesforce-ef.slnx
 ```
 
-The EF Core specification tests (`Salesforce.EntityFrameworkCore.Query.Northwind*`) answer queries from the Northwind test data through an in-memory SOQL evaluator (`InMemorySoqlExecutor`), so they check results, not just translation. Many use LINQ that SOQL can't express (the fixture also ignores Northwind's navigations, whose int and composite keys don't fit Salesforce relationships), so they're expected to fail. `tests/Salesforce.EntityFrameworkCore.Tests/SpecificationTestBaseline.txt` lists them.
+The EF Core specification tests (`Salesforce.EntityFrameworkCore.Query.Northwind*`) answer queries from the Northwind test data through an in-memory SOQL evaluator (`InMemorySoqlExecutor`), so they check results, not just translation. Many use LINQ that SOQL can't express (the fixture also ignores Northwind's navigations, whose int and composite keys don't fit Salesforce relationships), so they're expected to fail. `tests/Salesforce.EntityFrameworkCore.Tests/SpecificationTestBaseline.<framework>.txt` lists them, one baseline per EF Core version (the .NET 10 build runs EF Core 10's suite, the .NET 11 build EF Core 11's).
 
 CI (`.github/workflows/ci.yml`) runs on every push to `master`/`initial` and on pull requests:
 

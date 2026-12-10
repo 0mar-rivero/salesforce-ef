@@ -132,7 +132,8 @@ public class SalesforceBulkOperationTests
         var exception = Assert.Throws<InvalidOperationException>(() =>
             context.Opportunities.ExecuteUpdate(s => s.SetProperty(o => o.Amount, o => o.Amount * 2)));
 
-        Assert.Contains("constant or a variable", exception.Message);
+        // EF Core 11 wraps the provider's explanation in its own "could not be translated" error.
+        Assert.Contains("constant or a variable", exception.InnerException?.Message ?? exception.Message);
         Assert.Empty(_executedSoql);
     }
 

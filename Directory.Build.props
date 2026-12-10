@@ -15,6 +15,24 @@
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
+  <!--
+    Libraries and tests build for .NET 10 and .NET 11, each against the matching EF Core and Microsoft.Extensions
+    packages (EF Core providers follow EF Core's major version). A .NET 11 app gets the build for EF Core 11.
+  -->
+  <PropertyGroup>
+    <SalesforceTargetFrameworks>net10.0;net11.0</SalesforceTargetFrameworks>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <EfCoreVersion>10.0.16</EfCoreVersion>
+    <MicrosoftExtensionsVersion>10.0.16</MicrosoftExtensionsVersion>
+    <MicrosoftExtensionsLibrariesVersion>10.11.1</MicrosoftExtensionsLibrariesVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <EfCoreVersion>11.0.1</EfCoreVersion>
+    <MicrosoftExtensionsVersion>11.0.1</MicrosoftExtensionsVersion>
+    <MicrosoftExtensionsLibrariesVersion>11.1.0</MicrosoftExtensionsLibrariesVersion>
+  </PropertyGroup>
+
   <ItemGroup Condition="'$(IsPackable)' != 'false'">
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>

@@ -86,7 +86,9 @@ public class SalesforceDeleteBehaviorConvention : IModelFinalizingConvention
     {
         foreach (var foreignKey in modelBuilder.Metadata.GetEntityTypes().SelectMany(e => e.GetDeclaredForeignKeys()))
         {
-            if (foreignKey.GetDeleteBehaviorConfigurationSource() is null or ConfigurationSource.Convention)
+            // Ownerships must cascade (EF Core 11 validates it); owned types are rejected later with a clearer message.
+            if (!foreignKey.IsOwnership
+                && foreignKey.GetDeleteBehaviorConfigurationSource() is null or ConfigurationSource.Convention)
             {
                 foreignKey.Builder.OnDelete(DeleteBehavior.ClientNoAction);
             }
