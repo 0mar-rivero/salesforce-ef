@@ -13,7 +13,7 @@ public class SalesforcePolymorphicTests
         """;
 
     private const string TaskOnOpportunity = """
-        {"Id":"00T2","Subject":"Quote","WhatId":"006A","What":{"attributes":{"type":"Opportunity"},"Id":"006A","Amount":500,"Name":"Big deal"}}
+        {"Id":"00T2","Subject":"Quote","WhatId":"006A","What":{"attributes":{"type":"Opportunity"},"Id":"006A","Amount":500,"IsWon":false,"Name":"Big deal"}}
         """;
 
     private readonly ISalesforceClient _client = Substitute.For<ISalesforceClient>();
@@ -41,7 +41,7 @@ public class SalesforcePolymorphicTests
         var tasks = await context.Tasks.Include(t => t.WhatAccount).Include(t => t.WhatOpportunity).ToListAsync();
 
         Assert.Equal(
-            "SELECT Id, Subject, WhatId, TYPEOF What WHEN Account THEN Id, Name WHEN Opportunity THEN Id, Amount, Name END FROM Task",
+            "SELECT Id, Subject, WhatId, TYPEOF What WHEN Account THEN Id, Name WHEN Opportunity THEN Id, Amount, IsWon, Name END FROM Task",
             _executedSoql.Single());
 
         var onAccount = tasks.Single(t => t.Id == "00T1");
@@ -70,6 +70,57 @@ public class SalesforcePolymorphicTests
 
         Assert.EndsWith("WHERE ((What.Type = 'Opportunity') AND What.Name LIKE 'Big%')",
             context.Tasks.Where(t => t.WhatOpportunity!.Name!.StartsWith("Big")).ToQueryString());
+    }
+
+    [Fact]
+    public void Comparisons_with_parameters_check_the_type_by_the_parameter_s_value()
+    {
+        var name = "Acme";
+        string? none = null;
+
+        Assert.Equal("SELECT Id, Subject, WhatId FROM Task WHERE ((What.Type != 'Account') OR (What.Name != 'Acme'))", Soql(c => c.Tasks.Where(t => t.WhatAccount!.Name != name)));
+        Assert.Equal("SELECT Id, Subject, WhatId FROM Task WHERE ((What.Type = 'Account') AND (What.Name = 'Acme'))", Soql(c => c.Tasks.Where(t => t.WhatAccount!.Name == name)));
+
+        // A null parameter: every task not on an Account has a null WhatAccount.Name.
+        Assert.Equal("SELECT Id, Subject, WhatId FROM Task WHERE ((What.Type != 'Account') OR (What.Name = null))", Soql(c => c.Tasks.Where(t => t.WhatAccount!.Name == none)));
+        Assert.Equal("SELECT Id, Subject, WhatId FROM Task WHERE ((What.Type = 'Account') AND (What.Name != null))", Soql(c => c.Tasks.Where(t => t.WhatAccount!.Name != none)));
+    }
+
+    [Fact]
+    public void IsNullOrEmpty_matches_other_parent_types()
+        => Assert.Equal(
+            "SELECT Id, Subject, WhatId FROM Task WHERE ((What.Type != 'Account') OR ((What.Name = null) OR (What.Name = '')))",
+            Soql(c => c.Tasks.Where(t => string.IsNullOrEmpty(t.WhatAccount!.Name))));
+
+    [Fact]
+    public void Boolean_fields_of_a_polymorphic_parent_are_rejected()
+    {
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Tasks.Where(t => t.WhatOpportunity!.IsWon).ToList());
+        Assert.Contains("only filter a polymorphic relationship ('What') by Id and Name, not 'IsWon'", exception.Message);
+
+        exception = Assert.Throws<InvalidOperationException>(() => context.Tasks.Where(t => !t.WhatOpportunity!.IsWon).ToList());
+        Assert.Contains("by Id and Name, not 'IsWon'", exception.Message);
+    }
+
+    [Fact]
+    public void Ordering_by_a_polymorphic_parent_is_rejected()
+    {
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Tasks.OrderBy(t => t.WhatAccount!.Name).ToList());
+
+        Assert.Contains("Ordering by a field of the polymorphic relationship 'What' isn't supported", exception.Message);
+    }
+
+    /// <summary>The SOQL sent for a query, with parameter values.</summary>
+    private string Soql<T>(Func<CrmContext, IQueryable<T>> query)
+    {
+        _executedSoql.Clear();
+        using var context = CreateContext();
+        _ = query(context).ToList();
+        return _executedSoql.Single();
     }
 
     [Fact]
@@ -179,5 +230,6 @@ public class SalesforcePolymorphicTests
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
         public decimal? Amount { get; set; }
+        public bool IsWon { get; set; }
     }
 }

@@ -120,9 +120,10 @@ try
 {
     files = await new SalesforceScaffolder(provider.GetRequiredService<ISalesforceClient>()).ScaffoldAsync(options);
 }
-catch (Exception e) when (e is SalesforceApiException or HttpRequestException or InvalidOperationException)
+catch (Exception e) when (e is not OutOfMemoryException)
 {
-    Console.Error.WriteLine($"Scaffolding failed: {e.Message}");
+    // Bad URLs, unreadable keys, network errors, timeouts...: a message, not a stack trace.
+    Console.Error.WriteLine($"Scaffolding failed ({e.GetType().Name}): {e.Message}");
     return 1;
 }
 

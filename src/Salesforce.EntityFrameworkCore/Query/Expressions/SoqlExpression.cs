@@ -85,6 +85,14 @@ public sealed record SoqlIn(SoqlField Field, IReadOnlyList<SoqlValue> Values) : 
 /// <summary><c>Field IN :collection</c> where the collection is a query parameter.</summary>
 public sealed record SoqlInParameter(SoqlField Field, SoqlValue Collection) : SoqlNode;
 
+/// <summary>
+/// <c>field = value</c> or <c>field != value</c> on a field of a polymorphic parent (<c>t.WhatAccount.Name</c>). For
+/// parents of other types the field is null in EF Core, so this becomes <c>Type = T AND filter</c>, or
+/// <c>Type != T OR filter</c> when a null field satisfies the comparison, which for a parameter is only known when
+/// the query runs.
+/// </summary>
+public sealed record SoqlPolymorphicComparison(string Path, string Type, SoqlBinary Comparison, SoqlValue Value) : SoqlNode;
+
 /// <summary><c>Field IN (...)</c> with pre-formatted literals, used when a long IN list is split into batches.</summary>
 public sealed record SoqlInLiterals(SoqlField Field, IReadOnlyList<string> Literals) : SoqlNode;
 

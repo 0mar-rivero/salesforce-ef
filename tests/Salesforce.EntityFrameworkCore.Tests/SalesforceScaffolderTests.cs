@@ -177,6 +177,24 @@ public class SalesforceScaffolderTests
     }
 
     [Fact]
+    public void Enums_keep_values_starting_with_a_digit_and_never_clash_with_classes()
+    {
+        var files = SalesforceScaffolder.Generate(
+        [
+            new SalesforceObjectDescription("Contact", [IdField, new("Status", "picklist", PicklistValues: [new("1"), new("2")])]),
+            new SalesforceObjectDescription("Contact_Status__c", [IdField])
+        ], new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true });
+
+        var contact = files.Single(f => f.FileName == "Contact.cs").Content;
+        Assert.Contains("[JsonStringEnumMemberName(\"1\")]", contact);
+        Assert.Contains("public ContactStatus2? Status { get; set; }", contact);
+
+        var compiled = Compile(files);
+        Assert.True(compiled.GetType("SalesforceModels.ContactStatus2")!.IsEnum);
+        Assert.False(compiled.GetType("SalesforceModels.ContactStatus")!.IsEnum);
+    }
+
+    [Fact]
     public async Task Scaffolded_polymorphic_lookup_with_one_mapped_target_uses_TYPEOF()
     {
         await using var context = CreateContext(Compile(await ScaffoldAsync()), "Crm.Models.CrmContext");

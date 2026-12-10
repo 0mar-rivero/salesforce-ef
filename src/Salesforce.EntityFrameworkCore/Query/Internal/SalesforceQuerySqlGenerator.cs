@@ -278,10 +278,28 @@ public class SalesforceQuerySqlGenerator
                 ? $"{inParameter.Field.Expression} IN :{((QueryParameterExpression)inParameter.Collection.Value).Name}"
                 : GenerateIn(inParameter.Field, FormatCollection(inParameter, parameterValues)),
             SoqlInLiterals literals => GenerateIn(literals.Field, literals.Literals),
+            SoqlPolymorphicComparison polymorphic => GeneratePredicate(ExpandPolymorphic(polymorphic, parameterValues), parameterValues),
             SoqlSemiJoin semiJoin =>
                 $"{semiJoin.Field.Expression} {(semiJoin.Negated ? "NOT IN" : "IN")} ({Generate(semiJoin.Subquery, parameterValues)})",
             _ => throw new NotSupportedException($"SOQL generation for '{node.GetType().Name}' is not supported.")
         };
+
+    /// <summary>
+    /// <c>Type = T AND field op value</c>, or <c>Type != T OR field op value</c> when a null field satisfies the comparison
+    /// (<c>= null</c>, or <c>!= x</c> for non-null x). Without parameter values (<c>ToQueryString</c>), a parameter is
+    /// assumed non-null.
+    /// </summary>
+    private static SoqlNode ExpandPolymorphic(SoqlPolymorphicComparison node, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        var isNull = node.Value.Value is QueryParameterExpression && parameterValues == null
+            ? false
+            : ResolveValue(node.Value, parameterValues) == null;
+        var nullMatches = node.Comparison.Operator == "=" ? isNull : !isNull;
+
+        return nullMatches
+            ? new SoqlBinary("OR", SoqlTranslator.PolymorphicTypeCheck(node.Path, node.Type, equal: false), node.Comparison)
+            : new SoqlBinary("AND", SoqlTranslator.PolymorphicTypeCheck(node.Path, node.Type), node.Comparison);
+    }
 
     private static string GenerateValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
     {

@@ -347,6 +347,13 @@ $env:SALESFORCE_LIVE_TESTS = "1"   # plus the connection variables
 dotnet test salesforce-ef.slnx --filter "Category=Live"
 ```
 
+## Breaking changes
+
+Pre-release packages (`0.1.0-preview.*`) may still change their public API:
+
+- `ISalesforceClient` gained `ExecuteGraphAsync`. Custom implementations must add it; one that never uses `UseCompositeGraphForLargeSaves()` can throw `NotSupportedException`.
+- Each `UseSalesforce` overload gained an optional `Action<SalesforceDbContextOptionsBuilder>` parameter. Source-compatible, but code compiled against the earlier version must be recompiled.
+
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md).

@@ -197,8 +197,10 @@ public class SalesforceDatabase(
                         resultsById[result.ReferenceId] = result;
                     }
                 }
-                catch (SalesforceApiException)
+                catch (Exception e) when (e is not OutOfMemoryException)
                 {
+                    // Including network errors and timeouts: throwing here would leave committed inserts as Added,
+                    // and saving again would duplicate them.
                 }
             }
         }

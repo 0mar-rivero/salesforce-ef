@@ -148,10 +148,18 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         var key = Body(keySelector, source.ShaperExpression);
         var field = translator.TranslateField(key);
 
-        // Functions (aggregates, date functions) can only be ordered by in grouped queries; polymorphic relationships
-        // only by Id and Name.
-        if (field == null || field.Subquery != null || (field.Function != null && soql.GroupBy.Count == 0)
-            || field.PolymorphicLeaf is not ("Id" or "Name") && field.PolymorphicType != null)
+        // Ordering by a polymorphic parent's field (t.WhatAccount.Name) would sort records whose parent is of another type
+        // by that parent's name, while in EF Core their value is null.
+        if (field?.PolymorphicType != null)
+        {
+            AddTranslationErrorDetails(
+                $"Ordering by a field of the polymorphic relationship '{field.PolymorphicPath}' isn't supported: SOQL would order "
+                + $"records whose parent isn't a {field.PolymorphicType} by that parent's value. Order on the client after AsEnumerable().");
+            return null;
+        }
+
+        // Functions (aggregates, date functions) can only be ordered by in grouped queries.
+        if (field == null || field.Subquery != null || (field.Function != null && soql.GroupBy.Count == 0))
         {
             translator.ReportUnmappedMembers(key);
             return null;

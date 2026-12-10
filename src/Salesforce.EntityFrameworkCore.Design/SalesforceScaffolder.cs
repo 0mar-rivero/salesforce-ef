@@ -69,6 +69,12 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             foreach (var entity in Entities)
             {
                 entity.DbSetName = CSharpNames.Unique(CSharpNames.Plural(entity.ClassName), dbSetNames);
+                entity.TypeNames = classNames;
+            }
+
+            // After all class names are taken, so an enum never takes a class's name.
+            foreach (var entity in Entities)
+            {
                 entity.PlanProperties(options);
             }
 
@@ -85,6 +91,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         public string ClassName { get; } = className;
         public string DbSetName { get; set; } = "";
         public HashSet<string> MemberNames { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Names of the namespace's types (classes, enums, the context), shared by all entities.</summary>
+        public ISet<string> TypeNames { get; set; } = new HashSet<string>();
         public List<PropertyPlan> Properties { get; } = [];
         public List<EnumPlan> Enums { get; } = [];
         public List<NavigationPlan> References { get; } = [];
@@ -149,7 +158,8 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
             if (options.PicklistsAsEnums && field.Type == "picklist" && field.PicklistValues?.Any(v => v.Active) == true)
             {
-                var enumPlan = new EnumPlan(CSharpNames.Unique(ClassName + property.Name, MemberNames), field);
+                // A top-level type: unique among the classes and the other enums too.
+                var enumPlan = new EnumPlan(CSharpNames.Unique(ClassName + property.Name.TrimStart('@'), TypeNames), field);
                 Enums.Add(enumPlan);
                 return enumPlan.Name + "?";
             }
@@ -343,7 +353,8 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             builder.AppendLine().AppendLine($"public enum {enumPlan.Name}").AppendLine("{");
             foreach (var (member, value) in enumPlan.Members)
             {
-                if (member.TrimStart('@', '_') != value)
+                // '@' only escapes a keyword; '_' (before a leading digit) is part of the name.
+                if (member.TrimStart('@') != value)
                 {
                     builder.AppendLine($"    [JsonStringEnumMemberName({CSharpNames.StringLiteral(value)})]");
                 }

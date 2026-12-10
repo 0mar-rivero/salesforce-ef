@@ -431,6 +431,21 @@ public class SalesforceSaveTests
     }
 
     [Fact]
+    public async Task A_network_error_reading_back_after_a_graph_does_not_fail_the_save()
+    {
+        _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<SalesforceCompositeSubresponse>>(_ => throw new HttpRequestException("connection reset"));
+
+        await using var context = CreateContext(graph: true);
+        var accounts = Enumerable.Range(0, 20).Select(i => new Account { Name = "A" + i }).ToList();
+        context.Accounts.AddRange(accounts);
+
+        // The graph committed: the inserts must not stay Added, or saving again would duplicate them.
+        Assert.Equal(20, await context.SaveChangesAsync());
+        Assert.All(accounts, a => Assert.Equal(EntityState.Unchanged, context.Entry(a).State));
+    }
+
+    [Fact]
     public async Task A_failed_read_back_after_a_graph_does_not_fail_the_save()
     {
         _respond = request => request.Method == "GET"
