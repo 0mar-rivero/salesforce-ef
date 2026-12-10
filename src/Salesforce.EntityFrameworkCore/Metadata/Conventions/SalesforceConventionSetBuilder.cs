@@ -14,6 +14,7 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
         var conventionSet = base.CreateConventionSet();
         conventionSet.ModelFinalizingConventions.Add(new SalesforceIdConvention());
         conventionSet.ModelFinalizingConventions.Add(new SalesforceSystemFieldConvention());
+        conventionSet.ModelFinalizingConventions.Add(new SalesforceDeleteBehaviorConvention());
         return conventionSet;
     }
 }
@@ -67,6 +68,27 @@ public class SalesforceSystemFieldConvention : IModelFinalizingConvention
                 {
                     property.Builder.ValueGenerated(ValueGenerated.OnAddOrUpdate);
                 }
+            }
+        }
+    }
+}
+
+/// <summary>
+/// What happens to child records when their parent is deleted is decided by Salesforce (master-detail and some
+/// standard relationships cascade; lookups clear the field or block the delete), not by whether the foreign key
+/// property is nullable. Relationships default to <see cref="DeleteBehavior.ClientNoAction"/>, so EF Core leaves
+/// tracked children alone; <see cref="DeleteBehavior.Cascade"/> only comes from an explicit <c>OnDelete(...)</c>, which
+/// tells the provider that Salesforce deletes the children with their parent.
+/// </summary>
+public class SalesforceDeleteBehaviorConvention : IModelFinalizingConvention
+{
+    public void ProcessModelFinalizing(IConventionModelBuilder modelBuilder, IConventionContext<IConventionModelBuilder> context)
+    {
+        foreach (var foreignKey in modelBuilder.Metadata.GetEntityTypes().SelectMany(e => e.GetDeclaredForeignKeys()))
+        {
+            if (foreignKey.GetDeleteBehaviorConfigurationSource() is null or ConfigurationSource.Convention)
+            {
+                foreignKey.Builder.OnDelete(DeleteBehavior.ClientNoAction);
             }
         }
     }

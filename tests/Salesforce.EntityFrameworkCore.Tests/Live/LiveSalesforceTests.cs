@@ -491,7 +491,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
     }
 
-        [LiveJwtFact]
+    [LiveJwtFact]
     public async Task Authenticates_with_the_JWT_bearer_flow()
     {
         await using var context = new LiveContext(new DbContextOptionsBuilder<LiveContext>()

@@ -381,7 +381,7 @@ public class SalesforceSaveTests
         Assert.Equal(["PATCH", "PATCH", "DELETE", "DELETE"], _calls.Single().Select(r => r.Method));
     }
 
-        [Fact]
+    [Fact]
     public async Task A_failed_delete_guard_is_a_concurrency_failure()
     {
         _respond = request => request.ReferenceId.EndsWith("_check")
