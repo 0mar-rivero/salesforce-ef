@@ -140,8 +140,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         var key = Body(keySelector, source.ShaperExpression);
         var field = translator.TranslateField(key);
 
-        // Functions (aggregates, date functions) can only be ordered by in grouped queries.
-        if (field == null || field.Subquery != null || (field.Function != null && soql.GroupBy.Count == 0))
+        // Functions (aggregates, date functions) can only be ordered by in grouped queries; polymorphic relationships
+        // only by Id and Name.
+        if (field == null || field.Subquery != null || (field.Function != null && soql.GroupBy.Count == 0)
+            || field.PolymorphicLeaf is not ("Id" or "Name") && field.PolymorphicType != null)
         {
             translator.ReportUnmappedMembers(key);
             return null;
@@ -383,6 +385,14 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        // SOQL can't follow a relationship of a polymorphic parent (TYPEOF branches only select its own fields).
+        if (outerKey.PolymorphicType != null)
+        {
+            AddTranslationErrorDetails(
+                $"The relationship through '{outerKey.Name}' starts from a polymorphic parent, which SOQL can't traverse further.");
+            return null;
+        }
+
         var foreignKey = foreignKeyProperty.GetContainingForeignKeys()
             .FirstOrDefault(fk => fk.PrincipalEntityType == innerSoql.EntityType && fk.Properties.Count == 1);
         if (foreignKey == null)
@@ -395,11 +405,17 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         var path = (lastDot < 0 ? "" : outerKey.Name[..(lastDot + 1)]) + foreignKey.GetSalesforceParentRelationshipName();
         var nullable = optional || outerKey.IsOptional;
 
-        var joined = soql.AddJoin(innerSoql.EntityType, path, nullable, out var offset);
+        // The same lookup field (e.g. Task.WhatId) in relationships to several objects: a polymorphic relationship.
+        var isPolymorphic = foreignKeyProperty.GetContainingForeignKeys().Select(fk => fk.PrincipalEntityType).Distinct().Count() > 1;
+        var polymorphicType = isPolymorphic ? innerSoql.ObjectName : null;
+
+        var joined = soql.AddJoin(innerSoql.EntityType, path, nullable, out var offset, polymorphicType);
         if (!optional)
         {
-            // An inner join only keeps rows that have a parent.
-            joined = joined.WithPredicate(new SoqlBinary("!=", outerKey, new SoqlValue(Expression.Constant(null, typeof(string)), outerKey.Property)));
+            // An inner join only keeps rows that have a parent (of this type, for a polymorphic relationship).
+            joined = joined.WithPredicate(isPolymorphic
+                ? SoqlTranslator.PolymorphicTypeCheck(path, polymorphicType!)
+                : new SoqlBinary("!=", outerKey, new SoqlValue(Expression.Constant(null, typeof(string)), outerKey.Property)));
         }
 
         var innerShaper = new StructuralTypeShaperExpression(innerSoql.EntityType, Binding(joined, offset), nullable);

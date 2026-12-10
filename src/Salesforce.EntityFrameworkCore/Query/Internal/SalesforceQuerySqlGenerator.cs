@@ -38,10 +38,7 @@ public class SalesforceQuerySqlGenerator
         else
         {
             // SOQL rejects duplicate fields; the value buffer still reads each item by name.
-            var items = soql.Projection
-                .Select(f => GenerateSelectItem(f, parameterValues))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var items = GenerateSelectItems(soql, parameterValues).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             builder.AppendJoin(", ", items.Count > 0 ? items : ["Id"]);
         }
 
@@ -204,6 +201,47 @@ public class SalesforceQuerySqlGenerator
             : node is SoqlBinary { Operator: "AND" } and
                 ? and with { Left = ReplaceNode(and.Left, target, replacement), Right = ReplaceNode(and.Right, target, replacement) }
                 : node;
+
+    /// <summary>
+    /// The SELECT list. Fields of polymorphic parents are grouped into one
+    /// <c>TYPEOF What WHEN Account THEN Id, Name WHEN Opportunity THEN Id, Amount END</c> per relationship.
+    /// </summary>
+    private IEnumerable<string> GenerateSelectItems(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        var typeOfs = new Dictionary<string, Dictionary<string, List<string>>>(StringComparer.OrdinalIgnoreCase);
+        var items = new List<(string? Text, string? TypeOfPath)>();
+
+        foreach (var field in soql.Projection)
+        {
+            if (field is { PolymorphicType: { } type, PolymorphicPath: { } path, IsPlainField: true })
+            {
+                if (!typeOfs.TryGetValue(path, out var byType))
+                {
+                    typeOfs[path] = byType = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                    items.Add((null, path));
+                }
+
+                if (!byType.TryGetValue(type, out var leaves))
+                {
+                    byType[type] = leaves = [];
+                }
+
+                if (!leaves.Contains(field.PolymorphicLeaf, StringComparer.OrdinalIgnoreCase))
+                {
+                    leaves.Add(field.PolymorphicLeaf);
+                }
+            }
+            else
+            {
+                items.Add((GenerateSelectItem(field, parameterValues), null));
+            }
+        }
+
+        return items.Select(item => item.Text
+                                    ?? $"TYPEOF {item.TypeOfPath} "
+                                    + string.Join(" ", typeOfs[item.TypeOfPath!].Select(t => $"WHEN {t.Key} THEN {string.Join(", ", t.Value)}"))
+                                    + " END");
+    }
 
     private string GenerateSelectItem(SoqlField field, IReadOnlyDictionary<string, object?>? parameterValues)
     {

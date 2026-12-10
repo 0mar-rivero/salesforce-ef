@@ -237,13 +237,13 @@ public class SoqlTranslator(
 
         if (left is { } leftField && TranslateValue(rightExpression, leftField.Field) is { } rightValue)
         {
-            return new SoqlBinary(op, leftField.Field, rightValue);
+            return Polymorphic(leftField.Field, new SoqlBinary(op, leftField.Field, rightValue), NullMatches(op, rightValue));
         }
 
         if (right is { } rightField && TranslateValue(leftExpression, rightField.Field) is { } leftValue)
         {
             // Keep the field on the left: SOQL requires "Field op value".
-            return new SoqlBinary(Mirror(op), rightField.Field, leftValue);
+            return Polymorphic(rightField.Field, new SoqlBinary(Mirror(op), rightField.Field, leftValue), NullMatches(op, leftValue));
         }
 
         // SOQL can't compare two fields.
@@ -312,7 +312,7 @@ public class SoqlTranslator(
             var kind = method == StringStartsWith ? SoqlLikeKind.StartsWith
                 : method == StringEndsWith ? SoqlLikeKind.EndsWith
                 : SoqlLikeKind.Contains;
-            return new SoqlLike(field, pattern, kind);
+            return Polymorphic(field, new SoqlLike(field, pattern, kind), nullMatches: false);
         }
 
         // string.IsNullOrEmpty(a.Name)
@@ -355,12 +355,52 @@ public class SoqlTranslator(
 
             if (collection != null && item != null && TranslateField(item) is { IsPlainField: true } inField)
             {
-                return TranslateIn(inField, StripSpanConversion(collection));
+                return TranslateIn(inField, StripSpanConversion(collection)) is { } @in
+                    ? Polymorphic(inField, @in, nullMatches: false)
+                    : null;
             }
         }
 
         return null;
     }
+
+    /// <summary><c>What.Type = 'Account'</c>: the polymorphic relationship's parent is of this type.</summary>
+    public static SoqlNode PolymorphicTypeCheck(string path, string type, bool equal = true)
+        => new SoqlBinary(equal ? "=" : "!=", new SoqlField(path + ".Type", typeof(string), null), new SoqlValue(Expression.Constant(type), null));
+
+    /// <summary>
+    /// A filter on a field of a polymorphic parent (e.g. <c>t.WhatAccount.Name</c>). For parents of other types the
+    /// field is null in EF Core, so the filter is <c>Type = T AND filter</c>, or <c>Type != T OR filter</c> when a null
+    /// value matches (e.g. <c>!= "x"</c>). SOQL only allows filtering polymorphic relationships by Id and Name.
+    /// </summary>
+    private SoqlNode? Polymorphic(SoqlField field, SoqlNode node, bool nullMatches)
+    {
+        if (field.PolymorphicType is not { } type)
+        {
+            return node;
+        }
+
+        if (field.PolymorphicLeaf is not ("Id" or "Name"))
+        {
+            reportError?.Invoke(
+                $"SOQL can only filter a polymorphic relationship ('{field.PolymorphicPath}') by Id and Name, not '{field.PolymorphicLeaf}'.");
+            return null;
+        }
+
+        return nullMatches
+            ? new SoqlBinary("OR", PolymorphicTypeCheck(field.PolymorphicPath!, type, equal: false), node)
+            : new SoqlBinary("AND", PolymorphicTypeCheck(field.PolymorphicPath!, type), node);
+    }
+
+    /// <summary>Whether a null field satisfies <c>field op value</c> (known only for constant values).</summary>
+    private static bool NullMatches(string op, SoqlNode value)
+        => value is SoqlValue { Value: ConstantExpression constant }
+           && (op switch
+           {
+               "=" => constant.Value == null,
+               "!=" => constant.Value != null,
+               _ => false
+           });
 
     /// <summary>
     /// <c>Equals</c> compares types as well as values: <c>((int?)1).Equals(1L)</c> is false. Values of different types
