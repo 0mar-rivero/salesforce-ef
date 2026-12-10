@@ -2,7 +2,7 @@
 
 Planned work, roughly in priority order.
 
-Done so far: scaffolding entities and a `DbContext` from the org (`salesforce-ef` tool); opt-in atomic large saves (Composite Graph); polymorphic lookups (`TYPEOF`); `ConvertTimezone`; NuGet packages built in CI; samples under `samples/`; compound fields as complex types; `ConvertCurrency`; counting groups and distinct values; `ExecuteUpdate`/`ExecuteDelete`; `Distinct`; checking the model against the org (`ValidateSalesforceModelAsync`); upsert by external Id; raw SOQL (`FromSoql`); specification tests checked against Northwind data with a failure baseline in CI; configuration and validation; client credentials and JWT bearer authentication; LINQ→SOQL for objects and their parent/child relationships (includes, relationship paths, semi-joins); aggregates and `GroupBy`; date functions and literals; `queryAll`; automatic splitting of long `IN` lists; change tracking; atomic composite saves (including new parents with children); optimistic concurrency; logging; model validation; retries, timeouts and API-limit tracking; deadlock-safe sync calls; and opt-in live tests.
+Done so far: large saves through sObject Collections; scaffolding entities and a `DbContext` from the org (`salesforce-ef` tool); opt-in atomic large saves (Composite Graph); polymorphic lookups (`TYPEOF`); `ConvertTimezone`; NuGet packages built in CI; samples under `samples/`; compound fields as complex types; `ConvertCurrency`; counting groups and distinct values; `ExecuteUpdate`/`ExecuteDelete`; `Distinct`; checking the model against the org (`ValidateSalesforceModelAsync`); upsert by external Id; raw SOQL (`FromSoql`); specification tests checked against Northwind data with a failure baseline in CI; configuration and validation; client credentials and JWT bearer authentication; LINQ→SOQL for objects and their parent/child relationships (includes, relationship paths, semi-joins); aggregates and `GroupBy`; date functions and literals; `queryAll`; automatic splitting of long `IN` lists; change tracking; atomic composite saves (including new parents with children); optimistic concurrency; logging; model validation; retries, timeouts and API-limit tracking; deadlock-safe sync calls; and opt-in live tests.
 
 ## Gaps users will hit quickly
 
@@ -22,7 +22,7 @@ Binary fields (`byte[]`, e.g. `ContentVersion.VersionData`, `Attachment.Body`) a
 `EF.Functions.ConvertCurrency` converts in projections. Filters still compare in the record's currency; support ISO-prefixed literals (`Amount > USD5000`) for currency-aware filters.
 
 ### Bulk save throughput
-Each composite request holds 25 operations, so inserting thousands of records takes hundreds of requests. sObject Collections (`composite/sobjects`, 200 records per call, `allOrNone`) or Bulk API 2.0 would cut that substantially; they don't support per-record `If-Unmodified-Since`, so concurrency-checked updates would stay on the composite path.
+Large saves use sObject Collections (200 records per request). Bulk API 2.0 would suit hundreds of thousands of records. Concurrency-checked updates and deletes stay on composite requests (25 per request), since collections don't support `If-Unmodified-Since`.
 
 ## Usability and project maturity
 

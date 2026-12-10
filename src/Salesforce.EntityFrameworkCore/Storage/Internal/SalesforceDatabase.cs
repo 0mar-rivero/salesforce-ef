@@ -60,18 +60,28 @@ public class SalesforceDatabase(
         CheckUpserts(ordered);
 
         var batches = Batch(ordered, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true);
+        var options = contextOptions.FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>();
 
         // Opt-in: a save that doesn't fit one composite request is sent as an all-or-nothing composite graph instead.
-        var useGraph = batches.Count > 1
-                       && contextOptions.FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.UseCompositeGraph == true;
+        var useGraph = batches.Count > 1 && options?.UseCompositeGraph == true;
+        List<SaveGroup> groups;
         if (useGraph)
         {
-            batches = Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false);
+            groups = Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false).Select(b => new SaveGroup(SaveKind.Graph, b)).ToList();
+        }
+        else if (batches.Count > 1 && options?.UseSObjectCollections != false)
+        {
+            // Otherwise, a large save sends what it can through sObject Collections: 200 records per request.
+            groups = PlanCollections(ordered);
+        }
+        else
+        {
+            groups = batches.Select(b => new SaveGroup(SaveKind.Composite, b)).ToList();
         }
 
-        if (batches.Count > 1)
+        if (groups.Count > 1)
         {
-            updateLogger.SaveSpansMultipleRequests(ordered.Count, batches.Count);
+            updateLogger.SaveSpansMultipleRequests(ordered.Count, groups.Count);
         }
 
         // Temporary keys of records inserted by earlier requests, mapped to their Salesforce Ids.
@@ -81,9 +91,11 @@ public class SalesforceDatabase(
 
         try
         {
-            foreach (var batchEntries in batches)
+            foreach (var group in groups)
             {
-                await SaveBatchAsync(batchEntries).ConfigureAwait(false);
+                await (group.Kind is SaveKind.Composite or SaveKind.Graph
+                    ? SaveBatchAsync(group.Entries, group.Kind == SaveKind.Graph)
+                    : SaveCollectionAsync(group)).ConfigureAwait(false);
             }
         }
         catch when (savedEntries.Count > 0)
@@ -96,9 +108,8 @@ public class SalesforceDatabase(
 
         return savedEntries.Count;
 
-        async Task SaveBatchAsync(List<IUpdateEntry> batchEntries)
+        List<SaveOperation> CreateOperations(List<IUpdateEntry> batchEntries, bool referenceEarlierInserts)
         {
-            var saved = savedEntries.Count;
             var keys = new KeyResolver(insertedIds);
             var batch = new List<SaveOperation>();
             foreach (var entry in batchEntries)
@@ -106,7 +117,7 @@ public class SalesforceDatabase(
                 if (CreateOperation(entry, operationIndex++, keys) is { } operation)
                 {
                     batch.Add(operation);
-                    if (operation.TemporaryKey != null)
+                    if (operation.TemporaryKey != null && referenceEarlierInserts)
                     {
                         // Later operations in the same request reference the new record as @{opN.id}.
                         keys.AddPending(operation.TemporaryKey, operation.Subrequests[0].ReferenceId);
@@ -114,6 +125,82 @@ public class SalesforceDatabase(
                 }
             }
 
+            return batch;
+        }
+
+        // Records the results of a committed request: new Ids, store-generated values, and the entries as saved.
+        void Complete(List<SaveOperation> batch, Dictionary<string, SalesforceCompositeSubresponse> resultsById)
+        {
+            foreach (var operation in batch)
+            {
+                if (operation.ApplyResults(resultsById) is { } id && operation.TemporaryKey != null)
+                {
+                    insertedIds[operation.TemporaryKey] = id;
+                }
+            }
+
+            savedEntries.AddRange(batch.Select(o => o.Entry));
+
+            foreach (var operation in batch.Where(o => o.IsUpsert))
+            {
+                upsertTracker.Unmark(operation.Entry);
+            }
+        }
+
+        async Task SaveCollectionAsync(SaveGroup group)
+        {
+            var saved = savedEntries.Count;
+
+            // Records in one collection never reference each other: parents are in earlier groups.
+            var batch = CreateOperations(group.Entries, referenceEarlierInserts: false);
+            if (batch.Count == 0)
+            {
+                return;
+            }
+
+            IReadOnlyList<SalesforceRecordResult> results;
+            var stopwatch = Stopwatch.StartNew();
+            try
+            {
+                results = group.Kind switch
+                {
+                    SaveKind.CollectionCreate => await RunAsync(ct => salesforceClient.CreateRecordsAsync(
+                        batch.Select(o => new SalesforceNewRecord(o.ObjectName, o.Fields)).ToList(), allOrNone: true, ct)).ConfigureAwait(false),
+                    SaveKind.CollectionUpdate => await RunAsync(ct => salesforceClient.UpdateRecordsAsync(
+                        batch.Select(o => new SalesforceRecord(o.ObjectName, o.Id!, o.Fields)).ToList(), allOrNone: true, ct)).ConfigureAwait(false),
+                    _ => await RunAsync(ct => salesforceClient.DeleteRecordsAsync(
+                        batch.Select(o => o.Id!).ToList(), allOrNone: true, ct)).ConfigureAwait(false)
+                };
+            }
+            catch (SalesforceApiException e)
+            {
+                throw new DbUpdateException(
+                    $"Saving changes to Salesforce failed: {e.Message}{EarlierChangesNote(saved)}",
+                    e,
+                    batch.Select(o => o.Entry).ToList());
+            }
+
+            commandLogger.ExecutedSave(batch.Select(o => o.Describe(commandLogger.ShouldLogSensitiveData())).ToList(), stopwatch.Elapsed);
+
+            if (results.Count != batch.Count)
+            {
+                throw new DbUpdateException(
+                    $"Salesforce returned {results.Count} results for {batch.Count} records; the outcome of this request is unknown."
+                    + EarlierChangesNote(saved),
+                    batch.Select(o => o.Entry).ToList());
+            }
+
+            var resultsById = batch.Zip(results).ToDictionary(p => p.First.Subrequests[0].ReferenceId, p => ToSubresponse(p.First, p.Second));
+            ThrowIfFailed(batch, resultsById, saved);
+
+            await RefreshAsync(batch, resultsById).ConfigureAwait(false);
+            Complete(batch, resultsById);
+        }
+
+        async Task SaveBatchAsync(List<IUpdateEntry> batchEntries, bool useGraph)
+        {
+            var saved = savedEntries.Count;
+            var batch = CreateOperations(batchEntries, referenceEarlierInserts: true);
             if (batch.Count == 0)
             {
                 return;
@@ -158,49 +245,44 @@ public class SalesforceDatabase(
 
             if (useGraph)
             {
-                await RefreshAfterGraphAsync(batch, resultsById).ConfigureAwait(false);
+                await RefreshAsync(batch, resultsById).ConfigureAwait(false);
             }
 
-            foreach (var operation in batch)
-            {
-                if (operation.ApplyResults(resultsById) is { } id && operation.TemporaryKey != null)
-                {
-                    insertedIds[operation.TemporaryKey] = id;
-                }
-            }
-
-            savedEntries.AddRange(batch.Select(o => o.Entry));
-
-            foreach (var operation in batch.Where(o => o.IsUpsert))
-            {
-                upsertTracker.Unmark(operation.Entry);
-            }
+            Complete(batch, resultsById);
         }
 
-        // The graph is committed; read back store-generated values (e.g. LastModifiedDate) of the records it wrote.
-        // A failed read can't undo the save, so it's skipped: the values are just not refreshed.
-        async Task RefreshAfterGraphAsync(List<SaveOperation> batch, Dictionary<string, SalesforceCompositeSubresponse> resultsById)
+        // The request is committed; read back store-generated values (e.g. LastModifiedDate) of the records it wrote,
+        // 200 per object and request. A failed read can't undo the save, so it's skipped: the values aren't refreshed.
+        async Task RefreshAsync(List<SaveOperation> batch, Dictionary<string, SalesforceCompositeSubresponse> resultsById)
         {
             var reads = batch
-                .Where(o => o.Subrequests.Count > 1)
-                .Select(o => o.ResolveRefresh(resultsById))
-                .OfType<SalesforceCompositeSubrequest>()
-                .ToList();
+                .Where(o => o.RefreshFieldNames.Count > 0)
+                .Select(o => (Operation: o, Id: o.Id ?? o.CreatedId(resultsById)))
+                .Where(r => r.Id != null)
+                .GroupBy(r => (r.Operation.ObjectName, Fields: string.Join(",", r.Operation.RefreshFieldNames)));
 
-            foreach (var chunk in reads.Chunk(SalesforceClient.MaxCompositeSubrequests))
+            foreach (var group in reads)
             {
-                try
+                foreach (var chunk in group.Chunk(SalesforceClient.MaxCollectionRecords))
                 {
-                    var refreshed = await RunAsync(ct => salesforceClient.ExecuteCompositeAsync(chunk, allOrNone: false, ct)).ConfigureAwait(false);
-                    foreach (var result in refreshed.Where(r => r.IsSuccess))
+                    try
                     {
-                        resultsById[result.ReferenceId] = result;
+                        var records = await RunAsync(ct => salesforceClient.RetrieveRecordsAsync(
+                            group.Key.ObjectName, chunk.Select(r => r.Id!).ToList(), chunk[0].Operation.RefreshFieldNames, ct)).ConfigureAwait(false);
+                        foreach (var ((operation, _), record) in chunk.Zip(records))
+                        {
+                            if (record.ValueKind == System.Text.Json.JsonValueKind.Object)
+                            {
+                                resultsById[operation.Subrequests[1].ReferenceId] = new SalesforceCompositeSubresponse(
+                                    operation.Subrequests[1].ReferenceId, 200, record);
+                            }
+                        }
                     }
-                }
-                catch (Exception e) when (e is not OutOfMemoryException)
-                {
-                    // Including network errors and timeouts: throwing here would leave committed inserts as Added,
-                    // and saving again would duplicate them.
+                    catch (Exception e) when (e is not OutOfMemoryException)
+                    {
+                        // Including network errors and timeouts: throwing here would leave committed inserts as Added,
+                        // and saving again would duplicate them.
+                    }
                 }
             }
         }
@@ -210,6 +292,133 @@ public class SalesforceDatabase(
             => async
                 ? await call(cancellationToken).ConfigureAwait(false)
                 : Task.Run(() => call(cancellationToken), cancellationToken).GetAwaiter().GetResult();
+    }
+
+    private enum SaveKind
+    {
+        Composite,
+        Graph,
+        CollectionCreate,
+        CollectionUpdate,
+        CollectionDelete
+    }
+
+    private sealed record SaveGroup(SaveKind Kind, List<IUpdateEntry> Entries);
+
+    /// <summary>
+    /// Groups a large save for sObject Collections: inserts by dependency level (parents in earlier requests, since
+    /// records in one collection can't reference each other) and object, then updates and deletes without concurrency
+    /// tokens. Upserts, replacements and concurrency-checked changes go in composite requests, in order.
+    /// </summary>
+    private List<SaveGroup> PlanCollections(List<IUpdateEntry> ordered)
+    {
+        var inserts = ordered.Where(e => e.EntityState == EntityState.Added && !IsReplacement(e)).ToList();
+        var insertsByKey = new Dictionary<string, IUpdateEntry>();
+        foreach (var entry in inserts)
+        {
+            if (TemporaryKey(entry) is { } key)
+            {
+                insertsByKey[key] = entry;
+            }
+        }
+
+        var levels = new Dictionary<IUpdateEntry, int>();
+        int Level(IUpdateEntry entry, int depth)
+        {
+            if (levels.TryGetValue(entry, out var level))
+            {
+                return level;
+            }
+
+            level = depth > 100
+                ? 0
+                : entry.EntityType.GetForeignKeys()
+                    .Select(fk => entry.GetCurrentValue(fk.Properties[0]) is string value
+                                  && insertsByKey.TryGetValue(value, out var parent) && parent != entry
+                        ? Level(parent, depth + 1) + 1
+                        : 0)
+                    .DefaultIfEmpty(0)
+                    .Max();
+            levels[entry] = level;
+            return level;
+        }
+
+        // Stable: within a level, the original order (and so the composite requests' order) is kept.
+        var reordered = inserts
+            .OrderBy(e => Level(e, 0))
+            .ThenBy(e => e.EntityType.GetSalesforceObjectName(), StringComparer.Ordinal)
+            .Concat(ordered.Where(e => !(e.EntityState == EntityState.Added && !IsReplacement(e))))
+            .ToList();
+
+        SaveKind KindOf(IUpdateEntry entry)
+            => entry switch
+            {
+                _ when IsReplacement(entry) => SaveKind.Composite,
+                { EntityState: EntityState.Added } when upsertTracker.IsMarked(entry) => SaveKind.Composite,
+                { EntityState: EntityState.Added } => SaveKind.CollectionCreate,
+                _ when GetConcurrencyHeaders(entry) != null => SaveKind.Composite,
+                { EntityState: EntityState.Modified } => SaveKind.CollectionUpdate,
+                _ => SaveKind.CollectionDelete
+            };
+
+        var groups = new List<SaveGroup>();
+        var composite = new List<IUpdateEntry>();
+        object? currentKey = null;
+
+        void FlushComposite()
+        {
+            if (composite.Count > 0)
+            {
+                groups.AddRange(Batch(composite, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true)
+                    .Select(b => new SaveGroup(SaveKind.Composite, b)));
+                composite = [];
+            }
+        }
+
+        foreach (var entry in reordered)
+        {
+            var kind = KindOf(entry);
+            if (kind == SaveKind.Composite)
+            {
+                composite.Add(entry);
+                currentKey = null;
+                continue;
+            }
+
+            FlushComposite();
+
+            // Inserts are grouped by level and object; updates and deletes of different objects can share a request.
+            object key = kind == SaveKind.CollectionCreate
+                ? (kind, levels[entry], entry.EntityType.GetSalesforceObjectName())
+                : kind;
+            if (!Equals(key, currentKey) || groups[^1].Entries.Count == SalesforceClient.MaxCollectionRecords)
+            {
+                groups.Add(new SaveGroup(kind, []));
+                currentKey = key;
+            }
+
+            groups[^1].Entries.Add(entry);
+        }
+
+        FlushComposite();
+        return groups;
+    }
+
+    /// <summary>An sObject Collections result as a composite subresponse, so both are checked and applied alike.</summary>
+    private static SalesforceCompositeSubresponse ToSubresponse(SaveOperation operation, SalesforceRecordResult result)
+    {
+        var referenceId = operation.Subrequests[0].ReferenceId;
+        if (result.Success)
+        {
+            return new SalesforceCompositeSubresponse(referenceId, 200,
+                System.Text.Json.JsonSerializer.SerializeToElement(new Dictionary<string, object?> { ["id"] = result.Id, ["success"] = true }));
+        }
+
+        // Collections report a rolled-back record with its own code; composite with PROCESSING_HALTED.
+        var errors = result.WasRolledBack
+            ? [new SalesforceError("PROCESSING_HALTED", "Rolled back because another record failed.")]
+            : result.Errors;
+        return new SalesforceCompositeSubresponse(referenceId, 400, System.Text.Json.JsonSerializer.SerializeToElement(errors));
     }
 
     /// <summary>
@@ -737,6 +946,8 @@ public class SalesforceDatabase(
             Entry = entry;
             State = state;
             Id = id;
+            Fields = write.Body as IReadOnlyDictionary<string, object?> ?? new Dictionary<string, object?>();
+            RefreshFieldNames = refreshProperties.Select(p => p.GetSalesforceFieldName()).ToList();
             TemporaryKey = temporaryKey;
             _keyProperty = keyProperty;
             _refreshProperties = refreshProperties;
@@ -755,28 +966,23 @@ public class SalesforceDatabase(
         public IUpdateEntry Entry { get; }
         public EntityState State { get; }
         public string? Id { get; }
+        public string ObjectName => Entry.EntityType.GetSalesforceObjectName();
+
+        /// <summary>The fields written (the write's body).</summary>
+        public IReadOnlyDictionary<string, object?> Fields { get; }
+
+        /// <summary>Store-generated fields to read back after the write.</summary>
+        public IReadOnlyList<string> RefreshFieldNames { get; }
+
+        public string? CreatedId(Dictionary<string, SalesforceCompositeSubresponse> results)
+            => results.TryGetValue(Subrequests[0].ReferenceId, out var written) && written.IsSuccess
+               && written.Body.ValueKind == System.Text.Json.JsonValueKind.Object && written.Body.TryGetProperty("id", out var id)
+                ? id.GetString()
+                : null;
 
         /// <summary>For an insert: the temporary key EF Core assigned, which other entries' foreign keys may hold.</summary>
         public string? TemporaryKey { get; }
         public IReadOnlyList<SalesforceCompositeSubrequest> Subrequests { get; }
-
-        /// <summary>
-        /// The read-back of store-generated values, with a reference to this request's insert (<c>@{opN.id}</c>) replaced
-        /// by the new record's Id, for running after a graph commits.
-        /// </summary>
-        public SalesforceCompositeSubrequest? ResolveRefresh(Dictionary<string, SalesforceCompositeSubresponse> results)
-        {
-            var refresh = Subrequests[1];
-            var reference = $"@{{{Subrequests[0].ReferenceId}.id}}";
-            if (!refresh.Url.Contains(reference))
-            {
-                return refresh;
-            }
-
-            return results.TryGetValue(Subrequests[0].ReferenceId, out var written) && written.Body.TryGetProperty("id", out var id)
-                ? refresh with { Url = refresh.Url.Replace(reference, Uri.EscapeDataString(id.GetString()!)) }
-                : null;
-        }
 
         /// <summary>Writes back store-generated values; returns the new record's Id for an insert.</summary>
         public string? ApplyResults(Dictionary<string, SalesforceCompositeSubresponse> results)

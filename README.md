@@ -221,6 +221,12 @@ Store-generated fields such as `LastModifiedDate` are read back within the same 
 
 The Composite API allows 25 operations per request (an insert or update with store-generated fields counts as two). Larger saves are split into several requests: each is atomic, but a failure in a later request does not roll back earlier ones. A `SalesforceEventId.SaveSpansMultipleRequests` warning is logged when this happens.
 
+To keep large saves fast, they send what they can through sObject Collections, 200 records per request:
+- inserts, by dependency level: parents in one request, then their children with the parents' new Ids
+- updates and deletes of entities without a concurrency token
+
+Store-generated values are read back afterwards, 200 records per request. Upserts, concurrency-checked changes and replaced records still go through composite requests. Turn this off with `o => o.UseSObjectCollectionsForLargeSaves(false)`.
+
 To make such saves atomic too, opt in to the Composite Graph API, which applies up to 500 operations all-or-nothing:
 
 ```csharp
@@ -351,7 +357,7 @@ dotnet test salesforce-ef.slnx --filter "Category=Live"
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
-- `ISalesforceClient` gained `ExecuteGraphAsync`. Custom implementations must add it; one that never uses `UseCompositeGraphForLargeSaves()` can throw `NotSupportedException`.
+- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync` and `RetrieveRecordsAsync`. Custom implementations must add them.
 - Each `UseSalesforce` overload gained an optional `Action<SalesforceDbContextOptionsBuilder>` parameter. Source-compatible, but code compiled against the earlier version must be recompiled.
 
 ## Roadmap

@@ -154,6 +154,42 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task CreateRecords_creates_a_collection()
+    {
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK,
+            """[{"id":"001A","success":true,"errors":[]},{"success":false,"errors":[{"statusCode":"REQUIRED_FIELD_MISSING","message":"Name","fields":["Name"]}]}]"""));
+
+        var results = await client.CreateRecordsAsync(
+        [
+            new SalesforceNewRecord("Account", new Dictionary<string, object?> { ["Name"] = "A" }),
+            new SalesforceNewRecord("Contact", new Dictionary<string, object?> { ["LastName"] = "B" })
+        ]);
+
+        Assert.Equal(HttpMethod.Post, handler.Requests.Single().Method);
+        Assert.Equal(BaseAddress + "composite/sobjects", handler.Requests.Single().RequestUri!.AbsoluteUri);
+        Assert.Equal(
+            """{"allOrNone":true,"records":[{"attributes":{"type":"Account"},"Name":"A"},{"attributes":{"type":"Contact"},"LastName":"B"}]}""",
+            handler.Bodies.Single());
+        Assert.Equal("001A", results[0].Id);
+        Assert.Equal("REQUIRED_FIELD_MISSING", results[1].Errors.Single().ErrorCode);
+    }
+
+    [Fact]
+    public async Task RetrieveRecords_reads_fields_of_several_records()
+    {
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK,
+            """[{"attributes":{"type":"Account"},"Id":"001A","LastModifiedDate":"2024-01-01T00:00:00.000+0000"},null]"""));
+
+        var records = await client.RetrieveRecordsAsync("Account", ["001A", "001B"], ["Id", "LastModifiedDate"]);
+
+        Assert.Equal(HttpMethod.Get, handler.Requests.Single().Method);
+        Assert.Equal(BaseAddress + "composite/sobjects/Account?ids=001A,001B&fields=Id,LastModifiedDate",
+            handler.Requests.Single().RequestUri!.OriginalString.Replace("%2C", ","));
+        Assert.Equal("001A", records[0].GetProperty("Id").GetString());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, records[1].ValueKind);
+    }
+
+    [Fact]
     public async Task DeleteRecords_deletes_a_collection()
     {
         var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK,
