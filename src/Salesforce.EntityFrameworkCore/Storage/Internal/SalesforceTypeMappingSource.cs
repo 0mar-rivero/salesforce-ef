@@ -13,15 +13,31 @@ public class SalesforceTypeMappingSource : TypeMappingSource
     {
     }
 
+    /// <summary>CLR types that can be read from and written to Salesforce fields.</summary>
+    private static readonly HashSet<Type> SupportedTypes =
+    [
+        typeof(string), typeof(bool), typeof(char), typeof(Guid),
+        typeof(byte), typeof(sbyte), typeof(short), typeof(ushort), typeof(int), typeof(uint), typeof(long), typeof(ulong),
+        typeof(float), typeof(double), typeof(decimal),
+        typeof(DateTime), typeof(DateTimeOffset), typeof(DateOnly), typeof(TimeOnly), typeof(TimeSpan)
+    ];
+
+    /// <summary>
+    /// Returns <c>null</c> for unsupported types, so that EF Core reports the property as unmappable while the model
+    /// is built (instead of failing when a record is read or saved).
+    /// </summary>
     protected override CoreTypeMapping? FindMapping(in TypeMappingInfo mappingInfo)
     {
         var clrType = mappingInfo.ClrType;
-        if (clrType != null)
+        if (clrType == null)
         {
-            return new SalesforceTypeMapping(clrType);
+            return base.FindMapping(mappingInfo);
         }
 
-        return base.FindMapping(mappingInfo);
+        var underlying = Nullable.GetUnderlyingType(clrType) ?? clrType;
+        return SupportedTypes.Contains(underlying) || underlying.IsEnum
+            ? new SalesforceTypeMapping(clrType)
+            : null;
     }
 
     private sealed class SalesforceTypeMapping : CoreTypeMapping

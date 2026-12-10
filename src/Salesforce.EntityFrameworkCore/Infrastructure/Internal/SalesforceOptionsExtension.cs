@@ -1,23 +1,54 @@
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.ValueGeneration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Salesforce.Client;
+using Salesforce.Client.Configuration;
 using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
+using Salesforce.EntityFrameworkCore.Metadata.Conventions;
 using Salesforce.EntityFrameworkCore.Query.Internal;
 using Salesforce.EntityFrameworkCore.Storage.Internal;
+using Salesforce.EntityFrameworkCore.ValueGeneration;
 
 namespace Salesforce.EntityFrameworkCore.Infrastructure.Internal;
 
+/// <summary>
+/// Options for the Salesforce provider. The <see cref="ISalesforceClient"/> comes from, in order of precedence:
+/// an explicit <see cref="Client"/>, a <see cref="Config"/> used to build one, or the application service provider.
+/// </summary>
 public class SalesforceOptionsExtension : IDbContextOptionsExtension
 {
-    public DbContextOptionsExtensionInfo Info => new ExtensionInfo(this);
+    private DbContextOptionsExtensionInfo? _info;
+
+    public SalesforceOptionsExtension()
+    {
+    }
+
+    protected SalesforceOptionsExtension(SalesforceOptionsExtension copyFrom)
+    {
+        Config = copyFrom.Config;
+        Client = copyFrom.Client;
+    }
+
+    public SalesforceConfig? Config { get; private set; }
+
+    public ISalesforceClient? Client { get; private set; }
+
+    public DbContextOptionsExtensionInfo Info => _info ??= new ExtensionInfo(this);
+
+    public SalesforceOptionsExtension WithConfig(SalesforceConfig config)
+        => new SalesforceOptionsExtension(this) { Config = CopyConfig(config), Client = null };
+
+    public SalesforceOptionsExtension WithClient(ISalesforceClient client)
+        => new SalesforceOptionsExtension(this) { Client = client, Config = null };
 
     public void ApplyServices(IServiceCollection services)
     {
-        var builder = new EntityFrameworkServicesBuilder(services)
+        new EntityFrameworkServicesBuilder(services)
             .TryAdd<IQueryCompilationContextFactory, SalesforceQueryCompilationContextFactory>()
             .TryAdd<IQueryableMethodTranslatingExpressionVisitorFactory, SalesforceQueryableMethodTranslatingExpressionVisitorFactory>()
             .TryAdd<IShapedQueryCompilingExpressionVisitorFactory, SalesforceShapedQueryCompilingExpressionVisitorFactory>()
@@ -27,36 +58,78 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             .TryAdd<ITypeMappingSource, SalesforceTypeMappingSource>()
             .TryAdd<IDbContextTransactionManager, SalesforceTransactionManager>()
             .TryAdd<IDatabaseProvider, DatabaseProvider<SalesforceOptionsExtension>>()
-            .TryAdd<LoggingDefinitions, SalesforceLoggingDefinitions>();
+            .TryAdd<IProviderConventionSetBuilder, SalesforceConventionSetBuilder>()
+            .TryAdd<IValueGeneratorSelector, SalesforceValueGeneratorSelector>()
+            .TryAdd<IModelValidator, SalesforceModelValidator>()
+            .TryAdd<IEvaluatableExpressionFilterPlugin, SalesforceEvaluatableExpressionFilterPlugin>()
+            .TryAdd<LoggingDefinitions, SalesforceLoggingDefinitions>()
+            .TryAddCoreServices();
 
-        builder.TryAddCoreServices();
-
-        // Register ISalesforceClient if not already registered. 
-        // In a real scenario, this might be more complex.
-        services.TryAddScoped<ISalesforceClient>(sp => 
+        if (Config != null)
         {
-            // Fallback or throw if not configured? 
-            // For now, let's assume it will be provided or we'll mock it in tests.
-            throw new InvalidOperationException("ISalesforceClient must be registered in the service provider.");
-        });
+            var config = Config;
+            services.AddSalesforceClient(options =>
+            {
+                options.DomainUrl = config.DomainUrl;
+                options.ApiVersion = config.ApiVersion;
+                options.Authentication = CopyConfig(config).Authentication;
+            });
+        }
+        else
+        {
+            // Resolved per context so that contexts with different clients share one internal service provider.
+            services.TryAddScoped(ResolveClient);
+        }
+    }
+
+    private static ISalesforceClient ResolveClient(IServiceProvider internalServiceProvider)
+    {
+        var options = internalServiceProvider.GetRequiredService<IDbContextOptions>();
+
+        if (options.FindExtension<SalesforceOptionsExtension>()?.Client is { } client)
+        {
+            return client;
+        }
+
+        var applicationServiceProvider = options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
+
+        return applicationServiceProvider?.GetService<ISalesforceClient>()
+               ?? throw new InvalidOperationException(
+                   "No ISalesforceClient is configured for the Salesforce provider. Either pass the connection details "
+                   + "with UseSalesforce(config => ...), pass a client with UseSalesforce(client), or register one with "
+                   + "services.AddSalesforceClient() and register the context with AddDbContext so EF Core can resolve it.");
     }
 
     public void Validate(IDbContextOptions options)
     {
+        if (Config != null && !Uri.TryCreate(Config.DomainUrl, UriKind.Absolute, out _))
+        {
+            throw new InvalidOperationException(
+                $"The Salesforce DomainUrl '{Config.DomainUrl}' is not an absolute URL, e.g. https://yourdomain.my.salesforce.com.");
+        }
     }
 
-    private sealed class ExtensionInfo(IDbContextOptionsExtension extension) : DbContextOptionsExtensionInfo(extension)
+    private static SalesforceConfig CopyConfig(SalesforceConfig config)
+        => config with { Authentication = config.Authentication is null ? null : config.Authentication with { } };
+
+    private sealed class ExtensionInfo(SalesforceOptionsExtension extension) : DbContextOptionsExtensionInfo(extension)
     {
+        private new SalesforceOptionsExtension Extension => (SalesforceOptionsExtension)base.Extension;
+
         public override bool IsDatabaseProvider => true;
-        public override string LogFragment => "using Salesforce ";
 
-        public override int GetServiceProviderHashCode() => 0;
+        // Never include credentials here: the log fragment is written to logs.
+        public override string LogFragment
+            => Extension.Config != null ? $"DomainUrl={Extension.Config.DomainUrl} " : "";
 
-        public override bool ShouldUseSameServiceProvider(DbContextOptionsExtensionInfo other) => true;
+        // The explicit client is resolved per context, so only the config affects the service provider.
+        public override int GetServiceProviderHashCode()
+            => Extension.Config?.GetHashCode() ?? 0;
+
+        public override bool ShouldUseSameServiceProvider(DbContextOptionsExtensionInfo other)
+            => other is ExtensionInfo otherInfo && Equals(Extension.Config, otherInfo.Extension.Config);
 
         public override void PopulateDebugInfo(IDictionary<string, string> debugInfo)
-        {
-            debugInfo["Salesforce"] = "1";
-        }
+            => debugInfo["Salesforce:DomainUrl"] = Extension.Config?.DomainUrl ?? "(application services)";
     }
 }

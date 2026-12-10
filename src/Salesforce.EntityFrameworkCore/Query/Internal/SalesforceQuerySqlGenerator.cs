@@ -1,127 +1,382 @@
+using System.Collections;
+using System.Globalization;
 using System.Linq.Expressions;
+using System.Text;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Query;
 using Salesforce.EntityFrameworkCore.Query.Expressions;
 
 namespace Salesforce.EntityFrameworkCore.Query.Internal;
 
+/// <summary>
+/// Renders a <see cref="SoqlExpression"/> as SOQL text. When <c>parameterValues</c> is supplied (at execution time)
+/// parameters are inlined as escaped literals; otherwise they render as <c>:name</c> placeholders (for
+/// <c>ToQueryString()</c> and logging).
+/// </summary>
 public class SalesforceQuerySqlGenerator
 {
-    public string Generate(SoqlExpression soqlExpression, IReadOnlyDictionary<string, object?>? parameterValues = null)
+    /// <summary>
+    /// Longest URL-encoded SOQL text sent in one request. Salesforce limits request URIs to 16,384 characters; the rest
+    /// leaves room for the host and path.
+    /// </summary>
+    public const int MaxEncodedQueryLength = 15_000;
+
+    public string Generate(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues = null)
     {
-        var tableName = soqlExpression.EntityType.ClrType.Name;
-        
-        string fields;
-        if (soqlExpression.Projection != null && soqlExpression.Projection.Count > 0)
+        var builder = new StringBuilder("SELECT ");
+
+        if (soql.IsCount)
         {
-            fields = string.Join(", ", soqlExpression.Projection.Select(GetFieldName));
+            builder.Append("COUNT()");
         }
         else
         {
-            fields = string.Join(", ", soqlExpression.EntityType.GetProperties().Select(p => p.Name));
-            if (string.IsNullOrEmpty(fields))
-            {
-                fields = "Id"; // Fallback
-            }
+            // SOQL rejects duplicate fields; the value buffer still reads each item by name.
+            var items = soql.Projection
+                .Select(f => GenerateSelectItem(f, parameterValues))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            builder.AppendJoin(", ", items.Count > 0 ? items : ["Id"]);
         }
 
-        var soql = $"SELECT {fields} FROM {tableName}";
+        builder.Append(" FROM ").Append(soql.FromRelationship ?? soql.ObjectName);
 
-        if (soqlExpression.Predicate != null)
+        if (soql.Predicate != null)
         {
-            soql += $" WHERE {GenerateWhere(soqlExpression.Predicate, parameterValues)}";
+            builder.Append(" WHERE ").Append(GeneratePredicate(soql.Predicate, parameterValues));
         }
 
-        if (soqlExpression.Orderings != null && soqlExpression.Orderings.Count > 0)
+        if (soql.GroupBy.Count > 0)
         {
-            soql += $" ORDER BY {string.Join(", ", soqlExpression.Orderings.Select(o => $"{GenerateWhere(o.Expression, parameterValues)} {(o.IsAscending ? "ASC" : "DESC")}"))}";
+            builder.Append(" GROUP BY ").AppendJoin(", ", soql.GroupBy.Select(f => f.Expression).Distinct(StringComparer.OrdinalIgnoreCase));
         }
 
-        if (soqlExpression.Limit != null)
+        if (soql.Having != null)
         {
-            soql += $" LIMIT {GetLiteral(soqlExpression.Limit, parameterValues)}";
+            builder.Append(" HAVING ").Append(GeneratePredicate(soql.Having, parameterValues));
         }
 
-        if (soqlExpression.Offset != null)
+        if (soql.Orderings.Count > 0)
         {
-            soql += $" OFFSET {GetLiteral(soqlExpression.Offset, parameterValues)}";
+            builder.Append(" ORDER BY ")
+                .AppendJoin(", ", soql.Orderings.Select(o => $"{o.Field.Expression} {(o.IsAscending ? "ASC" : "DESC")}"));
         }
 
-        return soql;
+        if (soql.Limit != null)
+        {
+            builder.Append(" LIMIT ").Append(GenerateInteger(soql.Limit, parameterValues));
+        }
+
+        if (soql.Offset != null)
+        {
+            builder.Append(" OFFSET ").Append(GenerateInteger(soql.Offset, parameterValues));
+        }
+
+        return builder.ToString();
     }
 
-    private static string GetFieldName(Expression expression)
+    /// <summary>
+    /// Generates the SOQL to execute, split into several queries when a long <c>IN</c> list would exceed
+    /// <paramref name="maxEncodedLength"/>. The results of the queries are concatenated (or, for counts, summed).
+    /// </summary>
+    public IReadOnlyList<string> GenerateBatches(
+        SoqlExpression soql,
+        IReadOnlyDictionary<string, object?> parameterValues,
+        int maxEncodedLength = MaxEncodedQueryLength)
     {
-        if (expression is MemberExpression member)
+        var text = Generate(soql, parameterValues);
+        var length = EncodedLength(text);
+        if (length <= maxEncodedLength)
         {
-            return member.Member.Name;
+            return [text];
         }
 
-        throw new NotSupportedException($"Projection of {expression.GetType().Name} is not yet supported.");
-    }
-
-    private string GenerateWhere(Expression predicate, IReadOnlyDictionary<string, object?>? parameterValues)
-    {
-        if (predicate is BinaryExpression binary)
+        // Splitting an IN list is only equivalent when every row matches at most one batch and nothing depends on
+        // seeing all rows at once (ordering, paging, aggregates).
+        if (soql is { Predicate: not null, Orderings.Count: 0, HasLimitOrOffset: false, IsAggregate: false }
+            && FindLargestInList(soql.Predicate, parameterValues) is var (node, field, literals))
         {
-            var left = GenerateWhere(binary.Left, parameterValues);
-            var right = GenerateWhere(binary.Right, parameterValues);
-            var op = binary.NodeType switch
+            string WithLiterals(IReadOnlyList<string> batch)
+                => Generate(soql.ReplacePredicate(ReplaceNode(soql.Predicate, node, new SoqlInLiterals(field, batch))), parameterValues);
+
+            var separator = EncodedLength(", ");
+            var budget = maxEncodedLength - (EncodedLength(WithLiterals(["X"])) - 1);
+            var batches = new List<List<string>>();
+            var current = new List<string>();
+            var used = 0;
+
+            foreach (var literal in literals)
             {
-                ExpressionType.Equal => "=",
-                ExpressionType.NotEqual => "!=",
-                ExpressionType.AndAlso => "AND",
-                ExpressionType.OrElse => "OR",
-                ExpressionType.GreaterThan => ">",
-                ExpressionType.GreaterThanOrEqual => ">=",
-                ExpressionType.LessThan => "<",
-                ExpressionType.LessThanOrEqual => "<=",
-                _ => throw new NotSupportedException($"Binary operator {binary.NodeType} is not supported in SOQL.")
-            };
-            return $"({left} {op} {right})";
-        }
-
-        if (predicate is MemberExpression member)
-        {
-            return member.Member.Name;
-        }
-
-        if (predicate is UnaryExpression unary && unary.NodeType == ExpressionType.Convert)
-        {
-            return GenerateWhere(unary.Operand, parameterValues);
-        }
-
-        return GetLiteral(predicate, parameterValues);
-    }
-
-    private static string GetLiteral(Expression expression, IReadOnlyDictionary<string, object?>? parameterValues)
-    {
-        if (expression is ConstantExpression constant)
-        {
-            return FormatLiteral(constant.Value);
-        }
-
-        if (expression.GetType().Name == "QueryParameterExpression")
-        {
-            var nameProperty = expression.GetType().GetProperty("Name");
-            if (nameProperty != null)
-            {
-                var name = (string)nameProperty.GetValue(expression)!;
-                if (parameterValues != null && parameterValues.TryGetValue(name, out var value))
+                var size = EncodedLength(literal);
+                if (size > budget)
                 {
-                    return FormatLiteral(value);
+                    break;
                 }
-                return ":" + name;
+
+                var cost = size + (current.Count > 0 ? separator : 0);
+                if (used + cost > budget)
+                {
+                    batches.Add(current);
+                    current = [];
+                    used = 0;
+                    cost = size;
+                }
+
+                current.Add(literal);
+                used += cost;
+            }
+
+            if (current.Count > 0)
+            {
+                batches.Add(current);
+            }
+
+            if (batches.Sum(b => b.Count) == literals.Count)
+            {
+                return batches.Select(WithLiterals).ToList();
             }
         }
 
-        throw new NotSupportedException($"SOQL generation for {expression.GetType().Name} is not yet supported.");
+        throw new InvalidOperationException(
+            $"The SOQL query is {length:N0} characters long once URL-encoded, more than the {maxEncodedLength:N0} that fit in a "
+            + "Salesforce REST request. Long Contains() lists are split into several queries automatically, but only when the "
+            + "query has no OrderBy, Take/Skip or aggregates, and the Contains() filter is combined with other filters using &&. "
+            + "Otherwise, split the list and run several queries.");
     }
 
-    private static string FormatLiteral(object? value)
+    private static int EncodedLength(string text) => Uri.EscapeDataString(text).Length;
+
+    private static (SoqlNode Node, SoqlField Field, IReadOnlyList<string> Literals)? FindLargestInList(
+        SoqlNode predicate,
+        IReadOnlyDictionary<string, object?> parameterValues)
     {
-        if (value == null) return "null";
-        if (value is string s) return $"'{s.Replace("'", "\\'")}'";
-        if (value is bool b) return b ? "TRUE" : "FALSE";
-        if (value is DateTime dt) return dt.ToString("yyyy-MM-ddTHH:mm:ssZ");
-        return value.ToString()!;
+        (SoqlNode, SoqlField, IReadOnlyList<string>)? largest = null;
+
+        foreach (var conjunct in Conjuncts(predicate))
+        {
+            var (field, literals) = conjunct switch
+            {
+                SoqlIn @in => (@in.Field, @in.Values.Select(v => GenerateValue(v, parameterValues)).ToList()),
+                SoqlInParameter inParameter => (inParameter.Field, FormatCollection(inParameter, parameterValues)),
+                _ => ((SoqlField?)null, (IReadOnlyList<string>?)null)
+            };
+
+            if (field != null && literals != null && (largest == null || literals.Count > largest.Value.Item3.Count))
+            {
+                largest = (conjunct, field, literals.Distinct().ToList());
+            }
+        }
+
+        return largest;
     }
+
+    private static IEnumerable<SoqlNode> Conjuncts(SoqlNode node)
+        => node is SoqlBinary { Operator: "AND" } and
+            ? Conjuncts(and.Left).Concat(Conjuncts(and.Right))
+            : [node];
+
+    private static SoqlNode ReplaceNode(SoqlNode node, SoqlNode target, SoqlNode replacement)
+        => ReferenceEquals(node, target)
+            ? replacement
+            : node is SoqlBinary { Operator: "AND" } and
+                ? and with { Left = ReplaceNode(and.Left, target, replacement), Right = ReplaceNode(and.Right, target, replacement) }
+                : node;
+
+    private string GenerateSelectItem(SoqlField field, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (field.Subquery != null)
+        {
+            return "(" + Generate(field.Subquery, parameterValues) + ")";
+        }
+
+        return field.Alias == null ? field.Expression : $"{field.Expression} {field.Alias}";
+    }
+
+    private string GeneratePredicate(SoqlNode node, IReadOnlyDictionary<string, object?>? parameterValues)
+        => node switch
+        {
+            SoqlBinary binary =>
+                $"({GeneratePredicate(binary.Left, parameterValues)} {binary.Operator} {GeneratePredicate(binary.Right, parameterValues)})",
+            SoqlNot not => $"(NOT {GeneratePredicate(not.Operand, parameterValues)})",
+            // Every record has an Id, so these are always true / always false.
+            SoqlBool b => b.Value ? "(Id != null)" : "(Id = null)",
+            SoqlField field => field.Expression,
+            SoqlValue value => GenerateValue(value, parameterValues),
+            SoqlDateLiteral literal => GenerateDateLiteral(literal, parameterValues),
+            SoqlLike like => GenerateLike(like, parameterValues),
+            SoqlIn @in => GenerateIn(@in.Field, @in.Values.Select(v => GenerateValue(v, parameterValues)).ToList()),
+            SoqlInParameter inParameter => parameterValues == null
+                ? $"{inParameter.Field.Expression} IN :{((QueryParameterExpression)inParameter.Collection.Value).Name}"
+                : GenerateIn(inParameter.Field, FormatCollection(inParameter, parameterValues)),
+            SoqlInLiterals literals => GenerateIn(literals.Field, literals.Literals),
+            SoqlSemiJoin semiJoin =>
+                $"{semiJoin.Field.Expression} {(semiJoin.Negated ? "NOT IN" : "IN")} ({Generate(semiJoin.Subquery, parameterValues)})",
+            _ => throw new NotSupportedException($"SOQL generation for '{node.GetType().Name}' is not supported.")
+        };
+
+    private static string GenerateValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (value.Value is QueryParameterExpression parameter && parameterValues == null)
+        {
+            return ":" + parameter.Name;
+        }
+
+        return FormatLiteral(ResolveValue(value, parameterValues));
+    }
+
+    private static string GenerateDateLiteral(SoqlDateLiteral literal, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (literal.Literal is QueryParameterExpression parameter && parameterValues == null)
+        {
+            return ":" + parameter.Name;
+        }
+
+        var text = ResolveRawValue(literal.Literal, parameterValues) as string;
+
+        // Literals are inserted verbatim, so only the documented forms are accepted.
+        return SalesforceDbFunctionsExtensions.IsValidDateLiteral(text)
+            ? text!
+            : throw new InvalidOperationException(
+                $"'{text}' is not a valid SOQL date literal. Use values such as TODAY, THIS_MONTH, LAST_N_DAYS:30 or N_YEARS_AGO:2.");
+    }
+
+    private static string GenerateLike(SoqlLike like, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (like.Pattern.Value is QueryParameterExpression parameter && parameterValues == null)
+        {
+            return $"{like.Field.Expression} LIKE :{parameter.Name}";
+        }
+
+        var value = ResolveValue(like.Pattern, parameterValues) as string
+                    ?? throw new InvalidOperationException(
+                        $"The value passed to string.{like.Kind}() for field '{like.Field.Name}' must not be null.");
+
+        var escaped = EscapeString(value).Replace("%", "\\%").Replace("_", "\\_");
+        var pattern = like.Kind switch
+        {
+            SoqlLikeKind.StartsWith => escaped + "%",
+            SoqlLikeKind.EndsWith => "%" + escaped,
+            _ => "%" + escaped + "%"
+        };
+
+        return $"{like.Field.Expression} LIKE '{pattern}'";
+    }
+
+    private static IReadOnlyList<string> FormatCollection(SoqlInParameter inParameter, IReadOnlyDictionary<string, object?> parameterValues)
+    {
+        var collection = ResolveRawValue(inParameter.Collection.Value, parameterValues);
+        return collection is IEnumerable enumerable and not string
+            ? enumerable.Cast<object?>().Select(v => FormatLiteral(ConvertToProvider(v, inParameter.Field.Property, null))).ToList()
+            : throw new InvalidOperationException($"The collection used in Contains() for field '{inParameter.Field.Name}' is not enumerable.");
+    }
+
+    private static string GenerateIn(SoqlField field, IReadOnlyList<string> literals)
+        // SOQL rejects "IN ()". No record has a null Id, so this is an always-false condition.
+        => literals.Count == 0
+            ? "(Id = null)"
+            : $"{field.Expression} IN ({string.Join(", ", literals)})";
+
+    private static string GenerateInteger(Expression expression, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (expression is QueryParameterExpression parameter && parameterValues == null)
+        {
+            return ":" + parameter.Name;
+        }
+
+        var value = ResolveRawValue(expression, parameterValues);
+        return Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static object? ResolveValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
+        => ConvertToProvider(ResolveRawValue(value.Value, parameterValues), value.Property, value.TargetType);
+
+    private static object? ResolveRawValue(Expression expression, IReadOnlyDictionary<string, object?>? parameterValues)
+        => expression switch
+        {
+            ConstantExpression constant => constant.Value,
+            QueryParameterExpression parameter when parameterValues != null
+                => parameterValues.TryGetValue(parameter.Name, out var value)
+                    ? value
+                    : throw new InvalidOperationException($"No value was supplied for query parameter '{parameter.Name}'."),
+            _ => throw new NotSupportedException($"SOQL generation for '{expression}' is not supported.")
+        };
+
+    private static object? ConvertToProvider(object? value, IProperty? property, Type? targetType)
+    {
+        // DAY_ONLY(CreatedDate) is compared with a date literal.
+        if (targetType != null && (Nullable.GetUnderlyingType(targetType) ?? targetType) == typeof(DateOnly))
+        {
+            value = value switch
+            {
+                DateTime dt => DateOnly.FromDateTime(dt),
+                DateTimeOffset dto => DateOnly.FromDateTime(dto.UtcDateTime),
+                _ => value
+            };
+        }
+
+        // EF Core compiles enum comparisons to their underlying integer type.
+        var enumType = property == null ? null : Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+        if (value != null && enumType is { IsEnum: true } && value.GetType() != enumType && value.GetType().IsPrimitive)
+        {
+            value = Enum.ToObject(enumType, value);
+        }
+
+        var converter = property?.GetTypeMapping().Converter;
+        return value != null && converter != null ? converter.ConvertToProvider(value) : value;
+    }
+
+    /// <summary>Formats a CLR value as a SOQL literal.</summary>
+    public static string FormatLiteral(object? value)
+        => value switch
+        {
+            null => "null",
+            string s => $"'{EscapeString(s)}'",
+            char c => $"'{EscapeString(c.ToString())}'",
+            bool b => b ? "TRUE" : "FALSE",
+            DateTime dt => ToUtc(dt).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            DateTimeOffset dto => dto.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            TimeOnly t => t.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + "Z",
+            Guid g => $"'{g}'",
+            Enum e => $"'{EscapeString(e.ToString())}'",
+            float f => f.ToString("0.##########", CultureInfo.InvariantCulture),
+            double d => d.ToString("0.###############", CultureInfo.InvariantCulture),
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => throw new NotSupportedException($"Values of type '{value.GetType().Name}' cannot be used in SOQL.")
+        };
+
+    /// <summary>
+    /// Escapes a string for use inside a single-quoted SOQL literal. Backslashes must be escaped first so that
+    /// user input cannot terminate the literal.
+    /// </summary>
+    public static string EscapeString(string value)
+    {
+        var builder = new StringBuilder(value.Length + 8);
+        foreach (var c in value)
+        {
+            builder.Append(c switch
+            {
+                '\\' => "\\\\",
+                '\'' => "\\'",
+                '"' => "\\\"",
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\t' => "\\t",
+                '\b' => "\\b",
+                '\f' => "\\f",
+                _ => c.ToString()
+            });
+        }
+
+        return builder.ToString();
+    }
+
+    private static DateTime ToUtc(DateTime value)
+        => value.Kind switch
+        {
+            DateTimeKind.Local => value.ToUniversalTime(),
+            // Salesforce stores datetimes in UTC; unspecified values are assumed to already be UTC.
+            DateTimeKind.Unspecified => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+            _ => value
+        };
 }

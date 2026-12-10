@@ -1,144 +1,218 @@
 using System.Collections;
+using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Storage;
 using Salesforce.Client;
+using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
 using Salesforce.EntityFrameworkCore.Query.Expressions;
+using Salesforce.EntityFrameworkCore.Storage.Internal;
 
 namespace Salesforce.EntityFrameworkCore.Query.Internal;
 
+/// <summary>
+/// Executes a SOQL query (split into batches for long IN lists), follows <c>nextRecordsUrl</c> pagination for the
+/// query and its child relationship subqueries, and shapes each record.
+/// </summary>
 public class SalesforceQueryingEnumerable<T>(
     SalesforceQueryContext queryContext,
     SoqlExpression soqlExpression,
-    Func<SalesforceQueryContext, JsonElement, T> shaper)
+    Func<QueryContext, ValueBuffer, T> shaper,
+    bool standAloneStateManager)
     : IEnumerable<T>, IAsyncEnumerable<T>, IQueryingEnumerable
 {
     private readonly SalesforceQueryContext _queryContext = queryContext;
     private readonly SoqlExpression _soqlExpression = soqlExpression;
-    private readonly Func<SalesforceQueryContext, JsonElement, T> _shaper = shaper;
+    private readonly Func<QueryContext, ValueBuffer, T> _shaper = shaper;
+    private readonly bool _standAloneStateManager = standAloneStateManager;
 
-    public IEnumerator<T> GetEnumerator() => Enumerator.Create(this);
+    public IEnumerator<T> GetEnumerator() => new Enumerator(this, CancellationToken.None);
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
     public IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default)
-        => Enumerator.Create(this, cancellationToken);
+        => new Enumerator(this, cancellationToken);
 
-    public string ToQueryString()
+    public string ToQueryString() => new SalesforceQuerySqlGenerator().Generate(_soqlExpression);
+
+    private sealed class Enumerator(SalesforceQueryingEnumerable<T> enumerable, CancellationToken cancellationToken)
+        : IEnumerator<T>, IAsyncEnumerator<T>
     {
-        var generator = new SalesforceQuerySqlGenerator();
-        return generator.Generate(_soqlExpression);
-    }
+        private readonly SalesforceQueryContext _queryContext = enumerable._queryContext;
+        private readonly SoqlExpression _soql = enumerable._soqlExpression;
 
-    private sealed class Enumerator : IEnumerator<T>, IAsyncEnumerator<T>
-    {
-        private readonly SalesforceQueryContext _queryContext;
-        private readonly SoqlExpression _soqlExpression;
-        private readonly Func<SalesforceQueryContext, JsonElement, T> _shaper;
-        private readonly CancellationToken _cancellationToken;
+        private IEnumerator<string>? _batches;
+        private SalesforceQueryResult? _page;
+        private IEnumerator<ValueBuffer>? _rows;
 
-        private SalesforceQueryResult? _currentResult;
-        private IEnumerator<JsonElement>? _recordsEnumerator;
-
-        private Enumerator(
-            SalesforceQueryContext queryContext,
-            SoqlExpression soqlExpression,
-            Func<SalesforceQueryContext, JsonElement, T> shaper,
-            CancellationToken cancellationToken)
-        {
-            _queryContext = queryContext;
-            _soqlExpression = soqlExpression;
-            _shaper = shaper;
-            _cancellationToken = cancellationToken;
-        }
-
-        public static Enumerator Create(SalesforceQueryingEnumerable<T> enumerable, CancellationToken cancellationToken = default)
-            => new(enumerable._queryContext, enumerable._soqlExpression, enumerable._shaper, cancellationToken);
-
-        public T Current => _shaper(_queryContext, _recordsEnumerator!.Current);
+        public T Current { get; private set; } = default!;
 
         object IEnumerator.Current => Current!;
 
-        public bool MoveNext()
+        public bool MoveNext() => MoveNextAsync(async: false).GetAwaiter().GetResult();
+
+        public ValueTask<bool> MoveNextAsync() => MoveNextAsync(async: true);
+
+        private async ValueTask<bool> MoveNextAsync(bool async)
         {
-            if (_currentResult == null)
+            try
             {
-                Initialize();
+                return await MoveNextCoreAsync(async).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                _queryContext.QueryLogger.QueryIterationFailed(_queryContext.Context.GetType(), exception);
+                throw;
+            }
+        }
+
+        private async ValueTask<bool> MoveNextCoreAsync(bool async)
+        {
+            if (_batches == null)
+            {
+                _queryContext.InitializeStateManager(enumerable._standAloneStateManager);
+
+                var batches = new SalesforceQuerySqlGenerator().GenerateBatches(_soql, _queryContext.Parameters);
+
+                if (_soql.IsCount)
+                {
+                    // Counts of the batches add up, since each row matches at most one batch.
+                    var total = 0;
+                    foreach (var batch in batches)
+                    {
+                        total += (await ExecuteAsync(batch, async).ConfigureAwait(false)).TotalSize;
+                    }
+
+                    _rows = Enumerable.Repeat(new ValueBuffer([total]), 1).GetEnumerator();
+                    _batches = Enumerable.Empty<string>().GetEnumerator();
+                }
+                else
+                {
+                    _batches = batches.GetEnumerator();
+                }
             }
 
-            while (!_recordsEnumerator!.MoveNext())
+            while (true)
             {
-                if (_currentResult!.Done || string.IsNullOrEmpty(_currentResult.NextRecordsUrl))
+                if (_rows != null && _rows.MoveNext())
+                {
+                    Current = enumerable._shaper(_queryContext, _rows.Current);
+                    return true;
+                }
+
+                if (_page is { Done: false, NextRecordsUrl: { Length: > 0 } nextRecordsUrl })
+                {
+                    var stopwatch = Stopwatch.StartNew();
+                    _page = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(nextRecordsUrl, ct), async).ConfigureAwait(false);
+                    _queryContext.CommandLogger.ExecutedNextRecords(_page.Records.Count, stopwatch.Elapsed);
+                }
+                else if (_batches.MoveNext())
+                {
+                    _page = await ExecuteAsync(_batches.Current, async).ConfigureAwait(false);
+                }
+                else
                 {
                     return false;
                 }
 
-                FetchNextBatch();
+                _rows = (await ReadRowsAsync(_page.Records, _soql, async).ConfigureAwait(false)).GetEnumerator();
             }
-
-            return true;
         }
 
-        public async ValueTask<bool> MoveNextAsync()
+        private async Task<SalesforceQueryResult> ExecuteAsync(string soql, bool async)
         {
-            if (_currentResult == null)
+            var client = _queryContext.SalesforceClient;
+            var stopwatch = Stopwatch.StartNew();
+
+            var result = await RunAsync(
+                ct => _soql.IncludeDeleted ? client.ExecuteSoqlIncludingDeletedAsync(soql, ct) : client.ExecuteSoqlAsync(soql, ct),
+                async).ConfigureAwait(false);
+
+            // Parameter values are inlined into the SOQL, so they are only logged with sensitive data logging.
+            var logger = _queryContext.CommandLogger;
+            logger.ExecutedQuery(logger.ShouldLogSensitiveData() ? soql : new SalesforceQuerySqlGenerator().Generate(_soql), stopwatch.Elapsed);
+
+            return result;
+        }
+
+        /// <summary>
+        /// Runs a client call. Synchronous enumeration runs it on the thread pool, so that blocking on it can't deadlock
+        /// under a synchronization context (UI threads, classic ASP.NET).
+        /// </summary>
+        private async Task<TResult> RunAsync<TResult>(Func<CancellationToken, Task<TResult>> call, bool async)
+            => async
+                ? await call(cancellationToken).ConfigureAwait(false)
+                : Task.Run(() => call(cancellationToken), cancellationToken).GetAwaiter().GetResult();
+
+        private async Task<List<ValueBuffer>> ReadRowsAsync(IReadOnlyList<JsonElement> records, SoqlExpression soql, bool async)
+        {
+            var rows = new List<ValueBuffer>(records.Count);
+            foreach (var record in records)
             {
-                await InitializeAsync();
+                rows.Add(await ToValueBufferAsync(record, soql, async).ConfigureAwait(false));
             }
 
-            while (!_recordsEnumerator!.MoveNext())
+            return rows;
+        }
+
+        private async Task<ValueBuffer> ToValueBufferAsync(JsonElement record, SoqlExpression soql, bool async)
+        {
+            var projection = soql.Projection;
+            var values = new object?[projection.Count];
+
+            for (var i = 0; i < values.Length; i++)
             {
-                if (_currentResult!.Done || string.IsNullOrEmpty(_currentResult.NextRecordsUrl))
+                var field = projection[i];
+
+                if (field.Subquery != null)
                 {
-                    return false;
+                    values[i] = await ReadChildRowsAsync(record, field, async).ConfigureAwait(false);
+                    continue;
                 }
 
-                await FetchNextBatchAsync();
+                var value = SalesforceValueReader.ReadField(record, field);
+
+                // Fields of an optional parent are null when there is no parent; the entity is then null.
+                if (value == null && !field.IsOptional && field.Property is { IsNullable: false } property && property.ClrType.IsValueType)
+                {
+                    throw new InvalidOperationException(
+                        $"Salesforce returned null for field '{soql.ObjectName}.{field.Name}', but property "
+                        + $"'{property.DeclaringType.DisplayName()}.{property.Name}' is of non-nullable type '{property.ClrType.Name}'. "
+                        + "Make the property nullable to read records where this field is blank.");
+                }
+
+                values[i] = value;
             }
 
-            return true;
+            return new ValueBuffer(values);
         }
 
-        private void Initialize()
+        /// <summary>Reads a child relationship subquery's records, fetching further pages when there are many.</summary>
+        private async Task<IReadOnlyList<ValueBuffer>> ReadChildRowsAsync(JsonElement record, SoqlField field, bool async)
         {
-            var generator = new SalesforceQuerySqlGenerator();
-            var soql = generator.Generate(_soqlExpression, _queryContext.Parameters);
-            
-            _currentResult = _queryContext.SalesforceClient.ExecuteSoqlAsync(soql, _cancellationToken).GetAwaiter().GetResult();
-            _recordsEnumerator = _currentResult.Records.GetEnumerator();
-        }
+            if (!SalesforceValueReader.TryGetPath(record, field.ResultName, out var element)
+                || element.ValueKind != JsonValueKind.Object
+                || element.Deserialize<SalesforceQueryResult>() is not { } result)
+            {
+                return [];
+            }
 
-        private async Task InitializeAsync()
-        {
-            var generator = new SalesforceQuerySqlGenerator();
-            var soql = generator.Generate(_soqlExpression, _queryContext.Parameters);
-            
-            _currentResult = await _queryContext.SalesforceClient.ExecuteSoqlAsync(soql, _cancellationToken);
-            _recordsEnumerator = _currentResult.Records.GetEnumerator();
-        }
+            var rows = await ReadRowsAsync(result.Records, field.Subquery!, async).ConfigureAwait(false);
 
-        private void FetchNextBatch()
-        {
-            var nextUrl = _currentResult!.NextRecordsUrl!;
-            var nextResult = _queryContext.SalesforceClient.GetNextRecordsAsync(nextUrl, _cancellationToken).GetAwaiter().GetResult();
-            
-            _currentResult = nextResult;
-            _recordsEnumerator = _currentResult.Records.GetEnumerator();
-        }
+            while (result is { Done: false, NextRecordsUrl: { Length: > 0 } nextRecordsUrl })
+            {
+                result = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(nextRecordsUrl, ct), async).ConfigureAwait(false);
+                rows.AddRange(await ReadRowsAsync(result.Records, field.Subquery!, async).ConfigureAwait(false));
+            }
 
-        private async Task FetchNextBatchAsync()
-        {
-            var nextUrl = _currentResult!.NextRecordsUrl!;
-            var nextResult = await _queryContext.SalesforceClient.GetNextRecordsAsync(nextUrl, _cancellationToken);
-            
-            _currentResult = nextResult;
-            _recordsEnumerator = _currentResult.Records.GetEnumerator();
+            return rows;
         }
 
         public void Reset() => throw new NotSupportedException();
 
-        public void Dispose()
-        {
-        }
+        public void Dispose() => _rows?.Dispose();
 
         public ValueTask DisposeAsync()
         {

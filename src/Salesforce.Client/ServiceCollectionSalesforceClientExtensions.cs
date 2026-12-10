@@ -1,0 +1,105 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Http.Resilience;
+using Microsoft.Extensions.Options;
+using Polly;
+using Salesforce.Client.Auth;
+using Salesforce.Client.Configuration;
+
+namespace Salesforce.Client;
+
+public static class ServiceCollectionSalesforceClientExtensions
+{
+    extension(IServiceCollection services)
+    {
+        /// <summary>
+        /// Registers <see cref="ISalesforceClient"/> bound to the given configuration section.
+        /// </summary>
+        public IServiceCollection AddSalesforceClient(string configSectionName = "Salesforce")
+        {
+            services.AddOptions<SalesforceConfig>()
+                .BindConfiguration(configSectionName)
+                .ValidateDataAnnotations();
+
+            return services.AddSalesforceClientCore();
+        }
+
+        /// <summary>
+        /// Registers <see cref="ISalesforceClient"/> configured in code, without requiring <c>IConfiguration</c>.
+        /// </summary>
+        public IServiceCollection AddSalesforceClient(Action<SalesforceConfig> configure)
+        {
+            ArgumentNullException.ThrowIfNull(configure);
+
+            services.AddOptions<SalesforceConfig>()
+                .Configure(configure)
+                .ValidateDataAnnotations();
+
+            return services.AddSalesforceClientCore();
+        }
+
+        private IServiceCollection AddSalesforceClientCore()
+        {
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<SalesforceConfig>, SalesforceConfigValidator>());
+
+            services.AddHttpClient(
+                    SalesforceTokenEndpoint.HttpClientName, (sp, c) =>
+                    {
+                        var options = sp.GetRequiredService<IOptions<SalesforceConfig>>().Value;
+                        c.BaseAddress = new Uri(options.DomainUrl);
+                    })
+                .AddAsKeyed();
+
+            services.TryAddKeyedScoped<ISalesforceAuthenticator, ClientCredentialsAuthenticator>(nameof(AuthenticationFlowType.ClientCredentials));
+            services.TryAddKeyedScoped<ISalesforceAuthenticator, JwtBearerAuthenticator>(nameof(AuthenticationFlowType.JwtBearer));
+
+            services.AddHybridCache();
+            services.TryAddSingleton<SalesforceApiLimits>();
+
+            // Handler order (outermost first): limit tracking -> retries/timeouts -> authentication.
+            // Retries therefore go through authentication again, and limits are read from the final response.
+            var client = services.AddHttpClient<ISalesforceClient, SalesforceClient>((sp, c) =>
+                {
+                    var options = sp.GetRequiredService<IOptions<SalesforceConfig>>().Value;
+
+                    c.BaseAddress = new UriBuilder(options.DomainUrl)
+                    {
+                        Path = $"/services/data/v{options.ApiVersion}/"
+                    }.Uri;
+
+                    // Timeouts are enforced by the resilience pipeline.
+                    c.Timeout = Timeout.InfiniteTimeSpan;
+                });
+
+            client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceLimitInfoHandler>(sp));
+
+            client.AddResilienceHandler("salesforce", static (pipeline, context) =>
+                {
+                    var resilience = context.ServiceProvider.GetRequiredService<IOptions<SalesforceConfig>>().Value.Resilience;
+
+                    pipeline.AddTimeout(resilience.TotalTimeout);
+
+                    if (resilience.MaxRetryAttempts > 0)
+                    {
+                        var retry = new HttpRetryStrategyOptions
+                        {
+                            MaxRetryAttempts = resilience.MaxRetryAttempts,
+                            Delay = resilience.RetryDelay,
+                            BackoffType = DelayBackoffType.Exponential,
+                            UseJitter = true
+                        };
+
+                        // POST/PATCH/DELETE may have been applied even if the response was lost; never resend them.
+                        retry.DisableForUnsafeHttpMethods();
+                        pipeline.AddRetry(retry);
+                    }
+
+                    pipeline.AddTimeout(resilience.AttemptTimeout);
+                });
+
+            client.AddHttpMessageHandler(ActivatorUtilities.GetServiceOrCreateInstance<SalesforceAuthDelegatingHandler>);
+
+            return services;
+        }
+    }
+}

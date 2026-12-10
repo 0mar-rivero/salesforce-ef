@@ -1,0 +1,195 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Salesforce.EntityFrameworkCore.Query.Expressions;
+
+namespace Salesforce.EntityFrameworkCore.Storage.Internal;
+
+/// <summary>
+/// Converts values from Salesforce REST API JSON records into CLR values.
+/// </summary>
+public static partial class SalesforceValueReader
+{
+    /// <summary>
+    /// Reads a field from a record. Relationship paths such as <c>Owner.Name</c> are followed through nested objects;
+    /// a missing or null relationship yields <c>null</c>.
+    /// </summary>
+    public static object? ReadField(JsonElement record, SoqlField field)
+    {
+        if (!TryGetPath(record, field.ResultName, out var current))
+        {
+            return null;
+        }
+
+        try
+        {
+            return ReadValue(current, field.ProviderClrType);
+        }
+        catch (Exception e) when (e is FormatException or InvalidOperationException or JsonException or OverflowException)
+        {
+            throw new InvalidOperationException(
+                $"Could not convert the value of Salesforce field '{field.Name}' ({current.GetRawText()}) to '{field.ProviderClrType.Name}'.",
+                e);
+        }
+    }
+
+    /// <summary>Follows a field path such as <c>Account.Owner.Name</c> through nested relationship objects.</summary>
+    public static bool TryGetPath(JsonElement record, string path, out JsonElement value)
+    {
+        value = record;
+        foreach (var segment in path.Split('.'))
+        {
+            if (value.ValueKind != JsonValueKind.Object || !TryGetPropertyIgnoreCase(value, segment, out value))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static object? ReadValue(JsonElement element, Type type)
+    {
+        if (element.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return null;
+        }
+
+        type = Nullable.GetUnderlyingType(type) ?? type;
+
+        if (type == typeof(string))
+        {
+            return element.ValueKind == JsonValueKind.String ? element.GetString() : element.GetRawText();
+        }
+
+        if (type.IsEnum)
+        {
+            return element.ValueKind == JsonValueKind.String
+                ? Enum.Parse(type, element.GetString()!.Replace(" ", ""), ignoreCase: true)
+                : Enum.ToObject(type, element.GetInt64());
+        }
+
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            var text = element.GetString()!;
+
+            if (type == typeof(DateTime))
+            {
+                return ParseDateTimeOffset(text).UtcDateTime;
+            }
+
+            if (type == typeof(DateTimeOffset))
+            {
+                return ParseDateTimeOffset(text);
+            }
+
+            if (type == typeof(DateOnly))
+            {
+                return text.Length > 10
+                    ? DateOnly.FromDateTime(ParseDateTimeOffset(text).UtcDateTime)
+                    : DateOnly.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
+
+            if (type == typeof(TimeOnly))
+            {
+                // Salesforce Time fields: "10:30:00.000Z"
+                return TimeOnly.Parse(text.TrimEnd('Z'), CultureInfo.InvariantCulture);
+            }
+
+            if (type == typeof(TimeSpan))
+            {
+                return TimeSpan.Parse(text.TrimEnd('Z'), CultureInfo.InvariantCulture);
+            }
+
+            if (type == typeof(Guid))
+            {
+                return Guid.Parse(text);
+            }
+
+            if (type == typeof(bool))
+            {
+                return bool.Parse(text);
+            }
+
+            if (type == typeof(char))
+            {
+                return text.Length > 0 ? text[0] : default;
+            }
+
+            if (typeof(IConvertible).IsAssignableFrom(type))
+            {
+                // Numbers occasionally arrive as strings.
+                return Convert.ChangeType(text, type, CultureInfo.InvariantCulture);
+            }
+        }
+
+        if (type == typeof(bool))
+        {
+            return element.GetBoolean();
+        }
+
+        if (element.ValueKind == JsonValueKind.Number)
+        {
+            // Aggregates (and some number fields) come back with a fractional part, e.g. 42.0.
+            if (IsInteger(type) && !element.TryGetInt64(out _))
+            {
+                return Convert.ChangeType(element.GetDecimal(), type, CultureInfo.InvariantCulture);
+            }
+
+            if (type == typeof(int)) return element.GetInt32();
+            if (type == typeof(long)) return element.GetInt64();
+            if (type == typeof(decimal)) return element.GetDecimal();
+            if (type == typeof(double)) return element.GetDouble();
+            if (type == typeof(float)) return element.GetSingle();
+            if (type == typeof(short)) return element.GetInt16();
+            if (type == typeof(byte)) return element.GetByte();
+            if (type == typeof(uint)) return element.GetUInt32();
+            if (type == typeof(ulong)) return element.GetUInt64();
+            if (type == typeof(ushort)) return element.GetUInt16();
+            if (type == typeof(sbyte)) return element.GetSByte();
+        }
+
+        return element.Deserialize(type);
+    }
+
+    /// <summary>
+    /// Parses Salesforce datetimes such as <c>2024-01-15T10:30:00.000+0000</c> (offset without a colon) as well as
+    /// standard ISO 8601 values and plain dates.
+    /// </summary>
+    public static DateTimeOffset ParseDateTimeOffset(string text)
+    {
+        var normalized = OffsetWithoutColon().Replace(text, "$1:$2");
+        return DateTimeOffset.Parse(
+            normalized,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AllowWhiteSpaces);
+    }
+
+    private static bool IsInteger(Type type)
+        => type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte)
+           || type == typeof(uint) || type == typeof(ulong) || type == typeof(ushort) || type == typeof(sbyte);
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string name, out JsonElement value)
+    {
+        if (element.TryGetProperty(name, out value))
+        {
+            return true;
+        }
+
+        // Salesforce field names are case-insensitive, but the JSON uses the canonical casing.
+        foreach (var property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    [GeneratedRegex(@"([+-]\d{2})(\d{2})$")]
+    private static partial Regex OffsetWithoutColon();
+}

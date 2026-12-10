@@ -12,7 +12,7 @@ public class SalesforceTestStore : TestStore
 
     public override DbContextOptionsBuilder AddProviderOptions(DbContextOptionsBuilder builder)
     {
-        return builder.UseSalesforce("Host=localhost");
+        return builder.UseSalesforce();
     }
 
     public static SalesforceTestStore Create(string name)

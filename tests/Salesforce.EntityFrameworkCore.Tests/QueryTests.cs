@@ -22,7 +22,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -49,7 +49,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -76,7 +76,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -101,7 +101,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -125,7 +125,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -152,7 +152,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -183,7 +183,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -209,7 +209,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -232,7 +232,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -241,8 +241,8 @@ public class QueryTests
         
         var soql = query.ToQueryString();
         
-        // Order of fields might depend on implementation, but usually it follows the anonymous type order
-        Assert.Equal("SELECT Name, Id FROM Account", soql);
+        // Fields are selected in model order; the order doesn't matter to SOQL.
+        Assert.Equal("SELECT Id, Name FROM Account", soql);
     }
 
     [Fact]
@@ -256,7 +256,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -279,7 +279,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -302,7 +302,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -311,8 +311,8 @@ public class QueryTests
         
         var soql = query.ToQueryString();
         
-        // Since no properties are projected, it defaults to all properties for now
-        Assert.Equal("SELECT Id, Name FROM Account", soql);
+        // Nothing is read from the record, so only the Id is selected.
+        Assert.Equal("SELECT Id FROM Account", soql);
     }
 
     [Fact]
@@ -326,7 +326,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -349,7 +349,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
@@ -374,7 +374,7 @@ public class QueryTests
 
         var options = new DbContextOptionsBuilder<TestContext>()
             .UseInternalServiceProvider(serviceProvider)
-            .UseSalesforce("Host=localhost")
+            .UseSalesforce()
             .Options;
 
         using var context = new TestContext(options);
