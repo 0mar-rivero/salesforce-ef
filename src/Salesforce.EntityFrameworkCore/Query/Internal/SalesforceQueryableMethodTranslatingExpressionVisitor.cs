@@ -1,0 +1,767 @@
+using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Storage;
+using Salesforce.EntityFrameworkCore.Query.Expressions;
+
+namespace Salesforce.EntityFrameworkCore.Query.Internal;
+
+/// <summary>
+/// Translates LINQ operators into a <see cref="SoqlExpression"/>. Operators that SOQL cannot express faithfully
+/// return <c>null</c>, which surfaces as EF Core's "could not be translated" error rather than returning wrong results.
+/// </summary>
+/// <remarks>
+/// The value buffer holds the queried object's fields, then each joined parent's fields (one block per entity), then
+/// child relationship subquery columns. Scalar projections read from it by index; unused items are removed when the
+/// query is compiled.
+/// </remarks>
+public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMethodTranslatingExpressionVisitor
+{
+    private readonly bool _isSubquery;
+
+    public SalesforceQueryableMethodTranslatingExpressionVisitor(
+        QueryableMethodTranslatingExpressionVisitorDependencies dependencies,
+        QueryCompilationContext queryCompilationContext)
+        : base(dependencies, queryCompilationContext, subquery: false)
+    {
+    }
+
+    protected SalesforceQueryableMethodTranslatingExpressionVisitor(
+        SalesforceQueryableMethodTranslatingExpressionVisitor parentVisitor)
+        : base(parentVisitor.Dependencies, parentVisitor.QueryCompilationContext, subquery: true)
+    {
+        _isSubquery = true;
+    }
+
+    protected override QueryableMethodTranslatingExpressionVisitor CreateSubqueryVisitor()
+        => new SalesforceQueryableMethodTranslatingExpressionVisitor(this);
+
+    protected override ShapedQueryExpression CreateShapedQueryExpression(IEntityType entityType)
+    {
+        var soql = new SoqlExpression(entityType);
+        if (QueryCompilationContext.Tags.Contains(SalesforceQueryableExtensions.IncludeDeletedTag))
+        {
+            soql = soql.WithIncludeDeleted();
+        }
+
+        return new ShapedQueryExpression(
+            soql,
+            new StructuralTypeShaperExpression(entityType, Binding(soql, 0), nullable: false));
+    }
+
+    /// <summary>A reference to the value buffer, starting at <paramref name="offset"/> (0 for the whole buffer).</summary>
+    internal static ProjectionBindingExpression Binding(SoqlExpression soql, int offset)
+        => new(soql, offset, typeof(ValueBuffer));
+
+    private SoqlTranslator Translator(SoqlExpression soql) => new(soql, TranslateSubquery);
+
+    private static Expression Body(LambdaExpression lambda, Expression shaper)
+        => ReplacingExpressionVisitor.Replace(lambda.Parameters[0], shaper, lambda.Body);
+
+    /// <summary>A query whose rows are entities or projections, onto which filters and orderings can be composed.</summary>
+    private static bool TryGetComposable(ShapedQueryExpression source, out SoqlExpression soql)
+    {
+        if (source.QueryExpression is SoqlExpression { IsCount: false } soqlExpression
+            && source.ShaperExpression is not SoqlGroupingExpression
+            && (soqlExpression.GroupBy.Count > 0 || !soqlExpression.IsAggregate))
+        {
+            soql = soqlExpression;
+            return true;
+        }
+
+        soql = null!;
+        return false;
+    }
+
+    #region Filtering, ordering and paging
+
+    protected override ShapedQueryExpression? TranslateWhere(ShapedQueryExpression source, LambdaExpression predicate)
+    {
+        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset)
+        {
+            return null;
+        }
+
+        var translator = Translator(soql);
+        var translated = translator.TranslatePredicate(Body(predicate, source.ShaperExpression));
+        if (translated == null)
+        {
+            return null;
+        }
+
+        if (translator.Correlation is var (outer, inner))
+        {
+            // Correlation to an enclosing query only exists in subqueries (child relationships, semi-joins).
+            if (!_isSubquery || soql.Correlation != null)
+            {
+                return null;
+            }
+
+            soql = soql.WithCorrelation(outer, inner);
+        }
+
+        return translated switch
+        {
+            SoqlBool { Value: true } => source.UpdateQueryExpression(soql),
+            // Filters after GroupBy(...).Select(...) apply to groups.
+            _ when soql.GroupBy.Count > 0 => source.UpdateQueryExpression(soql.WithHaving(translated)),
+            _ => source.UpdateQueryExpression(soql.WithPredicate(translated))
+        };
+    }
+
+    protected override ShapedQueryExpression? TranslateOrderBy(ShapedQueryExpression source, LambdaExpression keySelector, bool ascending)
+        => TranslateOrdering(source, keySelector, ascending, thenBy: false);
+
+    protected override ShapedQueryExpression? TranslateThenBy(ShapedQueryExpression source, LambdaExpression keySelector, bool ascending)
+        => TranslateOrdering(source, keySelector, ascending, thenBy: true);
+
+    private ShapedQueryExpression? TranslateOrdering(ShapedQueryExpression source, LambdaExpression keySelector, bool ascending, bool thenBy)
+    {
+        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || (thenBy && soql.Orderings.Count == 0))
+        {
+            return null;
+        }
+
+        var field = Translator(soql).TranslateField(Body(keySelector, source.ShaperExpression));
+
+        // Functions (aggregates, date functions) can only be ordered by in grouped queries.
+        if (field == null || field.Subquery != null || (field.Function != null && soql.GroupBy.Count == 0))
+        {
+            return null;
+        }
+
+        var ordering = new SoqlOrdering(field, ascending);
+        return source.UpdateQueryExpression(soql.WithOrderings(thenBy ? [..soql.Orderings, ordering] : [ordering]));
+    }
+
+    protected override ShapedQueryExpression? TranslateTake(ShapedQueryExpression source, Expression count)
+    {
+        // Take after Take would need min(a, b); not worth emulating.
+        if (!TryGetComposable(source, out var soql) || soql.Limit != null || !IsValue(count))
+        {
+            return null;
+        }
+
+        return source.UpdateQueryExpression(soql.WithLimit(count));
+    }
+
+    protected override ShapedQueryExpression? TranslateSkip(ShapedQueryExpression source, Expression count)
+    {
+        // SOQL applies OFFSET before LIMIT, so Take(n).Skip(m) can't be expressed.
+        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || !IsValue(count))
+        {
+            return null;
+        }
+
+        return source.UpdateQueryExpression(soql.WithOffset(count));
+    }
+
+    #endregion
+
+    #region Projection and relationships
+
+    protected override ShapedQueryExpression TranslateSelect(ShapedQueryExpression source, LambdaExpression selector)
+    {
+        // EF Core reports a translation failure for a null result.
+        if (source.QueryExpression is not SoqlExpression { IsCount: false } soql)
+        {
+            return null!;
+        }
+
+        if (source.ShaperExpression is SoqlGroupingExpression grouping)
+        {
+            return TranslateGroupSelect(soql, grouping, Body(selector, grouping))!;
+        }
+
+        if (selector.Body == selector.Parameters[0])
+        {
+            return source;
+        }
+
+        var rewriter = new ProjectionRewriter(this, soql);
+        var body = rewriter.Visit(Body(selector, source.ShaperExpression))!;
+
+        return rewriter.Failed
+            ? null!
+            : source.UpdateQueryExpression(rewriter.Soql).UpdateShaperExpression(body);
+    }
+
+    /// <summary>
+    /// Replaces field accesses with value-buffer reads, and translates collection navigations into child
+    /// relationship subqueries.
+    /// </summary>
+    private sealed class ProjectionRewriter(SalesforceQueryableMethodTranslatingExpressionVisitor visitor, SoqlExpression soql)
+        : ExpressionVisitor
+    {
+        public SoqlExpression Soql { get; private set; } = soql;
+        public bool Failed { get; private set; }
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (node == null || Failed || node is StructuralTypeShaperExpression or SoqlCollectionShaperExpression)
+            {
+                return node;
+            }
+
+            if (new SoqlTranslator(Soql).Resolve(node) is { IsOuter: false, Index: >= 0, Field.IsPlainField: true } reference)
+            {
+                return CreateRead(Soql, reference.Field, reference.Index, node.Type);
+            }
+
+            return base.Visit(node);
+        }
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            switch (node)
+            {
+                case IncludeExpression include:
+                {
+                    var entity = Visit(include.EntityExpression)!;
+                    var navigation = include.NavigationExpression is MaterializeCollectionNavigationExpression collection
+                        ? TranslateCollection(collection.Subquery, include.Navigation, include.NavigationExpression.Type, forInclude: true)
+                        : Visit(include.NavigationExpression)!;
+                    return include.Update(entity, navigation);
+                }
+
+                case MaterializeCollectionNavigationExpression collection:
+                    return TranslateCollection(collection.Subquery, collection.Navigation, node.Type, forInclude: false);
+
+                default:
+                    return base.VisitExtension(node);
+            }
+        }
+
+        private Expression TranslateCollection(Expression subquery, INavigationBase navigation, Type type, bool forInclude)
+        {
+            // Only the queried object (not joined parents) can have child relationship subqueries.
+            if (navigation is not INavigation { IsCollection: true, ForeignKey: var foreignKey }
+                || visitor.TranslateSubquery(subquery) is not { QueryExpression: SoqlExpression child } translated
+                || child is { IsCount: true } or { IsAggregate: true } or { Offset: not null }
+                || child.Correlation is not var (outer, inner)
+                || outer.Name.Contains('.')
+                || inner.Property == null
+                || !foreignKey.Properties.Contains(inner.Property))
+            {
+                Failed = true;
+                return Expression.Constant(null, type);
+            }
+
+            child = child.AsChildSubquery(navigation.GetSalesforceChildRelationshipName());
+            Soql = Soql.AddSubquery(child, out var index);
+
+            return new SoqlCollectionShaperExpression(
+                index,
+                translated.ShaperExpression,
+                child,
+                forInclude ? navigation : null,
+                navigation.TargetEntityType.ClrType,
+                type);
+        }
+    }
+
+    /// <summary>Reads a field from the value buffer, applying the property's value converter.</summary>
+    internal static Expression CreateRead(SoqlExpression soql, SoqlField field, int index, Type targetType)
+    {
+        Expression read = Expression.Call(
+            SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(MakeNullable(field.ProviderClrType)),
+            Binding(soql, 0),
+            Expression.Constant(index));
+
+        var converter = field.Property?.GetTypeMapping().Converter;
+        if (converter != null)
+        {
+            var fromProvider = converter.ConvertFromProviderExpression;
+            var providerValue = Expression.Variable(read.Type, "providerValue");
+
+            // providerValue == null ? default : convert(providerValue)
+            var converted = ReplacingExpressionVisitor.Replace(
+                fromProvider.Parameters[0], Expression.Convert(providerValue, fromProvider.Parameters[0].Type), fromProvider.Body);
+            var resultType = MakeNullable(converted.Type);
+
+            read = Expression.Block(
+                [providerValue],
+                Expression.Assign(providerValue, read),
+                Expression.Condition(
+                    Expression.Equal(providerValue, Expression.Constant(null, read.Type)),
+                    Expression.Default(resultType),
+                    Expression.Convert(converted, resultType)));
+        }
+
+        return read.Type == targetType ? read : Expression.Convert(read, targetType);
+    }
+
+    private static Type MakeNullable(Type type)
+        => type.IsValueType && Nullable.GetUnderlyingType(type) == null ? typeof(Nullable<>).MakeGenericType(type) : type;
+
+    private static Type Unwrap(Type type) => Nullable.GetUnderlyingType(type) ?? type;
+
+    protected override ShapedQueryExpression? TranslateLeftJoin(
+        ShapedQueryExpression outer, ShapedQueryExpression inner,
+        LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector)
+        => TranslateParentJoin(outer, inner, outerKeySelector, innerKeySelector, resultSelector, optional: true);
+
+    protected override ShapedQueryExpression? TranslateJoin(
+        ShapedQueryExpression outer, ShapedQueryExpression inner,
+        LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector)
+        => TranslateParentJoin(outer, inner, outerKeySelector, innerKeySelector, resultSelector, optional: false);
+
+    /// <summary>
+    /// Joins produced by reference navigations (<c>contact.Account</c>) become parent relationship fields
+    /// (<c>Account.Name</c>) of the same query. Other joins aren't expressible in SOQL.
+    /// </summary>
+    private ShapedQueryExpression? TranslateParentJoin(
+        ShapedQueryExpression outer, ShapedQueryExpression inner,
+        LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector,
+        bool optional)
+    {
+        if (!TryGetComposable(outer, out var soql)
+            || soql.HasLimitOrOffset
+            || soql.IsAggregate
+            || inner.QueryExpression is not SoqlExpression { IsCount: false, Predicate: null, HasLimitOrOffset: false, Blocks.Count: 1, Orderings.Count: 0 } innerSoql
+            || innerSoql.Projection.Any(f => f.Subquery != null)
+            || inner.ShaperExpression is not StructuralTypeShaperExpression)
+        {
+            return null;
+        }
+
+        var outerKey = Translator(soql).TranslateField(Body(outerKeySelector, outer.ShaperExpression));
+        var innerKey = Translator(innerSoql).TranslateField(Body(innerKeySelector, inner.ShaperExpression));
+
+        if (outerKey is not { IsPlainField: true, Property: { } foreignKeyProperty }
+            || innerKey?.Property is not { } principalKey
+            || !principalKey.IsPrimaryKey())
+        {
+            return null;
+        }
+
+        var foreignKey = foreignKeyProperty.GetContainingForeignKeys()
+            .FirstOrDefault(fk => fk.PrincipalEntityType == innerSoql.EntityType && fk.Properties.Count == 1);
+        if (foreignKey == null)
+        {
+            return null;
+        }
+
+        // A parent of a joined parent: Account.Owner
+        var lastDot = outerKey.Name.LastIndexOf('.');
+        var path = (lastDot < 0 ? "" : outerKey.Name[..(lastDot + 1)]) + foreignKey.GetSalesforceParentRelationshipName();
+        var nullable = optional || outerKey.IsOptional;
+
+        var joined = soql.AddJoin(innerSoql.EntityType, path, nullable, out var offset);
+        if (!optional)
+        {
+            // An inner join only keeps rows that have a parent.
+            joined = joined.WithPredicate(new SoqlBinary("!=", outerKey, new SoqlValue(Expression.Constant(null, typeof(string)), outerKey.Property)));
+        }
+
+        var innerShaper = new StructuralTypeShaperExpression(innerSoql.EntityType, Binding(joined, offset), nullable);
+        var shaper = new ReplacingExpressionVisitor(
+                [resultSelector.Parameters[0], resultSelector.Parameters[1]],
+                [outer.ShaperExpression, innerShaper])
+            .Visit(resultSelector.Body);
+
+        return new ShapedQueryExpression(joined, shaper);
+    }
+
+    #endregion
+
+    #region Grouping and aggregates
+
+    protected override ShapedQueryExpression? TranslateGroupBy(
+        ShapedQueryExpression source, LambdaExpression keySelector, LambdaExpression? elementSelector, LambdaExpression? resultSelector)
+    {
+        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || soql.IsAggregate)
+        {
+            return null;
+        }
+
+        var keyBody = Body(keySelector, source.ShaperExpression);
+        var keyFields = new List<SoqlField>();
+        if (!CollectKeyFields(keyBody, Translator(soql), keyFields))
+        {
+            return null;
+        }
+
+        var elementBody = elementSelector == null ? source.ShaperExpression : Body(elementSelector, source.ShaperExpression);
+        var grouping = new SoqlGroupingExpression(
+            keyBody, elementBody, typeof(IGrouping<,>).MakeGenericType(keyBody.Type, elementBody.Type));
+        var grouped = soql.WithGroupBy(keyFields);
+
+        if (resultSelector == null)
+        {
+            return new ShapedQueryExpression(grouped, grouping);
+        }
+
+        // GroupBy(key, (key, elements) => ...)
+        var body = new ReplacingExpressionVisitor(
+                [resultSelector.Parameters[0], resultSelector.Parameters[1]],
+                [Expression.Property(grouping, "Key"), grouping])
+            .Visit(resultSelector.Body);
+
+        return TranslateGroupSelect(grouped, grouping, body);
+    }
+
+    private static bool CollectKeyFields(Expression key, SoqlTranslator translator, List<SoqlField> fields)
+    {
+        switch (key)
+        {
+            case NewExpression @new:
+                return @new.Arguments.All(a => CollectKeyFields(a, translator, fields));
+            case MemberInitExpression init:
+                return init.Bindings.All(b => b is MemberAssignment assignment && CollectKeyFields(assignment.Expression, translator, fields));
+        }
+
+        if (translator.Resolve(key) is not { IsOuter: false } reference || reference.Field.Subquery != null || reference.Field.IsAggregate)
+        {
+            return false;
+        }
+
+        if (!fields.Contains(reference.Field))
+        {
+            fields.Add(reference.Field);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// <c>GroupBy(...).Select(g => new { g.Key, Count = g.Count(), Total = g.Sum(x => x.Amount) })</c>: selects the
+    /// grouped fields and aggregates.
+    /// </summary>
+    private ShapedQueryExpression? TranslateGroupSelect(SoqlExpression soql, SoqlGroupingExpression grouping, Expression body)
+    {
+        var rewriter = new GroupSelectRewriter(soql, grouping, Translator(soql));
+        var shaper = rewriter.Visit(body)!;
+
+        return rewriter.Failed ? null : new ShapedQueryExpression(soql.AsAggregate(rewriter.Items), shaper);
+    }
+
+    private sealed class GroupSelectRewriter(SoqlExpression soql, SoqlGroupingExpression grouping, SoqlTranslator translator)
+        : ExpressionVisitor
+    {
+        public List<SoqlField> Items { get; } = [];
+        public bool Failed { get; private set; }
+        private SoqlTranslator Translator => translator;
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (Failed || node == null)
+            {
+                return node;
+            }
+
+            if (node == grouping)
+            {
+                // The grouping itself (e.g. g.ToList()) can't be selected; only its key and aggregates.
+                Failed = true;
+                return node;
+            }
+
+            return base.Visit(node);
+        }
+
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            if (node.Expression == grouping && node.Member.Name == "Key")
+            {
+                return new KeyRewriter(this).Visit(grouping.KeySelector)!;
+            }
+
+            // g.Key.Name: member access on the rewritten key
+            var instance = Visit(node.Expression);
+            switch (instance)
+            {
+                case NewExpression { Members: { } members } @new when members.IndexOf(node.Member) is var i and >= 0:
+                    return @new.Arguments[i];
+                case MemberInitExpression init
+                    when init.Bindings.OfType<MemberAssignment>().FirstOrDefault(b => b.Member == node.Member) is { } binding:
+                    return binding.Expression;
+                default:
+                    return node.Update(instance);
+            }
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            var method = node.Method;
+            if ((method.DeclaringType != typeof(Enumerable) && method.DeclaringType != typeof(Queryable)) || node.Arguments.Count == 0)
+            {
+                return base.VisitMethodCall(node);
+            }
+
+            var source = StripAsQueryable(node.Arguments[0]);
+            LambdaExpression? selector = node.Arguments.Count == 2 ? SoqlTranslator.StripQuote(node.Arguments[1]) as LambdaExpression : null;
+
+            // g.Select(x => x.Amount).Sum()
+            if (source is MethodCallExpression { Method.Name: nameof(Enumerable.Select), Arguments.Count: 2 } select
+                && StripAsQueryable(select.Arguments[0]) == grouping
+                && node.Arguments.Count == 1)
+            {
+                selector = SoqlTranslator.StripQuote(select.Arguments[1]) as LambdaExpression;
+                source = grouping;
+            }
+
+            if (source != grouping)
+            {
+                return base.VisitMethodCall(node);
+            }
+
+            switch (method.Name)
+            {
+                case nameof(Enumerable.Count) or nameof(Enumerable.LongCount) when node.Arguments.Count == 1:
+                {
+                    var key = soql.EntityType.FindPrimaryKey()?.Properties[0];
+                    return AddAggregate(new SoqlField(key?.GetSalesforceFieldName() ?? "Id", Unwrap(node.Type), null), "COUNT", node.Type);
+                }
+
+                case nameof(Enumerable.Sum) or nameof(Enumerable.Min) or nameof(Enumerable.Max) or nameof(Enumerable.Average)
+                    when selector != null:
+                {
+                    var element = ReplacingExpressionVisitor.Replace(selector.Parameters[0], grouping.ElementSelector, selector.Body);
+                    if (translator.TranslateField(element) is not { IsPlainField: true } field)
+                    {
+                        Failed = true;
+                        return node;
+                    }
+
+                    var function = method.Name switch
+                    {
+                        nameof(Enumerable.Sum) => "SUM",
+                        nameof(Enumerable.Min) => "MIN",
+                        nameof(Enumerable.Max) => "MAX",
+                        _ => "AVG"
+                    };
+
+                    return AddAggregate(
+                        field with { ProviderClrType = function is "SUM" or "AVG" ? Unwrap(node.Type) : Unwrap(field.ProviderClrType) },
+                        function,
+                        node.Type);
+                }
+
+                default:
+                    Failed = true;
+                    return node;
+            }
+        }
+
+        /// <summary>EF Core rewrites <c>g.Count()</c> as <c>g.AsQueryable().Count()</c>.</summary>
+        private static Expression StripAsQueryable(Expression expression)
+        {
+            expression = SoqlTranslator.StripConvert(expression);
+            while (expression is MethodCallExpression { Method.Name: nameof(Queryable.AsQueryable) or nameof(Enumerable.AsEnumerable), Arguments.Count: 1 } call)
+            {
+                expression = SoqlTranslator.StripConvert(call.Arguments[0]);
+            }
+
+            return expression;
+        }
+
+        private Expression AddAggregate(SoqlField field, string function, Type type)
+        {
+            Items.Add(field with
+            {
+                Function = function,
+                IsAggregate = true,
+                Alias = "a" + Items.Count,
+                Property = null,
+                IsOptional = true
+            });
+
+            // A group has at least one row, so null only comes from all-null inputs; non-nullable results get default.
+            var readType = type.IsValueType && Nullable.GetUnderlyingType(type) == null
+                ? Unwrap(Items[^1].ProviderClrType)
+                : MakeNullable(Unwrap(Items[^1].ProviderClrType));
+            Expression read = Expression.Call(
+                SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(readType),
+                Binding(soql, 0),
+                Expression.Constant(Items.Count - 1));
+
+            return read.Type == type ? read : Expression.Convert(read, type);
+        }
+
+        public Expression AddGroupField(SoqlField field, Type type)
+        {
+            var index = Items.FindIndex(i => !i.IsAggregate && i.Expression == field.Expression);
+            if (index < 0)
+            {
+                Items.Add(field with { Alias = "g" + Items.Count, IsOptional = true });
+                index = Items.Count - 1;
+            }
+
+            return CreateRead(soql, Items[index], index, type);
+        }
+
+        private sealed class KeyRewriter(GroupSelectRewriter owner) : ExpressionVisitor
+        {
+            public override Expression? Visit(Expression? node)
+                => node != null && owner.Translator.Resolve(node) is { IsOuter: false } reference && !reference.Field.IsAggregate
+                    ? owner.AddGroupField(reference.Field, node.Type)
+                    : base.Visit(node);
+        }
+    }
+
+    protected override ShapedQueryExpression? TranslateSum(ShapedQueryExpression source, LambdaExpression? selector, Type resultType)
+        => TranslateAggregate(source, selector, resultType, "SUM");
+
+    protected override ShapedQueryExpression? TranslateAverage(ShapedQueryExpression source, LambdaExpression? selector, Type resultType)
+        => TranslateAggregate(source, selector, resultType, "AVG");
+
+    protected override ShapedQueryExpression? TranslateMin(ShapedQueryExpression source, LambdaExpression? selector, Type resultType)
+        => TranslateAggregate(source, selector, resultType, "MIN");
+
+    protected override ShapedQueryExpression? TranslateMax(ShapedQueryExpression source, LambdaExpression? selector, Type resultType)
+        => TranslateAggregate(source, selector, resultType, "MAX");
+
+    /// <summary><c>Sum</c>/<c>Min</c>/<c>Max</c>/<c>Average</c> over the whole result: <c>SELECT SUM(Amount) a0 FROM ...</c>.</summary>
+    private ShapedQueryExpression? TranslateAggregate(ShapedQueryExpression source, LambdaExpression? selector, Type resultType, string function)
+    {
+        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || soql.IsAggregate)
+        {
+            return null;
+        }
+
+        var expression = selector == null ? source.ShaperExpression : Body(selector, source.ShaperExpression);
+        if (Translator(soql).TranslateField(expression) is not { IsPlainField: true } field)
+        {
+            return null;
+        }
+
+        var item = field with
+        {
+            Function = function,
+            IsAggregate = true,
+            Alias = "a0",
+            Property = null,
+            IsOptional = true,
+            ProviderClrType = function is "SUM" or "AVG" ? Unwrap(resultType) : Unwrap(field.ProviderClrType)
+        };
+        var aggregate = soql.AsAggregate([item]);
+
+        // SUM of no rows is 0 in LINQ; MIN/MAX/AVG of no rows throw unless the result type is nullable.
+        var isNullable = !resultType.IsValueType || Nullable.GetUnderlyingType(resultType) != null;
+        var method = function == "SUM"
+            ? SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(isNullable ? MakeNullable(item.ProviderClrType) : item.ProviderClrType)
+            : isNullable
+                ? SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(MakeNullable(item.ProviderClrType))
+                : SalesforceShaperMethods.ReadRequiredAggregateMethod.MakeGenericMethod(item.ProviderClrType);
+        Expression read = Expression.Call(method, Binding(aggregate, 0), Expression.Constant(0));
+
+        if (function == "SUM" && isNullable && resultType.IsValueType)
+        {
+            // Sum of a nullable sequence is never null.
+            read = Expression.Coalesce(read, Expression.Default(item.ProviderClrType));
+        }
+
+        return new ShapedQueryExpression(aggregate, read.Type == resultType ? read : Expression.Convert(read, resultType))
+            .UpdateResultCardinality(ResultCardinality.Single);
+    }
+
+    #endregion
+
+    #region Element operators and counts
+
+    protected override ShapedQueryExpression? TranslateFirstOrDefault(
+        ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty)
+        => TranslateSingleResult(source, predicate, returnType, returnDefaultOnEmpty, limit: 1);
+
+    protected override ShapedQueryExpression? TranslateSingleOrDefault(
+        ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty)
+        // Fetch two rows so that EF Core can detect (and throw for) more than one match.
+        => TranslateSingleResult(source, predicate, returnType, returnDefaultOnEmpty, limit: 2);
+
+    private ShapedQueryExpression? TranslateSingleResult(
+        ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty, int limit)
+    {
+        if (predicate != null)
+        {
+            source = TranslateWhere(source, predicate)!;
+            if (source == null)
+            {
+                return null;
+            }
+        }
+
+        if (!TryGetComposable(source, out var soql) || soql.Limit != null)
+        {
+            return null;
+        }
+
+        source = source.UpdateQueryExpression(soql.WithLimit(Expression.Constant(limit)));
+
+        if (source.ShaperExpression.Type != returnType)
+        {
+            source = source.UpdateShaperExpression(Expression.Convert(source.ShaperExpression, returnType));
+        }
+
+        return source.UpdateResultCardinality(returnDefaultOnEmpty ? ResultCardinality.SingleOrDefault : ResultCardinality.Single);
+    }
+
+    protected override ShapedQueryExpression? TranslateCount(ShapedQueryExpression source, LambdaExpression? predicate)
+        => TranslateCountCore(source, predicate, typeof(int));
+
+    protected override ShapedQueryExpression? TranslateLongCount(ShapedQueryExpression source, LambdaExpression? predicate)
+        => TranslateCountCore(source, predicate, typeof(long));
+
+    protected override ShapedQueryExpression? TranslateAny(ShapedQueryExpression source, LambdaExpression? predicate)
+    {
+        var count = TranslateCountCore(source, predicate, typeof(int));
+
+        return count?.UpdateShaperExpression(
+            Expression.GreaterThan(count.ShaperExpression, Expression.Constant(0)));
+    }
+
+    private ShapedQueryExpression? TranslateCountCore(ShapedQueryExpression source, LambdaExpression? predicate, Type resultType)
+    {
+        if (predicate != null)
+        {
+            source = TranslateWhere(source, predicate)!;
+            if (source == null)
+            {
+                return null;
+            }
+        }
+
+        // COUNT() doesn't apply LIMIT/OFFSET the way LINQ does, and can't count groups; refuse rather than miscount.
+        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || soql.GroupBy.Count > 0)
+        {
+            return null;
+        }
+
+        var countSoql = soql.AsCount();
+        var read = Expression.Call(
+            SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(typeof(int)), Binding(countSoql, 0), Expression.Constant(0));
+
+        return new ShapedQueryExpression(countSoql, Expression.Convert(read, resultType))
+            .UpdateResultCardinality(ResultCardinality.Single);
+    }
+
+    #endregion
+
+    private static bool IsValue(Expression expression)
+        => expression is ConstantExpression or QueryParameterExpression;
+
+    #region Unsupported operators
+
+    protected override ShapedQueryExpression? TranslateAll(ShapedQueryExpression source, LambdaExpression predicate) => null;
+    protected override ShapedQueryExpression? TranslateCast(ShapedQueryExpression source, Type castType) => null;
+    protected override ShapedQueryExpression? TranslateConcat(ShapedQueryExpression source1, ShapedQueryExpression source2) => null;
+    protected override ShapedQueryExpression? TranslateContains(ShapedQueryExpression source, Expression item) => null;
+    protected override ShapedQueryExpression? TranslateDefaultIfEmpty(ShapedQueryExpression source, Expression? defaultValue) => null;
+    protected override ShapedQueryExpression? TranslateDistinct(ShapedQueryExpression source) => null;
+    protected override ShapedQueryExpression? TranslateElementAtOrDefault(ShapedQueryExpression source, Expression index, bool returnDefaultOnEmpty) => null;
+    protected override ShapedQueryExpression? TranslateExcept(ShapedQueryExpression source1, ShapedQueryExpression source2) => null;
+    protected override ShapedQueryExpression? TranslateGroupJoin(ShapedQueryExpression outer, ShapedQueryExpression inner, LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector) => null;
+    protected override ShapedQueryExpression? TranslateIntersect(ShapedQueryExpression source1, ShapedQueryExpression source2) => null;
+    protected override ShapedQueryExpression? TranslateLastOrDefault(ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty) => null;
+    protected override ShapedQueryExpression? TranslateOfType(ShapedQueryExpression source, Type resultType) => null;
+    protected override ShapedQueryExpression? TranslateReverse(ShapedQueryExpression source) => null;
+    protected override ShapedQueryExpression? TranslateRightJoin(ShapedQueryExpression outer, ShapedQueryExpression inner, LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector) => null;
+    protected override ShapedQueryExpression? TranslateSelectMany(ShapedQueryExpression source, LambdaExpression collectionSelector, LambdaExpression resultSelector) => null;
+    protected override ShapedQueryExpression? TranslateSelectMany(ShapedQueryExpression source, LambdaExpression selector) => null;
+    protected override ShapedQueryExpression? TranslateSkipWhile(ShapedQueryExpression source, LambdaExpression predicate) => null;
+    protected override ShapedQueryExpression? TranslateTakeWhile(ShapedQueryExpression source, LambdaExpression predicate) => null;
+    protected override ShapedQueryExpression? TranslateUnion(ShapedQueryExpression source1, ShapedQueryExpression source2) => null;
+
+    #endregion
+}

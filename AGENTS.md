@@ -1,0 +1,74 @@
+# Agent Notes
+
+## Project Intent
+
+This repository is intended to become an Entity Framework Core provider for Salesforce. Keep the provider boundary clean: Salesforce API concerns should be isolated from EF Core query translation, metadata, and provider services.
+
+## Current State
+
+- Solution file: `salesforce-ef.slnx`
+- Current project: `SalesforceEFCore`
+- Target framework: `net10.0`
+- Nullable reference types and implicit usings are enabled.
+
+## Proposed Solution Layout
+
+Use separate projects for the Salesforce transport/client layer, the EF Core provider layer, and their tests:
+
+- `Salesforce.Client`
+  - Owns Salesforce authentication, HTTP calls, API versioning, SOQL/SOSL execution, REST/Bulk API integration, pagination, retries, and Salesforce error mapping.
+  - Should not reference EF Core.
+- `SalesforceEFCore`
+  - Owns EF Core provider integration, query translation, type mapping, migrations behavior if supported, change tracking/write behavior, and `DbContextOptionsBuilder` extensions.
+  - May depend on `Salesforce.Client`.
+- `Salesforce.Client.Tests`
+  - Unit and integration-style tests for the Salesforce client layer.
+  - Prefer mocked HTTP handlers for deterministic behavior.
+- `SalesforceEFCore.Tests`
+  - Provider tests for model building, query translation, generated SOQL, type mapping, and save behavior.
+
+Consider adding these later if the project grows:
+
+- `SalesforceEFCore.Abstractions`
+  - Only if shared public contracts become necessary and are stable enough to justify a separate package.
+- `SalesforceEFCore.Design`
+  - Only if EF Core design-time services are needed for tooling integration.
+- `samples/`
+  - Small runnable examples showing connection setup, entity configuration, querying, and writes.
+
+## Design Guidance
+
+- Treat Salesforce as a remote API, not a relational database. Avoid leaking relational assumptions into the client layer.
+- Keep SOQL generation testable without making live Salesforce calls.
+- Prefer explicit mappings for Salesforce object names, field names, ID fields, relationships, and unsupported CLR/EF concepts.
+- Make unsupported EF Core operations fail clearly with actionable exceptions.
+- Keep authentication pluggable. Do not bake a single OAuth flow into the EF provider.
+- Avoid storing secrets in source files, test data, or committed configuration.
+
+## Testing Guidance
+
+- Use fast unit tests for query translation and client request construction.
+- Use mocked `HttpMessageHandler` or equivalent test infrastructure for API tests.
+- **Specification Tests**: Use the EF Core specification test suite for long-term compatibility. 
+    - Base classes are in `Microsoft.EntityFrameworkCore.Specification.Tests`.
+    - Infrastructure is in `tests/Salesforce.EntityFrameworkCore.Tests/TestUtilities`.
+    - Implement new test classes by inheriting from `*QueryTestBase` and using `NorthwindQuerySalesforceFixture`.
+    - Note: Navigations are currently ignored in `OnModelCreating` to focus on flat entity queries.
+- Put live Salesforce tests behind an explicit opt-in environment variable and document required environment variables before adding them.
+- Add regression tests whenever fixing translation, mapping, or API error-handling bugs.
+
+## Development Commands
+
+From the repository root:
+
+```powershell
+dotnet restore salesforce-ef.slnx
+dotnet build salesforce-ef.slnx
+dotnet test salesforce-ef.slnx
+```
+
+## Repository Hygiene
+
+- Do not commit `bin/`, `obj/`, local IDE state, secrets, or generated credentials.
+- Keep public APIs small until the provider shape is proven by tests.
+- Prefer source-compatible changes while the package surface is still emerging, but document intentional breaking changes in the README once packages exist.

@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="Salesforce.Client.Sample/Salesforce.Client.Sample.csproj" />
+  <Project Path="src/Salesforce.Client/Salesforce.Client.csproj" />
+  <Project Path="src/Salesforce.EntityFrameworkCore/Salesforce.EntityFrameworkCore.csproj" />
+  <Project Path="tests/Salesforce.Client.Tests/Salesforce.Client.Tests.csproj" />
+  <Project Path="tests/Salesforce.EntityFrameworkCore.Tests/Salesforce.EntityFrameworkCore.Tests.csproj" />
+</Solution>

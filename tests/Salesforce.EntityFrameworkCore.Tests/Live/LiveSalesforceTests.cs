@@ -1,0 +1,354 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Salesforce.Client;
+using Salesforce.Client.Configuration;
+using Xunit.Abstractions;
+
+namespace Salesforce.EntityFrameworkCore.Tests.Live;
+
+/// <summary>
+/// Settings for tests against a real Salesforce org. See the README ("Live tests") for setup.
+/// </summary>
+public static class LiveSettings
+{
+    public const string EnabledVariable = "SALESFORCE_LIVE_TESTS";
+    public const string DomainUrlVariable = "SALESFORCE_DOMAIN_URL";
+    public const string ClientIdVariable = "SALESFORCE_CLIENT_ID";
+    public const string ClientSecretVariable = "SALESFORCE_CLIENT_SECRET";
+    public const string ApiVersionVariable = "SALESFORCE_API_VERSION";
+    public const string JwtUsernameVariable = "SALESFORCE_JWT_USERNAME";
+    public const string JwtPrivateKeyFileVariable = "SALESFORCE_JWT_PRIVATE_KEY_FILE";
+
+    /// <summary>Records created by live tests are named with this prefix, so leftovers are easy to find.</summary>
+    public const string RecordPrefix = "efcore-live-";
+
+    public static bool Enabled => Environment.GetEnvironmentVariable(EnabledVariable) == "1";
+
+    public static SalesforceConfig CreateConfig()
+    {
+        var config = new SalesforceConfig
+        {
+            DomainUrl = Required(DomainUrlVariable),
+            Authentication = new SalesforceAuthenticationConfig
+            {
+                Flow = AuthenticationFlowType.ClientCredentials,
+                ClientId = Required(ClientIdVariable),
+                ClientSecret = Required(ClientSecretVariable)
+            }
+        };
+
+        if (Environment.GetEnvironmentVariable(ApiVersionVariable) is { Length: > 0 } apiVersion)
+        {
+            config.ApiVersion = apiVersion;
+        }
+
+        return config;
+    }
+
+    public static bool JwtEnabled
+        => Enabled
+           && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(JwtUsernameVariable))
+           && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(JwtPrivateKeyFileVariable));
+
+    /// <summary>The same org, authenticated with the JWT bearer flow instead of client credentials.</summary>
+    public static SalesforceConfig CreateJwtConfig()
+    {
+        var config = CreateConfig();
+        config.Authentication = new SalesforceAuthenticationConfig
+        {
+            Flow = AuthenticationFlowType.JwtBearer,
+            ClientId = Required(ClientIdVariable),
+            Username = Required(JwtUsernameVariable),
+            PrivateKeyFile = Required(JwtPrivateKeyFileVariable)
+        };
+        return config;
+    }
+
+    private static string Required(string variable)
+        => Environment.GetEnvironmentVariable(variable) is { Length: > 0 } value
+            ? value
+            : throw new InvalidOperationException($"Live tests are enabled but the environment variable '{variable}' is not set.");
+}
+
+/// <summary>A test that runs only when <c>SALESFORCE_LIVE_TESTS=1</c>.</summary>
+public sealed class LiveFactAttribute : FactAttribute
+{
+    public LiveFactAttribute()
+    {
+        if (!LiveSettings.Enabled)
+        {
+            Skip = $"Live Salesforce test. Set {LiveSettings.EnabledVariable}=1 and the connection variables to run it.";
+        }
+    }
+}
+
+/// <summary>A live test that also needs the JWT bearer variables.</summary>
+public sealed class LiveJwtFactAttribute : FactAttribute
+{
+    public LiveJwtFactAttribute()
+    {
+        if (!LiveSettings.JwtEnabled)
+        {
+            Skip = $"Live JWT test. Set {LiveSettings.EnabledVariable}=1, {LiveSettings.JwtUsernameVariable} and {LiveSettings.JwtPrivateKeyFileVariable} to run it.";
+        }
+    }
+}
+
+/// <summary>
+/// End-to-end tests against a real org, using the standard Account object. Each test cleans up the records it
+/// creates; records are named with <see cref="LiveSettings.RecordPrefix"/>.
+/// </summary>
+[Trait("Category", "Live")]
+public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
+{
+    private readonly List<string> _createdIds = [];
+    private readonly string _runName = LiveSettings.RecordPrefix + Guid.NewGuid().ToString("N")[..12];
+
+    private LiveContext CreateContext()
+        => new(new DbContextOptionsBuilder<LiveContext>()
+            .UseSalesforce(LiveSettings.CreateConfig())
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        if (_createdIds.Count == 0)
+        {
+            return;
+        }
+
+        await using var context = CreateContext();
+        var client = context.GetInfrastructure().GetRequiredService<ISalesforceClient>();
+
+        foreach (var id in _createdIds)
+        {
+            try
+            {
+                await client.DeleteAsync("Account", id);
+            }
+            catch (SalesforceApiException e) when (e.ErrorCode is "ENTITY_IS_DELETED" or "NOT_FOUND")
+            {
+            }
+            catch (Exception e)
+            {
+                output.WriteLine($"Cleanup of Account {id} failed: {e.Message}");
+            }
+        }
+    }
+
+    private async Task<LiveAccount> CreateAccountAsync(string suffix)
+    {
+        await using var context = CreateContext();
+        var account = new LiveAccount { Name = $"{_runName}-{suffix}", Description = "created by live tests" };
+        context.Accounts.Add(account);
+        await context.SaveChangesAsync();
+        _createdIds.Add(account.Id);
+        return account;
+    }
+
+    [LiveFact]
+    public async Task Authenticates_and_queries()
+    {
+        await using var context = CreateContext();
+
+        var count = await context.Accounts.CountAsync();
+        var accounts = await context.Accounts.OrderBy(a => a.Name).Take(5).ToListAsync();
+
+        Assert.True(count >= accounts.Count);
+        Assert.All(accounts, a => Assert.StartsWith("001", a.Id));
+
+        var limits = context.GetInfrastructure().GetRequiredService<SalesforceApiLimits>();
+        Assert.NotNull(limits.Used);
+        output.WriteLine($"API usage: {limits.Used}/{limits.Max}");
+    }
+
+    [LiveFact]
+    public async Task Inserts_reads_updates_and_deletes()
+    {
+        var created = await CreateAccountAsync("crud");
+
+        Assert.StartsWith("001", created.Id);
+        // Store-generated fields are read back within the same composite request.
+        Assert.NotEqual(default, created.CreatedDate);
+        Assert.NotEqual(default, created.LastModifiedDate);
+
+        await using (var context = CreateContext())
+        {
+            var ids = new[] { created.Id };
+            var found = await context.Accounts.SingleAsync(a => ids.Contains(a.Id) && a.Name!.StartsWith(_runName));
+            Assert.Equal(created.Name, found.Name);
+
+            found.Description = "updated by live tests";
+            Assert.Equal(1, await context.SaveChangesAsync());
+            Assert.True(found.LastModifiedDate >= created.LastModifiedDate);
+        }
+
+        await using (var context = CreateContext())
+        {
+            var found = await context.Accounts.FindAsync(created.Id);
+            Assert.Equal("updated by live tests", found!.Description);
+
+            context.Accounts.Remove(found);
+            await context.SaveChangesAsync();
+        }
+
+        await using (var context = CreateContext())
+        {
+            Assert.False(await context.Accounts.AnyAsync(a => a.Id == created.Id));
+        }
+    }
+
+    [LiveFact]
+    public async Task Concurrent_update_is_detected()
+    {
+        var created = await CreateAccountAsync("concurrency");
+
+        await using var first = CreateContext();
+        await using var second = CreateContext();
+        var mine = await first.Accounts.SingleAsync(a => a.Id == created.Id);
+        var theirs = await second.Accounts.SingleAsync(a => a.Id == created.Id);
+
+        // If-Unmodified-Since has one-second precision.
+        await Task.Delay(TimeSpan.FromSeconds(1.5));
+
+        theirs.Description = "their change";
+        await second.SaveChangesAsync();
+
+        mine.Description = "my change";
+        var exception = await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => first.SaveChangesAsync());
+        output.WriteLine(exception.Message);
+    }
+
+    [LiveFact]
+    public async Task Failed_save_rolls_back_every_change()
+    {
+        await using (var context = CreateContext())
+        {
+            context.Accounts.Add(new LiveAccount { Name = $"{_runName}-valid" });
+            context.Accounts.Add(new LiveAccount { Name = null }); // Name is required on Account
+
+            var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+            Assert.Contains("REQUIRED_FIELD_MISSING", exception.Message);
+        }
+
+        await using (var context = CreateContext())
+        {
+            var leftovers = await context.Accounts.Where(a => a.Name!.StartsWith(_runName)).ToListAsync();
+            _createdIds.AddRange(leftovers.Select(a => a.Id));
+            Assert.Empty(leftovers);
+        }
+    }
+
+    [LiveFact]
+    public async Task Relationships_round_trip()
+    {
+        await using (var context = CreateContext())
+        {
+            // One composite request: the contacts reference the new account.
+            var account = new LiveAccount { Name = $"{_runName}-parent" };
+            context.Contacts.Add(new LiveContact { LastName = $"{_runName}-a", Account = account });
+            context.Contacts.Add(new LiveContact { LastName = $"{_runName}-b", Account = account });
+            Assert.Equal(3, await context.SaveChangesAsync());
+            _createdIds.Add(account.Id);
+            Assert.All(account.Contacts, c => Assert.Equal(account.Id, c.AccountId));
+        }
+
+        await using (var context = CreateContext())
+        {
+            var account = await context.Accounts
+                .Include(a => a.Contacts.OrderBy(c => c.LastName))
+                .SingleAsync(a => a.Name == _runName + "-parent");
+            Assert.Equal([$"{_runName}-a", $"{_runName}-b"], account.Contacts.Select(c => c.LastName));
+
+            var contact = await context.Contacts.Include(c => c.Account).FirstAsync(c => c.LastName == _runName + "-a");
+            Assert.Same(account, contact.Account);
+
+            Assert.True(await context.Accounts.AnyAsync(a => a.Id == account.Id && a.Contacts.Any(c => c.LastName == _runName + "-b")));
+
+            var perAccount = await context.Contacts
+                .Where(c => c.Account!.Name == _runName + "-parent")
+                .GroupBy(c => c.AccountId)
+                .Select(g => new { AccountId = g.Key, Count = g.Count() })
+                .SingleAsync();
+            Assert.Equal(2, perAccount.Count);
+        }
+    }
+
+    [LiveJwtFact]
+    public async Task Authenticates_with_the_JWT_bearer_flow()
+    {
+        await using var context = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
+            .UseSalesforce(LiveSettings.CreateJwtConfig())
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+
+        Assert.True(await context.Accounts.CountAsync() >= 0);
+    }
+
+    [LiveFact]
+    public async Task Invalid_field_mapping_reports_the_Salesforce_error()
+    {
+        await using var context = new InvalidMappingContext(new DbContextOptionsBuilder<InvalidMappingContext>()
+            .UseSalesforce(LiveSettings.CreateConfig())
+            .Options);
+
+        var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => context.Accounts.Take(1).ToListAsync());
+
+        Assert.Equal("INVALID_FIELD", exception.ErrorCode);
+    }
+
+    private class LiveContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LiveAccount> Accounts => Set<LiveAccount>();
+        public DbSet<LiveContact> Contacts => Set<LiveContact>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<LiveAccount>(b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.Property(a => a.LastModifiedDate).IsConcurrencyToken();
+            });
+
+            modelBuilder.Entity<LiveContact>().ToSalesforceObject("Contact");
+        }
+    }
+
+    private class InvalidMappingContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LiveAccount> Accounts => Set<LiveAccount>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<LiveAccount>(b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.Property(a => a.Description).HasSalesforceFieldName("No_Such_Field__c");
+            });
+
+            modelBuilder.Entity<LiveContact>().ToSalesforceObject("Contact");
+        }
+    }
+
+    private class LiveAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? Description { get; set; }
+        public DateTime CreatedDate { get; set; }
+        public DateTime LastModifiedDate { get; set; }
+        public List<LiveContact> Contacts { get; set; } = [];
+    }
+
+    private class LiveContact
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public string? AccountId { get; set; }
+        public LiveAccount? Account { get; set; }
+    }
+}

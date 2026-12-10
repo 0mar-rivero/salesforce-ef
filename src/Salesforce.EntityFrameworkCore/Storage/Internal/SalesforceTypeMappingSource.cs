@@ -1,0 +1,66 @@
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Storage.Json;
+using System.Linq.Expressions;
+
+namespace Salesforce.EntityFrameworkCore.Storage.Internal;
+
+public class SalesforceTypeMappingSource : TypeMappingSource
+{
+    public SalesforceTypeMappingSource(TypeMappingSourceDependencies dependencies)
+        : base(dependencies)
+    {
+    }
+
+    /// <summary>CLR types that can be read from and written to Salesforce fields.</summary>
+    private static readonly HashSet<Type> SupportedTypes =
+    [
+        typeof(string), typeof(bool), typeof(char), typeof(Guid),
+        typeof(byte), typeof(sbyte), typeof(short), typeof(ushort), typeof(int), typeof(uint), typeof(long), typeof(ulong),
+        typeof(float), typeof(double), typeof(decimal),
+        typeof(DateTime), typeof(DateTimeOffset), typeof(DateOnly), typeof(TimeOnly), typeof(TimeSpan)
+    ];
+
+    /// <summary>
+    /// Returns <c>null</c> for unsupported types, so that EF Core reports the property as unmappable while the model
+    /// is built (instead of failing when a record is read or saved).
+    /// </summary>
+    protected override CoreTypeMapping? FindMapping(in TypeMappingInfo mappingInfo)
+    {
+        var clrType = mappingInfo.ClrType;
+        if (clrType == null)
+        {
+            return base.FindMapping(mappingInfo);
+        }
+
+        var underlying = Nullable.GetUnderlyingType(clrType) ?? clrType;
+        return SupportedTypes.Contains(underlying) || underlying.IsEnum
+            ? new SalesforceTypeMapping(clrType)
+            : null;
+    }
+
+    private sealed class SalesforceTypeMapping : CoreTypeMapping
+    {
+        public SalesforceTypeMapping(Type clrType) 
+            : base(new CoreTypeMappingParameters(clrType))
+        {
+        }
+
+        private SalesforceTypeMapping(CoreTypeMappingParameters parameters) 
+            : base(parameters)
+        {
+        }
+
+        protected override CoreTypeMapping Clone(CoreTypeMappingParameters parameters)
+            => new SalesforceTypeMapping(parameters);
+
+        public override CoreTypeMapping WithComposedConverter(
+            ValueConverter? converter,
+            ValueComparer? comparer = null,
+            ValueComparer? keyComparer = null,
+            CoreTypeMapping? elementMapping = null,
+            JsonValueReaderWriter? jsonValueReaderWriter = null)
+            => Clone(Parameters.WithComposedConverter(converter, comparer, keyComparer, elementMapping, jsonValueReaderWriter));
+    }
+}
