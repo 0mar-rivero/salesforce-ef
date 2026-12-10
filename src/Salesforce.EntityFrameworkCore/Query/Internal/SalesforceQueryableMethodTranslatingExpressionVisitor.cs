@@ -148,6 +148,16 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         var key = Body(keySelector, source.ShaperExpression);
         var field = translator.TranslateField(key);
 
+        // Ordering by a polymorphic parent's field (t.WhatAccount.Name) would sort records whose parent is of another type
+        // by that parent's name, while in EF Core their value is null.
+        if (field?.PolymorphicType != null)
+        {
+            AddTranslationErrorDetails(
+                $"Ordering by a field of the polymorphic relationship '{field.PolymorphicPath}' isn't supported: SOQL would order "
+                + $"records whose parent isn't a {field.PolymorphicType} by that parent's value. Order on the client after AsEnumerable().");
+            return null;
+        }
+
         // Functions (aggregates, date functions) can only be ordered by in grouped queries.
         if (field == null || field.Subquery != null || (field.Function != null && soql.GroupBy.Count == 0))
         {
@@ -391,6 +401,14 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        // SOQL can't follow a relationship of a polymorphic parent (TYPEOF branches only select its own fields).
+        if (outerKey.PolymorphicType != null)
+        {
+            AddTranslationErrorDetails(
+                $"The relationship through '{outerKey.Name}' starts from a polymorphic parent, which SOQL can't traverse further.");
+            return null;
+        }
+
         var foreignKey = foreignKeyProperty.GetContainingForeignKeys()
             .FirstOrDefault(fk => fk.PrincipalEntityType == innerSoql.EntityType && fk.Properties.Count == 1);
         if (foreignKey == null)
@@ -403,11 +421,17 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         var path = (lastDot < 0 ? "" : outerKey.Name[..(lastDot + 1)]) + foreignKey.GetSalesforceParentRelationshipName();
         var nullable = optional || outerKey.IsOptional;
 
-        var joined = soql.AddJoin(innerSoql.EntityType, path, nullable, out var offset);
+        // The same lookup field (e.g. Task.WhatId) in relationships to several objects: a polymorphic relationship.
+        var isPolymorphic = foreignKey.IsSalesforcePolymorphic();
+        var polymorphicType = isPolymorphic ? innerSoql.ObjectName : null;
+
+        var joined = soql.AddJoin(innerSoql.EntityType, path, nullable, out var offset, polymorphicType);
         if (!optional)
         {
-            // An inner join only keeps rows that have a parent.
-            joined = joined.WithPredicate(new SoqlBinary("!=", outerKey, new SoqlValue(Expression.Constant(null, typeof(string)), outerKey.Property)));
+            // An inner join only keeps rows that have a parent (of this type, for a polymorphic relationship).
+            joined = joined.WithPredicate(isPolymorphic
+                ? SoqlTranslator.PolymorphicTypeCheck(path, polymorphicType!)
+                : new SoqlBinary("!=", outerKey, new SoqlValue(Expression.Constant(null, typeof(string)), outerKey.Property)));
         }
 
         var innerShaper = new StructuralTypeShaperExpression(innerSoql.EntityType, Binding(joined, offset), nullable);

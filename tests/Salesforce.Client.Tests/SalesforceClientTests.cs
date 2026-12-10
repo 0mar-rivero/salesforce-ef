@@ -195,6 +195,30 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task Graph_request_wraps_subrequests_in_one_graph()
+    {
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK, """
+            {"graphs":[{"graphId":"graph0","isSuccessful":false,"graphResponse":{"compositeResponse":[
+              {"body":[{"errorCode":"PROCESSING_HALTED","message":"rolled back"}],"httpStatusCode":400,"referenceId":"op0"},
+              {"body":[{"errorCode":"REQUIRED_FIELD_MISSING","message":"Name"}],"httpStatusCode":400,"referenceId":"op1"}]}}]}
+            """));
+
+        var result = await client.ExecuteGraphAsync(
+        [
+            new SalesforceCompositeSubrequest("POST", "sobjects/Account", "op0", new { Name = "A" }),
+            new SalesforceCompositeSubrequest("POST", "sobjects/Contact", "op1", new { AccountId = "@{op0.id}" })
+        ]);
+
+        Assert.Equal(BaseAddress + "composite/graph", handler.Requests.Single().RequestUri!.AbsoluteUri);
+        Assert.Equal(
+            """{"graphs":[{"graphId":"graph0","compositeRequest":[{"method":"POST","url":"/services/data/v67.0/sobjects/Account","referenceId":"op0","body":{"Name":"A"}},{"method":"POST","url":"/services/data/v67.0/sobjects/Contact","referenceId":"op1","body":{"AccountId":"@{op0.id}"}}]}]}""",
+            handler.Bodies.Single());
+        Assert.False(result.IsSuccessful);
+        Assert.True(result.Responses[0].WasRolledBack);
+        Assert.Equal("REQUIRED_FIELD_MISSING", result.Responses[1].Errors.Single().ErrorCode);
+    }
+
+    [Fact]
     public async Task Path_segments_are_escaped()
     {
         var (client, handler) = CreateClient(_ => new HttpResponseMessage(HttpStatusCode.NoContent));

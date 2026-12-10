@@ -16,6 +16,7 @@ public static class SalesforceAnnotationNames
     public const string RelationshipName = Prefix + "RelationshipName";
     public const string ExternalId = Prefix + "ExternalId";
     public const string FieldPrefix = Prefix + "FieldPrefix";
+    public const string Polymorphic = Prefix + "Polymorphic";
 }
 
 /// <summary>
@@ -99,6 +100,27 @@ public static class SalesforceModelExtensions
         where TSource : class
         where TTarget : class
         => (NavigationBuilder<TSource, TTarget>)HasSalesforceRelationshipName((NavigationBuilder)builder, relationshipName);
+
+    /// <summary>
+    /// Marks the relationship's lookup field as polymorphic (it can point at several objects, like <c>OwnerId</c> or
+    /// <c>WhatId</c>). Needed when only one of the possible parents is mapped; with several, it's detected.
+    /// </summary>
+    public static ReferenceCollectionBuilder<TPrincipal, TDependent> IsSalesforcePolymorphic<TPrincipal, TDependent>(
+        this ReferenceCollectionBuilder<TPrincipal, TDependent> builder)
+        where TPrincipal : class
+        where TDependent : class
+    {
+        builder.HasAnnotation(SalesforceAnnotationNames.Polymorphic, true);
+        return builder;
+    }
+
+    /// <summary>Whether the relationship's lookup field is polymorphic (configured, or shared by several relationships).</summary>
+    public static bool IsSalesforcePolymorphic(this IReadOnlyForeignKey foreignKey)
+        => foreignKey.FindAnnotation(SalesforceAnnotationNames.Polymorphic)?.Value is true
+           || foreignKey.Properties[0].GetContainingForeignKeys()
+               .Select(fk => fk.PrincipalEntityType)
+               .Distinct()
+               .Count() > 1;
 
     /// <summary>
     /// Gets the parent relationship name used to reach the principal from the dependent, e.g. <c>Account</c> for

@@ -47,6 +47,15 @@ public interface ISalesforceClient
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Executes a Composite Graph request: up to <see cref="SalesforceClient.MaxGraphNodes"/> operations in one graph,
+    /// which Salesforce applies all-or-nothing. Operations can reference earlier ones with <c>@{referenceId.field}</c>.
+    /// </summary>
+    /// <returns>One result per subrequest, and whether the graph succeeded. Failed operations don't throw.</returns>
+    Task<SalesforceGraphResult> ExecuteGraphAsync(
+        IReadOnlyList<SalesforceCompositeSubrequest> subrequests,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Updates up to <see cref="SalesforceClient.MaxCollectionRecords"/> records in one sObject Collections call.
     /// </summary>
     /// <returns>One result per record, in request order. Failed records don't throw; inspect the results.</returns>
@@ -82,6 +91,9 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient
 {
     /// <summary>The Composite API's limit on subrequests per call.</summary>
     public const int MaxCompositeSubrequests = 25;
+
+    /// <summary>The Composite Graph API's limit on operations per graph.</summary>
+    public const int MaxGraphNodes = 500;
 
     /// <summary>The sObject Collections API's limit on records per call.</summary>
     public const int MaxCollectionRecords = 200;
@@ -197,6 +209,46 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient
                ?? throw new InvalidOperationException($"Received an empty description of '{objectName}' from Salesforce.");
     }
 
+    public async Task<SalesforceGraphResult> ExecuteGraphAsync(
+        IReadOnlyList<SalesforceCompositeSubrequest> subrequests,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(subrequests);
+        if (subrequests.Count is 0 or > MaxGraphNodes)
+        {
+            throw new ArgumentException(
+                $"A composite graph must contain between 1 and {MaxGraphNodes} operations, but {subrequests.Count} were given.",
+                nameof(subrequests));
+        }
+
+        var payload = new GraphRequestDto([new GraphDto("graph0", ToDtos(subrequests))]);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "composite/graph")
+        {
+            Content = JsonContent.Create(payload, options: CompositeSerializerOptions)
+        };
+
+        using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+        var result = await response.Content.ReadFromJsonAsync<GraphResponseDto>(cancellationToken).ConfigureAwait(false);
+        var graph = result?.Graphs?.FirstOrDefault()
+                    ?? throw new InvalidOperationException("Received an empty composite graph response from Salesforce.");
+
+        return new SalesforceGraphResult(graph.IsSuccessful, graph.GraphResponse?.CompositeResponse ?? []);
+    }
+
+    private sealed record GraphRequestDto([property: JsonPropertyName("graphs")] IReadOnlyList<GraphDto> Graphs);
+
+    private sealed record GraphDto(
+        [property: JsonPropertyName("graphId")] string GraphId,
+        [property: JsonPropertyName("compositeRequest")] IReadOnlyList<CompositeSubrequestDto> CompositeRequest);
+
+    private sealed record GraphResponseDto([property: JsonPropertyName("graphs")] IReadOnlyList<GraphResultDto>? Graphs);
+
+    private sealed record GraphResultDto(
+        [property: JsonPropertyName("graphId")] string? GraphId,
+        [property: JsonPropertyName("isSuccessful")] bool IsSuccessful,
+        [property: JsonPropertyName("graphResponse")] CompositeResponseDto? GraphResponse);
+
     public async Task<IReadOnlyList<SalesforceRecordResult>> UpdateRecordsAsync(
         IReadOnlyList<SalesforceRecord> records,
         bool allOrNone = true,
@@ -294,18 +346,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient
                 nameof(subrequests));
         }
 
-        // Subrequest URLs must be server-relative, including the version: /services/data/v67.0/sobjects/...
-        var dataPath = httpClient.BaseAddress?.AbsolutePath
-                       ?? throw new InvalidOperationException("The HttpClient used by SalesforceClient must have a BaseAddress.");
-
-        var payload = new CompositeRequest(
-            allOrNone,
-            subrequests.Select(r => new CompositeSubrequestDto(
-                r.Method.ToUpperInvariant(),
-                dataPath + r.Url.TrimStart('/'),
-                r.ReferenceId,
-                r.Body,
-                r.Headers)).ToList());
+        var payload = new CompositeRequest(allOrNone, ToDtos(subrequests));
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "composite")
         {
@@ -318,6 +359,20 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient
                      ?? throw new InvalidOperationException("Received an empty composite response from Salesforce.");
 
         return result.CompositeResponse;
+    }
+
+    /// <summary>Subrequest URLs must be server-relative, including the version: /services/data/v67.0/sobjects/...</summary>
+    private List<CompositeSubrequestDto> ToDtos(IReadOnlyList<SalesforceCompositeSubrequest> subrequests)
+    {
+        var dataPath = httpClient.BaseAddress?.AbsolutePath
+                       ?? throw new InvalidOperationException("The HttpClient used by SalesforceClient must have a BaseAddress.");
+
+        return subrequests.Select(r => new CompositeSubrequestDto(
+            r.Method.ToUpperInvariant(),
+            dataPath + r.Url.TrimStart('/'),
+            r.ReferenceId,
+            r.Body,
+            r.Headers)).ToList();
     }
 
     private static readonly JsonSerializerOptions CompositeSerializerOptions = new()

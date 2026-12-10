@@ -1,0 +1,256 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
+using NSubstitute;
+using Salesforce.Client;
+using Salesforce.EntityFrameworkCore.Design;
+
+namespace Salesforce.EntityFrameworkCore.Tests;
+
+public class SalesforceScaffolderTests
+{
+    private static readonly SalesforceFieldDescription IdField = new("Id", "id", Nillable: false, Createable: false, Updateable: false, Label: "Record ID");
+
+    private static readonly SalesforceFieldDescription[] SystemFields =
+    [
+        new("CreatedDate", "datetime", Nillable: false, Createable: false, Updateable: false),
+        new("LastModifiedDate", "datetime", Nillable: false, Createable: false, Updateable: false),
+        new("IsDeleted", "boolean", Nillable: false, Createable: false, Updateable: false)
+    ];
+
+    private static readonly SalesforceObjectDescription Account = new("Account",
+    [
+        IdField, .. SystemFields,
+        new("Name", "string", Nillable: false, Label: "Account Name"),
+        new("Type", "picklist", PicklistValues: [new("Customer - Direct"), new("Partner"), new("Old", Active: false)]),
+        new("AnnualRevenue", "currency"),
+        new("NumberOfEmployees", "int"),
+        new("BillingAddress", "address", Createable: false, Updateable: false),
+        new("BillingCity", "string", CompoundFieldName: "BillingAddress"),
+        new("Logo__c", "base64"),
+        new("External_Key__c", "string", ExternalId: true, Custom: true),
+        new("Score__c", "double", Createable: false, Updateable: false, Calculated: true, Custom: true),
+        new("Parent__c", "reference", RelationshipName: "Parent__r", ReferenceTo: ["Account"], Custom: true),
+        new("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"])
+    ],
+    [
+        new("Contacts", "Contact", "AccountId"),
+        new("Tasks", "Task", "WhatId"),
+        new("Children__r", "Account", "Parent__c"),
+        new(null, "AccountHistory", "AccountId")
+    ], Label: "Account");
+
+    private static readonly SalesforceObjectDescription Contact = new("Contact",
+    [
+        IdField, .. SystemFields,
+        new("LastName", "string", Nillable: false),
+        new("Birthdate", "date"),
+        new("DoNotCall", "boolean", Nillable: false),
+        new("AccountId", "reference", RelationshipName: "Account", ReferenceTo: ["Account"]),
+        new("Legacy_Code__c", "string", Createable: true, Updateable: false, Custom: true)
+    ],
+    [new("Tasks", "Task", "WhoId")]);
+
+    private static readonly SalesforceObjectDescription Opportunity = new("Opportunity",
+    [
+        IdField, .. SystemFields,
+        new("Name", "string", Nillable: false),
+        new("Amount", "currency"),
+        new("CloseDate", "date", Nillable: false),
+        new("AccountId", "reference", RelationshipName: "Account", ReferenceTo: ["Account"])
+    ],
+    [new("Tasks", "Task", "WhatId")]);
+
+    private static readonly SalesforceObjectDescription Task = new("Task",
+    [
+        IdField, .. SystemFields,
+        new("Subject", "combobox"),
+        new("ActivityDate", "date"),
+        new("Status", "picklist", Nillable: false, PicklistValues: [new("Not Started"), new("In Progress"), new("Completed")]),
+        new("WhatId", "reference", RelationshipName: "What", ReferenceTo: ["Account", "Opportunity"]),
+        new("WhoId", "reference", RelationshipName: "Who", ReferenceTo: ["Contact", "Lead"])
+    ]);
+
+    private readonly ISalesforceClient _client = Substitute.For<ISalesforceClient>();
+
+    public SalesforceScaffolderTests()
+    {
+        foreach (var description in new[] { Account, Contact, Opportunity, Task })
+        {
+            _client.DescribeAsync(description.Name, Arg.Any<CancellationToken>()).Returns(description);
+        }
+    }
+
+    private Task<IReadOnlyList<ScaffoldedFile>> ScaffoldAsync(bool enums = false)
+        => new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions
+        {
+            Objects = ["Account", "Contact", "Opportunity", "Task"],
+            Namespace = "Crm.Models",
+            ContextName = "CrmContext",
+            PicklistsAsEnums = enums
+        });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Scaffolded_code_compiles_and_matches_the_org(bool enums)
+    {
+        var files = await ScaffoldAsync(enums);
+
+        await using var context = CreateContext(Compile(files), "Crm.Models.CrmContext");
+        var result = await context.Database.ValidateSalesforceModelAsync();
+
+        Assert.Empty(result.Issues);
+    }
+
+    [Fact]
+    public async Task Generates_one_file_per_object_and_the_context()
+    {
+        var files = await ScaffoldAsync();
+
+        Assert.Equal(["Account.cs", "Contact.cs", "Opportunity.cs", "SalesforceTask.cs", "CrmContext.cs"], files.Select(f => f.FileName));
+    }
+
+    [Fact]
+    public async Task Maps_fields_to_typed_properties()
+    {
+        var account = (await ScaffoldAsync()).Single(f => f.FileName == "Account.cs").Content;
+
+        Assert.Contains("/// <summary>Account Name (<c>Name</c>).</summary>", account);
+        Assert.Contains("public string Id { get; set; } = null!;", account);
+        Assert.Contains("public string? Name { get; set; }", account);
+        Assert.Contains("public decimal? AnnualRevenue { get; set; }", account);
+        Assert.Contains("public int? NumberOfEmployees { get; set; }", account);
+        Assert.Contains("public bool IsDeleted { get; set; }", account);
+        Assert.Contains("public string? BillingCity { get; set; }", account);
+        Assert.DoesNotContain("BillingAddress", account);
+        Assert.Contains("// Skipped: Logo__c (base64) isn't supported by the provider.", account);
+        Assert.Contains("public string? ExternalKey { get; set; }", account);
+        Assert.Contains("public string? ParentId { get; set; }", account);
+        Assert.Contains("public Account? Parent { get; set; }", account);
+        Assert.Contains("public List<Account> Children { get; set; } = [];", account);
+        Assert.Contains("public List<Contact> Contacts { get; set; } = [];", account);
+        Assert.Contains("public List<SalesforceTask> Tasks { get; set; } = [];", account);
+
+        // User isn't scaffolded: the lookup is kept as an Id, without a navigation.
+        Assert.Contains("public string? OwnerId { get; set; }", account);
+        Assert.DoesNotContain("Owner {", account);
+    }
+
+    [Fact]
+    public async Task Configures_names_generated_values_and_relationships()
+    {
+        var context = (await ScaffoldAsync()).Single(f => f.FileName == "CrmContext.cs").Content;
+
+        Assert.Contains("public DbSet<SalesforceTask> SalesforceTasks => Set<SalesforceTask>();", context);
+        Assert.Contains("b.ToSalesforceObject(\"Task\");", context);
+        Assert.Contains("b.Property(e => e.LastModifiedDate).IsConcurrencyToken();", context);
+        Assert.Contains("b.Property(e => e.ExternalKey).HasSalesforceFieldName(\"External_Key__c\").IsSalesforceExternalId();", context);
+        Assert.Contains("b.Property(e => e.Score).HasSalesforceFieldName(\"Score__c\").ValueGeneratedOnAddOrUpdate();", context);
+        Assert.Contains("b.Property(e => e.IsDeleted).ValueGeneratedOnAddOrUpdate();", context);
+        Assert.Contains("b.Property(e => e.LegacyCode).HasSalesforceFieldName(\"Legacy_Code__c\").Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);", context);
+        Assert.Contains("b.HasOne(e => e.Parent).WithMany(p => p.Children).HasForeignKey(e => e.ParentId);", context);
+        Assert.Contains("b.Navigation(e => e.Children).HasSalesforceRelationshipName(\"Children__r\");", context);
+
+        // Polymorphic: a navigation per scaffolded target, marked so a single mapped target still uses TYPEOF.
+        Assert.Contains("b.HasOne(e => e.WhatAccount).WithMany(p => p.Tasks).HasForeignKey(e => e.WhatId).IsSalesforcePolymorphic();", context);
+        Assert.Contains("b.HasOne(e => e.WhatOpportunity).WithMany(p => p.Tasks).HasForeignKey(e => e.WhatId).IsSalesforcePolymorphic();", context);
+        Assert.Contains("b.HasOne(e => e.WhoContact).WithMany(p => p.Tasks).HasForeignKey(e => e.WhoId).IsSalesforcePolymorphic();", context);
+        // WhatId → What is inferred, like AccountId → Account.
+        Assert.DoesNotContain("b.Navigation(e => e.WhatAccount)", context);
+    }
+
+    [Fact]
+    public async Task Picklists_can_be_enums()
+    {
+        var task = (await ScaffoldAsync(enums: true)).Single(f => f.FileName == "SalesforceTask.cs").Content;
+
+        Assert.Contains("public SalesforceTaskStatus? Status { get; set; }", task);
+        Assert.Contains("""
+                            [JsonStringEnumMemberName("Not Started")]
+                            NotStarted,
+                        """.ReplaceLineEndings(), task);
+        Assert.Contains("    Completed,", task);
+    }
+
+    [Fact]
+    public void Enums_keep_values_starting_with_a_digit_and_never_clash_with_classes()
+    {
+        var files = SalesforceScaffolder.Generate(
+        [
+            new SalesforceObjectDescription("Contact", [IdField, new("Status", "picklist", PicklistValues: [new("1"), new("2")])]),
+            new SalesforceObjectDescription("Contact_Status__c", [IdField])
+        ], new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true });
+
+        var contact = files.Single(f => f.FileName == "Contact.cs").Content;
+        Assert.Contains("[JsonStringEnumMemberName(\"1\")]", contact);
+        Assert.Contains("public ContactStatus2? Status { get; set; }", contact);
+
+        var compiled = Compile(files);
+        Assert.True(compiled.GetType("SalesforceModels.ContactStatus2")!.IsEnum);
+        Assert.False(compiled.GetType("SalesforceModels.ContactStatus")!.IsEnum);
+    }
+
+    [Fact]
+    public async Task Scaffolded_polymorphic_lookup_with_one_mapped_target_uses_TYPEOF()
+    {
+        await using var context = CreateContext(Compile(await ScaffoldAsync()), "Crm.Models.CrmContext");
+        var tasks = (IQueryable<object>)context.GetType().GetProperty("SalesforceTasks")!.GetValue(context)!;
+
+        var soql = tasks.Include("WhoContact").ToQueryString();
+
+        Assert.Contains("TYPEOF Who WHEN Contact THEN", soql);
+    }
+
+    [Fact]
+    public void Names_are_valid_identifiers()
+    {
+        var files = SalesforceScaffolder.Generate(
+        [
+            new SalesforceObjectDescription("Event", [IdField, new("class__c", "string"), new("2nd_Phone__c", "phone"), new("Event", "string")]),
+            new SalesforceObjectDescription("Ns__Thing__c", [IdField])
+        ], new SalesforceScaffoldingOptions { Objects = [] });
+
+        var compiled = Compile(files);
+        var entity = compiled.GetType("SalesforceModels.SalesforceEvent")!;
+        Assert.NotNull(entity.GetProperty("Class"));
+        Assert.NotNull(entity.GetProperty("_2ndPhone"));
+        Assert.NotNull(entity.GetProperty("Event"));
+        Assert.NotNull(compiled.GetType("SalesforceModels.NsThing"));
+    }
+
+    private DbContext CreateContext(Assembly assembly, string contextTypeName)
+    {
+        var contextType = assembly.GetType(contextTypeName)!;
+        var optionsBuilder = (DbContextOptionsBuilder)Activator.CreateInstance(typeof(DbContextOptionsBuilder<>).MakeGenericType(contextType))!;
+        optionsBuilder.UseSalesforce(_client);
+        return (DbContext)Activator.CreateInstance(contextType, optionsBuilder.Options)!;
+    }
+
+    private static Assembly Compile(IReadOnlyList<ScaffoldedFile> files)
+    {
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator)
+            .Concat([typeof(DbContext).Assembly.Location, typeof(IEntityType).Assembly.Location, typeof(SalesforceModelExtensions).Assembly.Location])
+            .Distinct()
+            .Select(path => MetadataReference.CreateFromFile(path));
+
+        var compilation = CSharpCompilation.Create(
+            "Scaffolded" + Guid.NewGuid().ToString("N"),
+            files.Select(f => CSharpSyntaxTree.ParseText(f.Content, path: f.FileName)),
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        using var stream = new MemoryStream();
+        var emit = compilation.Emit(stream);
+        var problems = emit.Diagnostics.Where(d => d.Severity >= DiagnosticSeverity.Warning).ToList();
+        Assert.True(problems.Count == 0,
+            string.Join(Environment.NewLine, problems) + Environment.NewLine + string.Join(Environment.NewLine, files.Select(f => f.Content)));
+
+        stream.Position = 0;
+        return AssemblyLoadContext.Default.LoadFromStream(stream);
+    }
+}

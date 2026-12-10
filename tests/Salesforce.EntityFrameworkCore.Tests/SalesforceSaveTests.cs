@@ -54,11 +54,24 @@ public class SalesforceSaveTests
     private static SalesforceCompositeSubresponse Failure(SalesforceCompositeSubrequest request, int status, string errorCode, string message = "failed")
         => Response(request, status, $$"""[{"errorCode":"{{errorCode}}","message":"{{message}}"}]""");
 
-    private CrmContext CreateContext()
-        => new(new DbContextOptionsBuilder<CrmContext>()
-            .UseSalesforce(_client)
+    private readonly List<IReadOnlyList<SalesforceCompositeSubrequest>> _graphs = [];
+
+    private CrmContext CreateContext(bool graph = false)
+    {
+        _client.ExecuteGraphAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var subrequests = call.Arg<IReadOnlyList<SalesforceCompositeSubrequest>>();
+                _graphs.Add(subrequests);
+                var responses = subrequests.Select(r => _respond(r)).ToList();
+                return new SalesforceGraphResult(responses.All(r => r.IsSuccess), responses);
+            });
+
+        return new CrmContext(new DbContextOptionsBuilder<CrmContext>()
+            .UseSalesforce(_client, o => o.UseCompositeGraphForLargeSaves(graph))
             .LogTo(_logs.Add, Microsoft.Extensions.Logging.LogLevel.Information)
             .Options);
+    }
 
     [Fact]
     public async Task Add_inserts_and_reads_back_store_generated_values_in_one_atomic_request()
@@ -352,6 +365,99 @@ public class SalesforceSaveTests
 
         Assert.Equal([25, 5], _calls.Select(c => c.Count));
         Assert.Contains(_logs, l => l.Contains("SaveSpansMultipleRequests") && l.Contains("30 changes in 2"));
+    }
+
+    [Fact]
+    public async Task With_composite_graph_a_large_save_is_one_all_or_nothing_graph()
+    {
+        await using var context = CreateContext(graph: true);
+        context.Invoices.AddRange(Enumerable.Range(0, 30).Select(i => new Invoice { Amount = i }));
+
+        Assert.Equal(30, await context.SaveChangesAsync());
+
+        Assert.Equal(30, _graphs.Single().Count);
+        Assert.Empty(_calls);
+        Assert.DoesNotContain(_logs, l => l.Contains("SaveSpansMultipleRequests"));
+    }
+
+    [Fact]
+    public async Task With_composite_graph_small_saves_still_use_one_composite_request()
+    {
+        await using var context = CreateContext(graph: true);
+        context.Invoices.Add(new Invoice { Amount = 1 });
+
+        await context.SaveChangesAsync();
+
+        Assert.Single(_calls);
+        Assert.Empty(_graphs);
+    }
+
+    [Fact]
+    public async Task With_composite_graph_store_generated_values_are_read_after_commit()
+    {
+        await using var context = CreateContext(graph: true);
+        var accounts = Enumerable.Range(0, 20).Select(i => new Account { Name = "A" + i }).ToList();
+        context.Accounts.AddRange(accounts);
+
+        await context.SaveChangesAsync();
+
+        // The graph holds only the 20 inserts; the 20 read-backs follow in composite requests of up to 25.
+        Assert.Equal(20, _graphs.Single().Count);
+        Assert.All(_graphs.Single(), r => Assert.Equal("POST", r.Method));
+        var reads = _calls.SelectMany(c => c).ToList();
+        Assert.Equal(20, reads.Count);
+        Assert.All(reads, r => Assert.Matches(@"^sobjects/Account/001NEW\d+\?fields=CreatedDate,LastModifiedDate$", r.Url));
+
+        Assert.All(accounts, a => Assert.Equal(new DateTime(2024, 2, 1, 8, 0, 0, DateTimeKind.Utc), a.LastModifiedDate));
+        Assert.All(accounts, a => Assert.Equal(EntityState.Unchanged, context.Entry(a).State));
+    }
+
+    [Fact]
+    public async Task A_failed_graph_saves_nothing()
+    {
+        _respond = request => request.Body is Dictionary<string, object?> body && (decimal)body["Amount__c"]! == 29m
+            ? Failure(request, 400, "FIELD_CUSTOM_VALIDATION_EXCEPTION", "Amount too high")
+            : Failure(request, 400, "PROCESSING_HALTED", "rolled back");
+
+        await using var context = CreateContext(graph: true);
+        var invoices = Enumerable.Range(0, 30).Select(i => new Invoice { Amount = i }).ToList();
+        context.Invoices.AddRange(invoices);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("FIELD_CUSTOM_VALIDATION_EXCEPTION", exception.Message);
+        Assert.DoesNotContain("earlier change", exception.Message);
+        Assert.All(invoices, i => Assert.Equal(EntityState.Added, context.Entry(i).State));
+    }
+
+    [Fact]
+    public async Task A_network_error_reading_back_after_a_graph_does_not_fail_the_save()
+    {
+        _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<SalesforceCompositeSubresponse>>(_ => throw new HttpRequestException("connection reset"));
+
+        await using var context = CreateContext(graph: true);
+        var accounts = Enumerable.Range(0, 20).Select(i => new Account { Name = "A" + i }).ToList();
+        context.Accounts.AddRange(accounts);
+
+        // The graph committed: the inserts must not stay Added, or saving again would duplicate them.
+        Assert.Equal(20, await context.SaveChangesAsync());
+        Assert.All(accounts, a => Assert.Equal(EntityState.Unchanged, context.Entry(a).State));
+    }
+
+    [Fact]
+    public async Task A_failed_read_back_after_a_graph_does_not_fail_the_save()
+    {
+        _respond = request => request.Method == "GET"
+            ? Failure(request, 404, "NOT_FOUND", "gone")
+            : DefaultResponse(request);
+
+        await using var context = CreateContext(graph: true);
+        var accounts = Enumerable.Range(0, 20).Select(i => new Account { Name = "A" + i }).ToList();
+        context.Accounts.AddRange(accounts);
+
+        Assert.Equal(20, await context.SaveChangesAsync());
+        Assert.All(accounts, a => Assert.StartsWith("001NEW", a.Id));
     }
 
     [Fact]

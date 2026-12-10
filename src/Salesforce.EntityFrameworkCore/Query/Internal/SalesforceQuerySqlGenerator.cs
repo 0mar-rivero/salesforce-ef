@@ -38,10 +38,7 @@ public class SalesforceQuerySqlGenerator
         else
         {
             // SOQL rejects duplicate fields; the value buffer still reads each item by name.
-            var items = soql.Projection
-                .Select(f => GenerateSelectItem(f, parameterValues))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var items = GenerateSelectItems(soql, parameterValues).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             builder.AppendJoin(", ", items.Count > 0 ? items : ["Id"]);
         }
 
@@ -213,6 +210,47 @@ public class SalesforceQuerySqlGenerator
                 ? and with { Left = ReplaceNode(and.Left, target, replacement), Right = ReplaceNode(and.Right, target, replacement) }
                 : node;
 
+    /// <summary>
+    /// The SELECT list. Fields of polymorphic parents are grouped into one
+    /// <c>TYPEOF What WHEN Account THEN Id, Name WHEN Opportunity THEN Id, Amount END</c> per relationship.
+    /// </summary>
+    private IEnumerable<string> GenerateSelectItems(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        var typeOfs = new Dictionary<string, Dictionary<string, List<string>>>(StringComparer.OrdinalIgnoreCase);
+        var items = new List<(string? Text, string? TypeOfPath)>();
+
+        foreach (var field in soql.Projection)
+        {
+            if (field is { PolymorphicType: { } type, PolymorphicPath: { } path, IsPlainField: true })
+            {
+                if (!typeOfs.TryGetValue(path, out var byType))
+                {
+                    typeOfs[path] = byType = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                    items.Add((null, path));
+                }
+
+                if (!byType.TryGetValue(type, out var leaves))
+                {
+                    byType[type] = leaves = [];
+                }
+
+                if (!leaves.Contains(field.PolymorphicLeaf, StringComparer.OrdinalIgnoreCase))
+                {
+                    leaves.Add(field.PolymorphicLeaf);
+                }
+            }
+            else
+            {
+                items.Add((GenerateSelectItem(field, parameterValues), null));
+            }
+        }
+
+        return items.Select(item => item.Text
+                                    ?? $"TYPEOF {item.TypeOfPath} "
+                                    + string.Join(" ", typeOfs[item.TypeOfPath!].Select(t => $"WHEN {t.Key} THEN {string.Join(", ", t.Value)}"))
+                                    + " END");
+    }
+
     private string GenerateSelectItem(SoqlField field, IReadOnlyDictionary<string, object?>? parameterValues)
     {
         if (field.Subquery != null)
@@ -240,10 +278,28 @@ public class SalesforceQuerySqlGenerator
                 ? $"{inParameter.Field.Expression} IN :{((QueryParameterExpression)inParameter.Collection.Value).Name}"
                 : GenerateIn(inParameter.Field, FormatCollection(inParameter, parameterValues)),
             SoqlInLiterals literals => GenerateIn(literals.Field, literals.Literals),
+            SoqlPolymorphicComparison polymorphic => GeneratePredicate(ExpandPolymorphic(polymorphic, parameterValues), parameterValues),
             SoqlSemiJoin semiJoin =>
                 $"{semiJoin.Field.Expression} {(semiJoin.Negated ? "NOT IN" : "IN")} ({Generate(semiJoin.Subquery, parameterValues)})",
             _ => throw new NotSupportedException($"SOQL generation for '{node.GetType().Name}' is not supported.")
         };
+
+    /// <summary>
+    /// <c>Type = T AND field op value</c>, or <c>Type != T OR field op value</c> when a null field satisfies the comparison
+    /// (<c>= null</c>, or <c>!= x</c> for non-null x). Without parameter values (<c>ToQueryString</c>), a parameter is
+    /// assumed non-null.
+    /// </summary>
+    private static SoqlNode ExpandPolymorphic(SoqlPolymorphicComparison node, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        var isNull = node.Value.Value is QueryParameterExpression && parameterValues == null
+            ? false
+            : ResolveValue(node.Value, parameterValues) == null;
+        var nullMatches = node.Comparison.Operator == "=" ? isNull : !isNull;
+
+        return nullMatches
+            ? new SoqlBinary("OR", SoqlTranslator.PolymorphicTypeCheck(node.Path, node.Type, equal: false), node.Comparison)
+            : new SoqlBinary("AND", SoqlTranslator.PolymorphicTypeCheck(node.Path, node.Type), node.Comparison);
+    }
 
     private static string GenerateValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
     {

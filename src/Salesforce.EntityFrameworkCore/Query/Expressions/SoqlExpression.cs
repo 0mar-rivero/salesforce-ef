@@ -30,6 +30,19 @@ public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Pro
     /// <summary>For a child relationship subquery column: the subquery.</summary>
     public SoqlExpression? Subquery { get; init; }
 
+    /// <summary>
+    /// For a field of a parent reached through a polymorphic relationship (e.g. <c>What</c> on Task, which can be an
+    /// Account or an Opportunity): the parent object this field belongs to. The field is selected inside
+    /// <c>TYPEOF {PolymorphicPath} WHEN {PolymorphicType} THEN ... END</c> and is null for parents of other types.
+    /// </summary>
+    public string? PolymorphicType { get; init; }
+
+    /// <summary>The polymorphic relationship path, e.g. <c>What</c>.</summary>
+    public string? PolymorphicPath { get; init; }
+
+    /// <summary>The field's name relative to the polymorphic relationship, e.g. <c>Name</c> for <c>What.Name</c>.</summary>
+    public string PolymorphicLeaf => PolymorphicPath == null ? Name : Name[(PolymorphicPath.Length + 1)..];
+
     public bool IsPlainField => Function == null && Subquery == null;
 
     /// <summary>Name of the property holding the value in a JSON record.</summary>
@@ -72,6 +85,14 @@ public sealed record SoqlIn(SoqlField Field, IReadOnlyList<SoqlValue> Values) : 
 /// <summary><c>Field IN :collection</c> where the collection is a query parameter.</summary>
 public sealed record SoqlInParameter(SoqlField Field, SoqlValue Collection) : SoqlNode;
 
+/// <summary>
+/// <c>field = value</c> or <c>field != value</c> on a field of a polymorphic parent (<c>t.WhatAccount.Name</c>). For
+/// parents of other types the field is null in EF Core, so this becomes <c>Type = T AND filter</c>, or
+/// <c>Type != T OR filter</c> when a null field satisfies the comparison, which for a parameter is only known when
+/// the query runs.
+/// </summary>
+public sealed record SoqlPolymorphicComparison(string Path, string Type, SoqlBinary Comparison, SoqlValue Value) : SoqlNode;
+
 /// <summary><c>Field IN (...)</c> with pre-formatted literals, used when a long IN list is split into batches.</summary>
 public sealed record SoqlInLiterals(SoqlField Field, IReadOnlyList<string> Literals) : SoqlNode;
 
@@ -91,7 +112,7 @@ public sealed record SoqlOrdering(SoqlField Field, bool IsAscending);
 /// <paramref name="Path"/> is the parent relationship path (e.g. <c>Account</c> or <c>Account.Owner</c>), or
 /// <c>null</c> for the queried object itself.
 /// </summary>
-public sealed record SoqlEntityBlock(IEntityType EntityType, int Offset, string? Path, bool IsOptional);
+public sealed record SoqlEntityBlock(IEntityType EntityType, int Offset, string? Path, bool IsOptional, string? PolymorphicType = null);
 
 /// <summary>
 /// A single-object SOQL query:
@@ -301,12 +322,21 @@ public class SoqlExpression : Expression
     }
 
     /// <summary>Appends a parent entity reached through <paramref name="path"/> and returns its offset.</summary>
-    public SoqlExpression AddJoin(IEntityType entityType, string path, bool optional, out int offset)
+    /// <param name="polymorphicType">
+    /// For a polymorphic relationship (e.g. <c>What</c>), the parent object type this join reads (e.g. <c>Account</c>).
+    /// </param>
+    public SoqlExpression AddJoin(IEntityType entityType, string path, bool optional, out int offset, string? polymorphicType = null)
     {
         offset = Projection.Count;
         var copy = Copy();
-        copy.Projection = [..Projection, ..CreateEntityProjection(entityType, path, optional)];
-        copy.Blocks = [..Blocks, new SoqlEntityBlock(entityType, offset, path, optional)];
+        var fields = CreateEntityProjection(entityType, path, optional);
+        if (polymorphicType != null)
+        {
+            fields = fields.Select(f => f with { PolymorphicType = polymorphicType, PolymorphicPath = path }).ToList();
+        }
+
+        copy.Projection = [..Projection, ..fields];
+        copy.Blocks = [..Blocks, new SoqlEntityBlock(entityType, offset, path, optional, polymorphicType)];
         return copy;
     }
 

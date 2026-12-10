@@ -306,6 +306,32 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.False(await context.Accounts.AnyAsync(a => a.Name!.StartsWith(prefix)));
     }
 
+    [LiveFact]
+    public async Task Large_save_as_a_composite_graph()
+    {
+        // 15 inserts with read-backs exceed one composite request (25), so they go out as one graph.
+        await using var context = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
+            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseCompositeGraphForLargeSaves())
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+
+        var accounts = Enumerable.Range(0, 15).Select(i => new LiveAccount { Name = $"{_runName}-graph-{i}" }).ToList();
+        context.Accounts.AddRange(accounts);
+        Assert.Equal(15, await context.SaveChangesAsync());
+        _createdIds.AddRange(accounts.Select(a => a.Id));
+
+        Assert.All(accounts, a => Assert.StartsWith("001", a.Id));
+        Assert.All(accounts, a => Assert.NotEqual(default, a.LastModifiedDate));
+
+        // A failing graph saves nothing: one invalid account (no Name) among valid ones.
+        context.Accounts.AddRange(Enumerable.Range(0, 14).Select(i => new LiveAccount { Name = $"{_runName}-graph-fail-{i}" }));
+        context.Accounts.Add(new LiveAccount());
+        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        await using var check = CreateContext();
+        Assert.Equal(0, await check.Accounts.CountAsync(a => a.Name!.StartsWith(_runName + "-graph-fail-")));
+    }
+
     [LiveJwtFact]
     public async Task Authenticates_with_the_JWT_bearer_flow()
     {

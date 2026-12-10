@@ -16,7 +16,21 @@ public static partial class SalesforceValueReader
     /// </summary>
     public static object? ReadField(JsonElement record, SoqlField field)
     {
-        if (!TryGetPath(record, field.ResultName, out var current))
+        JsonElement current;
+        if (field is { PolymorphicType: { } type, PolymorphicPath: { } path })
+        {
+            // TYPEOF: the parent is whatever type the record points at; other types' fields read as null.
+            if (!TryGetPath(record, path, out var parent)
+                || parent.ValueKind != JsonValueKind.Object
+                || !parent.TryGetProperty("attributes", out var attributes)
+                || !attributes.TryGetProperty("type", out var parentType)
+                || !string.Equals(parentType.GetString(), type, StringComparison.OrdinalIgnoreCase)
+                || !TryGetPath(parent, field.PolymorphicLeaf, out current))
+            {
+                return null;
+            }
+        }
+        else if (!TryGetPath(record, field.ResultName, out current))
         {
             return null;
         }

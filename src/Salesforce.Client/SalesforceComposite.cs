@@ -59,3 +59,6 @@ public sealed record SalesforceRecordResult(string? Id, bool Success, IReadOnlyL
     /// </summary>
     public bool WasRolledBack => Errors is [{ ErrorCode: "ALL_OR_NONE_OPERATION_ROLLED_BACK" }];
 }
+
+/// <summary>The result of a composite graph: whether it was applied, and one result per operation.</summary>
+public sealed record SalesforceGraphResult(bool IsSuccessful, IReadOnlyList<SalesforceCompositeSubresponse> Responses);
