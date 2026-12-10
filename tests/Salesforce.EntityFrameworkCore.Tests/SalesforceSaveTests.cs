@@ -44,6 +44,9 @@ public class SalesforceSaveTests
         => request.Method switch
         {
             "POST" => Response(request, 201, $$"""{"id":"001NEW{{_created++}}","success":true,"errors":[]}"""),
+            // Upsert by external Id: sobjects/{Object}/{Field}/{Value}
+            "PATCH" when request.Url.Count(c => c == '/') == 3
+                => Response(request, 201, $$"""{"id":"01tUP{{_created++}}","success":true,"created":true,"errors":[]}"""),
             "GET" => Response(request, 200, $$"""{"attributes":{"type":"Account"},"CreatedDate":"{{Refreshed}}","LastModifiedDate":"{{Refreshed}}"}"""),
             _ => Response(request, 204, "null")
         };
@@ -158,6 +161,114 @@ public class SalesforceSaveTests
         Assert.Equal(5, await context.SaveChangesAsync());
         Assert.Equal(5, _calls[^1].Count);
         Assert.Equal(30, invoices.Select(i => i.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task Upsert_patches_by_external_Id_and_sets_the_record_Id()
+    {
+        await using var context = CreateContext();
+        var product = new Product { Sku = "ABC/1", Name = "Widget" };
+        context.Products.Upsert(product);
+
+        Assert.Equal(1, await context.SaveChangesAsync());
+
+        var call = Assert.Single(_calls);
+        Assert.Equal(("PATCH", "sobjects/Product2/Sku__c/ABC%2F1"), (call[0].Method, call[0].Url));
+        // The external Id is in the URL, not the body; null fields are omitted so they don't overwrite values.
+        Assert.Equal(new Dictionary<string, object?> { ["Name"] = "Widget" }, call[0].Body);
+        Assert.Equal(("GET", "sobjects/Product2/@{op0.id}?fields=LastModifiedDate"), (call[1].Method, call[1].Url));
+
+        Assert.Equal("01tUP0", product.Id);
+        Assert.Equal(new DateTime(2024, 2, 1, 8, 0, 0, DateTimeKind.Utc), product.LastModifiedDate);
+        Assert.Equal(EntityState.Unchanged, context.Entry(product).State);
+        Assert.Contains(_logs, l => l.Contains("UPSERT Product2 (Sku__c, Name)"));
+    }
+
+    [Fact]
+    public async Task Upserts_and_inserts_can_be_mixed()
+    {
+        await using var context = CreateContext();
+        context.Products.UpsertRange([new Product { Sku = "A" }, new Product { Sku = "B" }]);
+        context.Products.Add(new Product { Sku = "C" });
+
+        await context.SaveChangesAsync();
+
+        Assert.Equal(
+            ["sobjects/Product2", "sobjects/Product2/Sku__c/A", "sobjects/Product2/Sku__c/B"],
+            _calls.Single().Where(r => r.Method != "GET").Select(r => r.Url).Order());
+    }
+
+    [Fact]
+    public async Task An_entity_detached_after_Upsert_and_added_again_is_inserted()
+    {
+        await using var context = CreateContext();
+        var product = new Product { Sku = "A1", Name = "Widget" };
+        context.Products.Upsert(product);
+        context.Entry(product).State = EntityState.Detached;
+        context.Products.Add(product);
+
+        await context.SaveChangesAsync();
+
+        Assert.Equal(("POST", "sobjects/Product2"), (_calls.Single()[0].Method, _calls.Single()[0].Url));
+    }
+
+    [Fact]
+    public async Task Upserts_cleared_from_the_change_tracker_are_forgotten()
+    {
+        await using var context = CreateContext();
+        var product = new Product { Sku = "A1", Name = "Widget" };
+        context.Products.Upsert(product);
+        context.ChangeTracker.Clear();
+        context.Products.Add(product);
+
+        await context.SaveChangesAsync();
+
+        Assert.Equal("POST", _calls.Single()[0].Method);
+    }
+
+    [Fact]
+    public async Task Upserting_the_same_external_Id_twice_fails_before_sending()
+    {
+        await using var context = CreateContext();
+        context.Products.UpsertRange([new Product { Sku = "A1", Name = "x" }, new Product { Sku = "A1", Name = "y" }]);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("same external Id 'A1'", exception.Message);
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public async Task Upserting_an_external_Id_that_is_already_tracked_fails_before_sending()
+    {
+        await using var context = CreateContext();
+        context.Products.Attach(new Product { Id = "01t1", Sku = "A1", Name = "Loaded" });
+        context.Products.Upsert(new Product { Sku = "A1", Name = "New" });
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("already tracked", exception.Message);
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public void Upsert_requires_an_external_Id()
+    {
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Accounts.Upsert(new Account { Name = "Acme" }));
+        Assert.Contains("IsSalesforceExternalId()", exception.Message);
+    }
+
+    [Fact]
+    public async Task Upsert_with_a_null_external_Id_fails_clearly()
+    {
+        await using var context = CreateContext();
+        context.Products.Upsert(new Product { Name = "No SKU" });
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+        Assert.Contains("external Id 'Sku' is null", exception.Message);
+        Assert.Empty(_calls);
     }
 
     [Fact]
@@ -365,11 +476,18 @@ public class SalesforceSaveTests
     {
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<Invoice> Invoices => Set<Invoice>();
+        public DbSet<Product> Products => Set<Product>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             // CreatedDate and LastModifiedDate are store-generated by convention.
             modelBuilder.Entity<Account>().Property(a => a.LastModifiedDate).IsConcurrencyToken();
+
+            modelBuilder.Entity<Product>(b =>
+            {
+                b.ToSalesforceObject("Product2");
+                b.Property(p => p.Sku).HasSalesforceFieldName("Sku__c").IsSalesforceExternalId();
+            });
 
             modelBuilder.Entity<Invoice>(b =>
             {
@@ -389,6 +507,14 @@ public class SalesforceSaveTests
         public string? Name { get; set; }
         public string? Phone { get; set; }
         public DateTime CreatedDate { get; set; }
+        public DateTime LastModifiedDate { get; set; }
+    }
+
+    private class Product
+    {
+        public string Id { get; set; } = null!;
+        public string? Sku { get; set; }
+        public string? Name { get; set; }
         public DateTime LastModifiedDate { get; set; }
     }
 

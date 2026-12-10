@@ -65,6 +65,9 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             .TryAdd<LoggingDefinitions, SalesforceLoggingDefinitions>()
             .TryAddCoreServices();
 
+        services.TryAddScoped<SalesforceUpsertTracker>();
+        services.TryAddScoped<ISalesforceQueryExecutor, SalesforceQueryExecutor>();
+
         if (Config != null)
         {
             var config = Config;

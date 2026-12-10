@@ -4,6 +4,7 @@
         <TargetFramework>net10.0</TargetFramework>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
+        <IsPackable>false</IsPackable>
         <UserSecretsId>dotnet-Salesforce.Client.Sample-69856920-4389-49a1-92e8-eda68600f9a0</UserSecretsId>
     </PropertyGroup>
 
@@ -12,6 +13,6 @@
     </ItemGroup>
 
     <ItemGroup>
-      <ProjectReference Include="..\src\Salesforce.Client\Salesforce.Client.csproj" />
+      <ProjectReference Include="..\..\src\Salesforce.Client\Salesforce.Client.csproj" />
     </ItemGroup>
 </Project>

@@ -137,6 +137,20 @@ public class SoqlExpression : Expression
     /// <summary>When set, the query is <c>SELECT COUNT() ...</c> and yields a single row containing the count.</summary>
     public bool IsCount { get; private set; }
 
+    /// <summary>
+    /// Counts the rows of a grouped query (the number of groups) instead of returning them; an aggregate query's
+    /// <c>totalSize</c> is its number of groups.
+    /// </summary>
+    public bool CountsRows { get; private set; }
+
+    public SoqlExpression AsRowCount()
+    {
+        var copy = Copy();
+        copy.CountsRows = true;
+        copy.Orderings = [];
+        return copy;
+    }
+
     /// <summary>Include deleted and archived records (executes through <c>queryAll</c>).</summary>
     public bool IncludeDeleted { get; private set; }
 
@@ -145,6 +159,35 @@ public class SoqlExpression : Expression
     /// <c>Account.Id</c> and <c>Contact.AccountId</c>).
     /// </summary>
     public (SoqlField Outer, SoqlField Inner)? Correlation { get; private set; }
+
+    /// <summary>
+    /// Stop reading after this many rows (for <c>First</c>/<c>Single</c> over a <c>FromSoql</c> query, whose text can't
+    /// get a LIMIT).
+    /// </summary>
+    public int? ClientRowLimit { get; private set; }
+
+    public SoqlExpression WithClientRowLimit(int limit)
+    {
+        var copy = Copy();
+        copy.ClientRowLimit = limit;
+        return copy;
+    }
+
+    /// <summary>For <c>FromSoql</c>: the SOQL text, with <c>{0}</c>-style placeholders for <see cref="RawArguments"/>.</summary>
+    public string? RawSoql { get; private set; }
+
+    public IReadOnlyList<Expression> RawArguments { get; private set; } = [];
+
+    /// <summary>A hand-written query: nothing can be composed onto it.</summary>
+    public bool IsRaw => RawSoql != null;
+
+    public SoqlExpression AsRaw(string soql, IReadOnlyList<Expression> arguments)
+    {
+        var copy = Copy();
+        copy.RawSoql = soql;
+        copy.RawArguments = arguments;
+        return copy;
+    }
 
     public bool HasLimitOrOffset => Limit != null || Offset != null;
 
@@ -286,7 +329,8 @@ public class SoqlExpression : Expression
     public SoqlEntityBlock? FindBlock(int offset) => Blocks.FirstOrDefault(b => b.Offset == offset);
 
     public static IReadOnlyList<SoqlField> CreateEntityProjection(IEntityType entityType, string? path, bool optional)
-        => entityType.GetProperties()
+        // Flattened: complex type members (e.g. BillingAddress.City) are read from the entity's own value buffer.
+        => entityType.GetFlattenedProperties()
             .OrderBy(p => p.GetIndex())
             .Select(p => CreateField(p, path) with { IsOptional = optional })
             .ToList();

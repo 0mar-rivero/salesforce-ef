@@ -331,7 +331,8 @@ public class SalesforceProviderTests
 
         // Filtering after Take would change which rows are returned.
         Assert.Throws<InvalidOperationException>(() => context.Accounts.Take(5).Where(a => a.Name == "x").ToList());
-        Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Name).Distinct().ToList());
+        // LIMIT applies after GROUP BY in SOQL, so Take(...).Distinct() can't be expressed.
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Name).Take(5).Distinct().ToList());
         Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(a => a.Name!.Length > 3).ToList());
     }
 

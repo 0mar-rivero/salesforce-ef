@@ -83,6 +83,15 @@ modelBuilder.Entity<Invoice>(b =>
 - Picklists can be mapped to `string` or to an `enum`. An enum member maps to the picklist value of the same name; for other values use `[JsonStringEnumMemberName("Closed Won")]` (or `[EnumMember(Value = "Closed Won")]`). The same mapping is used for reads, filters and saves, and a value with no matching member fails with a descriptive error.
 - Salesforce **Time** fields map to `TimeOnly` or `TimeSpan` (a time of day).
 - Make a property nullable if the Salesforce field can be blank; a null in a non-nullable property throws a descriptive error.
+- Compound fields such as addresses map to complex types whose members are the component fields:
+
+  ```csharp
+  public record Address { public string? Street { get; set; } public string? City { get; set; } public string? PostalCode { get; set; } }
+
+  modelBuilder.Entity<Account>().ComplexProperty(a => a.BillingAddress).HasSalesforceFieldPrefix("Billing"); // BillingStreet, BillingCity, ...
+  ```
+
+  Members can be filtered, ordered, projected and saved like other properties (`Where(a => a.BillingAddress.City == "Paris")`). Use `HasSalesforceFieldName` on a member for other names, e.g. geolocation components (`Location__Latitude__s`). Complex properties must be required; collections of complex types aren't supported.
 - Models are validated when they're built. Many-to-many navigations, inheritance, owned/complex types, shadow properties (other than foreign keys), duplicate field mappings and unsupported property types fail immediately, with a message describing the fix.
 
 ### 4. Relationships
@@ -122,6 +131,10 @@ Child subqueries are only supported on the queried object itself, not on joined 
 
 Saving a parent and its new children in one `SaveChanges` works: the children reference the parent's insert within the same composite request, and children are deleted before their parents.
 
+### 5. Samples
+
+`samples/Salesforce.EntityFrameworkCore.Sample` is a runnable console app over Account, Contact and Opportunity: configuration from user secrets, the org check, includes, aggregates and filtering through relationships. With `--write` it also creates, updates and bulk-deletes its own records (use a sandbox). `samples/Salesforce.Client.Sample` uses the REST client on its own.
+
 ## Querying
 
 Supported LINQ, translated to SOQL:
@@ -136,15 +149,19 @@ Supported LINQ, translated to SOQL:
 | `Select` of members / anonymous types | only the fields used are selected; `Where`/`OrderBy` can follow the `Select` |
 | `First`, `FirstOrDefault`, `Single`, `SingleOrDefault`, `Find` | `LIMIT 1` / `LIMIT 2` |
 | `Count`, `LongCount`, `Any` | `SELECT COUNT()` |
+| `Select(...).Distinct()` | `GROUP BY` on the selected fields (entities are already distinct); `.Count()` counts the distinct values |
+| `GroupBy(...).Count()` | the number of groups (`GROUP BY` without returning rows to the client) |
+| `EF.Functions.ConvertCurrency(o.Amount)` in `Select` | `convertCurrency(Amount)`: the value in the user's currency (multi-currency orgs) |
 | `Sum`, `Min`, `Max`, `Average` | `SELECT SUM(Amount) ...` |
 | `GroupBy(...).Select(g => new { g.Key, Count = g.Count(), Total = g.Sum(...) })` | `GROUP BY`; a `Where`/`OrderBy` after the `Select` becomes `HAVING` / `ORDER BY COUNT(Id)` |
 | `.Year`, `.Month`, `.Day`, `.DayOfYear`, `.Hour`, `.Date` of date fields | `CALENDAR_YEAR(CreatedDate)`, ..., `DAY_ONLY(CreatedDate)` (UTC) |
+| `EF.Functions.ConvertTimezone(o.CreatedDate).Hour` (any date part) | `HOUR_IN_DAY(convertTimezone(CreatedDate))`: in the user's time zone |
 | `EF.Functions.DateLiteral("LAST_N_DAYS:30")` | the date literal; wrap in `DateOnly.FromDateTime(...)` for `DateOnly` properties |
 | `query.IncludeDeleted()` | executes through `queryAll` (deleted and archived records) |
 
 Results larger than one batch are paged automatically via `nextRecordsUrl`. Queries are tracked by default (identity resolution included); use `AsNoTracking()` for read-only queries.
 
-Anything else (`Distinct`, arbitrary joins, returning whole groups, filtering after `Take`, methods without a SOQL equivalent) fails with EF Core's standard "could not be translated" exception. Add `AsEnumerable()` to evaluate the rest on the client.
+Anything else (`Distinct` after `Take`, arbitrary joins, returning whole groups, filtering after `Take`, methods without a SOQL equivalent) fails with EF Core's standard "could not be translated" exception. Add `AsEnumerable()` to evaluate the rest on the client.
 
 Note that SOQL string comparisons are case-insensitive, unlike C#.
 
@@ -155,6 +172,18 @@ Queries are sent in the request URL, which Salesforce limits to about 16,000 cha
 ### Async and sync
 
 Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls work too: they run their HTTP calls on the thread pool, so they can't deadlock under a synchronization context (UI threads, classic ASP.NET), but they block a thread while waiting.
+
+## Raw SOQL
+
+For queries LINQ can't express, write SOQL and get tracked entities back:
+
+```csharp
+var accounts = await context.Accounts
+    .FromSoql($"SELECT Id, Name, Industry FROM Account WHERE Name = {name} WITH SECURITY_ENFORCED")
+    .ToListAsync();
+```
+
+Interpolated values are sent as escaped SOQL literals, so user input can't change the query; they're logged as `:p0` placeholders unless sensitive data logging is on. `FromSoqlRaw(string)` runs text as-is (never build it from user input). The query must select every field the entity maps, and can only be followed by `First`/`Single`, `Select`, `AsNoTracking` or `AsEnumerable`: SOQL can't wrap it in another query.
 
 ## Saving
 
@@ -170,6 +199,19 @@ The Composite API allows 25 operations per request (an insert or update with sto
 
 Removing an entity and adding a new instance with the same `Id` updates the record, replacing every writable field.
 
+### Upsert by external Id
+
+Mark the property mapped to a Salesforce External ID field, then upsert instead of add:
+
+```csharp
+modelBuilder.Entity<Product>().Property(p => p.Sku).HasSalesforceFieldName("Sku__c").IsSalesforceExternalId();
+
+context.Products.Upsert(new Product { Sku = "ABC-1", Name = "Widget" });   // or UpsertRange
+await context.SaveChangesAsync();   // PATCH sobjects/Product2/Sku__c/ABC-1
+```
+
+The record with that external Id is updated, or created if there's none; the entity gets its Salesforce Id either way. Null properties aren't sent, so on update they leave existing values unchanged. Upserts aren't concurrency-checked, and are part of the same all-or-nothing composite request as other changes (children can reference an upserted parent). `ISalesforceClient.UpsertAsync` does the same outside EF Core.
+
 Salesforce errors surface as `DbUpdateException` whose inner exception is a `SalesforceApiException` carrying the error code (e.g. `REQUIRED_FIELD_MISSING`). Transactions (`BeginTransaction`) are not supported.
 
 ### Optimistic concurrency
@@ -177,6 +219,31 @@ Salesforce errors surface as `DbUpdateException` whose inner exception is a `Sal
 Mark a `DateTime`/`DateTimeOffset` property mapped to `LastModifiedDate` (or `SystemModstamp`) with `IsConcurrencyToken()`. Updates and deletes then send `If-Unmodified-Since`, and a record changed or deleted by someone else since it was loaded fails with `DbUpdateConcurrencyException`. Without a token, saves are last-write-wins.
 
 The header has one-second precision: a competing change within the same second as the version you loaded is not detected.
+
+## Bulk updates and deletes
+
+`ExecuteUpdate` and `ExecuteDelete` change matching records without loading them into the context:
+
+```csharp
+await context.Opportunities
+    .Where(o => o.CloseDate < cutoff && !o.IsClosed)
+    .ExecuteUpdateAsync(s => s.SetProperty(o => o.StageName, "Closed Lost"));
+
+await context.Contacts.Where(c => c.Account!.Name == "Defunct Inc").ExecuteDeleteAsync();
+```
+
+The provider queries the matching Ids (any translatable `Where`, `OrderBy` and `Take` work), then updates or deletes them through sObject Collections, 200 records per call. Each call is all-or-nothing, but a failure in a later call doesn't undo earlier ones; the exception says how many records were already changed. New values must be constants or variables: Salesforce can't compute a field's new value from the record, so `SetProperty(o => o.Amount, o => o.Amount * 2)` fails with an explanation. As with other providers, tracked entities aren't updated.
+
+## Checking the model against the org
+
+Mapping mistakes otherwise only surface when a query or save first uses them. Compare the model with the org's metadata at startup, or in a test against a sandbox:
+
+```csharp
+var result = await context.Database.ValidateSalesforceModelAsync();
+result.ThrowIfInvalid();   // or inspect result.Issues
+```
+
+It describes each mapped object once and reports every issue together. **Errors:** missing objects or fields (including fields the API user can't see), incompatible types, writes to fields Salesforce won't accept on insert, external Ids that aren't External ID fields, and wrong parent or child relationship names (with the right name when it can be found). **Warnings:** non-nullable properties for fields that can be blank, and fields that can't be changed after creation.
 
 ## Logging and diagnostics
 
@@ -215,13 +282,17 @@ Tests use a mocked Salesforce client or mocked HTTP handlers; no org is needed.
 dotnet test salesforce-ef.slnx
 ```
 
-The EF Core specification tests (`Northwind*`) run against a mock that returns no rows, so most of them fail by design. They track which query shapes translate, not result correctness.
+The EF Core specification tests (`Salesforce.EntityFrameworkCore.Query.Northwind*`) answer queries from the Northwind test data through an in-memory SOQL evaluator (`InMemorySoqlExecutor`), so they check results, not just translation. Many use LINQ that SOQL can't express (the fixture also ignores Northwind's navigations, whose int and composite keys don't fit Salesforce relationships), so they're expected to fail. `tests/Salesforce.EntityFrameworkCore.Tests/SpecificationTestBaseline.txt` lists them.
 
-CI (`.github/workflows/ci.yml`) builds and runs the tests on every push to `master`/`initial` and on pull requests. It excludes the specification suite until its fixture is fixed:
+CI (`.github/workflows/ci.yml`) runs on every push to `master`/`initial` and on pull requests:
 
-```powershell
-dotnet test salesforce-ef.slnx --filter "FullyQualifiedName!~Salesforce.EntityFrameworkCore.Query."
-```
+- the unit tests, which must all pass:
+
+  ```powershell
+  dotnet test salesforce-ef.slnx --filter "FullyQualifiedName!~Salesforce.EntityFrameworkCore.Query."
+  ```
+
+- the specification tests, compared with the baseline by `eng/check-spec-baseline.py`. It fails on a test that newly fails (a regression) and on a baseline test that now passes (so the baseline keeps up with improvements). After a change that makes tests pass, regenerate the baseline with the commands at the top of the baseline file.
 
 ### Live tests
 

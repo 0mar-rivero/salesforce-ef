@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
     <ItemGroup>
       <ProjectReference Include="..\Salesforce.Client\Salesforce.Client.csproj" />
@@ -12,6 +12,8 @@
         <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
+        <PackageId>Salesforce.EntityFrameworkCore</PackageId>
+        <Description>An Entity Framework Core provider for Salesforce: LINQ to SOQL (relationships, aggregates, raw SOQL), change tracking, atomic saves through the Composite API, upserts and bulk operations.</Description>
     </PropertyGroup>
 
 </Project>

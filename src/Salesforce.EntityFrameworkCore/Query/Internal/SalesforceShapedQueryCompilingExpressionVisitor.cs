@@ -14,6 +14,14 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
 {
     private bool IsTracking => QueryCompilationContext.QueryTrackingBehavior == QueryTrackingBehavior.TrackAll;
 
+    protected override Expression VisitExtension(Expression extensionExpression)
+        => extensionExpression is SoqlBulkOperationExpression operation
+            ? Expression.Call(
+                QueryCompilationContext.IsAsync ? SalesforceBulkOperations.ExecuteAsyncMethod : SalesforceBulkOperations.ExecuteMethod,
+                Expression.Convert(QueryCompilationContext.QueryContextParameter, typeof(SalesforceQueryContext)),
+                Expression.Constant(operation))
+            : base.VisitExtension(extensionExpression);
+
     protected override Expression VisitShapedQuery(ShapedQueryExpression shapedQueryExpression)
     {
         if (shapedQueryExpression.ShaperExpression is SoqlGroupingExpression)
@@ -61,7 +69,8 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
     /// </summary>
     private static (SoqlExpression, Expression) Prune(SoqlExpression soql, Expression shaper)
     {
-        if (soql.IsCount || soql.IsAggregate)
+        // A FromSoql query's text is fixed, so its projection is too.
+        if (soql.IsCount || soql.IsAggregate || soql.IsRaw)
         {
             return (soql, shaper);
         }
@@ -100,7 +109,7 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
                 case StructuralTypeShaperExpression { ValueBufferExpression: ProjectionBindingExpression { Index: { } offset } }
                     when soql.FindBlock(offset) is { } block:
                     UsedBlocks.Add(offset);
-                    for (var i = 0; i < block.EntityType.GetProperties().Count(); i++)
+                    for (var i = 0; i < block.EntityType.GetFlattenedProperties().Count(); i++)
                     {
                         Used.Add(offset + i);
                     }

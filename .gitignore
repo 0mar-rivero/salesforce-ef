@@ -61,3 +61,6 @@ nunit-*.xml
 .vs/
 *.DotSettings.user
 .junie/memory/
+
+# Test results
+TestResults/

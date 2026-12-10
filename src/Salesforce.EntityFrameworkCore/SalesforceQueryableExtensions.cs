@@ -1,5 +1,8 @@
 using System.Text.RegularExpressions;
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
+using Salesforce.EntityFrameworkCore.Query.Expressions;
 
 namespace Salesforce.EntityFrameworkCore;
 
@@ -15,6 +18,54 @@ public static class SalesforceQueryableExtensions
     /// </summary>
     public static IQueryable<T> IncludeDeleted<T>(this IQueryable<T> source)
         => source.TagWith(IncludeDeletedTag);
+
+    /// <summary>
+    /// Runs a hand-written SOQL query and materializes its rows as <typeparamref name="TEntity"/>, e.g.
+    /// <c>context.Accounts.FromSoql($"SELECT Id, Name FROM Account WHERE Name = {name} FOR VIEW")</c>.
+    /// Interpolated values are sent as escaped SOQL literals, so user input can't change the query.
+    /// </summary>
+    /// <remarks>
+    /// The query must select every field the entity maps (or the query fails with the missing field's name), and can't
+    /// be composed with further LINQ operators other than <c>First</c>/<c>Single</c>, <c>AsNoTracking</c> or
+    /// <c>AsEnumerable</c>. Results are tracked like any other query.
+    /// </remarks>
+    public static IQueryable<TEntity> FromSoql<TEntity>(this DbSet<TEntity> source, FormattableString soql)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(soql);
+        return CreateFromSoql(source, soql.Format, soql.GetArguments());
+    }
+
+    /// <summary>
+    /// Runs SOQL text as-is. Prefer <see cref="FromSoql{TEntity}"/> with interpolated values: never build
+    /// <paramref name="soql"/> from user input.
+    /// </summary>
+    public static IQueryable<TEntity> FromSoqlRaw<TEntity>(this DbSet<TEntity> source, string soql)
+        where TEntity : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(soql);
+        return CreateFromSoql(source, soql, []);
+    }
+
+    private static IQueryable<TEntity> CreateFromSoql<TEntity>(DbSet<TEntity> source, string format, object?[] arguments)
+        where TEntity : class
+    {
+        if (!format.TrimStart().StartsWith("SELECT ", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("FromSoql expects a SOQL query starting with SELECT.", nameof(format));
+        }
+
+        var queryable = (IQueryable)source;
+        var root = (EntityQueryRootExpression)queryable.Expression;
+
+        // Each argument is a member of a constant holder, like a captured variable, so EF Core extracts it as a parameter.
+        var argumentExpressions = arguments
+            .Select(value => (Expression)Expression.Field(Expression.Constant(new FromSoqlArgument(value)), nameof(FromSoqlArgument.Value)))
+            .ToList();
+
+        return queryable.Provider.CreateQuery<TEntity>(
+            new FromSoqlQueryRootExpression(root.QueryProvider!, root.EntityType, format, argumentExpressions));
+    }
 }
 
 /// <summary>
@@ -32,6 +83,34 @@ public static partial class SalesforceDbFunctionsExtensions
     public static DateTime DateLiteral(this DbFunctions _, string literal)
         => throw new InvalidOperationException(
             $"{nameof(DateLiteral)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <summary>
+    /// In a projection, converts a currency field to the user's currency: <c>convertCurrency(Amount)</c>. In
+    /// multi-currency orgs, currency fields are otherwise in each record's <c>CurrencyIsoCode</c>.
+    /// </summary>
+    /// <remarks>Only valid in <c>Select</c>; SOQL doesn't allow <c>convertCurrency()</c> in filters.</remarks>
+    public static decimal? ConvertCurrency(this DbFunctions _, decimal? value)
+        => throw new InvalidOperationException(
+            $"{nameof(ConvertCurrency)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <inheritdoc cref="ConvertCurrency(DbFunctions, decimal?)" />
+    public static decimal ConvertCurrency(this DbFunctions _, decimal value)
+        => throw new InvalidOperationException(
+            $"{nameof(ConvertCurrency)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <summary>
+    /// Inside a date part (<c>.Year</c>, <c>.Hour</c>, <c>.Date</c>, ...), evaluates a datetime field in the user's time
+    /// zone instead of UTC: <c>EF.Functions.ConvertTimezone(o.CreatedDate).Hour</c> is
+    /// <c>HOUR_IN_DAY(convertTimezone(CreatedDate))</c>.
+    /// </summary>
+    public static DateTime ConvertTimezone(this DbFunctions _, DateTime value)
+        => throw new InvalidOperationException(
+            $"{nameof(ConvertTimezone)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <inheritdoc cref="ConvertTimezone(DbFunctions, DateTime)" />
+    public static DateTimeOffset ConvertTimezone(this DbFunctions _, DateTimeOffset value)
+        => throw new InvalidOperationException(
+            $"{nameof(ConvertTimezone)} can only be used in a LINQ query translated by the Salesforce provider.");
 
     /// <summary>Whether <paramref name="literal"/> is a valid SOQL date literal.</summary>
     public static bool IsValidDateLiteral(string? literal)

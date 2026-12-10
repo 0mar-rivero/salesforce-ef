@@ -43,9 +43,10 @@ public class SalesforceQueryingEnumerable<T>(
         private readonly SalesforceQueryContext _queryContext = enumerable._queryContext;
         private readonly SoqlExpression _soql = enumerable._soqlExpression;
 
-        private IEnumerator<string>? _batches;
+        private IEnumerator<SoqlBatch>? _batches;
         private SalesforceQueryResult? _page;
         private IEnumerator<ValueBuffer>? _rows;
+        private int _rowCount;
 
         public T Current { get; private set; } = default!;
 
@@ -76,7 +77,8 @@ public class SalesforceQueryingEnumerable<T>(
 
                 var batches = new SalesforceQuerySqlGenerator().GenerateBatches(_soql, _queryContext.Parameters);
 
-                if (_soql.IsCount)
+                // COUNT() queries, and grouped queries whose groups are being counted: totalSize is the answer.
+                if (_soql.IsCount || _soql.CountsRows)
                 {
                     // Counts of the batches add up, since each row matches at most one batch.
                     var total = 0;
@@ -86,7 +88,7 @@ public class SalesforceQueryingEnumerable<T>(
                     }
 
                     _rows = Enumerable.Repeat(new ValueBuffer([total]), 1).GetEnumerator();
-                    _batches = Enumerable.Empty<string>().GetEnumerator();
+                    _batches = Enumerable.Empty<SoqlBatch>().GetEnumerator();
                 }
                 else
                 {
@@ -96,8 +98,14 @@ public class SalesforceQueryingEnumerable<T>(
 
             while (true)
             {
+                if (_soql.ClientRowLimit is { } limit && _rowCount >= limit)
+                {
+                    return false;
+                }
+
                 if (_rows != null && _rows.MoveNext())
                 {
+                    _rowCount++;
                     Current = enumerable._shaper(_queryContext, _rows.Current);
                     return true;
                 }
@@ -121,18 +129,17 @@ public class SalesforceQueryingEnumerable<T>(
             }
         }
 
-        private async Task<SalesforceQueryResult> ExecuteAsync(string soql, bool async)
+        private async Task<SalesforceQueryResult> ExecuteAsync(SoqlBatch batch, bool async)
         {
-            var client = _queryContext.SalesforceClient;
             var stopwatch = Stopwatch.StartNew();
 
             var result = await RunAsync(
-                ct => _soql.IncludeDeleted ? client.ExecuteSoqlIncludingDeletedAsync(soql, ct) : client.ExecuteSoqlAsync(soql, ct),
+                ct => _queryContext.QueryExecutor.ExecuteAsync(batch, _queryContext.Parameters, ct),
                 async).ConfigureAwait(false);
 
             // Parameter values are inlined into the SOQL, so they are only logged with sensitive data logging.
             var logger = _queryContext.CommandLogger;
-            logger.ExecutedQuery(logger.ShouldLogSensitiveData() ? soql : new SalesforceQuerySqlGenerator().Generate(_soql), stopwatch.Elapsed);
+            logger.ExecutedQuery(logger.ShouldLogSensitiveData() ? batch.Text : new SalesforceQuerySqlGenerator().Generate(_soql), stopwatch.Elapsed);
 
             return result;
         }
@@ -170,6 +177,16 @@ public class SalesforceQueryingEnumerable<T>(
                 {
                     values[i] = await ReadChildRowsAsync(record, field, async).ConfigureAwait(false);
                     continue;
+                }
+
+                // A hand-written query may not select every mapped field; a missing field isn't the same as a null one.
+                if (soql.IsRaw && field.IsPlainField && !field.Name.Contains('.')
+                    && !SalesforceValueReader.TryGetPath(record, field.ResultName, out _))
+                {
+                    throw new InvalidOperationException(
+                        $"The FromSoql query didn't select field '{field.Name}', which property "
+                        + $"'{field.Property?.DeclaringType.DisplayName()}.{field.Property?.Name}' is mapped to. "
+                        + "Select every field the entity maps.");
                 }
 
                 var value = SalesforceValueReader.ReadField(record, field);
