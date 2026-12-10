@@ -213,6 +213,12 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 yield return ".IsSalesforceExternalId()";
             }
 
+            // Changed later, but never set when creating (e.g. Lead.EmailBouncedDate): not sent on inserts.
+            if (!field.Createable && field.Updateable)
+            {
+                yield return ".Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore)";
+            }
+
             // Set when creating, but never changed afterwards (e.g. a master-detail field that can't be reparented).
             // Must stay last: SetAfterSaveBehavior returns void.
             if (field.Createable && !field.Updateable)
@@ -248,6 +254,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                         c.RelationshipName != null
                         && string.Equals(c.ChildSObject, Object.Name, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(c.Field, field.Name, StringComparison.OrdinalIgnoreCase));
+                    reference.CascadeDelete = child?.CascadeDelete == true;
                     if (child != null)
                     {
                         var collectionName = CSharpNames.Unique(CSharpNames.Pascal(CSharpNames.StripSuffix(child.RelationshipName!)), target.MemberNames);
@@ -278,6 +285,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         public string RelationshipName { get; } = relationshipName;
         public bool IsPolymorphic { get; } = isPolymorphic;
         public NavigationPlan? Inverse { get; set; }
+
+        /// <summary>Salesforce deletes the child records with the parent (master-detail, Account's contacts, ...).</summary>
+        public bool CascadeDelete { get; set; }
     }
 
     private sealed class EnumPlan(string name, SalesforceFieldDescription field)
@@ -428,7 +438,8 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         {
             var withMany = reference.Inverse == null ? "WithMany()" : $"WithMany(p => p.{reference.Inverse.Name})";
             var polymorphic = reference.IsPolymorphic ? ".IsSalesforcePolymorphic()" : "";
-            yield return $"b.HasOne(e => e.{reference.Name}).{withMany}.HasForeignKey(e => e.{reference.ForeignKey.Name}){polymorphic};";
+            var cascade = reference.CascadeDelete ? ".OnDelete(DeleteBehavior.Cascade)" : "";
+            yield return $"b.HasOne(e => e.{reference.Name}).{withMany}.HasForeignKey(e => e.{reference.ForeignKey.Name}){cascade}{polymorphic};";
 
             // The provider infers AccountId → Account and Parent__c → Parent__r; configure anything else.
             if (!string.Equals(InferredParentRelationship(reference.ForeignKey.Field.Name), reference.RelationshipName, StringComparison.OrdinalIgnoreCase))

@@ -101,6 +101,31 @@ public class SalesforceRelationshipTests
     }
 
     [Fact]
+    public void Include_with_Take_and_Skip()
+    {
+        // EF Core puts Take/Skip before the join; a parent's fields don't change which rows are returned.
+        using var context = CreateContext();
+
+        _ = context.Contacts.Include(c => c.Account).Take(5).ToList();
+        _ = context.Contacts.OrderBy(c => c.LastName).Include(c => c.Account).Skip(10).Take(5).ToList();
+
+        Assert.Equal(
+        [
+            "SELECT Id, AccountId, LastName, Account.Id, Account.Name, Account.OwnerId FROM Contact LIMIT 5",
+            "SELECT Id, AccountId, LastName, Account.Id, Account.Name, Account.OwnerId FROM Contact ORDER BY LastName ASC LIMIT 5 OFFSET 10"
+        ], _executedSoql);
+    }
+
+    [Fact]
+    public void A_filter_through_a_parent_after_Take_is_rejected()
+    {
+        // Filtering after LIMIT would filter only the first rows; SOQL applies WHERE before LIMIT.
+        using var context = CreateContext();
+
+        Assert.Throws<InvalidOperationException>(() => context.Contacts.Take(5).Where(c => c.Account!.Name == "Acme").ToList());
+    }
+
+    [Fact]
     public void Filtering_and_projecting_through_parents_uses_relationship_paths()
     {
         using var context = CreateContext();
@@ -309,7 +334,9 @@ public class SalesforceRelationshipTests
 
         await context.SaveChangesAsync();
 
-        Assert.Equal(["sobjects/Contact/003", "sobjects/Account/001"], calls.Single().Select(r => r.Url));
+        // Separate requests: Salesforce cascades an account's delete to its contacts and then fails the contact's own
+        // delete in the same transaction. (With OnDelete(DeleteBehavior.Cascade), only the account's delete is sent.)
+        Assert.Equal([["sobjects/Contact/003"], ["sobjects/Account/001"]], calls.Select(c => c.Select(r => r.Url).ToArray()));
     }
 
     #endregion

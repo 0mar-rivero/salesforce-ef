@@ -44,4 +44,5 @@ public sealed record SalesforcePicklistValue(
 public sealed record SalesforceChildRelationship(
     [property: JsonPropertyName("relationshipName")] string? RelationshipName,
     [property: JsonPropertyName("childSObject")] string ChildSObject,
-    [property: JsonPropertyName("field")] string Field);
+    [property: JsonPropertyName("field")] string Field,
+    [property: JsonPropertyName("cascadeDelete")] bool CascadeDelete = false);

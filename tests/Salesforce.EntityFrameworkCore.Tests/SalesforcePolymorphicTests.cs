@@ -192,6 +192,63 @@ public class SalesforcePolymorphicTests
         Assert.Equal("@{op0.id}", ((Dictionary<string, object?>)request[1].Body!)["WhatId"]);
     }
 
+    private List<IReadOnlyList<SalesforceCompositeSubrequest>> RecordComposite()
+    {
+        var calls = new List<IReadOnlyList<SalesforceCompositeSubrequest>>();
+        _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var subrequests = call.Arg<IReadOnlyList<SalesforceCompositeSubrequest>>();
+                calls.Add(subrequests);
+                return subrequests.Select(r => new SalesforceCompositeSubresponse(r.ReferenceId, 204, default)).ToList();
+            });
+        return calls;
+    }
+
+    [Fact]
+    public async Task Deleting_a_parent_and_its_tasks_deletes_the_tasks_in_an_earlier_request()
+    {
+        // Salesforce may cascade a parent's delete to its activities, and then fails the child's own delete in the same
+        // transaction (ENTITY_IS_DELETED), even when it comes first. Without cascade configured: separate requests.
+        var calls = RecordComposite();
+        await using var context = CreateContext();
+        var account = new Account { Id = "001A" };
+        var task = new SalesforceTask { Id = "00T1", WhatId = "001A" };
+        context.AttachRange(account, task);
+        context.RemoveRange(account, task);
+
+        Assert.Equal(2, await context.SaveChangesAsync());
+
+        Assert.Equal([["sobjects/Task/00T1"], ["sobjects/Account/001A"]], calls.Select(c => c.Select(r => r.Url).ToArray()));
+    }
+
+    [Fact]
+    public async Task With_cascade_delete_the_parent_s_delete_removes_its_children()
+    {
+        var calls = RecordComposite();
+        await using var context = new CascadingCrmContext(new DbContextOptionsBuilder<CascadingCrmContext>().UseSalesforce(_client).Options);
+        var account = new Account { Id = "001A" };
+        var onAccount = new SalesforceTask { Id = "00T1", WhatId = "001A" };
+        var elsewhere = new SalesforceTask { Id = "00T2", WhatId = "006B" };
+        context.AttachRange(account, onAccount, elsewhere);
+        context.RemoveRange(account, onAccount, elsewhere);
+
+        Assert.Equal(3, await context.SaveChangesAsync());
+
+        // One atomic request; the task on the account is deleted by Salesforce's cascade.
+        Assert.Equal(["sobjects/Task/00T2", "sobjects/Account/001A"], calls.Single().Select(r => r.Url));
+        Assert.All(new object[] { account, onAccount, elsewhere }, e => Assert.Equal(EntityState.Detached, context.Entry(e).State));
+    }
+
+    private class CascadingCrmContext(DbContextOptions options) : CrmContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<SalesforceTask>().HasOne(t => t.WhatAccount).WithMany(a => a.Tasks).OnDelete(DeleteBehavior.Cascade);
+        }
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<SalesforceTask> Tasks => Set<SalesforceTask>();

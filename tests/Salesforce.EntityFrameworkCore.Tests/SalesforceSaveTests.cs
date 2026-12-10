@@ -368,6 +368,20 @@ public class SalesforceSaveTests
     }
 
     [Fact]
+    public async Task Delete_guards_precede_all_deletes_of_a_request()
+    {
+        await using var context = CreateContext();
+        var accounts = new[] { "001", "002" }.Select(id => new Account { Id = id, Name = id, LastModifiedDate = new DateTime(2024, 1, 15, 10, 30, 0, DateTimeKind.Utc) }).ToList();
+        context.Accounts.AttachRange(accounts);
+        context.Accounts.RemoveRange(accounts);
+
+        await context.SaveChangesAsync();
+
+        // Verified against an org: guard, delete, guard, delete fails the second delete with ENTITY_IS_DELETED.
+        Assert.Equal(["PATCH", "PATCH", "DELETE", "DELETE"], _calls.Single().Select(r => r.Method));
+    }
+
+        [Fact]
     public async Task A_failed_delete_guard_is_a_concurrency_failure()
     {
         _respond = request => request.ReferenceId.EndsWith("_check")
