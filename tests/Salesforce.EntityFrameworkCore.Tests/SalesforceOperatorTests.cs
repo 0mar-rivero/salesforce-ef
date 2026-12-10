@@ -154,6 +154,25 @@ public class SalesforceOperatorTests
     }
 
     [Fact]
+    public void Distinct_of_values_computed_on_the_client_fails_rather_than_returning_duplicates()
+    {
+        using var context = CreateContext();
+
+        // GROUP BY Name would return "Acme" and "Apple" as two rows, both "A" after Substring.
+        Assert.Throws<InvalidOperationException>(() =>
+            context.Opportunities.Select(o => o.Name!.Substring(0, 1)).Distinct().ToList());
+    }
+
+    [Fact]
+    public void Equals_with_an_explicit_cast_compares_the_cast_value()
+    {
+        using var context = CreateContext();
+
+        Assert.EndsWith("WHERE (Probability = 5)",
+            context.Opportunities.Where(o => ((long)o.Probability).Equals(5L)).ToQueryString());
+    }
+
+    [Fact]
     public void Distinct_entities_are_already_distinct()
     {
         using var context = CreateContext();

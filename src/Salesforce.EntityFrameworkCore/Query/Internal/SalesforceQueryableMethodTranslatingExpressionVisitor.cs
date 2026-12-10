@@ -89,6 +89,14 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     protected override ShapedQueryExpression? TranslateWhere(ShapedQueryExpression source, LambdaExpression predicate)
     {
+        if (source.QueryExpression is SoqlExpression { IsRaw: true })
+        {
+            AddTranslationErrorDetails(
+                "A FromSoql query can't be filtered further: put the condition in the SOQL. If the entity has a global "
+                + "query filter, call IgnoreQueryFilters() and include the filter's condition in the SOQL.");
+            return null;
+        }
+
         if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset)
         {
             return null;
@@ -738,9 +746,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return source;
         }
 
+        // Only fields as they are: grouping by a field isn't distinct by a value computed from it (e.g. Substring).
         var reads = new ReadCollector();
         reads.Visit(source.ShaperExpression);
-        if (reads.HasOtherShapers || reads.Indexes.Count == 0 || reads.Indexes.Any(i => !soql.Projection[i].IsPlainField))
+        if (!IsPlainProjection(source.ShaperExpression)
+            || reads.HasOtherShapers || reads.Indexes.Count == 0 || reads.Indexes.Any(i => !soql.Projection[i].IsPlainField))
         {
             return null;
         }
@@ -764,6 +774,20 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
         return new ShapedQueryExpression(grouped, shaper);
     }
+
+    /// <summary>A projection of field reads, possibly in an anonymous type or DTO, with no computation on the client.</summary>
+    private static bool IsPlainProjection(Expression expression)
+        => expression switch
+        {
+            MethodCallExpression call => IsRead(call, out _),
+            UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert => IsPlainProjection(convert.Operand),
+            // A read with its property's value converter applied (see CreateRead).
+            BlockExpression { Variables: [{ Name: "providerValue" }] } => true,
+            NewExpression @new => @new.Arguments.All(IsPlainProjection),
+            MemberInitExpression init => IsPlainProjection(init.NewExpression)
+                                         && init.Bindings.All(b => b is MemberAssignment assignment && IsPlainProjection(assignment.Expression)),
+            _ => false
+        };
 
     /// <summary>Collects the value-buffer indexes a projection reads.</summary>
     private sealed class ReadCollector : ExpressionVisitor
@@ -903,9 +927,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     private ShapedQueryExpression? TranslateSingleResult(
         ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty, int limit)
     {
-        // FromSoql: the text can't get a LIMIT, but EF Core can still take the first row (or check there's one).
-        if (source.QueryExpression is SoqlExpression { IsRaw: true } && predicate == null)
+        // FromSoql: the text can't get a LIMIT, so stop reading after the first row (First) or the second (Single, so
+        // that EF Core can detect more than one).
+        if (source.QueryExpression is SoqlExpression { IsRaw: true } rawSoql && predicate == null)
         {
+            source = source.UpdateQueryExpression(rawSoql.WithClientRowLimit(limit));
             if (source.ShaperExpression.Type != returnType)
             {
                 source = source.UpdateShaperExpression(Expression.Convert(source.ShaperExpression, returnType));

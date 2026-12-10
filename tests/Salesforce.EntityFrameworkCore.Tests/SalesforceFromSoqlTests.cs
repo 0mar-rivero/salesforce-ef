@@ -123,6 +123,59 @@ public class SalesforceFromSoqlTests
     }
 
     [Fact]
+    public async Task First_takes_the_first_of_several_rows_and_Single_detects_several()
+    {
+        // The constructor's mock returns two accounts.
+        await using var context = CreateContext();
+
+        var first = await context.Accounts.FromSoql($"SELECT Id, Name FROM Account ORDER BY Name").FirstAsync();
+        Assert.Equal("Acme", first.Name);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            context.Accounts.FromSoql($"SELECT Id, Name FROM Account").SingleAsync());
+    }
+
+    [Fact]
+    public async Task Arguments_are_parameters_so_the_query_is_compiled_once()
+    {
+        await using var context = CreateContext();
+        var cache = (Microsoft.Extensions.Caching.Memory.MemoryCache)Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions
+            .GetService<Microsoft.Extensions.Caching.Memory.IMemoryCache>(context);
+        await context.Accounts.FromSoql($"SELECT Id, Name FROM Account WHERE Name = {"warm-up"}").ToListAsync();
+        var cached = cache.Count;
+        Assert.True(cached > 0, "The warm-up query should be in EF Core's compiled-query cache.");
+
+        foreach (var name in new[] { "A", "B", "C" })
+        {
+            await context.Accounts.FromSoql($"SELECT Id, Name FROM Account WHERE Name = {name}").ToListAsync();
+        }
+
+        // EF Core's compiled-query cache gained no entries for the new argument values.
+        Assert.Equal(cached, cache.Count);
+        Assert.Equal("SELECT Id, Name FROM Account WHERE Name = 'C'", _executedSoql[^1]);
+    }
+
+    [Fact]
+    public void Global_query_filters_explain_how_to_use_FromSoql()
+    {
+        using var context = new FilteredContext(new DbContextOptionsBuilder<FilteredContext>().UseSalesforce(_client).Options);
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.FromSoql($"SELECT Id, Name FROM Account").ToList());
+
+        Assert.Contains("IgnoreQueryFilters()", exception.Message);
+        Assert.Equal(2, context.Accounts.FromSoql($"SELECT Id, Name FROM Account").IgnoreQueryFilters().ToList().Count);
+    }
+
+    private class FilteredContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Account> Accounts => Set<Account>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Account>().HasQueryFilter(a => a.Name != null);
+    }
+
+    [Fact]
     public async Task Projections_are_applied_to_the_rows()
     {
         await using var context = CreateContext();

@@ -3,8 +3,8 @@ using System.Runtime.CompilerServices;
 namespace Salesforce.EntityFrameworkCore.Storage.Internal;
 
 /// <summary>
-/// Remembers which added entities should be upserted (matched on their external Id) rather than inserted.
-/// Scoped to a context; entities are held weakly.
+/// Remembers which added entries should be upserted (matched on their external Id) rather than inserted.
+/// Keyed by EF Core's tracking entry (the <c>IUpdateEntry</c> SaveChanges receives), held weakly.
 /// </summary>
 public class SalesforceUpsertTracker
 {

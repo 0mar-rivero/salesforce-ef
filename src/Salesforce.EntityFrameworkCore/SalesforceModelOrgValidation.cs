@@ -238,7 +238,7 @@ public static class SalesforceDatabaseFacadeExtensions
                 or "reference" or "encryptedstring"
                 => clrType == typeof(string) || clrType == typeof(char) || clrType.IsEnum || clrType == typeof(Guid),
             "boolean" => clrType == typeof(bool),
-            "int" or "double" or "currency" or "percent" => IsNumber(clrType),
+            "int" or "long" or "double" or "currency" or "percent" => IsNumber(clrType),
             "date" => clrType == typeof(DateOnly) || clrType == typeof(DateTime) || clrType == typeof(DateTimeOffset),
             "datetime" => clrType == typeof(DateTime) || clrType == typeof(DateTimeOffset),
             "time" => clrType == typeof(TimeOnly) || clrType == typeof(TimeSpan),
@@ -252,6 +252,7 @@ public static class SalesforceDatabaseFacadeExtensions
                 or "reference" or "encryptedstring" => "string (or an enum for picklists)",
             "boolean" => "bool",
             "int" => "int or long",
+            "long" => "long",
             "double" or "currency" or "percent" => "decimal or double",
             "date" => "DateOnly",
             "datetime" => "DateTime or DateTimeOffset",

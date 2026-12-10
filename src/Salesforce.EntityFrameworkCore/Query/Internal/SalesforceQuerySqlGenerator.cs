@@ -26,7 +26,7 @@ public class SalesforceQuerySqlGenerator
     {
         if (soql.RawSoql is { } raw)
         {
-            return GenerateRaw(raw, soql.RawArguments, inlineValues: parameterValues != null);
+            return GenerateRaw(raw, soql.RawArguments, parameterValues);
         }
 
         var builder = new StringBuilder("SELECT ");
@@ -81,13 +81,21 @@ public class SalesforceQuerySqlGenerator
     /// <summary>
     /// FromSoql text with its arguments as escaped literals, or as <c>:p0</c> placeholders for logging.
     /// </summary>
-    private static string GenerateRaw(string format, object?[] arguments, bool inlineValues)
-        => arguments.Length == 0
+    private static string GenerateRaw(string format, IReadOnlyList<Expression> arguments, IReadOnlyDictionary<string, object?>? parameterValues)
+        => arguments.Count == 0
             ? format
             : string.Format(
                 CultureInfo.InvariantCulture,
                 format,
-                arguments.Select((value, i) => (object)(inlineValues ? FormatLiteral(value) : ":p" + i)).ToArray());
+                arguments.Select((argument, i) => (object)(parameterValues != null
+                    ? FormatLiteral(ResolveArgument(argument, parameterValues))
+                    : ":p" + i)).ToArray());
+
+    private static object? ResolveArgument(Expression argument, IReadOnlyDictionary<string, object?> parameterValues)
+        => argument is ConstantExpression or QueryParameterExpression
+            ? ResolveRawValue(argument, parameterValues)
+            // Not extracted as a parameter (e.g. a query built without EF Core's parameter extraction): evaluate it.
+            : Expression.Lambda<Func<object?>>(Expression.Convert(argument, typeof(object))).Compile(preferInterpretation: true)();
 
     /// <summary>
     /// Generates the SOQL to execute, split into several queries when a long <c>IN</c> list would exceed

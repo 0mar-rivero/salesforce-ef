@@ -46,6 +46,7 @@ public class SalesforceQueryingEnumerable<T>(
         private IEnumerator<SoqlBatch>? _batches;
         private SalesforceQueryResult? _page;
         private IEnumerator<ValueBuffer>? _rows;
+        private int _rowCount;
 
         public T Current { get; private set; } = default!;
 
@@ -97,8 +98,14 @@ public class SalesforceQueryingEnumerable<T>(
 
             while (true)
             {
+                if (_soql.ClientRowLimit is { } limit && _rowCount >= limit)
+                {
+                    return false;
+                }
+
                 if (_rows != null && _rows.MoveNext())
                 {
+                    _rowCount++;
                     Current = enumerable._shaper(_queryContext, _rows.Current);
                     return true;
                 }

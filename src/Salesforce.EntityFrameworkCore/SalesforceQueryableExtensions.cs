@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
 using Salesforce.EntityFrameworkCore.Query.Expressions;
@@ -57,8 +58,13 @@ public static class SalesforceQueryableExtensions
         var queryable = (IQueryable)source;
         var root = (EntityQueryRootExpression)queryable.Expression;
 
+        // Each argument is a member of a constant holder, like a captured variable, so EF Core extracts it as a parameter.
+        var argumentExpressions = arguments
+            .Select(value => (Expression)Expression.Field(Expression.Constant(new FromSoqlArgument(value)), nameof(FromSoqlArgument.Value)))
+            .ToList();
+
         return queryable.Provider.CreateQuery<TEntity>(
-            new FromSoqlQueryRootExpression(root.QueryProvider!, root.EntityType, format, arguments));
+            new FromSoqlQueryRootExpression(root.QueryProvider!, root.EntityType, format, argumentExpressions));
     }
 }
 
