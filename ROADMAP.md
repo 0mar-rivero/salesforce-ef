@@ -2,7 +2,7 @@
 
 Planned work, roughly in priority order.
 
-Done so far: `ConvertTimezone`; NuGet packages built in CI; samples under `samples/`; compound fields as complex types; `ConvertCurrency`; counting groups and distinct values; `ExecuteUpdate`/`ExecuteDelete`; `Distinct`; checking the model against the org (`ValidateSalesforceModelAsync`); upsert by external Id; raw SOQL (`FromSoql`); specification tests checked against Northwind data with a failure baseline in CI; configuration and validation; client credentials and JWT bearer authentication; LINQ→SOQL for objects and their parent/child relationships (includes, relationship paths, semi-joins); aggregates and `GroupBy`; date functions and literals; `queryAll`; automatic splitting of long `IN` lists; change tracking; atomic composite saves (including new parents with children); optimistic concurrency; logging; model validation; retries, timeouts and API-limit tracking; deadlock-safe sync calls; and opt-in live tests.
+Done so far: polymorphic lookups (`TYPEOF`); `ConvertTimezone`; NuGet packages built in CI; samples under `samples/`; compound fields as complex types; `ConvertCurrency`; counting groups and distinct values; `ExecuteUpdate`/`ExecuteDelete`; `Distinct`; checking the model against the org (`ValidateSalesforceModelAsync`); upsert by external Id; raw SOQL (`FromSoql`); specification tests checked against Northwind data with a failure baseline in CI; configuration and validation; client credentials and JWT bearer authentication; LINQ→SOQL for objects and their parent/child relationships (includes, relationship paths, semi-joins); aggregates and `GroupBy`; date functions and literals; `queryAll`; automatic splitting of long `IN` lists; change tracking; atomic composite saves (including new parents with children); optimistic concurrency; logging; model validation; retries, timeouts and API-limit tracking; deadlock-safe sync calls; and opt-in live tests.
 
 ## Gaps users will hit quickly
 
@@ -12,7 +12,6 @@ Done so far: `ConvertTimezone`; NuGet packages built in CI; samples under `sampl
 - `FromSoql` queries can't be composed with further LINQ operators; parsing and extending the SOQL would allow `Where`/`OrderBy`/`Take` on them.
 
 ### Query follow-ups
-- Polymorphic lookups (`WhoId`, `WhatId`, `Owner` on some objects) and `TYPEOF`.
 - `EF.Constant(...)` isn't supported (6 specification tests).
 - Aggregates over child collections in projections (`a.Contacts.Count()`); SOQL can't select them, so this needs a second query.
 

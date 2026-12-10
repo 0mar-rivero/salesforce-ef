@@ -129,6 +129,18 @@ public class Account
 
 Child subqueries are only supported on the queried object itself, not on joined parents. Large child result sets are paged automatically.
 
+**Polymorphic lookups** (a field that can point at several objects, such as `Task.WhatId` or `Event.WhoId`) map to one navigation per parent type, all on the same foreign key property:
+
+```csharp
+modelBuilder.Entity<SalesforceTask>(b =>
+{
+    b.HasOne(t => t.WhatAccount).WithMany(a => a.Tasks).HasForeignKey(t => t.WhatId);
+    b.HasOne(t => t.WhatOpportunity).WithMany().HasForeignKey(t => t.WhatId);
+});
+```
+
+Including them selects `TYPEOF What WHEN Account THEN ... WHEN Opportunity THEN ... END`, and only the navigation matching the record's parent type is filled. Filters such as `t.WhatAccount.Name == "Acme"` also check the type (`What.Type = 'Account'`); SOQL only allows filtering and ordering a polymorphic relationship by `Id` and `Name`, and a polymorphic parent's own relationships can't be followed.
+
 Saving a parent and its new children in one `SaveChanges` works: the children reference the parent's insert within the same composite request, and children are deleted before their parents.
 
 ### 5. Samples
