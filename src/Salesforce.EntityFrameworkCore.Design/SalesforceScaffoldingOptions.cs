@@ -1,0 +1,30 @@
+namespace Salesforce.EntityFrameworkCore.Design;
+
+/// <summary>What to scaffold, and how.</summary>
+public sealed class SalesforceScaffoldingOptions
+{
+    /// <summary>API names of the objects to scaffold, e.g. <c>Account</c>, <c>Contact</c>, <c>Invoice__c</c>.</summary>
+    public required IReadOnlyList<string> Objects { get; init; }
+
+    /// <summary>Namespace of the generated classes.</summary>
+    public string Namespace { get; init; } = "SalesforceModels";
+
+    /// <summary>Name of the generated <c>DbContext</c>.</summary>
+    public string ContextName { get; init; } = "SalesforceContext";
+
+    /// <summary>
+    /// Generate an enum for each picklist field (with <c>[JsonStringEnumMemberName]</c> for values that aren't valid
+    /// identifiers). Otherwise picklists are strings. Reading a value missing from the enum fails, so prefer strings for
+    /// unrestricted picklists whose values change.
+    /// </summary>
+    public bool PicklistsAsEnums { get; init; }
+
+    /// <summary>Use <c>LastModifiedDate</c> as an optimistic concurrency token (<c>If-Unmodified-Since</c> on saves).</summary>
+    public bool ConcurrencyTokens { get; init; } = true;
+
+    /// <summary>Include fields Salesforce marks as deprecated and hidden.</summary>
+    public bool IncludeDeprecatedFields { get; init; }
+}
+
+/// <summary>A generated source file.</summary>
+public sealed record ScaffoldedFile(string FileName, string Content);

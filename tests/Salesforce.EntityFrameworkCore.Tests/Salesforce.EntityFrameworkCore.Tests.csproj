@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore\Salesforce.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore.Design\Salesforce.EntityFrameworkCore.Design.csproj" />
   </ItemGroup>
 
 </Project>

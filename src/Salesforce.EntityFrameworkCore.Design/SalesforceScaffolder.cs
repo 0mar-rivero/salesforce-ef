@@ -1,0 +1,454 @@
+using System.Text;
+using Salesforce.Client;
+
+namespace Salesforce.EntityFrameworkCore.Design;
+
+/// <summary>
+/// Generates entity classes and a <c>DbContext</c> for the Salesforce.EntityFrameworkCore provider from an org's
+/// metadata (the describe API): properties typed and named from the fields, read-only fields configured as
+/// store-generated, external Ids, concurrency tokens, and relationships (including polymorphic lookups) between the
+/// scaffolded objects.
+/// </summary>
+public sealed class SalesforceScaffolder(ISalesforceClient client)
+{
+    /// <summary>Fields maintained by the provider's conventions; no configuration is generated for them.</summary>
+    private static readonly HashSet<string> ConventionSystemFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CreatedDate", "CreatedById", "LastModifiedDate", "LastModifiedById", "SystemModstamp"
+    };
+
+    /// <summary>Field types the provider can't map; such fields are skipped with a comment.</summary>
+    private static readonly HashSet<string> UnsupportedTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "base64", "anyType", "complexvalue", "json", "address", "location"
+    };
+
+    /// <summary>Describes the objects and generates the code.</summary>
+    public async Task<IReadOnlyList<ScaffoldedFile>> ScaffoldAsync(
+        SalesforceScaffoldingOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        var descriptions = new List<SalesforceObjectDescription>();
+        foreach (var objectName in options.Objects.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            descriptions.Add(await client.DescribeAsync(objectName, cancellationToken).ConfigureAwait(false));
+        }
+
+        return Generate(descriptions, options);
+    }
+
+    /// <summary>Generates the code from object descriptions.</summary>
+    public static IReadOnlyList<ScaffoldedFile> Generate(
+        IReadOnlyList<SalesforceObjectDescription> descriptions,
+        SalesforceScaffoldingOptions options)
+    {
+        var plan = new ModelPlan(descriptions, options);
+        var files = plan.Entities.Select(e => new ScaffoldedFile(e.ClassName + ".cs", GenerateEntity(e, options))).ToList();
+        files.Add(new ScaffoldedFile(options.ContextName + ".cs", GenerateContext(plan, options)));
+        return files;
+    }
+
+    #region Plan
+
+    private sealed class ModelPlan
+    {
+        public List<EntityPlan> Entities { get; } = [];
+
+        public ModelPlan(IReadOnlyList<SalesforceObjectDescription> descriptions, SalesforceScaffoldingOptions options)
+        {
+            var classNames = new HashSet<string>(StringComparer.Ordinal) { options.ContextName };
+            foreach (var description in descriptions)
+            {
+                Entities.Add(new EntityPlan(description, CSharpNames.Unique(CSharpNames.ClassName(description.Name), classNames)));
+            }
+
+            var byObject = Entities.ToDictionary(e => e.Object.Name, StringComparer.OrdinalIgnoreCase);
+            var dbSetNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entity in Entities)
+            {
+                entity.DbSetName = CSharpNames.Unique(CSharpNames.Plural(entity.ClassName), dbSetNames);
+                entity.PlanProperties(options);
+            }
+
+            foreach (var entity in Entities)
+            {
+                entity.PlanRelationships(byObject);
+            }
+        }
+    }
+
+    private sealed class EntityPlan(SalesforceObjectDescription description, string className)
+    {
+        public SalesforceObjectDescription Object { get; } = description;
+        public string ClassName { get; } = className;
+        public string DbSetName { get; set; } = "";
+        public HashSet<string> MemberNames { get; } = new(StringComparer.Ordinal);
+        public List<PropertyPlan> Properties { get; } = [];
+        public List<EnumPlan> Enums { get; } = [];
+        public List<NavigationPlan> References { get; } = [];
+        public List<NavigationPlan> Collections { get; } = [];
+        public List<string> SkippedFields { get; } = [];
+
+        /// <summary>Statements inside <c>modelBuilder.Entity&lt;T&gt;(b =&gt; { ... })</c>.</summary>
+        public List<string> Configuration { get; } = [];
+
+        public void PlanProperties(SalesforceScaffoldingOptions options)
+        {
+            MemberNames.Add(ClassName);
+            var externalIds = Object.Fields.Where(f => f.ExternalId && IsIncluded(f, options)).ToList();
+            if (externalIds.Count > 1)
+            {
+                Configuration.Add($"// Several External ID fields ({string.Join(", ", externalIds.Select(f => f.Name))}); "
+                                  + "mark the one to upsert by with IsSalesforceExternalId().");
+            }
+
+            foreach (var field in Object.Fields.OrderBy(f => f.Name == "Id" ? 0 : 1))
+            {
+                if (!IsIncluded(field, options))
+                {
+                    continue;
+                }
+
+                if (UnsupportedTypes.Contains(field.Type))
+                {
+                    // Compound fields (addresses, geolocations) are also described as their component fields.
+                    if (field.Type is not ("address" or "location"))
+                    {
+                        SkippedFields.Add($"{field.Name} ({field.Type}) isn't supported by the provider.");
+                    }
+
+                    continue;
+                }
+
+                var isKey = field.Name.Equals("Id", StringComparison.OrdinalIgnoreCase) && field.Type == "id";
+                var baseName = CSharpNames.StripSuffix(field.Name);
+                if (field.Type == "reference" && field.Name.EndsWith("__c", StringComparison.OrdinalIgnoreCase)
+                    && !baseName.EndsWith("Id", StringComparison.Ordinal))
+                {
+                    baseName += "Id";
+                }
+
+                var property = new PropertyPlan(field, CSharpNames.Unique(CSharpNames.Pascal(baseName), MemberNames), isKey);
+                property.Type = ClrType(field, property, options);
+                property.Configuration.AddRange(Configure(field, property, isKey, externalIds, options));
+                Properties.Add(property);
+            }
+        }
+
+        private static bool IsIncluded(SalesforceFieldDescription field, SalesforceScaffoldingOptions options)
+            => options.IncludeDeprecatedFields || !field.DeprecatedAndHidden;
+
+        private string ClrType(SalesforceFieldDescription field, PropertyPlan property, SalesforceScaffoldingOptions options)
+        {
+            if (property.IsKey)
+            {
+                return "string";
+            }
+
+            if (options.PicklistsAsEnums && field.Type == "picklist" && field.PicklistValues?.Any(v => v.Active) == true)
+            {
+                var enumPlan = new EnumPlan(CSharpNames.Unique(ClassName + property.Name, MemberNames), field);
+                Enums.Add(enumPlan);
+                return enumPlan.Name + "?";
+            }
+
+            var type = field.Type.ToLowerInvariant() switch
+            {
+                "boolean" => "bool",
+                "int" => "int",
+                "long" => "long",
+                "double" or "currency" or "percent" => "decimal",
+                "date" => "DateOnly",
+                "datetime" => "DateTime",
+                "time" => "TimeOnly",
+                _ => "string"
+            };
+
+            // Checkboxes are never blank; everything else can be, unless Salesforce says otherwise.
+            return type == "string" || field.Nillable || type == "bool" && field.Nillable ? type + "?" : type;
+        }
+
+        private IEnumerable<string> Configure(
+            SalesforceFieldDescription field, PropertyPlan property, bool isKey,
+            List<SalesforceFieldDescription> externalIds, SalesforceScaffoldingOptions options)
+        {
+            if (!string.Equals(property.Name.TrimStart('@'), field.Name, StringComparison.Ordinal))
+            {
+                yield return $".HasSalesforceFieldName({CSharpNames.StringLiteral(field.Name)})";
+            }
+
+            if (isKey || ConventionSystemFields.Contains(field.Name))
+            {
+                if (options.ConcurrencyTokens && field.Name.Equals("LastModifiedDate", StringComparison.OrdinalIgnoreCase)
+                                              && field.Type == "datetime")
+                {
+                    yield return ".IsConcurrencyToken()";
+                }
+
+                yield break;
+            }
+
+            // Formula, roll-up, auto-number and other fields Salesforce maintains: never sent, re-read after saves.
+            if (!field.Createable && !field.Updateable)
+            {
+                yield return ".ValueGeneratedOnAddOrUpdate()";
+            }
+
+            if (externalIds is [var onlyExternalId] && onlyExternalId == field)
+            {
+                yield return ".IsSalesforceExternalId()";
+            }
+
+            // Set when creating, but never changed afterwards (e.g. a master-detail field that can't be reparented).
+            // Must stay last: SetAfterSaveBehavior returns void.
+            if (field.Createable && !field.Updateable)
+            {
+                yield return ".Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore)";
+            }
+        }
+
+        public void PlanRelationships(Dictionary<string, EntityPlan> byObject)
+        {
+            foreach (var property in Properties.Where(p => p.Field.Type == "reference" && p.Field.RelationshipName != null))
+            {
+                var field = property.Field;
+                var targets = (field.ReferenceTo ?? [])
+                    .Select(o => byObject.GetValueOrDefault(o))
+                    .OfType<EntityPlan>()
+                    .ToList();
+                if (targets.Count == 0)
+                {
+                    continue;
+                }
+
+                var isPolymorphic = field.ReferenceTo!.Count > 1;
+                var relationship = CSharpNames.Pascal(CSharpNames.StripSuffix(field.RelationshipName!));
+
+                foreach (var target in targets)
+                {
+                    var name = CSharpNames.Unique(isPolymorphic ? relationship + target.ClassName : relationship, MemberNames);
+                    var reference = new NavigationPlan(name, target, property, field.RelationshipName!, isPolymorphic);
+                    References.Add(reference);
+
+                    var child = target.Object.ChildRelationships?.FirstOrDefault(c =>
+                        c.RelationshipName != null
+                        && string.Equals(c.ChildSObject, Object.Name, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(c.Field, field.Name, StringComparison.OrdinalIgnoreCase));
+                    if (child != null)
+                    {
+                        var collectionName = CSharpNames.Unique(CSharpNames.Pascal(CSharpNames.StripSuffix(child.RelationshipName!)), target.MemberNames);
+                        reference.Inverse = new NavigationPlan(collectionName, this, property, child.RelationshipName!, isPolymorphic);
+                        target.Collections.Add(reference.Inverse);
+                    }
+                }
+            }
+        }
+    }
+
+    private sealed class PropertyPlan(SalesforceFieldDescription field, string name, bool isKey)
+    {
+        public SalesforceFieldDescription Field { get; } = field;
+        public string Name { get; } = name;
+        public bool IsKey { get; } = isKey;
+        public string Type { get; set; } = "string";
+
+        /// <summary>Calls chained onto <c>b.Property(e =&gt; e.Name)</c>.</summary>
+        public List<string> Configuration { get; } = [];
+    }
+
+    private sealed class NavigationPlan(string name, EntityPlan target, PropertyPlan foreignKey, string relationshipName, bool isPolymorphic)
+    {
+        public string Name { get; } = name;
+        public EntityPlan Target { get; } = target;
+        public PropertyPlan ForeignKey { get; } = foreignKey;
+        public string RelationshipName { get; } = relationshipName;
+        public bool IsPolymorphic { get; } = isPolymorphic;
+        public NavigationPlan? Inverse { get; set; }
+    }
+
+    private sealed class EnumPlan(string name, SalesforceFieldDescription field)
+    {
+        public string Name { get; } = name;
+
+        public IReadOnlyList<(string Member, string Value)> Members { get; } = BuildMembers(field);
+
+        private static List<(string, string)> BuildMembers(SalesforceFieldDescription field)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            return field.PicklistValues!
+                .Where(v => v.Active)
+                .Select(v => (CSharpNames.Unique(CSharpNames.Pascal(v.Value), names), v.Value))
+                .ToList();
+        }
+    }
+
+    #endregion
+
+    #region Code
+
+    private static string Header(StringBuilder builder, SalesforceScaffoldingOptions options, params string[] usings)
+    {
+        builder.AppendLine("// <auto-generated>")
+            .AppendLine("//   Scaffolded from Salesforce metadata by Salesforce.EntityFrameworkCore.Design.")
+            .AppendLine("//   Changes may be lost if the code is regenerated; customize the model in OnModelCreatingPartial.")
+            .AppendLine("// </auto-generated>")
+            .AppendLine("#nullable enable")
+            .AppendLine();
+        foreach (var @using in usings)
+        {
+            builder.AppendLine($"using {@using};");
+        }
+
+        builder.AppendLine().AppendLine($"namespace {options.Namespace};").AppendLine();
+        return builder.ToString();
+    }
+
+    private static string GenerateEntity(EntityPlan entity, SalesforceScaffoldingOptions options)
+    {
+        var builder = new StringBuilder();
+        Header(builder, options, entity.Enums.Count > 0 ? ["System", "System.Collections.Generic", "System.Text.Json.Serialization"] : ["System", "System.Collections.Generic"]);
+
+        Summary(builder, "", entity.Object.Label, entity.Object.Name);
+        builder.AppendLine($"public partial class {entity.ClassName}").AppendLine("{");
+
+        foreach (var property in entity.Properties)
+        {
+            Summary(builder, "    ", property.Field.Label, property.Field.Name);
+            var initializer = property.IsKey ? " = null!;" : "";
+            builder.AppendLine($"    public {property.Type} {property.Name} {{ get; set; }}{initializer}").AppendLine();
+        }
+
+        foreach (var reference in entity.References)
+        {
+            builder.AppendLine($"    public {reference.Target.ClassName}? {reference.Name} {{ get; set; }}").AppendLine();
+        }
+
+        foreach (var collection in entity.Collections)
+        {
+            builder.AppendLine($"    public List<{collection.Target.ClassName}> {collection.Name} {{ get; set; }} = [];").AppendLine();
+        }
+
+        foreach (var skipped in entity.SkippedFields)
+        {
+            builder.AppendLine($"    // Skipped: {skipped}");
+        }
+
+        TrimTrailingBlankLine(builder);
+        builder.AppendLine("}");
+
+        foreach (var enumPlan in entity.Enums)
+        {
+            builder.AppendLine().AppendLine($"public enum {enumPlan.Name}").AppendLine("{");
+            foreach (var (member, value) in enumPlan.Members)
+            {
+                if (member.TrimStart('@', '_') != value)
+                {
+                    builder.AppendLine($"    [JsonStringEnumMemberName({CSharpNames.StringLiteral(value)})]");
+                }
+
+                builder.AppendLine($"    {member},");
+            }
+
+            builder.AppendLine("}");
+        }
+
+        return builder.ToString();
+    }
+
+    private static string GenerateContext(ModelPlan plan, SalesforceScaffoldingOptions options)
+    {
+        var builder = new StringBuilder();
+        Header(builder, options, "Microsoft.EntityFrameworkCore", "Microsoft.EntityFrameworkCore.Metadata", "Salesforce.EntityFrameworkCore");
+
+        builder.AppendLine($"public partial class {options.ContextName}(DbContextOptions<{options.ContextName}> options) : DbContext(options)")
+            .AppendLine("{");
+        foreach (var entity in plan.Entities)
+        {
+            builder.AppendLine($"    public DbSet<{entity.ClassName}> {entity.DbSetName} => Set<{entity.ClassName}>();").AppendLine();
+        }
+
+        builder.AppendLine("    protected override void OnModelCreating(ModelBuilder modelBuilder)").AppendLine("    {");
+        foreach (var entity in plan.Entities)
+        {
+            var statements = EntityStatements(entity).ToList();
+            if (statements.Count == 0)
+            {
+                continue;
+            }
+
+            builder.AppendLine($"        modelBuilder.Entity<{entity.ClassName}>(b =>").AppendLine("        {");
+            foreach (var statement in statements)
+            {
+                builder.AppendLine($"            {statement}");
+            }
+
+            builder.AppendLine("        });").AppendLine();
+        }
+
+        builder.AppendLine("        OnModelCreatingPartial(modelBuilder);").AppendLine("    }").AppendLine()
+            .AppendLine("    partial void OnModelCreatingPartial(ModelBuilder modelBuilder);")
+            .AppendLine("}");
+
+        return builder.ToString();
+    }
+
+    private static IEnumerable<string> EntityStatements(EntityPlan entity)
+    {
+        if (entity.ClassName != entity.Object.Name)
+        {
+            yield return $"b.ToSalesforceObject({CSharpNames.StringLiteral(entity.Object.Name)});";
+        }
+
+        foreach (var line in entity.Configuration)
+        {
+            yield return line;
+        }
+
+        foreach (var property in entity.Properties.Where(p => p.Configuration.Count > 0))
+        {
+            yield return $"b.Property(e => e.{property.Name}){string.Concat(property.Configuration)};";
+        }
+
+        foreach (var reference in entity.References)
+        {
+            var withMany = reference.Inverse == null ? "WithMany()" : $"WithMany(p => p.{reference.Inverse.Name})";
+            var polymorphic = reference.IsPolymorphic ? ".IsSalesforcePolymorphic()" : "";
+            yield return $"b.HasOne(e => e.{reference.Name}).{withMany}.HasForeignKey(e => e.{reference.ForeignKey.Name}){polymorphic};";
+
+            // The provider infers AccountId → Account and Parent__c → Parent__r; configure anything else.
+            if (!string.Equals(InferredParentRelationship(reference.ForeignKey.Field.Name), reference.RelationshipName, StringComparison.OrdinalIgnoreCase))
+            {
+                yield return $"b.Navigation(e => e.{reference.Name}).HasSalesforceRelationshipName({CSharpNames.StringLiteral(reference.RelationshipName)});";
+            }
+        }
+
+        // Child relationship names default to the navigation name.
+        foreach (var collection in entity.Collections.Where(c => !string.Equals(c.Name, c.RelationshipName, StringComparison.OrdinalIgnoreCase)))
+        {
+            yield return $"b.Navigation(e => e.{collection.Name}).HasSalesforceRelationshipName({CSharpNames.StringLiteral(collection.RelationshipName)});";
+        }
+    }
+
+    private static string InferredParentRelationship(string foreignKeyField)
+        => foreignKeyField.EndsWith("__c", StringComparison.OrdinalIgnoreCase)
+            ? foreignKeyField[..^3] + "__r"
+            : foreignKeyField.Length > 2 && foreignKeyField.EndsWith("Id", StringComparison.Ordinal)
+                ? foreignKeyField[..^2]
+                : foreignKeyField;
+
+    private static void Summary(StringBuilder builder, string indent, string? label, string apiName)
+        => builder.AppendLine($"{indent}/// <summary>{CSharpNames.XmlText(label ?? apiName)} (<c>{CSharpNames.XmlText(apiName)}</c>).</summary>");
+
+    private static void TrimTrailingBlankLine(StringBuilder builder)
+    {
+        var newLine = Environment.NewLine;
+        if (builder.ToString().EndsWith(newLine + newLine, StringComparison.Ordinal))
+        {
+            builder.Length -= newLine.Length;
+        }
+    }
+
+    #endregion
+}

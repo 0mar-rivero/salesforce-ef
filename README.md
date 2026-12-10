@@ -55,6 +55,18 @@ Option C: pass your own `ISalesforceClient`, e.g. one using a different authenti
 
 ### 3. Map entities
 
+To start from the org's metadata, scaffold the classes with the `salesforce-ef` tool (or call `SalesforceScaffolder` from the `Salesforce.EntityFrameworkCore.Design` package):
+
+```powershell
+dotnet tool install --global Salesforce.EntityFrameworkCore.Tool --prerelease
+$env:SALESFORCE_DOMAIN_URL = "https://acme.my.salesforce.com"
+$env:SALESFORCE_CLIENT_ID = "..."
+$env:SALESFORCE_CLIENT_SECRET = "..."   # or --username and --private-key-file for the JWT bearer flow
+salesforce-ef scaffold --objects Account,Contact,Opportunity,Task,Invoice__c --output Models --namespace Crm.Models --context CrmContext
+```
+
+It writes one class per object and a `DbContext` with the mappings: field types and nullability, `__c` names, read-only fields as store-generated, `LastModifiedDate` as a concurrency token, the external Id (when there's only one), and relationships between the scaffolded objects, polymorphic lookups included (`--enums` makes picklists enums). Compound fields (addresses) come out as their component fields, and unsupported fields (`base64`) are listed in a comment. The classes are `partial`; customize the model in `OnModelCreatingPartial` so you can regenerate. The secret is only read from the environment, never from arguments.
+
 Entities map to sObjects by CLR type name and to fields by property name. Override either with explicit mappings:
 
 ```csharp
@@ -139,7 +151,7 @@ modelBuilder.Entity<SalesforceTask>(b =>
 });
 ```
 
-Including them selects `TYPEOF What WHEN Account THEN ... WHEN Opportunity THEN ... END`, and only the navigation matching the record's parent type is filled. Filters such as `t.WhatAccount.Name == "Acme"` also check the type (`What.Type = 'Account'`); SOQL only allows filtering and ordering a polymorphic relationship by `Id` and `Name`, and a polymorphic parent's own relationships can't be followed.
+Including them selects `TYPEOF What WHEN Account THEN ... WHEN Opportunity THEN ... END`, and only the navigation matching the record's parent type is filled. Filters such as `t.WhatAccount.Name == "Acme"` also check the type (`What.Type = 'Account'`); SOQL only allows filtering and ordering a polymorphic relationship by `Id` and `Name`, and a polymorphic parent's own relationships can't be followed. When only one of the possible parents is mapped, mark the relationship with `.IsSalesforcePolymorphic()` after `HasForeignKey`, so the provider still uses `TYPEOF`.
 
 Saving a parent and its new children in one `SaveChanges` works: the children reference the parent's insert within the same composite request, and children are deleted before their parents.
 

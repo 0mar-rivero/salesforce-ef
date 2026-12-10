@@ -6,7 +6,9 @@ namespace Salesforce.Client;
 public sealed record SalesforceObjectDescription(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("fields")] IReadOnlyList<SalesforceFieldDescription> Fields,
-    [property: JsonPropertyName("childRelationships")] IReadOnlyList<SalesforceChildRelationship>? ChildRelationships = null)
+    [property: JsonPropertyName("childRelationships")] IReadOnlyList<SalesforceChildRelationship>? ChildRelationships = null,
+    [property: JsonPropertyName("label")] string? Label = null,
+    [property: JsonPropertyName("custom")] bool Custom = false)
 {
     public SalesforceFieldDescription? FindField(string name)
         => Fields.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase));
@@ -23,7 +25,20 @@ public sealed record SalesforceFieldDescription(
     [property: JsonPropertyName("externalId")] bool ExternalId = false,
     [property: JsonPropertyName("idLookup")] bool IdLookup = false,
     [property: JsonPropertyName("relationshipName")] string? RelationshipName = null,
-    [property: JsonPropertyName("referenceTo")] IReadOnlyList<string>? ReferenceTo = null);
+    [property: JsonPropertyName("referenceTo")] IReadOnlyList<string>? ReferenceTo = null,
+    [property: JsonPropertyName("label")] string? Label = null,
+    [property: JsonPropertyName("custom")] bool Custom = false,
+    [property: JsonPropertyName("calculated")] bool Calculated = false,
+    [property: JsonPropertyName("picklistValues")] IReadOnlyList<SalesforcePicklistValue>? PicklistValues = null,
+    [property: JsonPropertyName("restrictedPicklist")] bool RestrictedPicklist = false,
+    [property: JsonPropertyName("compoundFieldName")] string? CompoundFieldName = null,
+    [property: JsonPropertyName("deprecatedAndHidden")] bool DeprecatedAndHidden = false);
+
+/// <summary>A value of a picklist field.</summary>
+public sealed record SalesforcePicklistValue(
+    [property: JsonPropertyName("value")] string Value,
+    [property: JsonPropertyName("label")] string? Label = null,
+    [property: JsonPropertyName("active")] bool Active = true);
 
 /// <summary>A relationship from child records of another object to this one, e.g. <c>Contacts</c> on Account.</summary>
 public sealed record SalesforceChildRelationship(

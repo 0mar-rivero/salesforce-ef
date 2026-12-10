@@ -414,7 +414,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         var nullable = optional || outerKey.IsOptional;
 
         // The same lookup field (e.g. Task.WhatId) in relationships to several objects: a polymorphic relationship.
-        var isPolymorphic = foreignKeyProperty.GetContainingForeignKeys().Select(fk => fk.PrincipalEntityType).Distinct().Count() > 1;
+        var isPolymorphic = foreignKey.IsSalesforcePolymorphic();
         var polymorphicType = isPolymorphic ? innerSoql.ObjectName : null;
 
         var joined = soql.AddJoin(innerSoql.EntityType, path, nullable, out var offset, polymorphicType);
