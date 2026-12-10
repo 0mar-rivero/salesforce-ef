@@ -382,7 +382,7 @@ dotnet test salesforce-ef.slnx --filter "Category=Live"
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
-- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync` and `RetrieveRecordsAsync`. Custom implementations must add them.
+- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync` and `DownloadBlobAsync`. Custom implementations must add them.
 - Each `UseSalesforce` overload gained an optional `Action<SalesforceDbContextOptionsBuilder>` parameter. Source-compatible, but code compiled against the earlier version must be recompiled.
 
 ## Roadmap

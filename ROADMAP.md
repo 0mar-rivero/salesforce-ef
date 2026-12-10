@@ -10,8 +10,6 @@ Done so far: synchronous I/O for synchronous calls; `EF.Constant` and boolean/co
 - `ExecuteUpdate`/`ExecuteDelete` use sObject Collections (200 records per call); Bulk API 2.0 would suit millions of records.
 - `ExecuteUpdate` with values computed from each record (`o => o.Amount * 2`): would need to fetch the inputs and compute on the client.
 
-### Query follow-ups
-
 ### Binary fields
 `byte[]` fields are downloaded per record and uploaded as base64 in JSON. Multipart uploads would lift the JSON size limit for large files, and lazy or streamed downloads would avoid loading every blob of a query.
 
@@ -29,4 +27,5 @@ Packages are built by CI (version `0.1.0-preview.1`); a release workflow that pu
 ## Follow-ups from the save/concurrency work
 
 - **Verify Composite Graph saves against an org.** `UseCompositeGraphForLargeSaves()` is opt-in because the Graph API's behavior (subrequest headers such as `If-Unmodified-Since`, response format) couldn't be confirmed from the docs. Once the live test passes, consider making it the default.
-- **Concurrency precision is one second.** `If-Unmodified-Since` can't detect a competing change within the same second as the loaded version. ETag/`If-Match` might be an option where Salesforce supports it.
+- **Concurrency precision is one second.** `If-Unmodified-Since` can't detect a competing change within the same second as the loaded version. Investigated: Salesforce's strong validation (ETag with `If-Match`) is documented only for Account records on the single-record resource, and SOQL results don't carry ETags, so it would cost an extra GET per record. Not worth it for one object; revisit if Salesforce extends it.
+- **Check conditional deletes against an org.** Salesforce documents that DELETE requests don't support the conditional headers. Concurrency-checked deletes send `If-Unmodified-Since`; the live tests should confirm whether Salesforce honors it, ignores it (the delete isn't checked), or rejects it. If it's ignored or rejected, check `LastModifiedDate` with a query in the same composite request, or document that deletes aren't concurrency-checked.
