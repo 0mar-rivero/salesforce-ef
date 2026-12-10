@@ -491,7 +491,18 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
     }
 
-    [LiveJwtFact]
+    [LiveFact]
+    public async Task User_mode_queries()
+    {
+        var created = await CreateAccountAsync("user-mode");
+        await using var context = CreateContext();
+
+        var account = await context.Accounts.WithUserMode().Include(a => a.Contacts).SingleAsync(a => a.Id == created.Id);
+        Assert.Equal(created.Name, account.Name);
+        Assert.Equal(1, await context.Accounts.WithUserMode().CountAsync(a => a.Id == created.Id));
+    }
+
+        [LiveJwtFact]
     public async Task Authenticates_with_the_JWT_bearer_flow()
     {
         await using var context = new LiveContext(new DbContextOptionsBuilder<LiveContext>()

@@ -27,7 +27,7 @@ public class SalesforceQuerySqlGenerator
         if (soql.RawSoql is { } raw)
         {
             var text = GenerateRaw(raw, soql.RawArguments, parameterValues);
-            return soql is { Predicate: null, Orderings.Count: 0, Limit: null, Offset: null, IsCount: false }
+            return soql is { Predicate: null, Orderings.Count: 0, Limit: null, Offset: null, IsCount: false, UserMode: false }
                 ? text
                 : ComposeRaw(text, soql, parameterValues);
         }
@@ -50,6 +50,11 @@ public class SalesforceQuerySqlGenerator
         if (soql.Predicate != null)
         {
             builder.Append(" WHERE ").Append(GeneratePredicate(soql.Predicate, parameterValues));
+        }
+
+        if (soql.UserMode)
+        {
+            builder.Append(" WITH USER_MODE");
         }
 
         if (soql.GroupBy.Count > 0)
@@ -91,6 +96,12 @@ public class SalesforceQuerySqlGenerator
         {
             var predicate = GeneratePredicate(soql.Predicate, parameterValues);
             clauses = clauses with { Where = clauses.Where == null ? predicate : $"({clauses.Where}) AND {predicate}" };
+        }
+
+        // WithUserMode() on FromSoql text that has no WITH clause of its own.
+        if (soql.UserMode && clauses.With == null)
+        {
+            clauses = clauses with { With = "USER_MODE" };
         }
 
         if (soql.Orderings.Count > 0)
@@ -144,7 +155,22 @@ public class SalesforceQuerySqlGenerator
         SoqlExpression soql,
         IReadOnlyDictionary<string, object?> parameterValues,
         int maxEncodedLength = MaxEncodedQueryLength)
+        => GenerateBatches(soql, parameterValues, out _, allowWide: false, maxEncodedLength);
+
+    /// <summary>
+    /// Like <see cref="GenerateBatches(SoqlExpression, IReadOnlyDictionary{string, object?}, int)"/>, but a query whose
+    /// field list is too long (an object with hundreds of fields) is split by fields instead of failing: the returned
+    /// batch selects the Id and the fields that fit, and <paramref name="wide"/> holds queries for the other fields,
+    /// to run for each page's Ids and merge by Id.
+    /// </summary>
+    public IReadOnlyList<SoqlBatch> GenerateBatches(
+        SoqlExpression soql,
+        IReadOnlyDictionary<string, object?> parameterValues,
+        out SoqlWidePlan? wide,
+        bool allowWide = true,
+        int maxEncodedLength = MaxEncodedQueryLength)
     {
+        wide = null;
         var text = Generate(soql, parameterValues);
         var length = EncodedLength(text);
         if (length <= maxEncodedLength)
@@ -204,6 +230,12 @@ public class SalesforceQuerySqlGenerator
             }
         }
 
+        if (allowWide && PlanWide(soql, parameterValues, maxEncodedLength) is { } plan)
+        {
+            wide = plan;
+            return [new SoqlBatch(Generate(plan.First, parameterValues), plan.First)];
+        }
+
         throw new InvalidOperationException(
             $"The SOQL query is {length:N0} characters long once URL-encoded, more than the {maxEncodedLength:N0} that fit in a "
             + "Salesforce REST request. Long Contains() lists are split into several queries automatically, but only when the "
@@ -212,6 +244,66 @@ public class SalesforceQuerySqlGenerator
     }
 
     private static int EncodedLength(string text) => Uri.EscapeDataString(text).Length;
+
+    /// <summary>
+    /// Splits a query's plain fields over several queries. The first keeps everything that decides which rows are
+    /// returned and how (filter, ordering, paging, subqueries, TYPEOF) and the fields that fit; the others select the
+    /// remaining fields of given records by Id.
+    /// </summary>
+    private SoqlWidePlan? PlanWide(SoqlExpression soql, IReadOnlyDictionary<string, object?> parameterValues, int maxEncodedLength)
+    {
+        if (soql is { IsRaw: true } or { IsCount: true } or { CountsRows: true } || soql.IsAggregate
+            || soql.EntityType.FindPrimaryKey() is not { Properties: [var keyProperty] })
+        {
+            return null;
+        }
+
+        var idField = SoqlExpression.CreateField(keyProperty);
+        static bool IsSimple(SoqlField f) => f is { IsPlainField: true, Alias: null, PolymorphicType: null, Subquery: null };
+
+        var movable = soql.Projection.Where(IsSimple).Where(f => f.Name != idField.Name).DistinctBy(f => f.Name).ToList();
+        var fixedFields = soql.Projection.Where(f => !IsSimple(f)).ToList();
+
+        // The first query: Id, the fields that must stay, then as many others as fit.
+        var first = new List<SoqlField> { idField };
+        first.AddRange(fixedFields);
+        var queue = new Queue<SoqlField>(movable);
+        bool Fits(SoqlExpression query, int max) => EncodedLength(Generate(query, parameterValues)) <= max;
+        if (!Fits(soql.WithProjection(first, soql.Blocks), maxEncodedLength))
+        {
+            return null;
+        }
+
+        while (queue.Count > 0 && Fits(soql.WithProjection([.. first, queue.Peek()], soql.Blocks), maxEncodedLength))
+        {
+            first.Add(queue.Dequeue());
+        }
+
+        // The others: by Id, leaving half the length for the Id list (split further by the IN-list batching).
+        var byId = soql.WithOrderings([]).WithLimit(null).WithOffset(null)
+            .ReplacePredicate(new SoqlIn(idField, [new SoqlValue(Expression.Constant("001000000000000AAA"), null)]));
+        var rest = new List<SoqlExpression>();
+        while (queue.Count > 0)
+        {
+            var chunk = new List<SoqlField> { idField, queue.Dequeue() };
+            while (queue.Count > 0 && Fits(byId.WithProjection([.. chunk, queue.Peek()], []), maxEncodedLength / 2))
+            {
+                chunk.Add(queue.Dequeue());
+            }
+
+            rest.Add(byId.WithProjection(chunk, []));
+        }
+
+        return new SoqlWidePlan(soql.WithProjection(first, soql.Blocks), idField, rest);
+    }
+
+    /// <summary>The queries of a query split by fields; see <see cref="GenerateBatches(SoqlExpression, IReadOnlyDictionary{string, object?}, out SoqlWidePlan?, bool, int)"/>.</summary>
+    public sealed record SoqlWidePlan(SoqlExpression First, SoqlField IdField, IReadOnlyList<SoqlExpression> Rest)
+    {
+        /// <summary>A query for the given records, selecting the fields of one of <see cref="Rest"/>.</summary>
+        public static SoqlExpression ForIds(SoqlExpression rest, SoqlField idField, IReadOnlyList<string> ids)
+            => rest.ReplacePredicate(new SoqlIn(idField, ids.Select(id => new SoqlValue(Expression.Constant(id), null)).ToList()));
+    }
 
     private static (SoqlNode Node, SoqlField Field, IReadOnlyList<string> Literals)? FindLargestInList(
         SoqlNode predicate,

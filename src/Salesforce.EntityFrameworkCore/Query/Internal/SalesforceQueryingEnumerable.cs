@@ -44,6 +44,7 @@ public class SalesforceQueryingEnumerable<T>(
         private readonly SoqlExpression _soql = enumerable._soqlExpression;
 
         private IEnumerator<SoqlBatch>? _batches;
+        private SalesforceQuerySqlGenerator.SoqlWidePlan? _wide;
         private SalesforceQueryResult? _page;
         private IEnumerator<ValueBuffer>? _rows;
         private int _rowCount;
@@ -75,7 +76,7 @@ public class SalesforceQueryingEnumerable<T>(
             {
                 _queryContext.InitializeStateManager(enumerable._standAloneStateManager);
 
-                var batches = new SalesforceQuerySqlGenerator().GenerateBatches(_soql, _queryContext.Parameters);
+                var batches = new SalesforceQuerySqlGenerator().GenerateBatches(_soql, _queryContext.Parameters, out _wide);
 
                 // COUNT() queries, and grouped queries whose groups are being counted: totalSize is the answer.
                 if (_soql.IsCount || _soql.CountsRows)
@@ -125,7 +126,83 @@ public class SalesforceQueryingEnumerable<T>(
                     return false;
                 }
 
-                _rows = (await ReadRowsAsync(_page.Records, _soql, async).ConfigureAwait(false)).GetEnumerator();
+                var records = _wide == null ? _page.Records : await AddWideFieldsAsync(_page.Records, _wide, async).ConfigureAwait(false);
+                _rows = (await ReadRowsAsync(records, _soql, async).ConfigureAwait(false)).GetEnumerator();
+            }
+        }
+
+        /// <summary>
+        /// For a query split by fields: reads the other fields of this page's records by Id, and merges them into the
+        /// records (relationship paths such as <c>Account.Name</c> into the nested objects).
+        /// </summary>
+        private async Task<IReadOnlyList<JsonElement>> AddWideFieldsAsync(
+            IReadOnlyList<JsonElement> records, SalesforceQuerySqlGenerator.SoqlWidePlan wide, bool async)
+        {
+            var merged = records.Select(r => System.Text.Json.Nodes.JsonNode.Parse(r.GetRawText())!.AsObject()).ToList();
+            var byId = new Dictionary<string, System.Text.Json.Nodes.JsonObject>();
+            foreach (var record in merged)
+            {
+                if (record[wide.IdField.Name]?.GetValue<string>() is { } id)
+                {
+                    byId[id] = record;
+                }
+            }
+
+            if (byId.Count == 0)
+            {
+                return records;
+            }
+
+            var generator = new SalesforceQuerySqlGenerator();
+            foreach (var rest in wide.Rest)
+            {
+                var query = SalesforceQuerySqlGenerator.SoqlWidePlan.ForIds(rest, wide.IdField, byId.Keys.ToList());
+                foreach (var batch in generator.GenerateBatches(query, _queryContext.Parameters))
+                {
+                    var result = await ExecuteAsync(batch, async).ConfigureAwait(false);
+                    while (true)
+                    {
+                        foreach (var extra in result.Records)
+                        {
+                            if (extra.TryGetProperty(wide.IdField.Name, out var id) && id.GetString() is { } key
+                                && byId.TryGetValue(key, out var target))
+                            {
+                                Merge(target, System.Text.Json.Nodes.JsonNode.Parse(extra.GetRawText())!.AsObject());
+                            }
+                        }
+
+                        if (result is not { Done: false, NextRecordsUrl: { Length: > 0 } next })
+                        {
+                            break;
+                        }
+
+                        result = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(next, ct), (s, ct) => s.GetNextRecords(next, ct), async)
+                            .ConfigureAwait(false);
+                    }
+                }
+            }
+
+            return merged.Select(r => JsonSerializer.SerializeToElement(r)).ToList();
+
+            static void Merge(System.Text.Json.Nodes.JsonObject target, System.Text.Json.Nodes.JsonObject source)
+            {
+                foreach (var (name, value) in source.ToList())
+                {
+                    if (name == "attributes")
+                    {
+                        continue;
+                    }
+
+                    if (value is System.Text.Json.Nodes.JsonObject nested && target[name] is System.Text.Json.Nodes.JsonObject existing)
+                    {
+                        Merge(existing, nested);
+                    }
+                    else if (!target.ContainsKey(name))
+                    {
+                        source.Remove(name);
+                        target[name] = value;
+                    }
+                }
             }
         }
 
