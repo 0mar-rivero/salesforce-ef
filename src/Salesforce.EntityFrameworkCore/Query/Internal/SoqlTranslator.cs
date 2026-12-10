@@ -54,6 +54,24 @@ public class SoqlTranslator(
         {
             case MemberExpression { Expression: { } instance, Member: var member }:
             {
+                // ((Account)t.What.Value).Name, (t.What.Value as Account).Name: a field of a polymorphic parent.
+                if (instance is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs, Operand: var cast } unary
+                    && ResolvePolymorphicValue(cast) is var (polymorphicPath, allowed, model))
+                {
+                    return model.FindEntityType(unary.Type) is { } parentType && allowed.Contains(unary.Type)
+                           && parentType.FindProperty(member) is { } parentProperty
+                        ? new SoqlFieldReference(
+                            SoqlExpression.CreateField(parentProperty, polymorphicPath) with
+                            {
+                                PolymorphicType = parentType.GetSalesforceObjectName(),
+                                PolymorphicPath = polymorphicPath,
+                                IsOptional = true
+                            },
+                            -1,
+                            false)
+                        : null;
+                }
+
                 var inner = StripConvert(instance);
                 if (inner is StructuralTypeShaperExpression shaper)
                 {
@@ -158,6 +176,28 @@ public class SoqlTranslator(
             : null;
     }
 
+    /// <summary>
+    /// <c>t.What.Value</c> for a polymorphic lookup property of the queried entity: the relationship path (<c>What</c>),
+    /// the allowed parent types, and the model.
+    /// </summary>
+    private (string Path, IReadOnlyCollection<Type> Allowed, IModel Model)? ResolvePolymorphicValue(Expression expression)
+    {
+        if (StripConvert(expression) is not MemberExpression { Member.Name: "Value", Expression: MemberExpression { Member: var unionMember, Expression: { } instance } }
+            || StripConvert(instance) is not StructuralTypeShaperExpression
+            {
+                StructuralType: IEntityType entityType,
+                ValueBufferExpression: ProjectionBindingExpression { Index: 0, QueryExpression: SoqlExpression owner }
+            }
+            || owner.QueryId != soql.QueryId
+            || Metadata.Internal.SalesforcePolymorphicProperty.For(entityType).FirstOrDefault(p => p.Property.Name == unionMember.Name) is not { } polymorphic)
+        {
+            return null;
+        }
+
+        var foreignKey = entityType.FindProperty(polymorphic.ForeignKeyPropertyName)!.GetContainingForeignKeys().First();
+        return (foreignKey.GetSalesforceParentRelationshipName(), polymorphic.Types, entityType.Model);
+    }
+
     /// <summary>Translates a field of this query (not of an enclosing one).</summary>
     public SoqlField? TranslateField(Expression expression)
         => Resolve(expression) is { IsOuter: false } reference ? reference.Field : null;
@@ -171,6 +211,17 @@ public class SoqlTranslator(
         {
             case ConstantExpression { Value: bool value }:
                 return new SoqlBool(value);
+
+            // t.What.Value is Account => What.Type = 'Account'
+            case TypeBinaryExpression { NodeType: ExpressionType.TypeIs, Expression: var tested, TypeOperand: var type }
+                when ResolvePolymorphicValue(tested) is var (path, allowed, model):
+                // Every allowed type the tested type matches (several for a base class or object; none: never true).
+                return allowed.Where(type.IsAssignableFrom)
+                    .Select(model.FindEntityType)
+                    .OfType<IEntityType>()
+                    .Select(parentType => PolymorphicTypeCheck(path, parentType.GetSalesforceObjectName()))
+                    .Aggregate((SoqlNode?)null, (or, check) => or == null ? check : new SoqlBinary("OR", or, check))
+                       ?? new SoqlBool(false);
 
             case QueryParameterExpression parameter when parameter.Type == typeof(bool):
                 return new SoqlBoolParameter(parameter);

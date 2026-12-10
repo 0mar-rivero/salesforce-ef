@@ -434,3 +434,28 @@ public sealed class SoqlCollectionShaperExpression(
 
     protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
 }
+
+/// <summary>
+/// An entity whose polymorphic lookup property (e.g. <c>Task.What</c>) is filled from the parent selected with
+/// <c>TYPEOF</c>: <see cref="Parents"/> holds one shaper per allowed type, and only the one matching the record's parent
+/// type is non-null.
+/// </summary>
+public sealed class SoqlPolymorphicIncludeExpression(
+    Expression entity,
+    Salesforce.EntityFrameworkCore.Metadata.Internal.SalesforcePolymorphicProperty property,
+    IReadOnlyList<Expression> parents) : Expression
+{
+    public Expression Entity { get; } = entity;
+    public Salesforce.EntityFrameworkCore.Metadata.Internal.SalesforcePolymorphicProperty Lookup { get; } = property;
+    public IReadOnlyList<Expression> Parents { get; } = parents;
+
+    public override ExpressionType NodeType => ExpressionType.Extension;
+    public override Type Type => Entity.Type;
+
+    protected override Expression VisitChildren(ExpressionVisitor visitor)
+    {
+        var entity = visitor.Visit(Entity)!;
+        var parents = Parents.Select(p => visitor.Visit(p)!).ToList();
+        return entity == Entity && parents.SequenceEqual(Parents) ? this : new SoqlPolymorphicIncludeExpression(entity, Lookup, parents);
+    }
+}

@@ -32,7 +32,9 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
                 + "or call AsEnumerable() before GroupBy to group on the client.");
         }
 
-        var (soql, shaper) = Prune((SoqlExpression)shapedQueryExpression.QueryExpression, shapedQueryExpression.ShaperExpression);
+        var (soql, shaper) = AddPolymorphicIncludes(
+            (SoqlExpression)shapedQueryExpression.QueryExpression, shapedQueryExpression.ShaperExpression);
+        (soql, shaper) = Prune(soql, shaper);
         var shaperLambda = CompileShaper(soql, shaper);
 
         var standAloneStateManager = QueryCompilationContext.QueryTrackingBehavior
@@ -190,6 +192,59 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
     /// <summary>
     /// Turns includes and child collections into calls that materialize related entities and fix up navigations.
     /// </summary>
+    /// <summary>
+    /// <c>Include(t =&gt; t.What)</c> of a polymorphic lookup property (a query tag, see the preprocessor): selects each
+    /// allowed parent type with TYPEOF, and wraps the queried entity so the property is filled from the matching one.
+    /// </summary>
+    private (SoqlExpression, Expression) AddPolymorphicIncludes(SoqlExpression soql, Expression shaper)
+    {
+        var root = soql.EntityType;
+        var properties = Metadata.Internal.SalesforcePolymorphicProperty.For(root)
+            .Where(p => QueryCompilationContext.Tags.Contains(SalesforceQueryTranslationPreprocessor.IncludeTag(root.ClrType, p.Property.Name)))
+            .ToList();
+        if (properties.Count == 0 || soql.IsCount || soql.IsAggregate || soql.IsRaw)
+        {
+            return (soql, shaper);
+        }
+
+        var parentsByProperty = new List<(Metadata.Internal.SalesforcePolymorphicProperty Property, List<Expression> Parents)>();
+        foreach (var polymorphic in properties)
+        {
+            var foreignKey = root.FindProperty(polymorphic.ForeignKeyPropertyName)!.GetContainingForeignKeys().First();
+            var path = foreignKey.GetSalesforceParentRelationshipName();
+            var parents = new List<Expression>();
+            foreach (var type in polymorphic.Types)
+            {
+                var parentType = root.Model.FindEntityType(type)!;
+                soql = soql.AddJoin(parentType, path, optional: true, out var offset, parentType.GetSalesforceObjectName());
+                parents.Add(new StructuralTypeShaperExpression(
+                    parentType, SalesforceQueryableMethodTranslatingExpressionVisitor.Binding(soql, offset), nullable: true));
+            }
+
+            parentsByProperty.Add((polymorphic, parents));
+        }
+
+        return (soql, new RootEntityWrapper(root, parentsByProperty).Visit(shaper)!);
+    }
+
+    /// <summary>Wraps the queried entity's shaper (the block at offset 0) with the polymorphic includes.</summary>
+    private sealed class RootEntityWrapper(
+        IEntityType root,
+        List<(Metadata.Internal.SalesforcePolymorphicProperty Property, List<Expression> Parents)> includes) : ExpressionVisitor
+    {
+        protected override Expression VisitExtension(Expression node)
+        {
+            if (node is StructuralTypeShaperExpression { ValueBufferExpression: ProjectionBindingExpression { Index: 0 } } shaper
+                && shaper.StructuralType == root)
+            {
+                return includes.Aggregate<(Metadata.Internal.SalesforcePolymorphicProperty Property, List<Expression> Parents), Expression>(
+                    shaper, (entity, include) => new SoqlPolymorphicIncludeExpression(entity, include.Property, include.Parents));
+            }
+
+            return base.VisitExtension(node);
+        }
+    }
+
     private sealed class IncludeProcessor(SalesforceShapedQueryCompilingExpressionVisitor compiler, ParameterExpression valueBuffer)
         : ExpressionVisitor
     {
@@ -197,6 +252,18 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
         {
             switch (node)
             {
+                case SoqlPolymorphicIncludeExpression polymorphic:
+                {
+                    var entity = Visit(polymorphic.Entity)!;
+                    return Expression.Convert(
+                        Expression.Call(
+                            SalesforceShaperMethods.SetPolymorphicMethod,
+                            Expression.Convert(entity, typeof(object)),
+                            Expression.Constant(polymorphic.Lookup),
+                            Expression.NewArrayInit(typeof(object), polymorphic.Parents.Select(p => Expression.Convert(Visit(p)!, typeof(object))))),
+                        entity.Type);
+                }
+
                 case IncludeExpression include:
                 {
                     var entity = Visit(include.EntityExpression)!;

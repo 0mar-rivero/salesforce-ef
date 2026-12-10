@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     env:
       DOTNET_NOLOGO: true
@@ -25,9 +25,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The libraries and tests build for .NET 10 (EF Core 10) and .NET 11 (EF Core 11).
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Restore
         run: dotnet restore salesforce-ef.slnx
@@ -46,12 +49,15 @@ jobs:
 
       # The EF Core specification suite runs against Northwind data through an in-memory SOQL evaluator. Many of its
       # tests use LINQ that SOQL can't express, so they're compared with a baseline of expected failures instead.
+      # Each EF Core version has its own suite, so each framework has its own baseline.
       - name: Specification tests (against baseline)
         run: |
-          dotnet test tests/Salesforce.EntityFrameworkCore.Tests --no-build --configuration Release \
-            --filter "FullyQualifiedName~Salesforce.EntityFrameworkCore.Query." \
-            --logger "trx;LogFileName=spec.trx" --results-directory TestResults || true
-          python3 eng/check-spec-baseline.py TestResults/spec.trx
+          for framework in net10.0 net11.0; do
+            dotnet test tests/Salesforce.EntityFrameworkCore.Tests --no-build --configuration Release -f $framework \
+              --filter "FullyQualifiedName~Salesforce.EntityFrameworkCore.Query." \
+              --logger "trx;LogFileName=spec-$framework.trx" --results-directory TestResults || true
+            python3 eng/check-spec-baseline.py TestResults/spec-$framework.trx --framework $framework
+          done
 
       - name: Pack
         run: dotnet pack salesforce-ef.slnx --no-build --configuration Release --output artifacts

@@ -756,7 +756,8 @@ public class SalesforceSaveTests
 
         var log = Assert.Single(_logs, l => l.Contains("SalesforceEventId.ExecutedSave"));
         Assert.Contains("UPDATE Account (Name)", log);
-        Assert.DoesNotContain("001", log);
+        // The record's Id (not "001" anywhere: the duration can read "(1,001ms)").
+        Assert.DoesNotContain("Account/001", log);
 
         _logs.Clear();
         await using (var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>()

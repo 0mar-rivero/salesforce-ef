@@ -5,6 +5,8 @@ This is a pet project for building an Entity Framework Core provider for Salesfo
 - `Salesforce.Client`: Salesforce REST API client (authentication, SOQL queries with pagination, record create/update/delete, error mapping). No EF Core dependency.
 - `Salesforce.EntityFrameworkCore`: the EF Core provider. It translates LINQ to SOQL and saves changes through the sObject REST API.
 
+The packages target .NET 10 (with EF Core 10) and .NET 11 (with EF Core 11); NuGet picks the build matching your app.
+
 ## Getting started
 
 ### 1. Create an External Client App / Connected App
@@ -141,17 +143,39 @@ public class Account
 
 Child subqueries are only supported on the queried object itself, not on joined parents. Large child result sets are paged automatically.
 
-**Polymorphic lookups** (a field that can point at several objects, such as `Task.WhatId` or `Event.WhoId`) map to one navigation per parent type, all on the same foreign key property:
+**Polymorphic lookups** are fields that can point at records of several objects, such as `Task.WhatId` (an Account, an Opportunity, a Case...) or `Task.WhoId` (a Contact or a Lead). They map to one property whose type can only hold the allowed parents, next to the field's Id:
 
 ```csharp
-modelBuilder.Entity<SalesforceTask>(b =>
+[SalesforcePolymorphic(typeof(Account), typeof(Opportunity))]
+#if NET11_0_OR_GREATER
+[System.Runtime.CompilerServices.Union]   // C# 15: a union, with exhaustive switches
+#endif
+public readonly struct TaskWhat
 {
-    b.HasOne(t => t.WhatAccount).WithMany(a => a.Tasks).HasForeignKey(t => t.WhatId);
-    b.HasOne(t => t.WhatOpportunity).WithMany().HasForeignKey(t => t.WhatId);
-});
+    public object? Value { get; }
+    public TaskWhat(Account value) => Value = value;
+    public TaskWhat(Opportunity value) => Value = value;
+    public static implicit operator TaskWhat(Account value) => new(value);
+    public static implicit operator TaskWhat(Opportunity value) => new(value);
+}
+
+public class SalesforceTask
+{
+    public string Id { get; set; } = null!;
+    public string? WhatId { get; set; }      // the field
+    public TaskWhat What { get; set; }       // the parent record, when included
+}
 ```
 
-Including them selects `TYPEOF What WHEN Account THEN ... WHEN Opportunity THEN ... END`, and only the navigation matching the record's parent type is filled. Filters such as `t.WhatAccount.Name == "Acme"` also check the type (`What.Type = 'Account'`); SOQL only allows filtering and ordering a polymorphic relationship by `Id` and `Name`, and a polymorphic parent's own relationships can't be followed. When only one of the possible parents is mapped, mark the relationship with `.IsSalesforcePolymorphic()` after `HasForeignKey`, so the provider still uses `TYPEOF`.
+The scaffolder generates these structs from the org's metadata. On .NET 11, a C# 15 `union TaskWhat(Account, Opportunity);` declaration works as well.
+
+- **Assigning:** `task.What = opportunity` compiles only for the allowed types (`task.What = user` doesn't). Saving sets `WhatId`, and inserts a new opportunity in the same request. `task.What = default` clears the field.
+- **Reading:** `Include(t => t.What)` selects `TYPEOF What WHEN Account THEN ... WHEN Opportunity THEN ... END` and fills `What` with the parent of its actual type. Without `Include`, `What` is empty, and `WhatId` still has the Id, also for parents of objects the model doesn't map.
+- **Switching:** on .NET 11, `task.What switch { Account a => ..., Opportunity o => ..., null => ... }` needs no `_` branch, and a missing case is a compiler warning. Earlier versions switch on `task.What.Value`.
+- **Filtering:** `t.What.Value is Opportunity` becomes `What.Type = 'Opportunity'`, and `((Account)t.What.Value).Name == "Acme"` (or `as Account`) becomes `What.Type = 'Account' AND What.Name = 'Acme'`. SOQL only allows filtering a polymorphic relationship by `Id` and `Name`, and doesn't allow ordering by it.
+- **From the parent's side:** a collection such as `Account.Tasks` is configured from the parent with `modelBuilder.Entity<Account>().HasMany(a => a.Tasks).WithOne().HasForeignKey(t => t.WhatId)`.
+
+The property is paired with the string property of its name plus `Id`. `ThenInclude` after a polymorphic lookup isn't supported, since `TYPEOF` only selects the parent's own fields.
 
 Saving a parent and its new children in one `SaveChanges` works: the children reference the parent's insert within the same composite request.
 
@@ -357,7 +381,7 @@ Tests use a mocked Salesforce client or mocked HTTP handlers; no org is needed.
 dotnet test salesforce-ef.slnx
 ```
 
-The EF Core specification tests (`Salesforce.EntityFrameworkCore.Query.Northwind*`) answer queries from the Northwind test data through an in-memory SOQL evaluator (`InMemorySoqlExecutor`), so they check results, not just translation. Many use LINQ that SOQL can't express (the fixture also ignores Northwind's navigations, whose int and composite keys don't fit Salesforce relationships), so they're expected to fail. `tests/Salesforce.EntityFrameworkCore.Tests/SpecificationTestBaseline.txt` lists them.
+The EF Core specification tests (`Salesforce.EntityFrameworkCore.Query.Northwind*`) answer queries from the Northwind test data through an in-memory SOQL evaluator (`InMemorySoqlExecutor`), so they check results, not just translation. Many use LINQ that SOQL can't express (the fixture also ignores Northwind's navigations, whose int and composite keys don't fit Salesforce relationships), so they're expected to fail. `tests/Salesforce.EntityFrameworkCore.Tests/SpecificationTestBaseline.<framework>.txt` lists them, one baseline per EF Core version (the .NET 10 build runs EF Core 10's suite, the .NET 11 build EF Core 11's).
 
 CI (`.github/workflows/ci.yml`) runs on every push to `master`/`initial` and on pull requests:
 
@@ -396,6 +420,7 @@ Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
 - `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync` and `DownloadBlobAsync`. Custom implementations must add them.
 - Saves that don't fit one composite request now use sObject Collections by default. Store-generated values of those records are read back in a separate request after the write commits: if that read fails, the save still succeeds but the values (such as a `LastModifiedDate` concurrency token) aren't refreshed. Opt out with `UseSObjectCollectionsForLargeSaves(false)`.
+- Polymorphic lookups are union properties (`[SalesforcePolymorphic]`), replacing one navigation per parent type (`WhatAccount`, `WhatOpportunity`) and `IsSalesforcePolymorphic()`, which was removed. Re-scaffold, or replace the navigations with a union property.
 - Relationships default to `DeleteBehavior.ClientNoAction` instead of EF Core's Cascade-for-required-foreign-keys: whether children are deleted with their parent is up to Salesforce. Configure `OnDelete(DeleteBehavior.Cascade)` explicitly where Salesforce cascades; EF Core then also deletes tracked children with their parent.
 - When a parent and its children are deleted in separate requests, the concurrency checks of the later deletes run first, so a conflict stops the save before anything is deleted. Other failures of a parent's delete (e.g. a validation rule) still leave its children deleted.
 - Concurrency-checked deletes send an empty conditional `PATCH` before the `DELETE` in the same all-or-nothing request, since Salesforce fails `DELETE` with conditional headers (verified against an org).

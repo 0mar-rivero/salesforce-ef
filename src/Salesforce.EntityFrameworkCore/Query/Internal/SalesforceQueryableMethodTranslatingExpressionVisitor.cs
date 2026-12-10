@@ -997,16 +997,19 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     #region Bulk operations
 
+    // EF Core 11 declares these non-nullable; null still means "can't be translated" (with the reason added above).
+#pragma warning disable CS8764
+
     protected override Expression? TranslateExecuteDelete(ShapedQueryExpression source)
         => TryGetBulkSource(source, out var idQuery)
             ? new SoqlBulkOperationExpression(SoqlBulkOperationKind.Delete, idQuery, [])
-            : null;
+            : NotTranslated("ExecuteDelete");
 
     protected override Expression? TranslateExecuteUpdate(ShapedQueryExpression source, IReadOnlyList<ExecuteUpdateSetter> setters)
     {
         if (!TryGetBulkSource(source, out var idQuery))
         {
-            return null;
+            return NotTranslated("ExecuteUpdate");
         }
 
         var soql = (SoqlExpression)source.QueryExpression;
@@ -1023,7 +1026,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             {
                 AddTranslationErrorDetails(
                     $"ExecuteUpdate can only set writable fields of the queried object ('{setter.PropertySelector}' isn't one).");
-                return null;
+                return NotTranslated("ExecuteUpdate");
             }
 
             var value = setter.ValueExpression is LambdaExpression lambda ? Body(lambda, source.ShaperExpression) : setter.ValueExpression;
@@ -1033,7 +1036,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 AddTranslationErrorDetails(
                     $"ExecuteUpdate can only set '{property.Name}' to a constant or a variable: Salesforce can't compute a field's "
                     + "new value from the record. Load the entities and change them instead.");
-                return null;
+                return NotTranslated("ExecuteUpdate");
             }
 
             bulkSetters.Add(new SoqlBulkSetter(field, property, value));
@@ -1065,6 +1068,19 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         return true;
     }
 
+    /// <summary>
+    /// A bulk operation that can't be translated. EF Core 10 turns null into an error with the reason added through
+    /// AddTranslationErrorDetails; EF Core 11 expects the provider to throw.
+    /// </summary>
+    private Expression? NotTranslated(string operation)
+#if NET11_0_OR_GREATER
+        => throw new InvalidOperationException(
+            $"The {operation} operation couldn't be translated to Salesforce: {TranslationErrorDetails ?? "SOQL can't express it."}");
+#else
+        => null;
+#endif
+
+#pragma warning restore CS8764
     #endregion
 
     #region Element operators and counts
@@ -1200,6 +1216,9 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     protected override ShapedQueryExpression? TranslateOfType(ShapedQueryExpression source, Type resultType) => null;
     protected override ShapedQueryExpression? TranslateReverse(ShapedQueryExpression source) => null;
     protected override ShapedQueryExpression? TranslateRightJoin(ShapedQueryExpression outer, ShapedQueryExpression inner, LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector) => null;
+#if NET11_0_OR_GREATER
+    protected override ShapedQueryExpression? TranslateFullJoin(ShapedQueryExpression outer, ShapedQueryExpression inner, LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector) => null;
+#endif
     protected override ShapedQueryExpression? TranslateSelectMany(ShapedQueryExpression source, LambdaExpression collectionSelector, LambdaExpression resultSelector) => null;
     protected override ShapedQueryExpression? TranslateSelectMany(ShapedQueryExpression source, LambdaExpression selector) => null;
     protected override ShapedQueryExpression? TranslateSkipWhile(ShapedQueryExpression source, LambdaExpression predicate) => null;

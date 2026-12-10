@@ -4,7 +4,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Salesforce.Client;
 using Salesforce.Client.Configuration;
-using Xunit.Abstractions;
+#if !NET11_0_OR_GREATER
+using Xunit.Abstractions; // xunit v3 (EF Core 11) has ITestOutputHelper in Xunit
+#endif
 
 namespace Salesforce.EntityFrameworkCore.Tests.Live;
 
@@ -112,9 +114,17 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             .LogTo(output.WriteLine, LogLevel.Information)
             .Options);
 
+#if NET11_0_OR_GREATER
+    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+
+    public async ValueTask DisposeAsync() => await CleanupAsync();
+#else
     public Task InitializeAsync() => Task.CompletedTask;
 
-    public async Task DisposeAsync()
+    public Task DisposeAsync() => CleanupAsync();
+#endif
+
+    private async Task CleanupAsync()
     {
         if (_createdIds.Count == 0)
         {

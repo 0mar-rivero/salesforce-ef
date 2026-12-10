@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 using Xunit;
-using Xunit.Abstractions;
+#if !NET11_0_OR_GREATER
+using Xunit.Abstractions; // xunit v3 (EF Core 11) has ITestOutputHelper in Xunit
+#endif
 
 namespace Salesforce.EntityFrameworkCore.Query;
 

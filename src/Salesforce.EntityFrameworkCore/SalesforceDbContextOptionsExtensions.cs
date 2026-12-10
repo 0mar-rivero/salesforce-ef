@@ -100,6 +100,13 @@ public static class SalesforceDbContextOptionsExtensions
         var extension = optionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
         ((IDbContextOptionsBuilderInfrastructure)optionsBuilder).AddOrUpdateExtension(configure(extension));
 
+        // Polymorphic lookups (task.What = opportunity) are written to their foreign key when saving.
+        var interceptors = optionsBuilder.Options.FindExtension<CoreOptionsExtension>()?.Interceptors ?? [];
+        if (!interceptors.Contains(Storage.Internal.SalesforcePolymorphicSaveInterceptor.Instance))
+        {
+            optionsBuilder.AddInterceptors(Storage.Internal.SalesforcePolymorphicSaveInterceptor.Instance);
+        }
+
         salesforceOptionsAction?.Invoke(new SalesforceDbContextOptionsBuilder(optionsBuilder));
 
         return optionsBuilder;

@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
+using Salesforce.EntityFrameworkCore.Metadata.Internal;
 
 namespace Salesforce.EntityFrameworkCore.Metadata.Conventions;
 
@@ -15,6 +16,10 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
         conventionSet.ModelFinalizingConventions.Add(new SalesforceIdConvention());
         conventionSet.ModelFinalizingConventions.Add(new SalesforceSystemFieldConvention());
         conventionSet.ModelFinalizingConventions.Add(new SalesforceDeleteBehaviorConvention());
+        // Before the others: relationships it adds are then configured by them like any other.
+        var polymorphic = new SalesforcePolymorphicConvention();
+        conventionSet.EntityTypeAddedConventions.Add(polymorphic);
+        conventionSet.ModelFinalizingConventions.Insert(0, polymorphic);
         return conventionSet;
     }
 }
@@ -86,10 +91,96 @@ public class SalesforceDeleteBehaviorConvention : IModelFinalizingConvention
     {
         foreach (var foreignKey in modelBuilder.Metadata.GetEntityTypes().SelectMany(e => e.GetDeclaredForeignKeys()))
         {
-            if (foreignKey.GetDeleteBehaviorConfigurationSource() is null or ConfigurationSource.Convention)
+            // Ownerships must cascade (EF Core 11 validates it); owned types are rejected later with a clearer message.
+            if (!foreignKey.IsOwnership
+                && foreignKey.GetDeleteBehaviorConfigurationSource() is null or ConfigurationSource.Convention)
             {
                 foreignKey.Builder.OnDelete(DeleteBehavior.ClientNoAction);
             }
+        }
+    }
+}
+
+/// <summary>
+/// Maps polymorphic lookup properties (of a <see cref="SalesforcePolymorphicAttribute"/> struct or a C# 15 union): the
+/// property itself isn't mapped, and its foreign key property (<c>WhatId</c> for <c>What</c>) gets one relationship to
+/// each allowed entity type, without a navigation on this side.
+/// </summary>
+public class SalesforcePolymorphicConvention : IEntityTypeAddedConvention, IModelFinalizingConvention
+{
+    /// <summary>
+    /// Adds the types a polymorphic lookup allows as entity types as soon as its entity is, so that EF Core's conventions
+    /// configure them (keys, properties) like any other, and stops the union property from being mapped.
+    /// </summary>
+    public void ProcessEntityTypeAdded(IConventionEntityTypeBuilder entityTypeBuilder, IConventionContext<IConventionEntityTypeBuilder> context)
+    {
+        foreach (var polymorphic in SalesforcePolymorphicProperty.FindAll(entityTypeBuilder.Metadata.ClrType))
+        {
+            entityTypeBuilder.Ignore(polymorphic.Property.Name);
+            foreach (var type in polymorphic.Types)
+            {
+                entityTypeBuilder.ModelBuilder.Entity(type);
+            }
+        }
+    }
+
+    public void ProcessModelFinalizing(IConventionModelBuilder modelBuilder, IConventionContext<IConventionModelBuilder> context)
+    {
+        foreach (var entityType in modelBuilder.Metadata.GetEntityTypes().ToList())
+        {
+            var properties = SalesforcePolymorphicProperty.FindAll(entityType.ClrType)
+                .Where(p => p.Property.DeclaringType == entityType.ClrType || entityType.BaseType == null)
+                .ToList();
+            if (properties.Count == 0)
+            {
+                continue;
+            }
+
+            foreach (var polymorphic in properties)
+            {
+                entityType.Builder.Ignore(polymorphic.Property.Name);
+
+                var foreignKeyProperty = entityType.FindProperty(polymorphic.ForeignKeyPropertyName);
+                if (foreignKeyProperty is not { ClrType: var clrType } || clrType != typeof(string))
+                {
+                    throw new InvalidOperationException(
+                        $"The polymorphic lookup '{entityType.DisplayName()}.{polymorphic.Property.Name}' needs a string property "
+                        + $"'{polymorphic.ForeignKeyPropertyName}' holding the parent's Id (the lookup field, e.g. WhatId).");
+                }
+
+                foreach (var type in polymorphic.Types)
+                {
+                    var principal = modelBuilder.Entity(type)?.Metadata
+                                    ?? throw new InvalidOperationException(
+                                        $"'{type.Name}', allowed by '{entityType.DisplayName()}.{polymorphic.Property.Name}', can't be mapped as an entity type.");
+
+                    if (principal.FindPrimaryKey() == null)
+                    {
+                        throw new InvalidOperationException(
+                            $"'{principal.DisplayName()}', allowed by the polymorphic lookup '{entityType.DisplayName()}.{polymorphic.Property.Name}', "
+                            + "has no key. Every allowed type must be an entity with its Id as key.");
+                    }
+
+                    // Configured already (e.g. from the parent's side, for a collection such as Account.Tasks).
+                    if (entityType.GetForeignKeys().Any(fk => fk.Properties.SequenceEqual([foreignKeyProperty]) && fk.PrincipalEntityType == principal))
+                    {
+                        continue;
+                    }
+
+                    // A foreign key of its own, configured as explicitly as fluent configuration: HasRelationship would reuse
+                    // the one another type already has on this property (e.g. Account.Tasks on WhatId), and EF Core removes
+                    // convention or attribute relationships that overlap explicit ones.
+                    if (((IMutableEntityType)entityType).AddForeignKey(
+                            [(IMutableProperty)foreignKeyProperty], ((IMutableEntityType)principal).FindPrimaryKey()!, (IMutableEntityType)principal) == null)
+                    {
+                        throw new InvalidOperationException(
+                            $"The relationship of '{entityType.DisplayName()}.{polymorphic.ForeignKeyPropertyName}' to '{principal.DisplayName()}' "
+                            + "conflicts with the model's configuration.");
+                    }
+                }
+            }
+
+            entityType.Builder.HasAnnotation(SalesforcePolymorphicProperty.AnnotationName, properties);
         }
     }
 }

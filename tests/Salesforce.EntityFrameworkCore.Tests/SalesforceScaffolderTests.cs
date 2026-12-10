@@ -157,12 +157,39 @@ public class SalesforceScaffolderTests
         Assert.Contains("b.HasOne(e => e.Parent).WithMany(p => p.Children).HasForeignKey(e => e.ParentId);", context);
         Assert.Contains("b.Navigation(e => e.Children).HasSalesforceRelationshipName(\"Children__r\");", context);
 
-        // Polymorphic: a navigation per scaffolded target, marked so a single mapped target still uses TYPEOF.
-        Assert.Contains("b.HasOne(e => e.WhatAccount).WithMany(p => p.Tasks).HasForeignKey(e => e.WhatId).OnDelete(DeleteBehavior.Cascade).IsSalesforcePolymorphic();", context);
-        Assert.Contains("b.HasOne(e => e.WhatOpportunity).WithMany(p => p.Tasks).HasForeignKey(e => e.WhatId).IsSalesforcePolymorphic();", context);
-        Assert.Contains("b.HasOne(e => e.WhoContact).WithMany(p => p.Tasks).HasForeignKey(e => e.WhoId).IsSalesforcePolymorphic();", context);
-        // WhatId → What is inferred, like AccountId → Account.
-        Assert.DoesNotContain("b.Navigation(e => e.WhatAccount)", context);
+        // Polymorphic: the lookups are union properties (mapped by convention); the parents' collections are configured
+        // from the parents' side, with Salesforce's cascade where it applies.
+        Assert.Contains("b.HasMany(e => e.Tasks).WithOne().HasForeignKey(e => e.WhatId).OnDelete(DeleteBehavior.Cascade);", context);
+        Assert.Contains("b.HasMany(e => e.Tasks).WithOne().HasForeignKey(e => e.WhatId);", context);
+        Assert.Contains("b.HasMany(e => e.Tasks).WithOne().HasForeignKey(e => e.WhoId);", context);
+        Assert.DoesNotContain("WhatAccount", context);
+    }
+
+    [Fact]
+    public async Task Polymorphic_lookups_are_union_properties()
+    {
+        var task = (await ScaffoldAsync()).Single(f => f.FileName == "SalesforceTask.cs").Content;
+
+        Assert.Contains("public SalesforceTaskWhat What { get; set; }", task);
+        // Lead isn't scaffolded: Who can only hold a Contact (its Id is still in WhoId either way).
+        Assert.Contains("public SalesforceTaskWho Who { get; set; }", task);
+        Assert.Contains("""
+            [global::Salesforce.EntityFrameworkCore.SalesforcePolymorphic(typeof(Account), typeof(Opportunity))]
+            #if NET11_0_OR_GREATER
+            [global::System.Runtime.CompilerServices.Union]
+            #endif
+            public readonly partial struct SalesforceTaskWhat
+            {
+                public object? Value { get; }
+
+                public SalesforceTaskWhat(Account value) => Value = value;
+                public SalesforceTaskWhat(Opportunity value) => Value = value;
+
+                public static implicit operator SalesforceTaskWhat(Account value) => new(value);
+                public static implicit operator SalesforceTaskWhat(Opportunity value) => new(value);
+            }
+            """.ReplaceLineEndings(), task);
+        Assert.DoesNotContain("WhatAccount", task);
     }
 
     [Fact]
@@ -202,12 +229,33 @@ public class SalesforceScaffolderTests
         await using var context = CreateContext(Compile(await ScaffoldAsync()), "Crm.Models.CrmContext");
         var tasks = (IQueryable<object>)context.GetType().GetProperty("SalesforceTasks")!.GetValue(context)!;
 
-        var soql = tasks.Include("WhoContact").ToQueryString();
+        var soql = tasks.Include("Who").ToQueryString();
 
         Assert.Contains("TYPEOF Who WHEN Contact THEN", soql);
     }
 
     [Fact]
+    public void A_polymorphic_lookup_without_a_free_property_name_is_listed_as_skipped()
+    {
+        // A plain field already takes the name "What": the lookup's Id is mapped, its parent property isn't.
+        var files = SalesforceScaffolder.Generate(
+        [
+            new SalesforceObjectDescription("Note__c",
+            [
+                IdField,
+                new("What__c", "string"),
+                new("WhatId", "reference", RelationshipName: "What", ReferenceTo: ["Account", "Contact"])
+            ]),
+            Account, Contact
+        ], new SalesforceScaffoldingOptions { Objects = [] });
+
+        var note = files.Single(f => f.FileName == "Note.cs").Content;
+        Assert.Contains("public string? WhatId { get; set; }", note);
+        Assert.Contains("// Skipped: WhatId (polymorphic lookup): no property name 'What' available", note);
+        Compile(files);
+    }
+
+        [Fact]
     public void Names_are_valid_identifiers()
     {
         var files = SalesforceScaffolder.Generate(
