@@ -34,6 +34,12 @@ public class SoqlTranslator(SoqlExpression soql, Func<Expression, ShapedQueryExp
     /// </summary>
     public (SoqlField Outer, SoqlField Inner)? Correlation { get; private set; }
 
+    /// <summary>
+    /// Greater than zero while translating an operand of OR or NOT. A correlation there would be turned into an
+    /// always-true condition and drop the rest of the branch, so it's rejected.
+    /// </summary>
+    private int _nonConjunctiveDepth;
+
     /// <summary>Resolves an expression to a field of this query (or of an enclosing query).</summary>
     public SoqlFieldReference? Resolve(Expression expression)
     {
@@ -116,14 +122,15 @@ public class SoqlTranslator(SoqlExpression soql, Func<Expression, ShapedQueryExp
 
             case BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse } logical:
             {
-                var left = TranslatePredicate(logical.Left);
-                var right = TranslatePredicate(logical.Right);
+                var isAnd = logical.NodeType == ExpressionType.AndAlso;
+                var (left, right) = isAnd
+                    ? (TranslatePredicate(logical.Left), TranslatePredicate(logical.Right))
+                    : NonConjunctive(() => (TranslatePredicate(logical.Left), TranslatePredicate(logical.Right)));
                 if (left == null || right == null)
                 {
                     return null;
                 }
 
-                var isAnd = logical.NodeType == ExpressionType.AndAlso;
                 return (left, right) switch
                 {
                     (SoqlBool l, _) => l.Value == isAnd ? right : l,
@@ -143,7 +150,7 @@ public class SoqlTranslator(SoqlExpression soql, Func<Expression, ShapedQueryExp
                     return new SoqlBinary("=", boolField, new SoqlValue(Expression.Constant(false), boolField.Property));
                 }
 
-                return TranslatePredicate(not.Operand) switch
+                return NonConjunctive(() => TranslatePredicate(not.Operand)) switch
                 {
                     SoqlBool b => new SoqlBool(!b.Value),
                     SoqlSemiJoin semiJoin => semiJoin with { Negated = !semiJoin.Negated },
@@ -195,6 +202,11 @@ public class SoqlTranslator(SoqlExpression soql, Func<Expression, ShapedQueryExp
     private SoqlNode? TranslateCorrelation(
         SoqlFieldReference? left, SoqlFieldReference? right, Expression leftExpression, Expression rightExpression, string op)
     {
+        if (_nonConjunctiveDepth > 0)
+        {
+            return null;
+        }
+
         var (outer, other, otherExpression) = left is { IsOuter: true }
             ? (left.Value, right, rightExpression)
             : (right!.Value, left, leftExpression);
@@ -218,6 +230,19 @@ public class SoqlTranslator(SoqlExpression soql, Func<Expression, ShapedQueryExp
         }
 
         return null;
+    }
+
+    private T NonConjunctive<T>(Func<T> translate)
+    {
+        _nonConjunctiveDepth++;
+        try
+        {
+            return translate();
+        }
+        finally
+        {
+            _nonConjunctiveDepth--;
+        }
     }
 
     private SoqlNode? TranslateMethodCall(MethodCallExpression call)
@@ -289,18 +314,34 @@ public class SoqlTranslator(SoqlExpression soql, Func<Expression, ShapedQueryExp
     private SoqlNode? TranslateSemiJoin(Expression source, Expression? predicate)
     {
         if (translateSubquery?.Invoke(source) is not { QueryExpression: SoqlExpression child } subquery
-            || child.Correlation is not var (outer, inner)
             || child.IsCount
             || child.IsAggregate)
         {
             return null;
         }
 
+        // The correlation comes from a navigation (a.Contacts.Any(...)) or is written in Any's predicate
+        // (context.Contacts.Any(c => c.AccountId == a.Id && ...)).
+        var correlation = child.Correlation;
+
         if (predicate != null)
         {
             var lambda = (LambdaExpression)StripQuote(predicate);
             var body = ReplacingExpressionVisitor.Replace(lambda.Parameters[0], subquery.ShaperExpression, lambda.Body);
-            switch (new SoqlTranslator(child, translateSubquery).TranslatePredicate(body))
+            var predicateTranslator = new SoqlTranslator(child, translateSubquery);
+            var translated = predicateTranslator.TranslatePredicate(body);
+
+            if (predicateTranslator.Correlation is { } predicateCorrelation)
+            {
+                if (correlation != null && correlation != predicateCorrelation)
+                {
+                    return null;
+                }
+
+                correlation = predicateCorrelation;
+            }
+
+            switch (translated)
             {
                 case null:
                     return null;
@@ -308,10 +349,15 @@ public class SoqlTranslator(SoqlExpression soql, Func<Expression, ShapedQueryExp
                     return new SoqlBool(false);
                 case SoqlBool { Value: true }:
                     break;
-                case var translated:
+                default:
                     child = child.WithPredicate(translated);
                     break;
             }
+        }
+
+        if (correlation is not var (outer, inner))
+        {
+            return null;
         }
 
         // The subquery selects only the correlated field: Id IN (SELECT AccountId FROM Contact WHERE ...)
@@ -364,12 +410,52 @@ public class SoqlTranslator(SoqlExpression soql, Func<Expression, ShapedQueryExp
                 : null;
         }
 
+        // new TimeSpan(10, 30, 0), new DateTime(...): EF Core leaves constructors over constants to the provider.
+        if (stripped is not (ConstantExpression or QueryParameterExpression) && ConstantEvaluator.TryEvaluate(stripped, out var evaluated))
+        {
+            stripped = evaluated;
+        }
+
         return stripped is ConstantExpression or QueryParameterExpression
             ? new SoqlValue(stripped, comparedTo?.Property)
             {
                 TargetType = comparedTo is { Function: not null } ? comparedTo.ProviderClrType : null
             }
             : null;
+    }
+
+    /// <summary>Evaluates expressions built only from constants, such as <c>new TimeSpan(10, 30, 0)</c>.</summary>
+    private sealed class ConstantEvaluator : ExpressionVisitor
+    {
+        private bool _evaluatable = true;
+
+        public static bool TryEvaluate(Expression expression, out ConstantExpression constant)
+        {
+            var checker = new ConstantEvaluator();
+            checker.Visit(expression);
+
+            if (!checker._evaluatable)
+            {
+                constant = null!;
+                return false;
+            }
+
+            var value = Expression.Lambda<Func<object?>>(Expression.Convert(expression, typeof(object))).Compile(preferInterpretation: true)();
+            constant = Expression.Constant(value, expression.Type);
+            return true;
+        }
+
+        public override Expression? Visit(Expression? node)
+        {
+            // Anything that depends on the query (shapers, reads, parameters, lambdas) can't be evaluated up front.
+            if (node is ParameterExpression or LambdaExpression or MethodCallExpression || node?.NodeType == ExpressionType.Extension)
+            {
+                _evaluatable = false;
+                return node;
+            }
+
+            return _evaluatable ? base.Visit(node) : node;
+        }
     }
 
     private static (string Function, Type Type)? DatePartFunction(MemberInfo member)

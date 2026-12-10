@@ -233,6 +233,21 @@ public class SalesforceRelationshipTests
             context.Accounts.Where(a => !a.Contacts.Any()).ToQueryString());
     }
 
+    [Fact]
+    public void A_correlation_inside_OR_is_rejected_rather_than_dropping_the_other_branch()
+    {
+        using var context = CreateContext();
+
+        Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Where(a => context.Contacts.Any(c => c.AccountId == a.Id || c.LastName == "Doe"))
+            .ToQueryString());
+
+        // The same correlation combined with && still translates.
+        Assert.Equal(
+            "SELECT Id, Name, OwnerId FROM Account WHERE Id IN (SELECT AccountId FROM Contact WHERE (LastName = 'Doe'))",
+            context.Accounts.Where(a => context.Contacts.Any(c => c.AccountId == a.Id && c.LastName == "Doe")).ToQueryString());
+    }
+
     #endregion
 
     #region Saving related records

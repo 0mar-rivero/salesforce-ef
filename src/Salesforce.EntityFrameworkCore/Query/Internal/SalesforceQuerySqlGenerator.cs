@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Salesforce.EntityFrameworkCore.Query.Expressions;
+using Salesforce.EntityFrameworkCore.Storage.Internal;
 
 namespace Salesforce.EntityFrameworkCore.Query.Internal;
 
@@ -336,14 +337,25 @@ public class SalesforceQuerySqlGenerator
             DateTime dt => ToUtc(dt).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
             DateTimeOffset dto => dto.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
             DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            TimeOnly t => t.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + "Z",
+            TimeOnly t => FormatTime(t),
+            TimeSpan ts => FormatTime(ts),
             Guid g => $"'{g}'",
-            Enum e => $"'{EscapeString(e.ToString())}'",
+            Enum e => $"'{EscapeString(SalesforcePicklist.ToValue(e))}'",
             float f => f.ToString("0.##########", CultureInfo.InvariantCulture),
             double d => d.ToString("0.###############", CultureInfo.InvariantCulture),
             IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
             _ => throw new NotSupportedException($"Values of type '{value.GetType().Name}' cannot be used in SOQL.")
         };
+
+    /// <summary>Formats a Salesforce Time value, e.g. <c>10:30:00.000Z</c>.</summary>
+    public static string FormatTime(TimeOnly time) => time.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + "Z";
+
+    /// <inheritdoc cref="FormatTime(TimeOnly)" />
+    public static string FormatTime(TimeSpan time)
+        => time >= TimeSpan.Zero && time < TimeSpan.FromDays(1)
+            ? FormatTime(TimeOnly.FromTimeSpan(time))
+            : throw new InvalidOperationException(
+                $"The TimeSpan '{time}' can't be stored in a Salesforce Time field, which holds a time of day (00:00 to 23:59:59.999).");
 
     /// <summary>
     /// Escapes a string for use inside a single-quoted SOQL literal. Backslashes must be escaped first so that

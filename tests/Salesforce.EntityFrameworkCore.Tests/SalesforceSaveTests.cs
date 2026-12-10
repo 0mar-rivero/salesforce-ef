@@ -99,6 +99,68 @@ public class SalesforceSaveTests
     }
 
     [Fact]
+    public async Task Picklist_names_and_times_are_written_in_Salesforce_format()
+    {
+        await using var context = CreateContext();
+        context.Invoices.Add(new Invoice { Amount = 1m, Status = InvoiceStatus.PartiallyPaid, DueTime = new TimeSpan(9, 15, 0) });
+        await context.SaveChangesAsync();
+
+        var body = Assert.IsType<Dictionary<string, object?>>(_calls.Single().Single().Body);
+        Assert.Equal("Partially Paid", body["Status__c"]);
+        Assert.Equal("09:15:00.000Z", body["Due_Time__c"]);
+    }
+
+    [Fact]
+    public async Task Removing_and_re_adding_with_the_same_Id_updates_the_record()
+    {
+        await using var context = CreateContext();
+        var loaded = await context.Accounts.SingleAsync();
+        context.Accounts.Remove(loaded);
+        var replacement = new Account { Id = "001", Name = "Replaced" };
+        context.Accounts.Add(replacement);
+
+        Assert.Equal(1, await context.SaveChangesAsync());
+
+        var call = Assert.Single(_calls);
+        Assert.Equal(("PATCH", "sobjects/Account/001"), (call[0].Method, call[0].Url));
+        // Every writable field is sent, so fields not set on the replacement are cleared.
+        Assert.Equal(new Dictionary<string, object?> { ["Name"] = "Replaced", ["Phone"] = null }, call[0].Body);
+        Assert.Equal("Mon, 15 Jan 2024 10:30:00 GMT", call[0].Headers!["If-Unmodified-Since"]);
+        Assert.Equal("001", replacement.Id);
+        Assert.Equal(EntityState.Unchanged, context.Entry(replacement).State);
+    }
+
+    [Fact]
+    public async Task Changes_saved_before_a_later_request_fails_are_not_saved_again()
+    {
+        var failSecondRequest = true;
+        var calls = 0;
+        _respond = request => failSecondRequest && calls > 0 && request.Body is Dictionary<string, object?> body && (decimal)body["Amount__c"]! == 29m
+            ? Failure(request, 400, "FIELD_CUSTOM_VALIDATION_EXCEPTION", "Amount too high")
+            : DefaultResponse(request);
+        _client.When(c => c.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()))
+            .Do(_ => calls++);
+
+        await using var context = CreateContext();
+        var invoices = Enumerable.Range(0, 30).Select(i => new Invoice { Amount = i }).ToList();
+        context.Invoices.AddRange(invoices);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        Assert.Contains("25 earlier change(s)", exception.Message);
+
+        // The first request's 25 inserts were committed: they keep their Salesforce Ids and are no longer pending.
+        Assert.All(invoices.Take(25), i => Assert.Equal(EntityState.Unchanged, context.Entry(i).State));
+        Assert.All(invoices.Take(25), i => Assert.StartsWith("001NEW", i.Id));
+        Assert.All(invoices.Skip(25), i => Assert.Equal(EntityState.Added, context.Entry(i).State));
+
+        // Retrying only sends the 5 that failed.
+        failSecondRequest = false;
+        Assert.Equal(5, await context.SaveChangesAsync());
+        Assert.Equal(5, _calls[^1].Count);
+        Assert.Equal(30, invoices.Select(i => i.Id).Distinct().Count());
+    }
+
+    [Fact]
     public async Task Update_sends_changed_fields_with_If_Unmodified_Since_and_refreshes_the_token()
     {
         await using var context = CreateContext();
@@ -316,6 +378,7 @@ public class SalesforceSaveTests
                 b.Property(i => i.DueDate).HasSalesforceFieldName("Due_Date__c");
                 b.Property(i => i.OwnerName).HasSalesforceFieldName("Owner.Name");
                 b.Property(i => i.Status).HasSalesforceFieldName("Status__c");
+                b.Property(i => i.DueTime).HasSalesforceFieldName("Due_Time__c");
             });
         }
     }
@@ -332,7 +395,9 @@ public class SalesforceSaveTests
     private enum InvoiceStatus
     {
         Draft,
-        Paid
+        Paid,
+        [System.Text.Json.Serialization.JsonStringEnumMemberName("Partially Paid")]
+        PartiallyPaid
     }
 
     private class Invoice
@@ -342,5 +407,6 @@ public class SalesforceSaveTests
         public DateOnly? DueDate { get; set; }
         public string? OwnerName { get; set; }
         public InvoiceStatus Status { get; set; }
+        public TimeSpan? DueTime { get; set; }
     }
 }

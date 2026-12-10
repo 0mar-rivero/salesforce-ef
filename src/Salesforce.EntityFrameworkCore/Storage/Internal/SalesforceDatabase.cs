@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore.Update;
 using Salesforce.Client;
 using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
 using Salesforce.EntityFrameworkCore.Query.Expressions;
+using Salesforce.EntityFrameworkCore.Query.Internal;
 
 namespace Salesforce.EntityFrameworkCore.Storage.Internal;
 
@@ -60,11 +61,29 @@ public class SalesforceDatabase(
 
         // Temporary keys of records inserted by earlier requests, mapped to their Salesforce Ids.
         var insertedIds = new Dictionary<string, string>();
-        var saved = 0;
+        var savedEntries = new List<IUpdateEntry>();
         var operationIndex = 0;
 
-        foreach (var batchEntries in batches)
+        try
         {
+            foreach (var batchEntries in batches)
+            {
+                await SaveBatchAsync(batchEntries).ConfigureAwait(false);
+            }
+        }
+        catch when (savedEntries.Count > 0)
+        {
+            // Earlier requests were committed and can't be rolled back. Mark their entries as saved, so that calling
+            // SaveChanges again (after fixing the problem) only retries the rest instead of inserting duplicates.
+            AcceptChanges(savedEntries);
+            throw;
+        }
+
+        return savedEntries.Count;
+
+        async Task SaveBatchAsync(List<IUpdateEntry> batchEntries)
+        {
+            var saved = savedEntries.Count;
             var keys = new KeyResolver(insertedIds);
             var batch = new List<SaveOperation>();
             foreach (var entry in batchEntries)
@@ -82,7 +101,7 @@ public class SalesforceDatabase(
 
             if (batch.Count == 0)
             {
-                continue;
+                return;
             }
 
             var subrequests = batch.SelectMany(o => o.Subrequests).ToList();
@@ -118,11 +137,33 @@ public class SalesforceDatabase(
                 }
             }
 
-            saved += batch.Count;
+            savedEntries.AddRange(batch.Select(o => o.Entry));
         }
-
-        return saved;
     }
+
+    /// <summary>
+    /// Accepts the changes of entries saved by a committed composite request, as EF Core would after a successful
+    /// SaveChanges. There is no public API for this on <see cref="IUpdateEntry"/>.
+    /// </summary>
+    private static void AcceptChanges(IEnumerable<IUpdateEntry> entries)
+    {
+#pragma warning disable EF1001 // Internal EF Core API
+        foreach (var entry in entries)
+        {
+            if (entry is Microsoft.EntityFrameworkCore.ChangeTracking.Internal.InternalEntityEntry internalEntry)
+            {
+                internalEntry.AcceptChanges();
+            }
+        }
+#pragma warning restore EF1001
+    }
+
+    /// <summary>
+    /// An entity removed and re-added with the same key (e.g. <c>Remove(a); Add(new Account { Id = a.Id })</c>):
+    /// EF Core tracks a deleted and an added entry, which together replace the record.
+    /// </summary>
+    private static bool IsReplacement(IUpdateEntry entry)
+        => entry.EntityState == EntityState.Added && entry.SharedIdentityEntry != null;
 
     private static bool IsSaved(IUpdateEntry entry)
         => entry.EntityState is EntityState.Added or EntityState.Modified
@@ -135,7 +176,7 @@ public class SalesforceDatabase(
     /// </summary>
     private static List<IUpdateEntry> Order(List<IUpdateEntry> entries)
     {
-        var added = entries.Where(e => e.EntityState == EntityState.Added).ToList();
+        var added = entries.Where(e => e.EntityState == EntityState.Added && !IsReplacement(e)).ToList();
         var addedByTemporaryKey = new Dictionary<string, IUpdateEntry>();
         foreach (var entry in added)
         {
@@ -173,7 +214,7 @@ public class SalesforceDatabase(
         }
 
         var ranks = new Dictionary<IEntityType, int>();
-        ordered.AddRange(entries.Where(e => e.EntityState == EntityState.Modified));
+        ordered.AddRange(entries.Where(e => e.EntityState == EntityState.Modified || IsReplacement(e)));
         ordered.AddRange(entries
             .Where(e => e.EntityState == EntityState.Deleted)
             .OrderByDescending(e => Rank(e.EntityType, ranks, depth: 0)));
@@ -219,7 +260,7 @@ public class SalesforceDatabase(
         {
             // A write and the read-back of its store-generated values must be in the same request.
             var keyProperty = GetIdProperty(entry.EntityType);
-            var entrySize = 1 + (entry.EntityState switch
+            var entrySize = 1 + ((IsReplacement(entry) ? EntityState.Modified : entry.EntityState) switch
             {
                 EntityState.Added => GetRefreshProperties(entry.EntityType, keyProperty, ValueGenerated.OnAdd).Any() ? 1 : 0,
                 EntityState.Modified => GetRefreshProperties(entry.EntityType, keyProperty, ValueGenerated.OnUpdate).Any() ? 1 : 0,
@@ -305,7 +346,8 @@ public class SalesforceDatabase(
 
     private static string EarlierChangesNote(int savedBefore)
         => savedBefore > 0
-            ? $" {savedBefore} earlier change(s) in this SaveChanges call were saved by a previous composite request and were not rolled back."
+            ? $" {savedBefore} earlier change(s) in this SaveChanges call were saved by a previous composite request and can't be "
+              + "rolled back; they're now marked as saved, so calling SaveChanges again only retries the remaining changes."
             : "";
 
     private static SaveOperation? CreateOperation(IUpdateEntry entry, int index, KeyResolver keys)
@@ -315,6 +357,27 @@ public class SalesforceDatabase(
         var keyProperty = GetIdProperty(entityType);
         var referenceId = "op" + index.ToString(CultureInfo.InvariantCulture);
         var objectPath = "sobjects/" + Uri.EscapeDataString(objectName);
+
+        if (IsReplacement(entry))
+        {
+            // The record keeps its Id, so this is an update that replaces every writable field (nulls clear fields).
+            var fields = new Dictionary<string, object?>();
+            foreach (var property in GetWritableProperties(entityType, keyProperty))
+            {
+                if (property.GetAfterSaveBehavior() == PropertySaveBehavior.Save)
+                {
+                    fields[property.GetSalesforceFieldName()] = GetValue(entry, property, keys);
+                }
+            }
+
+            var id = entry.GetCurrentValue(keyProperty) as string
+                     ?? throw new InvalidOperationException($"Cannot replace '{entityType.DisplayName()}' because its Id is not set.");
+            var recordPath = $"{objectPath}/{Uri.EscapeDataString(id)}";
+
+            return new SaveOperation(entry, EntityState.Modified, keyProperty, id, null, referenceId,
+                new SalesforceCompositeSubrequest("PATCH", recordPath, referenceId, fields, GetConcurrencyHeaders(entry.SharedIdentityEntry!)),
+                recordPath, GetRefreshProperties(entityType, keyProperty, ValueGenerated.OnUpdate).ToList(), fields.Keys.ToList());
+        }
 
         switch (entry.EntityState)
         {
@@ -482,8 +545,9 @@ public class SalesforceDatabase(
             }).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
             DateTimeOffset dto => dto.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
             DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            TimeOnly t => t.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + "Z",
-            Enum e => e.ToString(),
+            TimeOnly t => SalesforceQuerySqlGenerator.FormatTime(t),
+            TimeSpan ts => SalesforceQuerySqlGenerator.FormatTime(ts),
+            Enum e => SalesforcePicklist.ToValue(e),
             _ => value
         };
     }

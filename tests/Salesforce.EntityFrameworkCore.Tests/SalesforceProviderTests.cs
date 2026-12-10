@@ -291,6 +291,40 @@ public class SalesforceProviderTests
     }
 
     [Fact]
+    public async Task Enum_picklist_names_round_trip_between_reads_and_filters()
+    {
+        await using var context = CreateContext();
+        var status = InvoiceStatus.ClosedWon;
+
+        await context.Invoices.Where(i => i.Status == status || i.Status == InvoiceStatus.OnHold).ToListAsync();
+
+        // The same mapping is used to read "Closed Won" (see Salesforce_values_are_materialized) and to filter.
+        Assert.EndsWith("WHERE ((Status__c = 'Closed Won') OR (Status__c = 'On Hold'))", _executedSoql.Single());
+    }
+
+    [Fact]
+    public async Task Unknown_picklist_values_give_actionable_error()
+    {
+        ReturnsRecords("""{"Id":"a01","Amount__c":1,"Due_Date__c":"2024-03-01","Owner":null,"Status__c":"Closed Lost"}""");
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Invoices.ToListAsync());
+        Assert.Contains("Closed Lost", exception.ToString());
+        Assert.Contains("JsonStringEnumMemberName", exception.ToString());
+    }
+
+    [Fact]
+    public void TimeSpan_values_use_the_Salesforce_time_format()
+    {
+        using var context = CreateContext();
+
+        Assert.EndsWith("WHERE (Start__c = 10:30:00.000Z)",
+            context.Shifts.Where(s => s.Start == new TimeSpan(10, 30, 0)).ToQueryString());
+        Assert.EndsWith("WHERE (End__c = 18:00:00.000Z)",
+            context.Shifts.Where(s => s.End == new TimeOnly(18, 0)).ToQueryString());
+    }
+
+    [Fact]
     public void Unsupported_compositions_fail_clearly()
     {
         using var context = CreateContext();
@@ -402,6 +436,24 @@ public class SalesforceProviderTests
     }
 
     [Fact]
+    public void Resilience_settings_from_UseSalesforce_are_applied()
+    {
+        using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>()
+            .UseSalesforce(c =>
+            {
+                c.DomainUrl = "https://resilience.my.salesforce.com";
+                c.Resilience = new() { MaxRetryAttempts = 0, AttemptTimeout = TimeSpan.FromMinutes(10) };
+            })
+            .Options);
+
+        var options = ((Microsoft.EntityFrameworkCore.Infrastructure.IInfrastructure<IServiceProvider>)context)
+            .Instance.GetRequiredService<Microsoft.Extensions.Options.IOptions<Salesforce.Client.Configuration.SalesforceConfig>>().Value;
+
+        Assert.Equal(0, options.Resilience.MaxRetryAttempts);
+        Assert.Equal(TimeSpan.FromMinutes(10), options.Resilience.AttemptTimeout);
+    }
+
+    [Fact]
     public void Config_builds_a_rest_client()
     {
         using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>()
@@ -424,6 +476,7 @@ public class SalesforceProviderTests
     {
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<Invoice> Invoices => Set<Invoice>();
+        public DbSet<Shift> Shifts => Set<Shift>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -431,6 +484,12 @@ public class SalesforceProviderTests
             {
                 b.Property(a => a.IsActive).HasSalesforceFieldName("IsActive__c");
                 b.Property(a => a.CreatedDate).ValueGeneratedOnAddOrUpdate();
+            });
+
+            modelBuilder.Entity<Shift>(b =>
+            {
+                b.Property(s => s.Start).HasSalesforceFieldName("Start__c");
+                b.Property(s => s.End).HasSalesforceFieldName("End__c");
             });
 
             modelBuilder.Entity<Invoice>(b =>
@@ -442,6 +501,13 @@ public class SalesforceProviderTests
                 b.Property(i => i.Status).HasSalesforceFieldName("Status__c");
             });
         }
+    }
+
+    private class Shift
+    {
+        public string Id { get; set; } = null!;
+        public TimeSpan Start { get; set; }
+        public TimeOnly End { get; set; }
     }
 
     private class Account
@@ -456,7 +522,10 @@ public class SalesforceProviderTests
     private enum InvoiceStatus
     {
         Draft,
-        ClosedWon
+        [System.Text.Json.Serialization.JsonStringEnumMemberName("Closed Won")]
+        ClosedWon,
+        [System.Runtime.Serialization.EnumMember(Value = "On Hold")]
+        OnHold
     }
 
     private class Invoice

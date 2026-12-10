@@ -53,4 +53,3 @@ Sync calls currently run their async HTTP calls on the thread pool and block. A 
 
 - **Saves over 25 operations aren't fully atomic.** They're split into several composite requests. The Composite Graph API (up to 500 nodes per all-or-nothing graph) could make them atomic. Confirm that it supports per-node `httpHeaders` for `If-Unmodified-Since`.
 - **Concurrency precision is one second.** `If-Unmodified-Since` can't detect a competing change within the same second as the loaded version. ETag/`If-Match` might be an option where Salesforce supports it.
-- **Partially applied multi-request saves.** When a later request fails, EF Core keeps the entities saved by earlier requests in the Added state, so retrying would insert them again.

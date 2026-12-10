@@ -80,7 +80,8 @@ modelBuilder.Entity<Invoice>(b =>
 - A string key mapped to the `Id` field is treated as server-generated. After `SaveChanges`, added entities get their Salesforce Id.
 - System audit fields (`CreatedDate`, `CreatedById`, `LastModifiedDate`, `LastModifiedById`, `SystemModstamp`) are treated as store-generated: never sent on save, re-read after it.
 - Map Salesforce **Date** fields to `DateOnly` and **Date/Time** fields to `DateTime` (UTC) or `DateTimeOffset`.
-- Picklists can be mapped to `string` or to an `enum`. Filters and saves send the enum member name, so it must equal the picklist API value. For values like `Closed Won`, use `string` or a value converter (`HasConversion`).
+- Picklists can be mapped to `string` or to an `enum`. An enum member maps to the picklist value of the same name; for other values use `[JsonStringEnumMemberName("Closed Won")]` (or `[EnumMember(Value = "Closed Won")]`). The same mapping is used for reads, filters and saves, and a value with no matching member fails with a descriptive error.
+- Salesforce **Time** fields map to `TimeOnly` or `TimeSpan` (a time of day).
 - Make a property nullable if the Salesforce field can be blank; a null in a non-nullable property throws a descriptive error.
 - Models are validated when they're built. Many-to-many navigations, inheritance, owned/complex types, shadow properties (other than foreign keys), duplicate field mappings and unsupported property types fail immediately, with a message describing the fix.
 
@@ -165,7 +166,9 @@ Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls wor
 
 Store-generated fields such as `LastModifiedDate` are read back within the same request, so tracked entities stay current.
 
-The Composite API allows 25 operations per request (an insert or update with store-generated fields counts as two). Larger saves are split into several requests: each is atomic, but a failure in a later request does not roll back earlier ones. A `SalesforceEventId.SaveSpansMultipleRequests` warning is logged when this happens.
+The Composite API allows 25 operations per request (an insert or update with store-generated fields counts as two). Larger saves are split into several requests: each is atomic, but a failure in a later request does not roll back earlier ones. A `SalesforceEventId.SaveSpansMultipleRequests` warning is logged when this happens. If a later request fails, the entities saved by earlier requests are marked as saved (with their new Ids), so calling `SaveChanges` again only retries the rest.
+
+Removing an entity and adding a new instance with the same `Id` updates the record, replacing every writable field.
 
 Salesforce errors surface as `DbUpdateException` whose inner exception is a `SalesforceApiException` carrying the error code (e.g. `REQUIRED_FIELD_MISSING`). Transactions (`BeginTransaction`) are not supported.
 

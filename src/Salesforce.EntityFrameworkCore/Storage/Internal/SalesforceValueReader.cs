@@ -65,7 +65,7 @@ public static partial class SalesforceValueReader
         if (type.IsEnum)
         {
             return element.ValueKind == JsonValueKind.String
-                ? Enum.Parse(type, element.GetString()!.Replace(" ", ""), ignoreCase: true)
+                ? SalesforcePicklist.FromValue(type, element.GetString()!)
                 : Enum.ToObject(type, element.GetInt64());
         }
 

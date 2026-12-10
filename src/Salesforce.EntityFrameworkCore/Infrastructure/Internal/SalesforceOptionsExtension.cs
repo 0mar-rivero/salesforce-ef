@@ -70,9 +70,11 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             var config = Config;
             services.AddSalesforceClient(options =>
             {
-                options.DomainUrl = config.DomainUrl;
-                options.ApiVersion = config.ApiVersion;
-                options.Authentication = CopyConfig(config).Authentication;
+                var copy = CopyConfig(config);
+                options.DomainUrl = copy.DomainUrl;
+                options.ApiVersion = copy.ApiVersion;
+                options.Authentication = copy.Authentication;
+                options.Resilience = copy.Resilience;
             });
         }
         else
@@ -110,7 +112,11 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
     }
 
     private static SalesforceConfig CopyConfig(SalesforceConfig config)
-        => config with { Authentication = config.Authentication is null ? null : config.Authentication with { } };
+        => config with
+        {
+            Authentication = config.Authentication is null ? null : config.Authentication with { },
+            Resilience = config.Resilience with { }
+        };
 
     private sealed class ExtensionInfo(SalesforceOptionsExtension extension) : DbContextOptionsExtensionInfo(extension)
     {
