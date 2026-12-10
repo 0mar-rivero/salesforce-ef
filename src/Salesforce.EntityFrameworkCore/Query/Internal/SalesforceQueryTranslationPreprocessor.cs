@@ -29,6 +29,12 @@ public class SalesforceQueryTranslationPreprocessor(
         private static readonly System.Reflection.MethodInfo TagWith
             = typeof(EntityFrameworkQueryableExtensions).GetMethod(nameof(EntityFrameworkQueryableExtensions.TagWith))!;
 
+        // The entity type of a query, also when it's typed more loosely (IQueryable<object>).
+        private static Type? ElementType(Expression source)
+            => source.Type.GetInterfaces().Append(source.Type)
+                .FirstOrDefault(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IQueryable<>))
+                ?.GetGenericArguments()[0];
+
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
             if (node.Method.DeclaringType == typeof(EntityFrameworkQueryableExtensions) && node.Method.IsGenericMethod)
@@ -42,6 +48,18 @@ public class SalesforceQueryTranslationPreprocessor(
                         TagWith.MakeGenericMethod(node.Method.GetGenericArguments()[0]),
                         Visit(source),
                         Expression.Constant(PolymorphicIncludeTag + property.Name));
+                }
+
+                // Include("What"): the string form, for a polymorphic lookup property of the queried type.
+                if (node.Method.Name == nameof(EntityFrameworkQueryableExtensions.Include)
+                    && node.Arguments is [var stringSource, ConstantExpression { Value: string path }]
+                    && ElementType(stringSource) is { } elementType
+                    && SalesforcePolymorphicProperty.FindAll(elementType).Any(p => p.Property.Name == path))
+                {
+                    return Expression.Call(
+                        TagWith.MakeGenericMethod(node.Method.GetGenericArguments()[0]),
+                        Visit(stringSource),
+                        Expression.Constant(PolymorphicIncludeTag + path));
                 }
 
                 if (node.Method.Name == nameof(EntityFrameworkQueryableExtensions.ThenInclude)

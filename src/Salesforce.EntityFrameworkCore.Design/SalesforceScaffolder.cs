@@ -97,6 +97,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         public List<PropertyPlan> Properties { get; } = [];
         public List<EnumPlan> Enums { get; } = [];
         public List<NavigationPlan> References { get; } = [];
+
+        /// <summary>Polymorphic lookups (Task.What): one union-typed property each.</summary>
+        public List<PolymorphicPlan> Polymorphic { get; } = [];
         public List<NavigationPlan> Collections { get; } = [];
         public List<string> SkippedFields { get; } = [];
 
@@ -244,22 +247,44 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 var isPolymorphic = field.ReferenceTo!.Count > 1;
                 var relationship = CSharpNames.Pascal(CSharpNames.StripSuffix(field.RelationshipName!));
 
+                // A polymorphic lookup: one property of a union of the scaffolded types it can point to, paired with
+                // its foreign key by name (What <-> WhatId).
+                if (isPolymorphic && property.Name == relationship + "Id" && MemberNames.Add(relationship))
+                {
+                    Polymorphic.Add(new PolymorphicPlan(
+                        relationship, CSharpNames.Unique(ClassName + relationship, TypeNames), property, targets));
+                }
+
                 foreach (var target in targets)
                 {
-                    var name = CSharpNames.Unique(isPolymorphic ? relationship + target.ClassName : relationship, MemberNames);
-                    var reference = new NavigationPlan(name, target, property, field.RelationshipName!, isPolymorphic);
-                    References.Add(reference);
+                    NavigationPlan? reference = null;
+                    if (!isPolymorphic)
+                    {
+                        reference = new NavigationPlan(CSharpNames.Unique(relationship, MemberNames), target, property, field.RelationshipName!, false);
+                        References.Add(reference);
+                    }
 
                     var child = target.Object.ChildRelationships?.FirstOrDefault(c =>
                         c.RelationshipName != null
                         && string.Equals(c.ChildSObject, Object.Name, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(c.Field, field.Name, StringComparison.OrdinalIgnoreCase));
-                    reference.CascadeDelete = child?.CascadeDelete == true;
+                    if (reference != null)
+                    {
+                        reference.CascadeDelete = child?.CascadeDelete == true;
+                    }
+
                     if (child != null)
                     {
                         var collectionName = CSharpNames.Unique(CSharpNames.Pascal(CSharpNames.StripSuffix(child.RelationshipName!)), target.MemberNames);
-                        reference.Inverse = new NavigationPlan(collectionName, this, property, child.RelationshipName!, isPolymorphic);
-                        target.Collections.Add(reference.Inverse);
+                        var collection = new NavigationPlan(collectionName, this, property, child.RelationshipName!, isPolymorphic)
+                        {
+                            CascadeDelete = child.CascadeDelete
+                        };
+                        target.Collections.Add(collection);
+                        if (reference != null)
+                        {
+                            reference.Inverse = collection;
+                        }
                     }
                 }
             }
@@ -275,6 +300,15 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
         /// <summary>Calls chained onto <c>b.Property(e =&gt; e.Name)</c>.</summary>
         public List<string> Configuration { get; } = [];
+    }
+
+    /// <summary>A polymorphic lookup property (<c>What</c>) of a union type (<c>SalesforceTaskWhat</c>) of its scaffolded targets.</summary>
+    private sealed class PolymorphicPlan(string name, string unionName, PropertyPlan foreignKey, IReadOnlyList<EntityPlan> targets)
+    {
+        public string Name { get; } = name;
+        public string UnionName { get; } = unionName;
+        public PropertyPlan ForeignKey { get; } = foreignKey;
+        public IReadOnlyList<EntityPlan> Targets { get; } = targets;
     }
 
     private sealed class NavigationPlan(string name, EntityPlan target, PropertyPlan foreignKey, string relationshipName, bool isPolymorphic)
@@ -347,6 +381,12 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             builder.AppendLine($"    public {reference.Target.ClassName}? {reference.Name} {{ get; set; }}").AppendLine();
         }
 
+        foreach (var polymorphic in entity.Polymorphic)
+        {
+            builder.AppendLine($"    /// <summary>The record {CSharpNames.XmlText(polymorphic.ForeignKey.Field.Name)} points to: {string.Join(", ", polymorphic.Targets.Select(t => t.ClassName))}, or none.</summary>")
+                .AppendLine($"    public {polymorphic.UnionName} {polymorphic.Name} {{ get; set; }}").AppendLine();
+        }
+
         foreach (var collection in entity.Collections)
         {
             builder.AppendLine($"    public List<{collection.Target.ClassName}> {collection.Name} {{ get; set; }} = [];").AppendLine();
@@ -359,6 +399,33 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
         TrimTrailingBlankLine(builder);
         builder.AppendLine("}");
+
+        foreach (var polymorphic in entity.Polymorphic)
+        {
+            var targets = polymorphic.Targets.Select(t => t.ClassName).ToList();
+            builder.AppendLine()
+                .AppendLine($"/// <summary>A {CSharpNames.XmlText(entity.ClassName)}.{polymorphic.Name}: {string.Join(", ", targets)}, or none (a union on .NET 11).</summary>")
+                .AppendLine($"[global::Salesforce.EntityFrameworkCore.SalesforcePolymorphic({string.Join(", ", targets.Select(t => $"typeof({t})"))})]")
+                .AppendLine("#if NET11_0_OR_GREATER")
+                .AppendLine("[global::System.Runtime.CompilerServices.Union]")
+                .AppendLine("#endif")
+                .AppendLine($"public readonly partial struct {polymorphic.UnionName}")
+                .AppendLine("{")
+                .AppendLine("    public object? Value { get; }")
+                .AppendLine();
+            foreach (var target in targets)
+            {
+                builder.AppendLine($"    public {polymorphic.UnionName}({target} value) => Value = value;");
+            }
+
+            builder.AppendLine();
+            foreach (var target in targets)
+            {
+                builder.AppendLine($"    public static implicit operator {polymorphic.UnionName}({target} value) => new(value);");
+            }
+
+            builder.AppendLine("}");
+        }
 
         foreach (var enumPlan in entity.Enums)
         {
@@ -437,15 +504,22 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         foreach (var reference in entity.References)
         {
             var withMany = reference.Inverse == null ? "WithMany()" : $"WithMany(p => p.{reference.Inverse.Name})";
-            var polymorphic = reference.IsPolymorphic ? ".IsSalesforcePolymorphic()" : "";
             var cascade = reference.CascadeDelete ? ".OnDelete(DeleteBehavior.Cascade)" : "";
-            yield return $"b.HasOne(e => e.{reference.Name}).{withMany}.HasForeignKey(e => e.{reference.ForeignKey.Name}){cascade}{polymorphic};";
+            yield return $"b.HasOne(e => e.{reference.Name}).{withMany}.HasForeignKey(e => e.{reference.ForeignKey.Name}){cascade};";
 
             // The provider infers AccountId → Account and Parent__c → Parent__r; configure anything else.
             if (!string.Equals(InferredParentRelationship(reference.ForeignKey.Field.Name), reference.RelationshipName, StringComparison.OrdinalIgnoreCase))
             {
                 yield return $"b.Navigation(e => e.{reference.Name}).HasSalesforceRelationshipName({CSharpNames.StringLiteral(reference.RelationshipName)});";
             }
+        }
+
+        // Children through a polymorphic lookup (Account.Tasks through Task.What): configured from this side, since the
+        // child's side is a union property rather than a navigation.
+        foreach (var collection in entity.Collections.Where(c => c.IsPolymorphic))
+        {
+            var cascade = collection.CascadeDelete ? ".OnDelete(DeleteBehavior.Cascade)" : "";
+            yield return $"b.HasMany(e => e.{collection.Name}).WithOne().HasForeignKey(e => e.{collection.ForeignKey.Name}){cascade};";
         }
 
         // Child relationship names default to the navigation name.
