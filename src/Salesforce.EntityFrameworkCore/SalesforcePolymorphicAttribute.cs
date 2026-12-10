@@ -33,7 +33,7 @@ namespace Salesforce.EntityFrameworkCore;
 /// }
 /// </code>
 /// </remarks>
-[AttributeUsage(AttributeTargets.Struct | AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
+[AttributeUsage(AttributeTargets.Struct, AllowMultiple = false, Inherited = false)]
 public sealed class SalesforcePolymorphicAttribute(params Type[] types) : Attribute
 {
     /// <summary>The entity types the lookup can point to.</summary>

@@ -249,10 +249,18 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
                 // A polymorphic lookup: one property of a union of the scaffolded types it can point to, paired with
                 // its foreign key by name (What <-> WhatId).
-                if (isPolymorphic && property.Name == relationship + "Id" && MemberNames.Add(relationship))
+                if (isPolymorphic)
                 {
+                    var unionProperty = property.Name.EndsWith("Id", StringComparison.Ordinal) ? property.Name[..^2] : relationship;
+                    if (property.Name != unionProperty + "Id" || !MemberNames.Add(unionProperty))
+                    {
+                        SkippedFields.Add($"{field.Name} (polymorphic lookup): no property name '{unionProperty}' available for its parent next to "
+                                          + $"'{property.Name}'; the Id is mapped, configure the lookup by hand.");
+                        continue;
+                    }
+
                     Polymorphic.Add(new PolymorphicPlan(
-                        relationship, CSharpNames.Unique(ClassName + relationship, TypeNames), property, targets));
+                        unionProperty, CSharpNames.Unique(ClassName + unionProperty, TypeNames), property, targets));
                 }
 
                 foreach (var target in targets)

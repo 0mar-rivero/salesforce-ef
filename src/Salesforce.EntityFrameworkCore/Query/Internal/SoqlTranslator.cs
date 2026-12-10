@@ -215,9 +215,13 @@ public class SoqlTranslator(
             // t.What.Value is Account => What.Type = 'Account'
             case TypeBinaryExpression { NodeType: ExpressionType.TypeIs, Expression: var tested, TypeOperand: var type }
                 when ResolvePolymorphicValue(tested) is var (path, allowed, model):
-                return allowed.Contains(type) && model.FindEntityType(type) is { } parentType
-                    ? PolymorphicTypeCheck(path, parentType.GetSalesforceObjectName())
-                    : new SoqlBool(false);
+                // Every allowed type the tested type matches (several for a base class or object; none: never true).
+                return allowed.Where(type.IsAssignableFrom)
+                    .Select(model.FindEntityType)
+                    .OfType<IEntityType>()
+                    .Select(parentType => PolymorphicTypeCheck(path, parentType.GetSalesforceObjectName()))
+                    .Aggregate((SoqlNode?)null, (or, check) => or == null ? check : new SoqlBinary("OR", or, check))
+                       ?? new SoqlBool(false);
 
             case QueryParameterExpression parameter when parameter.Type == typeof(bool):
                 return new SoqlBoolParameter(parameter);

@@ -198,12 +198,10 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
     /// </summary>
     private (SoqlExpression, Expression) AddPolymorphicIncludes(SoqlExpression soql, Expression shaper)
     {
-        var included = QueryCompilationContext.Tags
-            .Where(t => t.StartsWith(SalesforceQueryTranslationPreprocessor.PolymorphicIncludeTag, StringComparison.Ordinal))
-            .Select(t => t[SalesforceQueryTranslationPreprocessor.PolymorphicIncludeTag.Length..])
-            .ToHashSet();
         var root = soql.EntityType;
-        var properties = Metadata.Internal.SalesforcePolymorphicProperty.For(root).Where(p => included.Contains(p.Property.Name)).ToList();
+        var properties = Metadata.Internal.SalesforcePolymorphicProperty.For(root)
+            .Where(p => QueryCompilationContext.Tags.Contains(SalesforceQueryTranslationPreprocessor.IncludeTag(root.ClrType, p.Property.Name)))
+            .ToList();
         if (properties.Count == 0 || soql.IsCount || soql.IsAggregate || soql.IsRaw)
         {
             return (soql, shaper);

@@ -154,6 +154,13 @@ public class SalesforcePolymorphicConvention : IEntityTypeAddedConvention, IMode
                                     ?? throw new InvalidOperationException(
                                         $"'{type.Name}', allowed by '{entityType.DisplayName()}.{polymorphic.Property.Name}', can't be mapped as an entity type.");
 
+                    if (principal.FindPrimaryKey() == null)
+                    {
+                        throw new InvalidOperationException(
+                            $"'{principal.DisplayName()}', allowed by the polymorphic lookup '{entityType.DisplayName()}.{polymorphic.Property.Name}', "
+                            + "has no key. Every allowed type must be an entity with its Id as key.");
+                    }
+
                     // Configured already (e.g. from the parent's side, for a collection such as Account.Tasks).
                     if (entityType.GetForeignKeys().Any(fk => fk.Properties.SequenceEqual([foreignKeyProperty]) && fk.PrincipalEntityType == principal))
                     {

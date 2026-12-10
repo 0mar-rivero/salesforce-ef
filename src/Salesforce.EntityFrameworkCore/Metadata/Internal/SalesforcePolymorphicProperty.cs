@@ -75,6 +75,14 @@ public sealed class SalesforcePolymorphicProperty
             return null;
         }
 
+        // A struct is never null: "no parent" is its default value, which the provider can create.
+        if (!type.IsValueType)
+        {
+            throw new InvalidOperationException(
+                $"The polymorphic lookup '{property.DeclaringType?.Name}.{property.Name}' is of class type '{type.Name}'; it must be a struct "
+                + "(a [SalesforcePolymorphic] struct, or a C# 15 union).");
+        }
+
         // The allowed types: from the attribute, or a union's one-parameter constructors.
         var declared = type.GetCustomAttribute<SalesforcePolymorphicAttribute>()?.Types;
         var constructors = type.GetConstructors()

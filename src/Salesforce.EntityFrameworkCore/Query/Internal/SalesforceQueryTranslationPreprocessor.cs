@@ -14,8 +14,13 @@ public class SalesforceQueryTranslationPreprocessor(
     // Every value is inlined as an escaped literal anyway, so a constant changes only the compiled-query cache key.
     protected override bool IsEfConstantSupported => true;
 
-    /// <summary>Query tag prefix asking to include a polymorphic lookup property, e.g. <c>Salesforce:include:What</c>.</summary>
+    /// <summary>
+    /// Query tag prefix asking to include a polymorphic lookup property of the queried entity type, followed by the
+    /// type's full name and the property: <c>Salesforce:include:Crm.SalesforceTask:What</c>.
+    /// </summary>
     public const string PolymorphicIncludeTag = "Salesforce:include:";
+
+    public static string IncludeTag(Type entityType, string property) => $"{PolymorphicIncludeTag}{entityType.FullName}:{property}";
 
     /// <summary>
     /// <c>Include(t =&gt; t.What)</c> of a polymorphic lookup property, which isn't an EF Core navigation, becomes a query
@@ -41,13 +46,13 @@ public class SalesforceQueryTranslationPreprocessor(
             {
                 if (node.Method.Name == nameof(EntityFrameworkQueryableExtensions.Include)
                     && node.Arguments is [var source, UnaryExpression { Operand: LambdaExpression { Body: MemberExpression { Member: System.Reflection.PropertyInfo property } member } }]
-                    && member.Expression is ParameterExpression
-                    && SalesforcePolymorphicProperty.FindAll(property.DeclaringType!).Any(p => p.Property.Name == property.Name))
+                    && member.Expression is ParameterExpression { Type: var entityType }
+                    && SalesforcePolymorphicProperty.FindAll(entityType).Any(p => p.Property.Name == property.Name))
                 {
                     return Expression.Call(
                         TagWith.MakeGenericMethod(node.Method.GetGenericArguments()[0]),
                         Visit(source),
-                        Expression.Constant(PolymorphicIncludeTag + property.Name));
+                        Expression.Constant(IncludeTag(entityType, property.Name)));
                 }
 
                 // Include("What"): the string form, for a polymorphic lookup property of the queried type.
@@ -59,7 +64,17 @@ public class SalesforceQueryTranslationPreprocessor(
                     return Expression.Call(
                         TagWith.MakeGenericMethod(node.Method.GetGenericArguments()[0]),
                         Visit(stringSource),
-                        Expression.Constant(PolymorphicIncludeTag + path));
+                        Expression.Constant(IncludeTag(elementType, path)));
+                }
+
+                // Include(a => a.Tasks).ThenInclude(t => t.What): only the queried entity's lookups can be included.
+                if (node.Method.Name == nameof(EntityFrameworkQueryableExtensions.ThenInclude)
+                    && node.Arguments[1] is UnaryExpression { Operand: LambdaExpression { Body: MemberExpression { Member: System.Reflection.PropertyInfo thenProperty }, Parameters: [var thenParameter] } }
+                    && SalesforcePolymorphicProperty.FindAll(thenParameter.Type).Any(p => p.Property.Name == thenProperty.Name))
+                {
+                    throw new InvalidOperationException(
+                        $"Including the polymorphic lookup '{thenParameter.Type.Name}.{thenProperty.Name}' through another relationship isn't supported: "
+                        + "SOQL only allows TYPEOF in the top-level query. Query that entity type itself with Include(...).");
                 }
 
                 if (node.Method.Name == nameof(EntityFrameworkQueryableExtensions.ThenInclude)

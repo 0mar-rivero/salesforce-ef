@@ -53,7 +53,11 @@ def main(argv):
         return 2
 
     if "--framework" in argv:
-        BASELINE = TESTS / f"SpecificationTestBaseline.{argv[argv.index('--framework') + 1]}.txt"
+        index = argv.index("--framework") + 1
+        if index >= len(argv) or argv[index].startswith("--"):
+            print(__doc__)
+            return 2
+        BASELINE = TESTS / f"SpecificationTestBaseline.{argv[index]}.txt"
 
     results = read_results(argv[1])
     if not results:

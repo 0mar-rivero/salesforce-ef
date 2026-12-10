@@ -25,7 +25,9 @@ public static class SalesforceShaperMethods
     /// </summary>
     public static object? SetPolymorphic(object? entity, Metadata.Internal.SalesforcePolymorphicProperty property, object?[] parents)
     {
-        if (entity != null)
+        // An assignment not saved yet (task.What = x, then the query runs again) is kept, as EF Core keeps changes to
+        // tracked entities.
+        if (entity != null && !Storage.Internal.SalesforcePolymorphicSaveInterceptor.HasPendingAssignment(entity, property))
         {
             var parent = parents.FirstOrDefault(p => p != null);
             property.SetValue(entity, parent);

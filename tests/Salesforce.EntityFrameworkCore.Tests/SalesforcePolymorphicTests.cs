@@ -82,7 +82,7 @@ public class SalesforcePolymorphicTests
         var tasks = await context.Tasks.Include(t => t.What).ToListAsync();
 
         Assert.Equal(
-            "SELECT Id, Subject, WhatId, TYPEOF What WHEN Account THEN Id, Name WHEN Opportunity THEN Id, Amount, IsWon, Name END FROM Task",
+            "SELECT Id, Subject, WhatId, TYPEOF What WHEN Account THEN Id, Name WHEN Opportunity THEN Id, Amount, IsWon, Name, OwnerId END FROM Task",
             _executedSoql.Single());
         Assert.Equal(["Account Acme", "Opportunity 500", "none"], tasks.Select(t => Describe(t.What)));
 
@@ -123,6 +123,20 @@ public class SalesforcePolymorphicTests
             context.Tasks.Where(t => (t.What.Value as Account)!.Name != "Acme").ToQueryString());
         Assert.EndsWith("WHERE ((What.Type = 'Opportunity') AND What.Name LIKE 'Big%')",
             context.Tasks.Where(t => ((Opportunity)t.What.Value!).Name!.StartsWith("Big")).ToQueryString());
+    }
+
+    [Fact]
+    public void Type_tests_with_a_broader_type_match_every_allowed_type_it_covers()
+    {
+        using var context = CreateContext();
+
+        // "Has a parent of a mapped type", not "never".
+        Assert.EndsWith("WHERE ((What.Type = 'Account') OR (What.Type = 'Opportunity'))",
+            context.Tasks.Where(t => t.What.Value is object).ToQueryString());
+        Assert.EndsWith("WHERE (What.Type = 'Account')",
+            context.Tasks.Where(t => t.What.Value is IHasName).ToQueryString());
+        Assert.EndsWith("WHERE (Id = null)",
+            context.Tasks.Where(t => t.What.Value is string).ToQueryString());
     }
 
     [Fact]
@@ -202,6 +216,67 @@ public class SalesforcePolymorphicTests
     }
 
     [Fact]
+    public async Task Querying_again_keeps_an_assignment_not_saved_yet()
+    {
+        await using var context = CreateContext();
+        var task = (await context.Tasks.Include(t => t.What).ToListAsync())[0];
+        var opportunity = new Opportunity { Id = "006B" };
+
+        task.What = opportunity;
+        _ = await context.Tasks.Include(t => t.What).ToListAsync();
+
+        Assert.Same(opportunity, task.What.Value);
+        await context.SaveChangesAsync();
+        Assert.Equal("006B", ((Dictionary<string, object?>)_saves.Single().Single().Body!)["WhatId"]);
+    }
+
+    [Fact]
+    public async Task A_new_parent_s_own_lookups_are_written_too()
+    {
+        await using var context = CreateContext();
+        var task = new SalesforceTask { Subject = "Kickoff", What = new Opportunity { Name = "Deal", Owner = new User { Id = "005A" } } };
+        context.Tasks.Add(task);
+
+        await context.SaveChangesAsync();
+
+        var opportunityInsert = _saves.Single().Single(r => r.Url == "sobjects/Opportunity");
+        Assert.Equal("005A", ((Dictionary<string, object?>)opportunityInsert.Body!)["OwnerId"]);
+    }
+
+    [Fact]
+    public void Including_a_lookup_through_another_relationship_fails_clearly()
+    {
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Include(a => a.Tasks).ThenInclude(t => t.What).ToList());
+
+        Assert.Contains("Including the polymorphic lookup 'SalesforceTask.What' through another relationship isn't supported", exception.Message);
+    }
+
+    [Fact]
+    public void A_keyless_allowed_type_fails_clearly()
+    {
+        using var context = new KeylessContext(new DbContextOptionsBuilder<KeylessContext>().UseSalesforce(_client).Options);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Model);
+
+        Assert.Contains("'Report', allowed by the polymorphic lookup 'Note.Parent', has no key", exception.Message);
+    }
+
+#if NET11_0_OR_GREATER
+    [Fact]
+    public void A_class_as_the_lookup_type_fails_clearly()
+    {
+        using var context = new ClassUnionContext(new DbContextOptionsBuilder<ClassUnionContext>().UseSalesforce(_client).Options);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Model);
+
+        Assert.Contains("is of class type 'ClassWhat'; it must be a struct", exception.Message);
+    }
+#endif
+
+    [Fact]
     public async Task Loading_the_parent_is_not_taken_for_an_assignment()
     {
         await using var context = CreateContext();
@@ -268,6 +343,73 @@ public class SalesforcePolymorphicTests
         }
     }
 
+    private class KeylessContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Note> Notes => Set<Note>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<Report>().HasNoKey();
+    }
+
+    [SalesforcePolymorphic(typeof(Account), typeof(Report))]
+    public readonly struct NoteParent
+    {
+        public object? Value { get; }
+        public NoteParent(Account value) => Value = value;
+        public NoteParent(Report value) => Value = value;
+    }
+
+    public class Note
+    {
+        public string Id { get; set; } = null!;
+        public string? ParentId { get; set; }
+        public NoteParent Parent { get; set; }
+    }
+
+    public class Report
+    {
+        public string? Name { get; set; }
+    }
+
+#if NET11_0_OR_GREATER
+    private class ClassUnionContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<ClassUnionTask> Tasks => Set<ClassUnionTask>();
+    }
+
+    /// <summary>C# 15 allows custom unions as classes; the provider needs a struct ("no parent" is its default).</summary>
+    [System.Runtime.CompilerServices.Union]
+    public sealed class ClassWhat
+    {
+        public object? Value { get; }
+        public ClassWhat(Account value) => Value = value;
+    }
+
+    public class ClassUnionTask
+    {
+        public string Id { get; set; } = null!;
+        public string? WhatId { get; set; }
+        public ClassWhat? What { get; set; }
+    }
+#endif
+
+    public interface IHasName
+    {
+        string? Name { get; }
+    }
+
+    [SalesforcePolymorphic(typeof(User))]
+    public readonly struct OpportunityOwner
+    {
+        public object? Value { get; }
+        public OpportunityOwner(User value) => Value = value;
+        public static implicit operator OpportunityOwner(User value) => new(value);
+    }
+
+    public class User
+    {
+        public string Id { get; set; } = null!;
+    }
+
     [SalesforcePolymorphic(typeof(Account), typeof(Opportunity))]
     public readonly struct TaskWhat
     {
@@ -286,7 +428,7 @@ public class SalesforcePolymorphicTests
         public TaskWhat What { get; set; }
     }
 
-    public class Account
+    public class Account : IHasName
     {
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
@@ -299,5 +441,7 @@ public class SalesforcePolymorphicTests
         public string? Name { get; set; }
         public decimal? Amount { get; set; }
         public bool IsWon { get; set; }
+        public string? OwnerId { get; set; }
+        public OpportunityOwner Owner { get; set; }
     }
 }
