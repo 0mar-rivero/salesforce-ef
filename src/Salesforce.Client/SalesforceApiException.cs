@@ -45,6 +45,18 @@ public class SalesforceApiException : Exception
         return new SalesforceApiException(response.StatusCode, ParseErrors(body), body);
     }
 
+    internal static SalesforceApiException FromResponse(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        string? body = null;
+        if (response.Content is not null)
+        {
+            using var reader = new StreamReader(response.Content.ReadAsStream(cancellationToken));
+            body = reader.ReadToEnd();
+        }
+
+        return new SalesforceApiException(response.StatusCode, ParseErrors(body), body);
+    }
+
     internal static IReadOnlyList<SalesforceError> ParseErrors(string? body)
     {
         if (string.IsNullOrWhiteSpace(body))

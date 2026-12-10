@@ -113,7 +113,7 @@ public class SalesforceQueryingEnumerable<T>(
                 if (_page is { Done: false, NextRecordsUrl: { Length: > 0 } nextRecordsUrl })
                 {
                     var stopwatch = Stopwatch.StartNew();
-                    _page = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(nextRecordsUrl, ct), async).ConfigureAwait(false);
+                    _page = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(nextRecordsUrl, ct), (s, ct) => s.GetNextRecords(nextRecordsUrl, ct), async).ConfigureAwait(false);
                     _queryContext.CommandLogger.ExecutedNextRecords(_page.Records.Count, stopwatch.Elapsed);
                 }
                 else if (_batches.MoveNext())
@@ -133,9 +133,9 @@ public class SalesforceQueryingEnumerable<T>(
         {
             var stopwatch = Stopwatch.StartNew();
 
-            var result = await RunAsync(
-                ct => _queryContext.QueryExecutor.ExecuteAsync(batch, _queryContext.Parameters, ct),
-                async).ConfigureAwait(false);
+            var result = async
+                ? await _queryContext.QueryExecutor.ExecuteAsync(batch, _queryContext.Parameters, cancellationToken).ConfigureAwait(false)
+                : _queryContext.QueryExecutor.Execute(batch, _queryContext.Parameters, cancellationToken);
 
             // Parameter values are inlined into the SOQL, so they are only logged with sensitive data logging.
             var logger = _queryContext.CommandLogger;
@@ -144,14 +144,10 @@ public class SalesforceQueryingEnumerable<T>(
             return result;
         }
 
-        /// <summary>
-        /// Runs a client call. Synchronous enumeration runs it on the thread pool, so that blocking on it can't deadlock
-        /// under a synchronization context (UI threads, classic ASP.NET).
-        /// </summary>
-        private async Task<TResult> RunAsync<TResult>(Func<CancellationToken, Task<TResult>> call, bool async)
-            => async
-                ? await call(cancellationToken).ConfigureAwait(false)
-                : Task.Run(() => call(cancellationToken), cancellationToken).GetAwaiter().GetResult();
+        /// <summary>Runs a client call: synchronously when enumerated synchronously (see <see cref="SalesforceCalls"/>).</summary>
+        private Task<TResult> RunAsync<TResult>(
+            Func<CancellationToken, Task<TResult>> call, Func<ISalesforceSyncClient, CancellationToken, TResult> syncCall, bool async)
+            => SalesforceCalls.RunAsync(_queryContext.SalesforceClient, async, call, syncCall, cancellationToken);
 
         private async Task<List<ValueBuffer>> ReadRowsAsync(IReadOnlyList<JsonElement> records, SoqlExpression soql, bool async)
         {
@@ -189,6 +185,16 @@ public class SalesforceQueryingEnumerable<T>(
                         + "Select every field the entity maps.");
                 }
 
+                // Queries return binary fields as a URL to the content: one more request per value.
+                if (field.ProviderClrType == typeof(byte[])
+                    && SalesforceValueReader.TryGetPath(record, field.ResultName, out var blob)
+                    && blob.ValueKind == JsonValueKind.String && blob.GetString() is { } blobUrl && blobUrl.StartsWith('/'))
+                {
+                    values[i] = await RunAsync(
+                        ct => _queryContext.SalesforceClient.DownloadBlobAsync(blobUrl, ct), (s, ct) => s.DownloadBlob(blobUrl, ct), async).ConfigureAwait(false);
+                    continue;
+                }
+
                 var value = SalesforceValueReader.ReadField(record, field);
 
                 // Fields of an optional parent are null when there is no parent; the entity is then null.
@@ -220,7 +226,8 @@ public class SalesforceQueryingEnumerable<T>(
 
             while (result is { Done: false, NextRecordsUrl: { Length: > 0 } nextRecordsUrl })
             {
-                result = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(nextRecordsUrl, ct), async).ConfigureAwait(false);
+                result = await RunAsync(
+                    ct => _queryContext.SalesforceClient.GetNextRecordsAsync(nextRecordsUrl, ct), (s, ct) => s.GetNextRecords(nextRecordsUrl, ct), async).ConfigureAwait(false);
                 rows.AddRange(await ReadRowsAsync(result.Records, field.Subquery!, async).ConfigureAwait(false));
             }
 

@@ -85,22 +85,51 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         return false;
     }
 
+    /// <summary>
+    /// A FromSoql query onto which an operator can be composed: <paramref name="allowed"/> decides from the SOQL's own
+    /// clauses (e.g. a filter can't be added after its LIMIT). Otherwise explains why not.
+    /// </summary>
+    private bool TryGetComposableRaw(
+        ShapedQueryExpression source, string operation, Func<SoqlClauses, SoqlExpression, bool> allowed, out SoqlExpression soql)
+    {
+        soql = null!;
+        if (source.QueryExpression is not SoqlExpression { IsRaw: true, IsCount: false } raw)
+        {
+            return false;
+        }
+
+        var clauses = SoqlClauses.Parse(raw.RawSoql!);
+        if (clauses == null || !allowed(clauses, raw))
+        {
+            AddTranslationErrorDetails(
+                $"{operation} can't be composed onto this FromSoql query (after its GROUP BY, LIMIT or OFFSET, or onto "
+                + "text that isn't SELECT ... FROM ...): put it in the SOQL, or call AsEnumerable() first.");
+            return false;
+        }
+
+        soql = raw;
+        return true;
+    }
+
     #region Filtering, ordering and paging
 
     protected override ShapedQueryExpression? TranslateWhere(ShapedQueryExpression source, LambdaExpression predicate)
     {
+        // FromSoql: combined with the SOQL's own WHERE.
         if (source.QueryExpression is SoqlExpression { IsRaw: true })
         {
-            AddTranslationErrorDetails(
-                "A FromSoql query can't be filtered further: put the condition in the SOQL. If the entity has a global "
-                + "query filter, call IgnoreQueryFilters() and include the filter's condition in the SOQL.");
+            if (!TryGetComposableRaw(source, "A filter",
+                    (c, raw) => c is { GroupBy: null, Limit: null, Offset: null } && !raw.HasLimitOrOffset, out _))
+            {
+                return null;
+            }
+        }
+        else if (!TryGetComposable(source, out _) || ((SoqlExpression)source.QueryExpression).HasLimitOrOffset)
+        {
             return null;
         }
 
-        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset)
-        {
-            return null;
-        }
+        var soql = (SoqlExpression)source.QueryExpression;
 
         var translator = Translator(soql);
         var body = Body(predicate, source.ShaperExpression);
@@ -139,7 +168,18 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     private ShapedQueryExpression? TranslateOrdering(ShapedQueryExpression source, LambdaExpression keySelector, bool ascending, bool thenBy)
     {
-        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || (thenBy && soql.Orderings.Count == 0))
+        SoqlExpression soql;
+        if (source.QueryExpression is SoqlExpression { IsRaw: true })
+        {
+            // FromSoql: replaces the SOQL's ORDER BY.
+            if (!TryGetComposableRaw(source, "An ordering",
+                    (c, raw) => c is { Limit: null, Offset: null, GroupBy: null } && !raw.HasLimitOrOffset, out soql)
+                || (thenBy && soql.Orderings.Count == 0))
+            {
+                return null;
+            }
+        }
+        else if (!TryGetComposable(source, out soql) || soql.HasLimitOrOffset || (thenBy && soql.Orderings.Count == 0))
         {
             return null;
         }
@@ -158,6 +198,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        if (field?.ProviderClrType == typeof(byte[]))
+        {
+            AddTranslationErrorDetails($"SOQL can't order by the binary field '{field.Name}'.");
+            return null;
+        }
+
         // Functions (aggregates, date functions) can only be ordered by in grouped queries.
         if (field == null || field.Subquery != null || (field.Function != null && soql.GroupBy.Count == 0))
         {
@@ -172,7 +218,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     protected override ShapedQueryExpression? TranslateTake(ShapedQueryExpression source, Expression count)
     {
         // Take after Take would need min(a, b); not worth emulating.
-        if (!TryGetComposable(source, out var soql) || soql.Limit != null || !IsValue(count))
+        if (!IsValue(count)
+            || (TryGetComposable(source, out var soql)
+                ? soql.Limit != null
+                : !TryGetComposableRaw(source, "Take", (c, raw) => c.Limit == null && raw.Limit == null, out soql)))
         {
             return null;
         }
@@ -183,7 +232,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     protected override ShapedQueryExpression? TranslateSkip(ShapedQueryExpression source, Expression count)
     {
         // SOQL applies OFFSET before LIMIT, so Take(n).Skip(m) can't be expressed.
-        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || !IsValue(count))
+        if (!IsValue(count)
+            || (TryGetComposable(source, out var soql)
+                ? soql.HasLimitOrOffset
+                : !TryGetComposableRaw(source, "Skip",
+                    (c, raw) => c is { Limit: null, Offset: null } && !raw.HasLimitOrOffset, out soql)))
         {
             return null;
         }
@@ -290,7 +343,93 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             }
         }
 
-        private Expression TranslateCollection(Expression subquery, INavigationBase navigation, Type type, bool forInclude)
+        private static readonly HashSet<string> ChildAggregates =
+        [
+            nameof(Queryable.Count), nameof(Queryable.LongCount), nameof(Queryable.Any),
+            nameof(Queryable.Sum), nameof(Queryable.Min), nameof(Queryable.Max), nameof(Queryable.Average)
+        ];
+
+        /// <summary>
+        /// <c>a.Contacts.Count()</c>, <c>a.Opportunities.Sum(o =&gt; o.Amount)</c>, ...: SOQL can't aggregate in a child
+        /// subquery, so the subquery selects the aggregated value of each child row (just the Id for Count and Any),
+        /// and the aggregate is computed when the row is read.
+        /// </summary>
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (!ChildAggregates.Contains(node.Method.Name)
+                || (node.Method.DeclaringType != typeof(Queryable) && node.Method.DeclaringType != typeof(Enumerable))
+                || !node.Method.IsGenericMethod
+                || !typeof(IQueryable).IsAssignableFrom(node.Arguments[0].Type))
+            {
+                return base.VisitMethodCall(node);
+            }
+
+            var childType = node.Method.GetGenericArguments()[0];
+            var source = node.Arguments[0];
+            var lambda = node.Arguments.Count == 2
+                ? node.Arguments[1] is UnaryExpression { NodeType: ExpressionType.Quote, Operand: LambdaExpression quoted } ? quoted : node.Arguments[1] as LambdaExpression
+                : null;
+            var isCount = node.Method.Name is nameof(Queryable.Count) or nameof(Queryable.LongCount) or nameof(Queryable.Any);
+
+            // Count(predicate) and Any(predicate) filter the children; Sum(selector) and the others project them.
+            if (isCount && lambda != null)
+            {
+                source = Expression.Call(QueryableMethods.Where.MakeGenericMethod(childType), source, Expression.Quote(lambda));
+                lambda = null;
+            }
+
+            var parameter = Expression.Parameter(childType, "child");
+            var selector = lambda ?? (isCount
+                ? Expression.Lambda(Expression.Constant(true), parameter)
+                : Expression.Lambda(parameter, parameter));
+            var valueType = selector.ReturnType;
+            source = Expression.Call(QueryableMethods.Select.MakeGenericMethod(childType, valueType), source, Expression.Quote(selector));
+
+            var navigation = FindChildNavigation(source);
+            if (navigation == null)
+            {
+                return base.VisitMethodCall(node);
+            }
+
+            var values = TranslateCollection(source, navigation, typeof(IEnumerable<>).MakeGenericType(valueType), forInclude: false, valueType);
+            if (Failed)
+            {
+                return node;
+            }
+
+            var aggregate = node.Method.Name switch
+            {
+                nameof(Queryable.Min) or nameof(Queryable.Max) => EnumerableMethod(node.Method.Name, valueType, generic: true),
+                nameof(Queryable.Count) or nameof(Queryable.LongCount) or nameof(Queryable.Any) => EnumerableMethod(node.Method.Name, valueType, generic: true),
+                _ => EnumerableMethod(node.Method.Name, valueType, generic: false)
+            };
+
+            var result = Expression.Call(aggregate, values);
+            return result.Type == node.Type ? result : Expression.Convert(result, node.Type);
+        }
+
+        private static System.Reflection.MethodInfo EnumerableMethod(string name, Type valueType, bool generic)
+        {
+            var enumerableType = typeof(IEnumerable<>).MakeGenericType(valueType);
+            return generic
+                ? typeof(Enumerable).GetMethods()
+                    .Single(m => m.Name == name && m.GetParameters().Length == 1 && m.GetGenericArguments().Length == 1)
+                    .MakeGenericMethod(valueType)
+                : typeof(Enumerable).GetMethods()
+                    .Single(m => m.Name == name && !m.IsGenericMethodDefinition && m.GetParameters() is [var p] && p.ParameterType == enumerableType);
+        }
+
+        /// <summary>The collection navigation a correlated child query (<c>DbSet&lt;Contact&gt;().Where(c =&gt; a.Id == c.AccountId)</c>) follows.</summary>
+        private INavigation? FindChildNavigation(Expression source)
+            => visitor.TranslateSubquery(source) is { QueryExpression: SoqlExpression { Correlation: var (_, inner) } child }
+               && inner.Property is { } foreignKeyProperty
+                ? foreignKeyProperty.GetContainingForeignKeys()
+                    .Where(fk => fk.PrincipalEntityType.IsAssignableFrom(Soql.EntityType))
+                    .Select(fk => fk.PrincipalToDependent)
+                    .FirstOrDefault(n => n is { IsCollection: true })
+                : null;
+
+        private Expression TranslateCollection(Expression subquery, INavigationBase navigation, Type type, bool forInclude, Type? elementType = null)
         {
             // Only the queried object (not joined parents) can have child relationship subqueries, and a FromSoql
             // query's text can't be extended with one.
@@ -315,7 +454,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 translated.ShaperExpression,
                 child,
                 forInclude ? navigation : null,
-                navigation.TargetEntityType.ClrType,
+                elementType ?? navigation.TargetEntityType.ClrType,
                 type);
         }
     }
@@ -935,9 +1074,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     private ShapedQueryExpression? TranslateSingleResult(
         ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty, int limit)
     {
-        // FromSoql: the text can't get a LIMIT, so stop reading after the first row (First) or the second (Single, so
-        // that EF Core can detect more than one).
-        if (source.QueryExpression is SoqlExpression { IsRaw: true } rawSoql && predicate == null)
+        // FromSoql with its own LIMIT or OFFSET, which another LIMIT can't be combined with: stop reading after the
+        // first row (First) or the second (Single, so that EF Core can detect more than one).
+        if (source.QueryExpression is SoqlExpression { IsRaw: true } rawSoql && predicate == null
+            && (rawSoql.HasLimitOrOffset || SoqlClauses.Parse(rawSoql.RawSoql!) is not { Limit: null, Offset: null, GroupBy: null }))
         {
             source = source.UpdateQueryExpression(rawSoql.WithClientRowLimit(limit));
             if (source.ShaperExpression.Type != returnType)
@@ -957,7 +1097,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             }
         }
 
-        if (!TryGetComposable(source, out var soql) || soql.Limit != null)
+        if (TryGetComposable(source, out var soql) ? soql.Limit != null : !TryGetComposableRaw(source, "First/Single", (c, raw) => c.Limit == null && raw.Limit == null, out soql))
         {
             return null;
         }
@@ -1017,7 +1157,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         }
 
         // COUNT() doesn't apply LIMIT/OFFSET the way LINQ does; refuse rather than miscount.
-        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || soql.GroupBy.Count > 0)
+        if (TryGetComposable(source, out var soql)
+                ? soql.HasLimitOrOffset || soql.GroupBy.Count > 0
+                : !TryGetComposableRaw(source, "Count",
+                    (c, raw) => c is { GroupBy: null, Limit: null, Offset: null } && !raw.HasLimitOrOffset, out soql))
         {
             return null;
         }

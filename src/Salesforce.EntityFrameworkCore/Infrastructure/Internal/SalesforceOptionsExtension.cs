@@ -33,6 +33,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         Config = copyFrom.Config;
         Client = copyFrom.Client;
         UseCompositeGraph = copyFrom.UseCompositeGraph;
+        UseSObjectCollections = copyFrom.UseSObjectCollections;
     }
 
     public SalesforceConfig? Config { get; private set; }
@@ -41,6 +42,12 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
 
     /// <summary>Save changes that don't fit one composite request as an all-or-nothing composite graph.</summary>
     public bool UseCompositeGraph { get; private set; }
+
+    /// <summary>Save inserts, and updates and deletes without concurrency checks, of large saves 200 records per call.</summary>
+    public bool UseSObjectCollections { get; private set; } = true;
+
+    public SalesforceOptionsExtension WithSObjectCollections(bool enabled)
+        => new SalesforceOptionsExtension(this) { UseSObjectCollections = enabled };
 
     public SalesforceOptionsExtension WithCompositeGraph(bool enabled)
         => new SalesforceOptionsExtension(this) { UseCompositeGraph = enabled };
@@ -60,6 +67,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             .TryAdd<IQueryableMethodTranslatingExpressionVisitorFactory, SalesforceQueryableMethodTranslatingExpressionVisitorFactory>()
             .TryAdd<IShapedQueryCompilingExpressionVisitorFactory, SalesforceShapedQueryCompilingExpressionVisitorFactory>()
             .TryAdd<IQueryContextFactory, SalesforceQueryContextFactory>()
+            .TryAdd<IQueryTranslationPreprocessorFactory, SalesforceQueryTranslationPreprocessorFactory>()
             .TryAdd<IDatabase, SalesforceDatabase>()
             .TryAdd<IDatabaseCreator, SalesforceDatabaseCreator>()
             .TryAdd<ITypeMappingSource, SalesforceTypeMappingSource>()

@@ -16,6 +16,13 @@ public interface ISalesforceQueryExecutor
         SoqlBatch batch,
         IReadOnlyDictionary<string, object?> parameterValues,
         CancellationToken cancellationToken);
+
+    /// <summary>Runs one batch for a synchronous EF Core call. By default, runs <see cref="ExecuteAsync"/> on the thread pool.</summary>
+    SalesforceQueryResult Execute(
+        SoqlBatch batch,
+        IReadOnlyDictionary<string, object?> parameterValues,
+        CancellationToken cancellationToken)
+        => Task.Run(() => ExecuteAsync(batch, parameterValues, cancellationToken), cancellationToken).GetAwaiter().GetResult();
 }
 
 public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQueryExecutor
@@ -27,4 +34,14 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
         => batch.Query.IncludeDeleted
             ? client.ExecuteSoqlIncludingDeletedAsync(batch.Text, cancellationToken)
             : client.ExecuteSoqlAsync(batch.Text, cancellationToken);
+
+    public SalesforceQueryResult Execute(
+        SoqlBatch batch,
+        IReadOnlyDictionary<string, object?> parameterValues,
+        CancellationToken cancellationToken)
+        => client is ISalesforceSyncClient { SupportsSynchronousIO: true } sync
+            ? batch.Query.IncludeDeleted
+                ? sync.ExecuteSoqlIncludingDeleted(batch.Text, cancellationToken)
+                : sync.ExecuteSoql(batch.Text, cancellationToken)
+            : Task.Run(() => ExecuteAsync(batch, parameterValues, cancellationToken), cancellationToken).GetAwaiter().GetResult();
 }

@@ -176,6 +176,7 @@ Supported LINQ, translated to SOQL:
 | `Select(...).Distinct()` | `GROUP BY` on the selected fields (entities are already distinct); `.Count()` counts the distinct values |
 | `GroupBy(...).Count()` | the number of groups (`GROUP BY` without returning rows to the client) |
 | `EF.Functions.ConvertCurrency(o.Amount)` in `Select` | `convertCurrency(Amount)`: the value in the user's currency (multi-currency orgs) |
+| `o.Amount > EF.Functions.Currency("USD", 5000)` | `Amount > USD5000`: compared after converting to each record's currency (multi-currency orgs) |
 | `Sum`, `Min`, `Max`, `Average` | `SELECT SUM(Amount) ...` |
 | `GroupBy(...).Select(g => new { g.Key, Count = g.Count(), Total = g.Sum(...) })` | `GROUP BY`; a `Where`/`OrderBy` after the `Select` becomes `HAVING` / `ORDER BY COUNT(Id)` |
 | `.Year`, `.Month`, `.Day`, `.DayOfYear`, `.Hour`, `.Date` of date fields | `CALENDAR_YEAR(CreatedDate)`, ..., `DAY_ONLY(CreatedDate)` (UTC) |
@@ -189,13 +190,19 @@ Anything else (`Distinct` after `Take`, arbitrary joins, returning whole groups,
 
 Note that SOQL string comparisons are case-insensitive, unlike C#.
 
+Aggregates over child relationships work in projections, e.g. `a.Contacts.Count()` or `a.Opportunities.Where(o => o.IsWon).Sum(o => o.Amount)`. SOQL can't aggregate inside a child subquery, so the subquery selects one value per child (`(SELECT Amount FROM Opportunities WHERE IsWon = TRUE)`) and the aggregate is computed as rows are read. That fetches every matching child, so for large totals prefer a grouped query on the child object: `context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Total = g.Sum(o => o.Amount) })`.
+
 ### Long queries
 
 Queries are sent in the request URL, which Salesforce limits to about 16,000 characters. When a long `Contains()` list would exceed that, the query is split into several queries whose results are concatenated (or, for `Count`, summed). This is only done when it's equivalent: the query must not use `OrderBy`, `Take`/`Skip` or aggregates, and the `Contains()` must be combined with other filters using `&&`. Otherwise the query fails with an explanation instead of sending a request Salesforce would reject.
 
 ### Async and sync
 
-Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls work too: they run their HTTP calls on the thread pool, so they can't deadlock under a synchronization context (UI threads, classic ASP.NET), but they block a thread while waiting.
+Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls (`ToList`, `SaveChanges`, `ExecuteUpdate`) use synchronous HTTP (`HttpClient.Send`) through the same authentication, retry and limit-tracking handlers, so they don't block on async work and can't deadlock under a synchronization context. Fetching a new access token (about once an hour) is the exception: it runs on the thread pool. This applies to the client `AddSalesforceClient()` or a `SalesforceConfig` creates. A `SalesforceClient` you construct over your own `HttpClient` uses it only with `SupportsSynchronousIO = true`, which requires every handler in that `HttpClient` to override `Send` (a handler that only overrides `SendAsync` would be skipped). A custom `ISalesforceClient` gets synchronous I/O by implementing `ISalesforceSyncClient`. Otherwise, synchronous calls run the async methods on the thread pool.
+
+### Binary fields
+
+Binary (base64) fields such as `ContentVersion.VersionData` or `Attachment.Body` map to `byte[]`. Queries return them as a link to the content, so the provider downloads each non-null value: one extra request per record, so select them only when needed (e.g. project the other fields for lists). Inserts and updates send the content as base64 in the composite request, which limits it to what a JSON request can carry (Salesforce documents about 37 MB for `ContentVersion`); larger files need a multipart upload, which isn't supported yet. SOQL can't filter or sort by binary fields.
 
 ## Raw SOQL
 
@@ -203,11 +210,29 @@ For queries LINQ can't express, write SOQL and get tracked entities back:
 
 ```csharp
 var accounts = await context.Accounts
-    .FromSoql($"SELECT Id, Name, Industry FROM Account WHERE Name = {name} WITH SECURITY_ENFORCED")
+    .FromSoql($"SELECT Id, Name, Industry FROM Account WHERE Name = {name} WITH USER_MODE")
     .ToListAsync();
 ```
 
-Interpolated values are sent as escaped SOQL literals, so user input can't change the query; they're logged as `:p0` placeholders unless sensitive data logging is on. `FromSoqlRaw(string)` runs text as-is (never build it from user input). The query must select every field the entity maps, and can only be followed by `First`/`Single`, `Select`, `AsNoTracking` or `AsEnumerable`: SOQL can't wrap it in another query.
+Interpolated values are sent as escaped SOQL literals, so user input can't change the query; they're logged as `:p0` placeholders unless sensitive data logging is on. `FromSoqlRaw(string)` runs text as-is (never build it from user input). The query must select every field the entity maps.
+
+SOQL can't wrap a query in another, so LINQ operators after `FromSoql` are merged into its text:
+- `Where` is combined with its `WHERE`, including global query filters.
+- `OrderBy` replaces its `ORDER BY`.
+- `Take`/`Skip` become `LIMIT`/`OFFSET`, `Count`/`Any` become `COUNT()`, and `First`/`Single` add a `LIMIT`.
+- `Select` works as usual.
+
+```csharp
+var page = await context.Accounts
+    .FromSoql($"SELECT Id, Name, Industry FROM Account WHERE Industry = {industry} WITH USER_MODE")
+    .Where(a => a.Name.StartsWith("A"))
+    .OrderBy(a => a.Name)
+    .Take(20)
+    .ToListAsync();
+// SELECT Id, Name, Industry FROM Account WHERE (Industry = 'Energy') AND (Name LIKE 'A%') WITH USER_MODE ORDER BY Name ASC LIMIT 20
+```
+
+Operators that would change what the text means fail with an explanation, e.g. a filter after its `LIMIT`, `GROUP BY` or `OFFSET`. So do joins through navigations, which would need fields the text doesn't select.
 
 ## Saving
 
@@ -221,13 +246,19 @@ Store-generated fields such as `LastModifiedDate` are read back within the same 
 
 The Composite API allows 25 operations per request (an insert or update with store-generated fields counts as two). Larger saves are split into several requests: each is atomic, but a failure in a later request does not roll back earlier ones. A `SalesforceEventId.SaveSpansMultipleRequests` warning is logged when this happens.
 
+To keep large saves fast, they send what they can through sObject Collections, 200 records per request:
+- inserts, by dependency level: parents in one request, then their children with the parents' new Ids
+- updates and deletes of entities without a concurrency token
+
+Store-generated values are read back afterwards, 200 records per request. Upserts, concurrency-checked changes and replaced records still go through composite requests. Turn this off with `o => o.UseSObjectCollectionsForLargeSaves(false)`.
+
 To make such saves atomic too, opt in to the Composite Graph API, which applies up to 500 operations all-or-nothing:
 
 ```csharp
 options.UseSalesforce(config, o => o.UseCompositeGraphForLargeSaves());
 ```
 
-Saves that fit one composite request are unaffected. For larger ones, the graph holds the writes, and store-generated values (`LastModifiedDate`, ...) are read back after it commits, in separate requests. Saves over 500 operations are split into several graphs. This option isn't yet verified against a live org; the live tests include it. If a later request fails, the entities saved by earlier requests are marked as saved (with their new Ids), so calling `SaveChanges` again only retries the rest.
+Saves that fit one composite request are unaffected. For larger ones, the graph holds the writes, and store-generated values (`LastModifiedDate`, ...) are read back after it commits, in separate requests. Saves over 500 operations are split into several graphs. Verified against a developer org by the live tests, including that a failing graph saves nothing. If a later request fails, the entities saved by earlier requests are marked as saved (with their new Ids), so calling `SaveChanges` again only retries the rest.
 
 Removing an entity and adding a new instance with the same `Id` updates the record, replacing every writable field.
 
@@ -351,7 +382,9 @@ dotnet test salesforce-ef.slnx --filter "Category=Live"
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
-- `ISalesforceClient` gained `ExecuteGraphAsync`. Custom implementations must add it; one that never uses `UseCompositeGraphForLargeSaves()` can throw `NotSupportedException`.
+- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync` and `DownloadBlobAsync`. Custom implementations must add them.
+- Saves that don't fit one composite request now use sObject Collections by default. Store-generated values of those records are read back in a separate request after the write commits: if that read fails, the save still succeeds but the values (such as a `LastModifiedDate` concurrency token) aren't refreshed. Opt out with `UseSObjectCollectionsForLargeSaves(false)`.
+- Concurrency-checked deletes send an empty conditional `PATCH` before the `DELETE` in the same all-or-nothing request, since Salesforce fails `DELETE` with conditional headers (verified against an org).
 - Each `UseSalesforce` overload gained an optional `Action<SalesforceDbContextOptionsBuilder>` parameter. Source-compatible, but code compiled against the earlier version must be recompiled.
 
 ## Roadmap

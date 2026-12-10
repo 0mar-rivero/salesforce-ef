@@ -76,6 +76,12 @@ public static partial class SalesforceValueReader
             return element.ValueKind == JsonValueKind.String ? element.GetString() : element.GetRawText();
         }
 
+        // Base64 content. (Queries return a URL instead, which the query downloads before reading.)
+        if (type == typeof(byte[]))
+        {
+            return element.GetBytesFromBase64();
+        }
+
         if (type.IsEnum)
         {
             return element.ValueKind == JsonValueKind.String

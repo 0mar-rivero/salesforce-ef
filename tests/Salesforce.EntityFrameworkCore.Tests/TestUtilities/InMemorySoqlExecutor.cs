@@ -101,6 +101,7 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
             => node switch
             {
                 SoqlBool b => b.Value,
+                SoqlBoolParameter p => parameters[p.Parameter.Name] is true,
                 SoqlBinary { Operator: "AND" } and => Test(and.Left, row, group) && Test(and.Right, row, group),
                 SoqlBinary { Operator: "OR" } or => Test(or.Left, row, group) || Test(or.Right, row, group),
                 SoqlNot not => !Test(not.Operand, row, group),

@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Query;
 
 namespace Salesforce.EntityFrameworkCore.Query.Expressions;
 
@@ -98,6 +99,12 @@ public sealed record SoqlInLiterals(SoqlField Field, IReadOnlyList<string> Liter
 
 /// <summary>A SOQL date literal such as <c>TODAY</c> or <c>LAST_N_DAYS:30</c>, validated when rendered.</summary>
 public sealed record SoqlDateLiteral(Expression Literal) : SoqlNode;
+
+/// <summary>A boolean parameter used as a whole condition (<c>Where(c =&gt; flag)</c>): always true or always false.</summary>
+public sealed record SoqlBoolParameter(QueryParameterExpression Parameter) : SoqlNode;
+
+/// <summary>A currency literal such as <c>USD5000</c>: an amount in a given currency, validated when rendered.</summary>
+public sealed record SoqlCurrencyLiteral(Expression IsoCode, Expression Amount) : SoqlNode;
 
 /// <summary>
 /// A semi-join (<c>Field IN (SELECT ...)</c>) or anti-join (<c>Field NOT IN (SELECT ...)</c>).

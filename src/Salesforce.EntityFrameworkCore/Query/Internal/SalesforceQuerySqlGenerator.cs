@@ -26,7 +26,10 @@ public class SalesforceQuerySqlGenerator
     {
         if (soql.RawSoql is { } raw)
         {
-            return GenerateRaw(raw, soql.RawArguments, parameterValues);
+            var text = GenerateRaw(raw, soql.RawArguments, parameterValues);
+            return soql is { Predicate: null, Orderings.Count: 0, Limit: null, Offset: null, IsCount: false }
+                ? text
+                : ComposeRaw(text, soql, parameterValues);
         }
 
         var builder = new StringBuilder("SELECT ");
@@ -76,6 +79,42 @@ public class SalesforceQuerySqlGenerator
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>LINQ operators composed onto FromSoql text: merged into its clauses (validated when translated).</summary>
+    private string ComposeRaw(string text, SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        var clauses = SoqlClauses.Parse(text)
+                      ?? throw new InvalidOperationException($"Can't compose a query onto the FromSoql text '{text}'.");
+
+        if (soql.Predicate != null)
+        {
+            var predicate = GeneratePredicate(soql.Predicate, parameterValues);
+            clauses = clauses with { Where = clauses.Where == null ? predicate : $"({clauses.Where}) AND {predicate}" };
+        }
+
+        if (soql.Orderings.Count > 0)
+        {
+            clauses = clauses with
+            {
+                OrderBy = string.Join(", ", soql.Orderings.Select(o => $"{o.Field.Expression} {(o.IsAscending ? "ASC" : "DESC")}"))
+            };
+        }
+
+        if (soql.Limit != null)
+        {
+            clauses = clauses with { Limit = GenerateInteger(soql.Limit, parameterValues) };
+        }
+
+        if (soql.Offset != null)
+        {
+            clauses = clauses with { Offset = GenerateInteger(soql.Offset, parameterValues) };
+        }
+
+        // COUNT() can't be ordered; FOR VIEW/REFERENCE/UPDATE can't be combined with it either.
+        return soql.IsCount
+            ? (clauses with { Select = "COUNT()", OrderBy = null, Tail = null }).ToString()
+            : clauses.ToString();
     }
 
     /// <summary>
@@ -269,9 +308,13 @@ public class SalesforceQuerySqlGenerator
             SoqlNot not => $"(NOT {GeneratePredicate(not.Operand, parameterValues)})",
             // Every record has an Id, so these are always true / always false.
             SoqlBool b => b.Value ? "(Id != null)" : "(Id = null)",
+            SoqlBoolParameter p => parameterValues == null
+                ? ":" + p.Parameter.Name
+                : GeneratePredicate(new SoqlBool(ResolveRawValue(p.Parameter, parameterValues) is true), parameterValues),
             SoqlField field => field.Expression,
             SoqlValue value => GenerateValue(value, parameterValues),
             SoqlDateLiteral literal => GenerateDateLiteral(literal, parameterValues),
+            SoqlCurrencyLiteral currency => GenerateCurrencyLiteral(currency, parameterValues),
             SoqlLike like => GenerateLike(like, parameterValues),
             SoqlIn @in => GenerateIn(@in.Field, @in.Values.Select(v => GenerateValue(v, parameterValues)).ToList()),
             SoqlInParameter inParameter => parameterValues == null
@@ -291,7 +334,7 @@ public class SalesforceQuerySqlGenerator
     /// </summary>
     private static SoqlNode ExpandPolymorphic(SoqlPolymorphicComparison node, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        var isNull = node.Value.Value is QueryParameterExpression && parameterValues == null
+        var isNull = parameterValues == null && node.Value.Value is not ConstantExpression
             ? false
             : ResolveValue(node.Value, parameterValues) == null;
         var nullMatches = node.Comparison.Operator == "=" ? isNull : !isNull;
@@ -303,9 +346,9 @@ public class SalesforceQuerySqlGenerator
 
     private static string GenerateValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        if (value.Value is QueryParameterExpression parameter && parameterValues == null)
+        if (Placeholder(value.Value, parameterValues) is { } placeholder)
         {
-            return ":" + parameter.Name;
+            return placeholder;
         }
 
         return FormatLiteral(ResolveValue(value, parameterValues));
@@ -313,9 +356,9 @@ public class SalesforceQuerySqlGenerator
 
     private static string GenerateDateLiteral(SoqlDateLiteral literal, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        if (literal.Literal is QueryParameterExpression parameter && parameterValues == null)
+        if (Placeholder(literal.Literal, parameterValues) is { } placeholder)
         {
-            return ":" + parameter.Name;
+            return placeholder;
         }
 
         var text = ResolveRawValue(literal.Literal, parameterValues) as string;
@@ -327,11 +370,50 @@ public class SalesforceQuerySqlGenerator
                 $"'{text}' is not a valid SOQL date literal. Use values such as TODAY, THIS_MONTH, LAST_N_DAYS:30 or N_YEARS_AGO:2.");
     }
 
+    private static string GenerateCurrencyLiteral(SoqlCurrencyLiteral literal, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (parameterValues == null && (literal.IsoCode is not ConstantExpression || literal.Amount is not ConstantExpression))
+        {
+            return string.Join("", new[] { literal.IsoCode, literal.Amount }
+                .Select(e => Placeholder(e, null) ?? FormatCurrencyPart(ResolveRawValue(e, null))));
+        }
+
+        var isoCode = ResolveRawValue(literal.IsoCode, parameterValues) as string;
+
+        // The code is inserted verbatim, so only three capital letters are accepted.
+        if (!SalesforceDbFunctionsExtensions.IsValidCurrencyCode(isoCode))
+        {
+            throw new InvalidOperationException($"'{isoCode}' is not a valid ISO currency code. Use three capital letters, e.g. USD or EUR.");
+        }
+
+        return isoCode + FormatCurrencyPart(ResolveRawValue(literal.Amount, parameterValues));
+    }
+
+    private static string FormatCurrencyPart(object? value)
+        => value switch
+        {
+            null => throw new InvalidOperationException("A currency literal's amount can't be null."),
+            string text => text,
+            // The compiler's int/long/double → decimal conversion was stripped in translation.
+            _ => Convert.ToDecimal(value, CultureInfo.InvariantCulture).ToString("0.############################", CultureInfo.InvariantCulture)
+        };
+
+    /// <summary>
+    /// Without parameter values (logging without sensitive data, <c>ToQueryString</c>), a value that isn't a constant
+    /// is shown as <c>:name</c> (several names for a value computed from several parameters).
+    /// </summary>
+    private static string? Placeholder(Expression expression, IReadOnlyDictionary<string, object?>? parameterValues)
+        => parameterValues != null || expression is ConstantExpression
+            ? null
+            : expression is QueryParameterExpression parameter
+                ? ":" + parameter.Name
+                : ":" + string.Join("_", ParameterValueExpression.Parameters(expression).Select(p => p.Name));
+
     private static string GenerateLike(SoqlLike like, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        if (like.Pattern.Value is QueryParameterExpression parameter && parameterValues == null)
+        if (Placeholder(like.Pattern.Value, parameterValues) is { } placeholder)
         {
-            return $"{like.Field.Expression} LIKE :{parameter.Name}";
+            return $"{like.Field.Expression} LIKE {placeholder}";
         }
 
         var value = ResolveValue(like.Pattern, parameterValues) as string
@@ -371,9 +453,9 @@ public class SalesforceQuerySqlGenerator
 
     private static string GenerateInteger(Expression expression, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        if (expression is QueryParameterExpression parameter && parameterValues == null)
+        if (Placeholder(expression, parameterValues) is { } placeholder)
         {
-            return ":" + parameter.Name;
+            return placeholder;
         }
 
         var value = ResolveRawValue(expression, parameterValues);
@@ -392,6 +474,9 @@ public class SalesforceQuerySqlGenerator
                 => parameterValues.TryGetValue(parameter.Name, out var value)
                     ? value
                     : throw new InvalidOperationException($"No value was supplied for query parameter '{parameter.Name}'."),
+            // A value computed from parameters, e.g. @id + "KI": evaluated with this execution's parameter values.
+            _ when parameterValues != null && ParameterValueExpression.IsComputedValue(expression)
+                => ParameterValueExpression.Evaluate(expression, parameterValues),
             _ => throw new NotSupportedException($"SOQL generation for '{expression}' is not supported.")
         };
 

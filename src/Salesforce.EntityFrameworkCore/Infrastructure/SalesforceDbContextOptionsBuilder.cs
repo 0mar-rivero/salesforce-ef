@@ -18,6 +18,22 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     /// Store-generated values (e.g. <c>LastModifiedDate</c>) are read back after the graph commits, in separate
     /// requests. Requires API version 50.0 or later.
     /// </remarks>
+    /// <summary>
+    /// Whether saves that don't fit one composite request (25 operations) send inserts, and updates and deletes without
+    /// a concurrency token, through sObject Collections: 200 records per request instead of 25. On by default.
+    /// </summary>
+    /// <remarks>
+    /// Each request is all-or-nothing either way; neither mode makes a save spanning several requests atomic (see
+    /// <see cref="UseCompositeGraphForLargeSaves"/>, which takes precedence). Upserts, concurrency-checked changes and
+    /// replaced records always use composite requests.
+    /// </remarks>
+    public virtual SalesforceDbContextOptionsBuilder UseSObjectCollectionsForLargeSaves(bool enabled = true)
+    {
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithSObjectCollections(enabled));
+        return this;
+    }
+
     public virtual SalesforceDbContextOptionsBuilder UseCompositeGraphForLargeSaves(bool enabled = true)
     {
         var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();

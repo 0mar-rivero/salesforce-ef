@@ -56,8 +56,50 @@ public class SalesforceSaveTests
 
     private readonly List<IReadOnlyList<SalesforceCompositeSubrequest>> _graphs = [];
 
-    private CrmContext CreateContext(bool graph = false)
+    private readonly List<(string Kind, IReadOnlyList<object> Records)> _collections = [];
+    private readonly List<(string Object, IReadOnlyList<string> Ids, IReadOnlyList<string> Fields)> _retrieves = [];
+    private Func<object, SalesforceRecordResult> _respondRecord = _ => new SalesforceRecordResult(null, true, []);
+
+    private SalesforceRecordResult RecordResult(string kind, object record)
     {
+        var result = _respondRecord(record);
+        return kind == "create" && result is { Success: true, Id: null } ? result with { Id = "a0NEW" + _created++ } : result;
+    }
+
+    /// <param name="collections">Send large saves through sObject Collections (the default outside these tests).</param>
+    private CrmContext CreateContext(bool graph = false, bool collections = false)
+    {
+        _client.CreateRecordsAsync(Arg.Any<IReadOnlyList<SalesforceNewRecord>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var records = call.Arg<IReadOnlyList<SalesforceNewRecord>>();
+                _collections.Add(("create", records));
+                return (IReadOnlyList<SalesforceRecordResult>)records.Select(r => RecordResult("create", r)).ToList();
+            });
+        _client.UpdateRecordsAsync(Arg.Any<IReadOnlyList<SalesforceRecord>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var records = call.Arg<IReadOnlyList<SalesforceRecord>>();
+                _collections.Add(("update", records));
+                return (IReadOnlyList<SalesforceRecordResult>)records.Select(r => RecordResult("update", r) with { Id = r.Id }).ToList();
+            });
+        _client.DeleteRecordsAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var ids = call.Arg<IReadOnlyList<string>>();
+                _collections.Add(("delete", ids));
+                return (IReadOnlyList<SalesforceRecordResult>)ids.Select(id => RecordResult("delete", id) with { Id = id }).ToList();
+            });
+        _client.RetrieveRecordsAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var ids = call.ArgAt<IReadOnlyList<string>>(1);
+                _retrieves.Add((call.ArgAt<string>(0), ids, call.ArgAt<IReadOnlyList<string>>(2)));
+                return (IReadOnlyList<JsonElement>)ids.Select(id => JsonDocument.Parse($$"""
+                    {"attributes":{"type":"Account"},"Id":"{{id}}","CreatedDate":"{{Refreshed}}","LastModifiedDate":"{{Refreshed}}"}
+                    """).RootElement.Clone()).ToList();
+            });
+
         _client.ExecuteGraphAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
@@ -68,7 +110,7 @@ public class SalesforceSaveTests
             });
 
         return new CrmContext(new DbContextOptionsBuilder<CrmContext>()
-            .UseSalesforce(_client, o => o.UseCompositeGraphForLargeSaves(graph))
+            .UseSalesforce(_client, o => o.UseCompositeGraphForLargeSaves(graph).UseSObjectCollectionsForLargeSaves(collections))
             .LogTo(_logs.Add, Microsoft.Extensions.Logging.LogLevel.Information)
             .Options);
     }
@@ -309,16 +351,35 @@ public class SalesforceSaveTests
     }
 
     [Fact]
-    public async Task Delete_sends_If_Unmodified_Since()
+    public async Task Delete_is_guarded_by_a_conditional_empty_update()
     {
         await using var context = CreateContext();
         context.Accounts.Remove(await context.Accounts.SingleAsync());
 
         context.SaveChanges();
 
-        var request = _calls.Single().Single();
-        Assert.Equal(("DELETE", "sobjects/Account/001"), (request.Method, request.Url));
-        Assert.Equal("Mon, 15 Jan 2024 10:30:00 GMT", request.Headers!["If-Unmodified-Since"]);
+        // Salesforce fails DELETE with conditional headers (500), so an empty PATCH carries the condition: a changed
+        // record fails it with 412, and allOrNone rolls the delete back.
+        var (guard, delete) = (_calls.Single()[0], _calls.Single()[1]);
+        Assert.Equal(("PATCH", "sobjects/Account/001"), (guard.Method, guard.Url));
+        Assert.Empty((Dictionary<string, object?>)guard.Body!);
+        Assert.Equal("Mon, 15 Jan 2024 10:30:00 GMT", guard.Headers!["If-Unmodified-Since"]);
+        Assert.Equal(("DELETE", "sobjects/Account/001", null), (delete.Method, delete.Url, delete.Headers));
+    }
+
+    [Fact]
+    public async Task A_failed_delete_guard_is_a_concurrency_failure()
+    {
+        _respond = request => request.ReferenceId.EndsWith("_check")
+            ? Failure(request, 412, "ENTITY_FAILED_IFLASTMODIFIED_ON_UPDATE", "modified")
+            : Failure(request, 400, "PROCESSING_HALTED", "rolled back");
+        await using var context = CreateContext();
+        var account = await context.Accounts.SingleAsync();
+        context.Accounts.Remove(account);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => context.SaveChangesAsync());
+
+        Assert.Same(account, exception.Entries.Single().Entity);
     }
 
     [Fact]
@@ -401,12 +462,14 @@ public class SalesforceSaveTests
 
         await context.SaveChangesAsync();
 
-        // The graph holds only the 20 inserts; the 20 read-backs follow in composite requests of up to 25.
+        // The graph holds only the 20 inserts; the read-backs follow in one retrieve call.
         Assert.Equal(20, _graphs.Single().Count);
         Assert.All(_graphs.Single(), r => Assert.Equal("POST", r.Method));
-        var reads = _calls.SelectMany(c => c).ToList();
-        Assert.Equal(20, reads.Count);
-        Assert.All(reads, r => Assert.Matches(@"^sobjects/Account/001NEW\d+\?fields=CreatedDate,LastModifiedDate$", r.Url));
+        Assert.Empty(_calls);
+        var (objectName, ids, fields) = Assert.Single(_retrieves);
+        Assert.Equal("Account", objectName);
+        Assert.Equal(accounts.Select(a => a.Id), ids);
+        Assert.Equal(["CreatedDate", "LastModifiedDate"], fields);
 
         Assert.All(accounts, a => Assert.Equal(new DateTime(2024, 2, 1, 8, 0, 0, DateTimeKind.Utc), a.LastModifiedDate));
         Assert.All(accounts, a => Assert.Equal(EntityState.Unchanged, context.Entry(a).State));
@@ -433,10 +496,10 @@ public class SalesforceSaveTests
     [Fact]
     public async Task A_network_error_reading_back_after_a_graph_does_not_fail_the_save()
     {
-        _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns<IReadOnlyList<SalesforceCompositeSubresponse>>(_ => throw new HttpRequestException("connection reset"));
-
         await using var context = CreateContext(graph: true);
+        _client.RetrieveRecordsAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<JsonElement>>(_ => throw new HttpRequestException("connection reset"));
+
         var accounts = Enumerable.Range(0, 20).Select(i => new Account { Name = "A" + i }).ToList();
         context.Accounts.AddRange(accounts);
 
@@ -448,9 +511,8 @@ public class SalesforceSaveTests
     [Fact]
     public async Task A_failed_read_back_after_a_graph_does_not_fail_the_save()
     {
-        _respond = request => request.Method == "GET"
-            ? Failure(request, 404, "NOT_FOUND", "gone")
-            : DefaultResponse(request);
+        _client.RetrieveRecordsAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<JsonElement>>(_ => throw new SalesforceApiException(HttpStatusCode.NotFound, [new SalesforceError("NOT_FOUND", "gone")], null));
 
         await using var context = CreateContext(graph: true);
         var accounts = Enumerable.Range(0, 20).Select(i => new Account { Name = "A" + i }).ToList();
@@ -458,6 +520,122 @@ public class SalesforceSaveTests
 
         Assert.Equal(20, await context.SaveChangesAsync());
         Assert.All(accounts, a => Assert.StartsWith("001NEW", a.Id));
+    }
+
+    [Fact]
+    public async Task Large_saves_use_sObject_Collections_200_records_per_request()
+    {
+        await using var context = CreateContext(collections: true);
+        var invoices = Enumerable.Range(0, 250).Select(i => new Invoice { Amount = i }).ToList();
+        context.Invoices.AddRange(invoices);
+
+        Assert.Equal(250, await context.SaveChangesAsync());
+
+        Assert.Equal([("create", 200), ("create", 50)], _collections.Select(c => (c.Kind, c.Records.Count)));
+        Assert.Empty(_calls);
+        Assert.Equal(250, invoices.Select(i => i.Id).Distinct().Count());
+        Assert.All(invoices, i => Assert.Equal(EntityState.Unchanged, context.Entry(i).State));
+        Assert.Equal(7m, ((SalesforceNewRecord)_collections[0].Records[7]).Fields["Amount__c"]);
+        Assert.Contains(_logs, l => l.Contains("SaveSpansMultipleRequests") && l.Contains("250 changes in 2"));
+    }
+
+    [Fact]
+    public async Task With_sObject_Collections_parents_are_created_before_children_and_values_read_back()
+    {
+        await using var context = CreateContext(collections: true);
+        var accounts = Enumerable.Range(0, 15).Select(i => new Account { Name = "A" + i }).ToList();
+        var contacts = accounts.Select(a => new Contact { LastName = "C", Account = a }).ToList();
+        context.Contacts.AddRange(contacts);
+
+        Assert.Equal(30, await context.SaveChangesAsync());
+
+        Assert.Equal(["Account", "Contact"], _collections.Select(c => ((SalesforceNewRecord)c.Records[0]).ObjectName));
+        Assert.Equal(accounts.Select(a => (object?)a.Id), _collections[1].Records.Select(r => ((SalesforceNewRecord)r).Fields["AccountId"]));
+        Assert.All(contacts, c => Assert.Equal(c.Account!.Id, c.AccountId));
+
+        // Accounts' store-generated values in one read; contacts have none.
+        var (objectName, ids, _) = Assert.Single(_retrieves);
+        Assert.Equal("Account", objectName);
+        Assert.Equal(15, ids.Count);
+        Assert.All(accounts, a => Assert.Equal(new DateTime(2024, 2, 1, 8, 0, 0, DateTimeKind.Utc), a.LastModifiedDate));
+    }
+
+    [Fact]
+    public async Task With_sObject_Collections_concurrency_checked_changes_still_use_composite()
+    {
+        await using var context = CreateContext(collections: true);
+        var account = await context.Accounts.SingleAsync();
+        var invoices = Enumerable.Range(0, 30).Select(i => new Invoice { Id = "a0X" + i, Amount = i }).ToList();
+        context.Invoices.AttachRange(invoices);
+
+        account.Phone = "555";
+        invoices.ForEach(i => i.Amount += 1);
+        context.Invoices.Remove(invoices[0]);
+
+        await context.SaveChangesAsync();
+
+        // Updates of invoices (no concurrency token) go 200 at a time, the account's (checked) through composite.
+        Assert.Equal([("update", 29), ("delete", 1)], _collections.Select(c => (c.Kind, c.Records.Count)));
+        var patch = _calls.Single()[0];
+        Assert.Equal(("PATCH", "sobjects/Account/001"), (patch.Method, patch.Url));
+        Assert.NotNull(patch.Headers?["If-Unmodified-Since"]);
+    }
+
+    [Fact]
+    public async Task With_sObject_Collections_a_failed_request_reports_its_cause_and_keeps_earlier_ones()
+    {
+        await using var context = CreateContext(collections: true);
+        var requests = 0;
+        _client.When(c => c.CreateRecordsAsync(Arg.Any<IReadOnlyList<SalesforceNewRecord>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()))
+            .Do(_ => requests++);
+        _respondRecord = record => requests == 2 && ((SalesforceNewRecord)record).Fields["Amount__c"] is 210m
+            ? new SalesforceRecordResult(null, false, [new SalesforceError("FIELD_CUSTOM_VALIDATION_EXCEPTION", "Amount too high")])
+            : requests == 2
+                ? new SalesforceRecordResult(null, false, [new SalesforceError("ALL_OR_NONE_OPERATION_ROLLED_BACK", "rolled back")])
+                : new SalesforceRecordResult(null, true, []);
+
+        var invoices = Enumerable.Range(0, 250).Select(i => new Invoice { Amount = i }).ToList();
+        context.Invoices.AddRange(invoices);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("FIELD_CUSTOM_VALIDATION_EXCEPTION", exception.Message);
+        Assert.Contains("200 earlier change(s)", exception.Message);
+        Assert.Same(invoices[210], exception.Entries.Single().Entity);
+        Assert.All(invoices.Take(200), i => Assert.Equal(EntityState.Unchanged, context.Entry(i).State));
+        Assert.All(invoices.Skip(200), i => Assert.Equal(EntityState.Added, context.Entry(i).State));
+    }
+
+    [Fact]
+    public async Task With_sObject_Collections_deleting_a_deleted_record_is_a_concurrency_failure()
+    {
+        await using var context = CreateContext(collections: true);
+        var invoices = Enumerable.Range(0, 30).Select(i => new Invoice { Id = "a0X" + i, Amount = i }).ToList();
+        context.Invoices.AttachRange(invoices);
+        context.Invoices.RemoveRange(invoices);
+        _respondRecord = record => record is "a0X3"
+            ? new SalesforceRecordResult(null, false, [new SalesforceError("ENTITY_IS_DELETED", "entity is deleted")])
+            : new SalesforceRecordResult(null, false, [new SalesforceError("ALL_OR_NONE_OPERATION_ROLLED_BACK", "rolled back")]);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => context.SaveChangesAsync());
+
+        Assert.Same(invoices[3], exception.Entries.Single().Entity);
+    }
+
+    [Fact]
+    public async Task With_sObject_Collections_deleting_a_missing_record_is_a_concurrency_failure()
+    {
+        await using var context = CreateContext(collections: true);
+        var invoices = Enumerable.Range(0, 30).Select(i => new Invoice { Id = "a0X" + i, Amount = i }).ToList();
+        context.Invoices.AttachRange(invoices);
+        context.Invoices.RemoveRange(invoices);
+        _respondRecord = record => record is "a0X5"
+            ? new SalesforceRecordResult(null, false, [new SalesforceError("INVALID_CROSS_REFERENCE_KEY", "invalid cross reference id")])
+            : new SalesforceRecordResult(null, false, [new SalesforceError("ALL_OR_NONE_OPERATION_ROLLED_BACK", "rolled back")]);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => context.SaveChangesAsync());
+
+        Assert.Same(invoices[5], exception.Entries.Single().Entity);
     }
 
     [Fact]
@@ -478,7 +656,7 @@ public class SalesforceSaveTests
     [Fact]
     public async Task Failure_reports_the_cause_not_the_rolled_back_operations()
     {
-        _respond = request => request.Body is Dictionary<string, object?> body && !body.ContainsKey("Name")
+        _respond = request => request.Body is Dictionary<string, object?> body && body.GetValueOrDefault("Name") == null
             ? Failure(request, 400, "REQUIRED_FIELD_MISSING", "Required fields are missing: [Name]")
             : Failure(request, 400, "PROCESSING_HALTED", "The transaction was rolled back since another operation in the same transaction failed.");
 
@@ -493,6 +671,9 @@ public class SalesforceSaveTests
         Assert.Contains("No changes were saved", exception.Message);
         Assert.Same(invalid, exception.Entries.Single().Entity);
         Assert.Equal("REQUIRED_FIELD_MISSING", Assert.IsType<SalesforceApiException>(exception.InnerException).ErrorCode);
+
+        // Never an empty body: Salesforce fails the whole composite request with JSON_PARSER_ERROR for {}.
+        Assert.Equal(new Dictionary<string, object?> { ["Name"] = null }, (Dictionary<string, object?>)_calls.Single()[2].Body!);
     }
 
     [Fact]
@@ -583,6 +764,7 @@ public class SalesforceSaveTests
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<Invoice> Invoices => Set<Invoice>();
         public DbSet<Product> Products => Set<Product>();
+        public DbSet<Contact> Contacts => Set<Contact>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -605,6 +787,14 @@ public class SalesforceSaveTests
                 b.Property(i => i.DueTime).HasSalesforceFieldName("Due_Time__c");
             });
         }
+    }
+
+    private class Contact
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public string? AccountId { get; set; }
+        public Account? Account { get; set; }
     }
 
     private class Account

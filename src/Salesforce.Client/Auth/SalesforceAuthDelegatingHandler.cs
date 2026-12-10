@@ -62,6 +62,50 @@ public class SalesforceAuthDelegatingHandler(
         return await base.SendAsync(retry, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Synchronous sends (from synchronous EF Core calls). Only a token request (on a cache miss or a 401, about once
+    /// an hour) blocks on asynchronous work.
+    /// </summary>
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var authenticator = GetAuthenticator();
+        var cacheKey = GetCacheKey(authenticator);
+
+        // Started on the thread pool, so continuations of a token request (whose code may not use ConfigureAwait(false))
+        // never need this thread's synchronization context. On a cache hit this completes immediately.
+        var token = Wait(() => cache.GetOrCreateAsync(
+            cacheKey,
+            authenticator,
+            static async (state, ct) => await state.GetTokenAsync(ct).ConfigureAwait(false),
+            _cacheOptions,
+            cancellationToken: cancellationToken).AsTask(), cancellationToken);
+
+        Authorize(request, token);
+
+        var response = base.Send(request, cancellationToken);
+        if (response.StatusCode is not HttpStatusCode.Unauthorized)
+        {
+            return response;
+        }
+
+        response.Dispose();
+
+        token = Wait(() => authenticator.GetTokenAsync(cancellationToken), cancellationToken);
+        Wait(() => cache.SetAsync(cacheKey, token, _cacheOptions, cancellationToken: cancellationToken).AsTask(), cancellationToken);
+
+        var retry = CloneRequest(request);
+        Authorize(retry, token);
+
+        return base.Send(retry, cancellationToken);
+    }
+
+    // The work starts on the thread pool (inside Task.Run), so blocking can't deadlock under a synchronization context.
+    private static T Wait<T>(Func<Task<T>> start, CancellationToken cancellationToken)
+        => Task.Run(start, cancellationToken).GetAwaiter().GetResult();
+
+    private static void Wait(Func<Task> start, CancellationToken cancellationToken)
+        => Task.Run(start, cancellationToken).GetAwaiter().GetResult();
+
     private static void Authorize(HttpRequestMessage request, SalesforceToken token)
     {
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.AccessToken);

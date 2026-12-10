@@ -32,6 +32,7 @@ public class SoqlTranslator(
     private static readonly MethodInfo StringIsNullOrEmpty = typeof(string).GetMethod(nameof(string.IsNullOrEmpty), [typeof(string)])!;
     private static readonly MethodInfo ObjectEquals = typeof(object).GetMethod(nameof(Equals), [typeof(object), typeof(object)])!;
     private static readonly MethodInfo DateLiteralMethod = typeof(SalesforceDbFunctionsExtensions).GetMethod(nameof(SalesforceDbFunctionsExtensions.DateLiteral))!;
+    private static readonly MethodInfo CurrencyMethod = typeof(SalesforceDbFunctionsExtensions).GetMethod(nameof(SalesforceDbFunctionsExtensions.Currency))!;
 
     /// <summary>
     /// Set when translating a correlated subquery: the outer field and this query's field compared for equality.
@@ -171,6 +172,9 @@ public class SoqlTranslator(
             case ConstantExpression { Value: bool value }:
                 return new SoqlBool(value);
 
+            case QueryParameterExpression parameter when parameter.Type == typeof(bool):
+                return new SoqlBoolParameter(parameter);
+
             case BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse } logical:
             {
                 var isAnd = logical.NodeType == ExpressionType.AndAlso;
@@ -228,6 +232,12 @@ public class SoqlTranslator(
     {
         var left = Resolve(leftExpression);
         var right = Resolve(rightExpression);
+
+        if (new[] { left?.Field, right?.Field }.FirstOrDefault(f => f?.ProviderClrType == typeof(byte[])) is { } binary)
+        {
+            reportError?.Invoke($"SOQL can't filter by the binary field '{binary.Name}'.");
+            return null;
+        }
 
         // Correlation with an enclosing query: outer.Id = inner.ParentId (and outer.Id != null).
         if (left is { IsOuter: true } || right is { IsOuter: true })
@@ -556,13 +566,22 @@ public class SoqlTranslator(
                 : null;
         }
 
+        // EF.Functions.Currency("USD", 5000) => USD5000
+        if (stripped is MethodCallExpression currency && currency.Method == CurrencyMethod)
+        {
+            return StripConvert(currency.Arguments[1]) is var isoCode && isoCode is ConstantExpression or QueryParameterExpression
+                   && StripConvert(currency.Arguments[2]) is var amount && amount is ConstantExpression or QueryParameterExpression
+                ? new SoqlCurrencyLiteral(isoCode, amount)
+                : null;
+        }
+
         // new TimeSpan(10, 30, 0), new DateTime(...): EF Core leaves constructors over constants to the provider.
         if (stripped is not (ConstantExpression or QueryParameterExpression) && ConstantEvaluator.TryEvaluate(stripped, out var evaluated))
         {
             stripped = evaluated;
         }
 
-        return stripped is ConstantExpression or QueryParameterExpression
+        return stripped is ConstantExpression or QueryParameterExpression || ParameterValueExpression.IsComputedValue(stripped)
             ? new SoqlValue(stripped, comparedTo?.Property)
             {
                 TargetType = comparedTo is { Function: not null } ? comparedTo.ProviderClrType : null
