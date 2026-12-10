@@ -10,6 +10,14 @@ namespace Salesforce.Client;
 /// </summary>
 public interface ISalesforceSyncClient
 {
+    /// <summary>
+    /// Whether every handler of the underlying <see cref="HttpClient"/> supports synchronous
+    /// <see cref="HttpMessageHandler"/> <c>Send</c>. A <see cref="DelegatingHandler"/> that only overrides <c>SendAsync</c>
+    /// would be skipped by synchronous sends, and one that doesn't delegate fails, so synchronous I/O is only used when
+    /// this is true. <c>AddSalesforceClient()</c> sets it for its own pipeline.
+    /// </summary>
+    bool SupportsSynchronousIO { get; }
+
     /// <inheritdoc cref="ISalesforceClient.ExecuteSoqlAsync" />
     SalesforceQueryResult ExecuteSoql(string soql, CancellationToken cancellationToken = default);
 

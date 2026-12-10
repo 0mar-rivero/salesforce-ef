@@ -58,7 +58,8 @@ public static class ServiceCollectionSalesforceClientExtensions
 
             // Handler order (outermost first): limit tracking -> retries/timeouts -> authentication.
             // Retries therefore go through authentication again, and limits are read from the final response.
-            var client = services.AddHttpClient<ISalesforceClient, SalesforceClient>((sp, c) =>
+            // Every handler below supports synchronous Send, so synchronous EF Core calls can use synchronous I/O.
+            var client = services.AddHttpClient(nameof(ISalesforceClient), (sp, c) =>
                 {
                     var options = sp.GetRequiredService<IOptions<SalesforceConfig>>().Value;
 
@@ -70,6 +71,8 @@ public static class ServiceCollectionSalesforceClientExtensions
                     // Timeouts are enforced by the resilience pipeline.
                     c.Timeout = Timeout.InfiniteTimeSpan;
                 });
+
+            client.AddTypedClient<ISalesforceClient>(http => new SalesforceClient(http) { SupportsSynchronousIO = true });
 
             client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceLimitInfoHandler>(sp));
 

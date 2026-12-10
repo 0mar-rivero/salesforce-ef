@@ -71,13 +71,14 @@ public class SalesforceAuthDelegatingHandler(
         var authenticator = GetAuthenticator();
         var cacheKey = GetCacheKey(authenticator);
 
-        var pending = cache.GetOrCreateAsync(
+        // Started on the thread pool, so continuations of a token request (whose code may not use ConfigureAwait(false))
+        // never need this thread's synchronization context. On a cache hit this completes immediately.
+        var token = Wait(() => cache.GetOrCreateAsync(
             cacheKey,
             authenticator,
             static async (state, ct) => await state.GetTokenAsync(ct).ConfigureAwait(false),
             _cacheOptions,
-            cancellationToken: cancellationToken);
-        var token = pending.IsCompletedSuccessfully ? pending.Result : Wait(pending.AsTask(), cancellationToken);
+            cancellationToken: cancellationToken).AsTask(), cancellationToken);
 
         Authorize(request, token);
 
@@ -89,8 +90,8 @@ public class SalesforceAuthDelegatingHandler(
 
         response.Dispose();
 
-        token = Wait(authenticator.GetTokenAsync(cancellationToken), cancellationToken);
-        Wait(cache.SetAsync(cacheKey, token, _cacheOptions, cancellationToken: cancellationToken).AsTask(), cancellationToken);
+        token = Wait(() => authenticator.GetTokenAsync(cancellationToken), cancellationToken);
+        Wait(() => cache.SetAsync(cacheKey, token, _cacheOptions, cancellationToken: cancellationToken).AsTask(), cancellationToken);
 
         var retry = CloneRequest(request);
         Authorize(retry, token);
@@ -98,12 +99,12 @@ public class SalesforceAuthDelegatingHandler(
         return base.Send(retry, cancellationToken);
     }
 
-    // On the thread pool, so blocking can't deadlock under a synchronization context.
-    private static T Wait<T>(Task<T> task, CancellationToken cancellationToken)
-        => Task.Run(() => task, cancellationToken).GetAwaiter().GetResult();
+    // The work starts on the thread pool (inside Task.Run), so blocking can't deadlock under a synchronization context.
+    private static T Wait<T>(Func<Task<T>> start, CancellationToken cancellationToken)
+        => Task.Run(start, cancellationToken).GetAwaiter().GetResult();
 
-    private static void Wait(Task task, CancellationToken cancellationToken)
-        => Task.Run(() => task, cancellationToken).GetAwaiter().GetResult();
+    private static void Wait(Func<Task> start, CancellationToken cancellationToken)
+        => Task.Run(start, cancellationToken).GetAwaiter().GetResult();
 
     private static void Authorize(HttpRequestMessage request, SalesforceToken token)
     {

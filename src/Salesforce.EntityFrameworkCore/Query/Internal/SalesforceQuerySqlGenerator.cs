@@ -334,7 +334,7 @@ public class SalesforceQuerySqlGenerator
     /// </summary>
     private static SoqlNode ExpandPolymorphic(SoqlPolymorphicComparison node, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        var isNull = node.Value.Value is QueryParameterExpression && parameterValues == null
+        var isNull = parameterValues == null && node.Value.Value is not ConstantExpression
             ? false
             : ResolveValue(node.Value, parameterValues) == null;
         var nullMatches = node.Comparison.Operator == "=" ? isNull : !isNull;
@@ -346,14 +346,9 @@ public class SalesforceQuerySqlGenerator
 
     private static string GenerateValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        if (value.Value is QueryParameterExpression parameter && parameterValues == null)
+        if (Placeholder(value.Value, parameterValues) is { } placeholder)
         {
-            return ":" + parameter.Name;
-        }
-
-        if (parameterValues == null && value.Value is not ConstantExpression)
-        {
-            return ":" + string.Join("_", ParameterValueExpression.Parameters(value.Value).Select(p => p.Name));
+            return placeholder;
         }
 
         return FormatLiteral(ResolveValue(value, parameterValues));
@@ -361,9 +356,9 @@ public class SalesforceQuerySqlGenerator
 
     private static string GenerateDateLiteral(SoqlDateLiteral literal, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        if (literal.Literal is QueryParameterExpression parameter && parameterValues == null)
+        if (Placeholder(literal.Literal, parameterValues) is { } placeholder)
         {
-            return ":" + parameter.Name;
+            return placeholder;
         }
 
         var text = ResolveRawValue(literal.Literal, parameterValues) as string;
@@ -377,10 +372,10 @@ public class SalesforceQuerySqlGenerator
 
     private static string GenerateCurrencyLiteral(SoqlCurrencyLiteral literal, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        if (parameterValues == null && (literal.IsoCode is QueryParameterExpression || literal.Amount is QueryParameterExpression))
+        if (parameterValues == null && (literal.IsoCode is not ConstantExpression || literal.Amount is not ConstantExpression))
         {
             return string.Join("", new[] { literal.IsoCode, literal.Amount }
-                .Select(e => e is QueryParameterExpression p ? ":" + p.Name : FormatCurrencyPart(ResolveRawValue(e, null))));
+                .Select(e => Placeholder(e, null) ?? FormatCurrencyPart(ResolveRawValue(e, null))));
         }
 
         var isoCode = ResolveRawValue(literal.IsoCode, parameterValues) as string;
@@ -397,16 +392,28 @@ public class SalesforceQuerySqlGenerator
     private static string FormatCurrencyPart(object? value)
         => value switch
         {
-            decimal amount => amount.ToString("0.############################", CultureInfo.InvariantCulture),
+            null => throw new InvalidOperationException("A currency literal's amount can't be null."),
             string text => text,
-            _ => throw new InvalidOperationException("A currency literal's amount can't be null.")
+            // The compiler's int/long/double → decimal conversion was stripped in translation.
+            _ => Convert.ToDecimal(value, CultureInfo.InvariantCulture).ToString("0.############################", CultureInfo.InvariantCulture)
         };
+
+    /// <summary>
+    /// Without parameter values (logging without sensitive data, <c>ToQueryString</c>), a value that isn't a constant
+    /// is shown as <c>:name</c> (several names for a value computed from several parameters).
+    /// </summary>
+    private static string? Placeholder(Expression expression, IReadOnlyDictionary<string, object?>? parameterValues)
+        => parameterValues != null || expression is ConstantExpression
+            ? null
+            : expression is QueryParameterExpression parameter
+                ? ":" + parameter.Name
+                : ":" + string.Join("_", ParameterValueExpression.Parameters(expression).Select(p => p.Name));
 
     private static string GenerateLike(SoqlLike like, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        if (like.Pattern.Value is QueryParameterExpression parameter && parameterValues == null)
+        if (Placeholder(like.Pattern.Value, parameterValues) is { } placeholder)
         {
-            return $"{like.Field.Expression} LIKE :{parameter.Name}";
+            return $"{like.Field.Expression} LIKE {placeholder}";
         }
 
         var value = ResolveValue(like.Pattern, parameterValues) as string
@@ -446,9 +453,9 @@ public class SalesforceQuerySqlGenerator
 
     private static string GenerateInteger(Expression expression, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        if (expression is QueryParameterExpression parameter && parameterValues == null)
+        if (Placeholder(expression, parameterValues) is { } placeholder)
         {
-            return ":" + parameter.Name;
+            return placeholder;
         }
 
         var value = ResolveRawValue(expression, parameterValues);

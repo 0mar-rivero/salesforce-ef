@@ -10,9 +10,12 @@ public class SalesforceSyncIoTests
 {
     private readonly RecordingHandler _handler = new();
 
-    private CrmContext CreateContext()
+    private CrmContext CreateContext(bool synchronousIO = true)
     {
-        var client = new SalesforceClient(new HttpClient(_handler) { BaseAddress = new Uri("https://example.my.salesforce.com/services/data/v67.0/") });
+        var client = new SalesforceClient(new HttpClient(_handler) { BaseAddress = new Uri("https://example.my.salesforce.com/services/data/v67.0/") })
+        {
+            SupportsSynchronousIO = synchronousIO
+        };
         return new CrmContext(new DbContextOptionsBuilder<CrmContext>().UseSalesforce(client).Options);
     }
 
@@ -41,6 +44,18 @@ public class SalesforceSyncIoTests
 
         Assert.Empty(_handler.SyncSends);
         Assert.Equal(2, _handler.AsyncSends);
+    }
+
+    [Fact]
+    public void Without_opting_in_synchronous_calls_use_the_asynchronous_pipeline()
+    {
+        // A handler chain that may only implement SendAsync stays safe unless the client says otherwise.
+        using var context = CreateContext(synchronousIO: false);
+
+        _ = context.Accounts.ToList();
+
+        Assert.Empty(_handler.SyncSends);
+        Assert.Equal(1, _handler.AsyncSends);
     }
 
     [Fact]

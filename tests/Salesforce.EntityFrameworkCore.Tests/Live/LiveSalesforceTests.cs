@@ -300,7 +300,9 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
 
         Assert.Equal(2, await context.Accounts.Where(a => a.Name!.StartsWith(prefix))
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.Description, "bulk updated")));
-        Assert.Equal(2, await context.Accounts.CountAsync(a => a.Name!.StartsWith(prefix) && a.Description == "bulk updated"));
+        // Description is a long text area, which SOQL can't filter: check on the client.
+        Assert.All(await context.Accounts.AsNoTracking().Where(a => a.Name!.StartsWith(prefix)).ToListAsync(),
+            a => Assert.Equal("bulk updated", a.Description));
 
         Assert.Equal(2, await context.Accounts.Where(a => a.Name!.StartsWith(prefix)).ExecuteDeleteAsync());
         Assert.False(await context.Accounts.AnyAsync(a => a.Name!.StartsWith(prefix)));
@@ -332,6 +334,127 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal(0, await check.Accounts.CountAsync(a => a.Name!.StartsWith(_runName + "-graph-fail-")));
     }
 
+    [LiveFact]
+    public async Task Large_save_through_sObject_Collections()
+    {
+        // 25 accounts with read-backs and 25 contacts exceed one composite request: collections, parents first.
+        await using var context = CreateContext();
+        var accounts = Enumerable.Range(0, 25).Select(i => new LiveAccount { Name = $"{_runName}-coll-{i}" }).ToList();
+        var contacts = accounts.Select(a => new LiveContact { LastName = "Coll", Account = a }).ToList();
+        context.Contacts.AddRange(contacts);
+
+        Assert.Equal(50, await context.SaveChangesAsync());
+        _createdIds.AddRange(accounts.Select(a => a.Id));
+
+        Assert.All(accounts, a => Assert.StartsWith("001", a.Id));
+        Assert.All(accounts, a => Assert.NotEqual(default, a.LastModifiedDate));
+        Assert.All(contacts, c => Assert.Equal(c.Account!.Id, c.AccountId));
+
+        await using (var check = CreateContext())
+        {
+            var counts = await check.Accounts.Where(a => a.Name!.StartsWith(_runName + "-coll-"))
+                .Select(a => new { a.Name, Contacts = a.Contacts.Count() })
+                .ToListAsync();
+            Assert.Equal(25, counts.Count);
+            Assert.All(counts, c => Assert.Equal(1, c.Contacts));
+        }
+
+        // Contacts have no concurrency token: updated and deleted 200 at a time.
+        contacts.ForEach(c => c.LastName = "Renamed");
+        Assert.Equal(25, await context.SaveChangesAsync());
+        context.Contacts.RemoveRange(contacts);
+        Assert.Equal(25, await context.SaveChangesAsync());
+
+        await using var after = CreateContext();
+        Assert.Equal(0, await after.Contacts.CountAsync(c => c.Account!.Name!.StartsWith(_runName + "-coll-")));
+    }
+
+    [LiveFact]
+    public async Task Concurrent_delete_is_detected()
+    {
+        var created = await CreateAccountAsync("delete-race");
+
+        await using var first = CreateContext();
+        await using var second = CreateContext();
+        var mine = await first.Accounts.SingleAsync(a => a.Id == created.Id);
+        var theirs = await second.Accounts.SingleAsync(a => a.Id == created.Id);
+
+        await Task.Delay(TimeSpan.FromSeconds(1.5));
+        theirs.Description = "their change";
+        await second.SaveChangesAsync();
+
+        first.Accounts.Remove(mine);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => first.SaveChangesAsync());
+
+        // Not modified since loaded: the guarded delete goes through.
+        await using var third = CreateContext();
+        third.Accounts.Remove(await third.Accounts.SingleAsync(a => a.Id == created.Id));
+        await third.SaveChangesAsync();
+        Assert.False(await third.Accounts.AnyAsync(a => a.Id == created.Id));
+    }
+
+    [LiveFact]
+    public async Task FromSoql_composes_with_LINQ()
+    {
+        await CreateAccountAsync("raw-b");
+        await CreateAccountAsync("raw-a");
+        await CreateAccountAsync("raw-c");
+
+        await using var context = CreateContext();
+        var pattern = _runName + "-raw-%";
+        var raw = () => context.Accounts.FromSoql(
+            $"SELECT Id, Name, Description, CreatedDate, LastModifiedDate FROM Account WHERE Name LIKE {pattern} WITH USER_MODE");
+
+        var names = await raw().Where(a => !a.Name!.EndsWith("-c")).OrderByDescending(a => a.Name).Take(5).Select(a => a.Name).ToListAsync();
+        Assert.Equal([_runName + "-raw-b", _runName + "-raw-a"], names);
+        Assert.Equal(3, await raw().CountAsync());
+        Assert.Equal(_runName + "-raw-a", (await raw().OrderBy(a => a.Name).FirstAsync()).Name);
+    }
+
+    [LiveFact]
+    public async Task Binary_content_round_trips()
+    {
+        await using var context = CreateContext();
+        var content = System.Text.Encoding.UTF8.GetBytes("hello from the live tests " + _runName);
+        var version = new LiveContentVersion { Title = _runName, PathOnClient = "live.txt", VersionData = content };
+        context.ContentVersions.Add(version);
+        await context.SaveChangesAsync();
+
+        try
+        {
+            Assert.NotNull(version.ContentDocumentId);
+
+            await using var check = CreateContext();
+            var loaded = await check.ContentVersions.SingleAsync(v => v.Id == version.Id);
+            Assert.Equal(content, loaded.VersionData);
+        }
+        finally
+        {
+            await using var cleanup = CreateContext();
+            var client = cleanup.GetInfrastructure().GetRequiredService<ISalesforceClient>();
+            if (version.ContentDocumentId != null)
+            {
+                await client.DeleteAsync("ContentDocument", version.ContentDocumentId);
+            }
+        }
+    }
+
+    [LiveFact]
+    public void Synchronous_calls_work()
+    {
+        using var context = CreateContext();
+        var account = new LiveAccount { Name = $"{_runName}-sync" };
+        context.Accounts.Add(account);
+        context.SaveChanges();
+        _createdIds.Add(account.Id);
+
+        account.Description = "changed synchronously";
+        context.SaveChanges();
+
+        using var check = CreateContext();
+        Assert.Equal("changed synchronously", check.Accounts.Single(a => a.Id == account.Id).Description);
+    }
+
     [LiveJwtFact]
     public async Task Authenticates_with_the_JWT_bearer_flow()
     {
@@ -359,6 +482,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     {
         public DbSet<LiveAccount> Accounts => Set<LiveAccount>();
         public DbSet<LiveContact> Contacts => Set<LiveContact>();
+        public DbSet<LiveContentVersion> ContentVersions => Set<LiveContentVersion>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -369,6 +493,12 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             });
 
             modelBuilder.Entity<LiveContact>().ToSalesforceObject("Contact");
+
+            modelBuilder.Entity<LiveContentVersion>(b =>
+            {
+                b.ToSalesforceObject("ContentVersion");
+                b.Property(v => v.ContentDocumentId).ValueGeneratedOnAddOrUpdate();
+            });
         }
     }
 
@@ -396,6 +526,15 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         public DateTime CreatedDate { get; set; }
         public DateTime LastModifiedDate { get; set; }
         public List<LiveContact> Contacts { get; set; } = [];
+    }
+
+    private class LiveContentVersion
+    {
+        public string Id { get; set; } = null!;
+        public string? Title { get; set; }
+        public string? PathOnClient { get; set; }
+        public byte[]? VersionData { get; set; }
+        public string? ContentDocumentId { get; set; }
     }
 
     private class LiveContact

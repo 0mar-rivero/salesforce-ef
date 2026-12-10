@@ -23,7 +23,7 @@ public static class SalesforceCalls
             return await asyncCall(cancellationToken).ConfigureAwait(false);
         }
 
-        return client is ISalesforceSyncClient sync && syncCall != null
+        return client is ISalesforceSyncClient { SupportsSynchronousIO: true } sync && syncCall != null
             ? syncCall(sync, cancellationToken)
             : Task.Run(() => asyncCall(cancellationToken), cancellationToken).GetAwaiter().GetResult();
     }

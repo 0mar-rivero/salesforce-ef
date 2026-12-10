@@ -120,7 +120,7 @@ public class SalesforceDatabase(
                     if (operation.TemporaryKey != null && referenceEarlierInserts)
                     {
                         // Later operations in the same request reference the new record as @{opN.id}.
-                        keys.AddPending(operation.TemporaryKey, operation.Subrequests[0].ReferenceId);
+                        keys.AddPending(operation.TemporaryKey, operation.Write.ReferenceId);
                     }
                 }
             }
@@ -187,7 +187,7 @@ public class SalesforceDatabase(
                     batch.Select(o => o.Entry).ToList());
             }
 
-            var resultsById = batch.Zip(results).ToDictionary(p => p.First.Subrequests[0].ReferenceId, p => ToSubresponse(p.First, p.Second));
+            var resultsById = batch.Zip(results).ToDictionary(p => p.First.Write.ReferenceId, p => ToSubresponse(p.First, p.Second));
             ThrowIfFailed(batch, resultsById, saved);
 
             await RefreshAsync(batch, resultsById).ConfigureAwait(false);
@@ -205,7 +205,7 @@ public class SalesforceDatabase(
 
             // In a graph, only the writes: store-generated values are read back after it commits.
             var subrequests = useGraph
-                ? batch.Select(o => o.Subrequests[0]).ToList()
+                ? batch.SelectMany(o => o.Guard == null ? [o.Write] : new[] { o.Guard, o.Write }).ToList()
                 : batch.SelectMany(o => o.Subrequests).ToList();
             IReadOnlyList<SalesforceCompositeSubresponse> results;
 
@@ -275,8 +275,8 @@ public class SalesforceDatabase(
                         {
                             if (record.ValueKind == System.Text.Json.JsonValueKind.Object)
                             {
-                                resultsById[operation.Subrequests[1].ReferenceId] = new SalesforceCompositeSubresponse(
-                                    operation.Subrequests[1].ReferenceId, 200, record);
+                                resultsById[operation.Refresh!.ReferenceId] = new SalesforceCompositeSubresponse(
+                                    operation.Refresh.ReferenceId, 200, record);
                             }
                         }
                     }
@@ -419,7 +419,7 @@ public class SalesforceDatabase(
     /// <summary>An sObject Collections result as a composite subresponse, so both are checked and applied alike.</summary>
     private static SalesforceCompositeSubresponse ToSubresponse(SaveOperation operation, SalesforceRecordResult result)
     {
-        var referenceId = operation.Subrequests[0].ReferenceId;
+        var referenceId = operation.Write.ReferenceId;
         if (result.Success)
         {
             return new SalesforceCompositeSubresponse(referenceId, 200,
@@ -430,7 +430,12 @@ public class SalesforceDatabase(
         var errors = result.WasRolledBack
             ? [new SalesforceError("PROCESSING_HALTED", "Rolled back because another record failed.")]
             : result.Errors;
-        return new SalesforceCompositeSubresponse(referenceId, 400, System.Text.Json.JsonSerializer.SerializeToElement(errors));
+
+        // A record that no longer exists: composite reports 404, collections a code. Either way it's a concurrency
+        // failure. (For updates, INVALID_CROSS_REFERENCE_KEY can also mean a bad lookup value, so only deletes use it.)
+        var missing = errors.Any(e => e.ErrorCode is "ENTITY_IS_DELETED" or "NOT_FOUND"
+                                      || (operation.State == EntityState.Deleted && e.ErrorCode == "INVALID_CROSS_REFERENCE_KEY"));
+        return new SalesforceCompositeSubresponse(referenceId, missing ? 404 : 400, System.Text.Json.JsonSerializer.SerializeToElement(errors));
     }
 
     /// <summary>
@@ -590,15 +595,18 @@ public class SalesforceDatabase(
 
         foreach (var entry in entries)
         {
-            // A write and the read-back of its store-generated values must be in the same request.
+            // A write and the read-back of its store-generated values must be in the same request, and so must a
+            // concurrency-checked delete and its guard.
             var keyProperty = GetIdProperty(entry.EntityType);
-            var entrySize = 1 + (!countRefreshes ? 0 : (IsReplacement(entry) ? EntityState.Modified : entry.EntityState) switch
+            var refreshSize = !countRefreshes ? 0 : (IsReplacement(entry) ? EntityState.Modified : entry.EntityState) switch
             {
                 // Upserts also re-read fields set on update, so count both to be safe.
                 EntityState.Added => GetRefreshProperties(entry.EntityType, keyProperty, ValueGenerated.OnAdd | ValueGenerated.OnUpdate).Any() ? 1 : 0,
                 EntityState.Modified => GetRefreshProperties(entry.EntityType, keyProperty, ValueGenerated.OnUpdate).Any() ? 1 : 0,
                 _ => 0
-            });
+            };
+            var guardSize = entry.EntityState == EntityState.Deleted && GetConcurrencyHeaders(entry) != null ? 1 : 0;
+            var entrySize = 1 + refreshSize + guardSize;
 
             if (size + entrySize > maxSize)
             {
@@ -736,6 +744,14 @@ public class SalesforceDatabase(
                     }
                 }
 
+                // Salesforce fails a whole composite request with JSON_PARSER_ERROR when an insert's body is {}. With a
+                // null field instead, a record missing required fields gets REQUIRED_FIELD_MISSING like any other.
+                if (fields.Count == 0 && GetWritableProperties(entityType, keyProperty)
+                        .FirstOrDefault(p => p.GetBeforeSaveBehavior() == PropertySaveBehavior.Save) is { } first)
+                {
+                    fields[first.GetSalesforceFieldName()] = null;
+                }
+
                 var refresh = GetRefreshProperties(entityType, keyProperty, ValueGenerated.OnAdd)
                     .Where(p => !fields.ContainsKey(p.GetSalesforceFieldName()))
                     .ToList();
@@ -774,9 +790,15 @@ public class SalesforceDatabase(
                 var id = GetId(entry, keyProperty);
                 var recordPath = $"{objectPath}/{Uri.EscapeDataString(id)}";
 
+                var headers = GetConcurrencyHeaders(entry);
                 return new SaveOperation(entry, EntityState.Deleted, keyProperty, id, null, referenceId,
-                    new SalesforceCompositeSubrequest("DELETE", recordPath, referenceId, Headers: GetConcurrencyHeaders(entry)),
-                    recordPath, [], []);
+                    new SalesforceCompositeSubrequest("DELETE", recordPath, referenceId),
+                    recordPath, [], [])
+                {
+                    Guard = headers == null
+                        ? null
+                        : new SalesforceCompositeSubrequest("PATCH", recordPath, referenceId + "_check", new Dictionary<string, object?>(), headers)
+                };
             }
 
             default:
@@ -966,14 +988,14 @@ public class SalesforceDatabase(
             _refreshProperties = refreshProperties;
             _fieldNames = fieldNames;
 
-            var subrequests = new List<SalesforceCompositeSubrequest> { write };
+            Write = write;
             if (refreshProperties.Count > 0)
             {
                 var fields = string.Join(",", refreshProperties.Select(p => Uri.EscapeDataString(p.GetSalesforceFieldName())));
-                subrequests.Add(new SalesforceCompositeSubrequest("GET", $"{recordPath}?fields={fields}", referenceId + "_refresh"));
+                Refresh = new SalesforceCompositeSubrequest("GET", $"{recordPath}?fields={fields}", referenceId + "_refresh");
             }
 
-            Subrequests = subrequests;
+
         }
 
         public IUpdateEntry Entry { get; }
@@ -988,28 +1010,43 @@ public class SalesforceDatabase(
         public IReadOnlyList<string> RefreshFieldNames { get; }
 
         public string? CreatedId(Dictionary<string, SalesforceCompositeSubresponse> results)
-            => results.TryGetValue(Subrequests[0].ReferenceId, out var written) && written.IsSuccess
+            => results.TryGetValue(Write.ReferenceId, out var written) && written.IsSuccess
                && written.Body.ValueKind == System.Text.Json.JsonValueKind.Object && written.Body.TryGetProperty("id", out var id)
                 ? id.GetString()
                 : null;
 
         /// <summary>For an insert: the temporary key EF Core assigned, which other entries' foreign keys may hold.</summary>
         public string? TemporaryKey { get; }
-        public IReadOnlyList<SalesforceCompositeSubrequest> Subrequests { get; }
+        /// <summary>All of this operation's subrequests, in order: the guard, the write, the read-back.</summary>
+        public IReadOnlyList<SalesforceCompositeSubrequest> Subrequests
+            => [.. Guard == null ? Array.Empty<SalesforceCompositeSubrequest>() : [Guard], Write, .. Refresh == null ? Array.Empty<SalesforceCompositeSubrequest>() : [Refresh]];
+
+        /// <summary>The insert, update, upsert or delete itself.</summary>
+        public SalesforceCompositeSubrequest Write { get; }
+
+        /// <summary>The read-back of store-generated values, if any.</summary>
+        public SalesforceCompositeSubrequest? Refresh { get; }
+
+        /// <summary>
+        /// For a concurrency-checked delete: an empty <c>PATCH</c> with <c>If-Unmodified-Since</c> before the
+        /// <c>DELETE</c>, which Salesforce doesn't accept conditional headers on (it fails with an internal error). A
+        /// changed record fails the PATCH with 412, and allOrNone rolls the delete back; an empty PATCH changes nothing.
+        /// </summary>
+        public SalesforceCompositeSubrequest? Guard { get; init; }
 
         /// <summary>Writes back store-generated values; returns the new record's Id for an insert.</summary>
         public string? ApplyResults(Dictionary<string, SalesforceCompositeSubresponse> results)
         {
             string? createdId = null;
             if (State == EntityState.Added
-                && results.TryGetValue(Subrequests[0].ReferenceId, out var created)
+                && results.TryGetValue(Write.ReferenceId, out var created)
                 && created.Body.TryGetProperty("id", out var id))
             {
                 createdId = id.GetString();
                 Entry.SetStoreGeneratedValue(_keyProperty, createdId);
             }
 
-            if (Subrequests.Count > 1 && results.TryGetValue(Subrequests[1].ReferenceId, out var refreshed) && refreshed.IsSuccess)
+            if (Refresh != null && results.TryGetValue(Refresh.ReferenceId, out var refreshed) && refreshed.IsSuccess)
             {
                 foreach (var property in _refreshProperties)
                 {

@@ -123,6 +123,13 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
     /// <summary>The sObject Collections API's limit on records per call.</summary>
     public const int MaxCollectionRecords = 200;
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Set it only when every handler of the <see cref="HttpClient"/> overrides <c>Send</c> (or doesn't override either
+    /// method); otherwise synchronous EF Core calls run the asynchronous methods on the thread pool.
+    /// </remarks>
+    public bool SupportsSynchronousIO { get; init; }
+
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.Never

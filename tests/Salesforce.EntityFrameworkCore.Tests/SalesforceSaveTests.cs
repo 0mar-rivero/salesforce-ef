@@ -351,16 +351,35 @@ public class SalesforceSaveTests
     }
 
     [Fact]
-    public async Task Delete_sends_If_Unmodified_Since()
+    public async Task Delete_is_guarded_by_a_conditional_empty_update()
     {
         await using var context = CreateContext();
         context.Accounts.Remove(await context.Accounts.SingleAsync());
 
         context.SaveChanges();
 
-        var request = _calls.Single().Single();
-        Assert.Equal(("DELETE", "sobjects/Account/001"), (request.Method, request.Url));
-        Assert.Equal("Mon, 15 Jan 2024 10:30:00 GMT", request.Headers!["If-Unmodified-Since"]);
+        // Salesforce fails DELETE with conditional headers (500), so an empty PATCH carries the condition: a changed
+        // record fails it with 412, and allOrNone rolls the delete back.
+        var (guard, delete) = (_calls.Single()[0], _calls.Single()[1]);
+        Assert.Equal(("PATCH", "sobjects/Account/001"), (guard.Method, guard.Url));
+        Assert.Empty((Dictionary<string, object?>)guard.Body!);
+        Assert.Equal("Mon, 15 Jan 2024 10:30:00 GMT", guard.Headers!["If-Unmodified-Since"]);
+        Assert.Equal(("DELETE", "sobjects/Account/001", null), (delete.Method, delete.Url, delete.Headers));
+    }
+
+    [Fact]
+    public async Task A_failed_delete_guard_is_a_concurrency_failure()
+    {
+        _respond = request => request.ReferenceId.EndsWith("_check")
+            ? Failure(request, 412, "ENTITY_FAILED_IFLASTMODIFIED_ON_UPDATE", "modified")
+            : Failure(request, 400, "PROCESSING_HALTED", "rolled back");
+        await using var context = CreateContext();
+        var account = await context.Accounts.SingleAsync();
+        context.Accounts.Remove(account);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => context.SaveChangesAsync());
+
+        Assert.Same(account, exception.Entries.Single().Entity);
     }
 
     [Fact]
@@ -604,6 +623,22 @@ public class SalesforceSaveTests
     }
 
     [Fact]
+    public async Task With_sObject_Collections_deleting_a_missing_record_is_a_concurrency_failure()
+    {
+        await using var context = CreateContext(collections: true);
+        var invoices = Enumerable.Range(0, 30).Select(i => new Invoice { Id = "a0X" + i, Amount = i }).ToList();
+        context.Invoices.AttachRange(invoices);
+        context.Invoices.RemoveRange(invoices);
+        _respondRecord = record => record is "a0X5"
+            ? new SalesforceRecordResult(null, false, [new SalesforceError("INVALID_CROSS_REFERENCE_KEY", "invalid cross reference id")])
+            : new SalesforceRecordResult(null, false, [new SalesforceError("ALL_OR_NONE_OPERATION_ROLLED_BACK", "rolled back")]);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => context.SaveChangesAsync());
+
+        Assert.Same(invoices[5], exception.Entries.Single().Entity);
+    }
+
+    [Fact]
     public async Task An_operation_and_its_refresh_stay_in_the_same_request()
     {
         await using var context = CreateContext();
@@ -621,7 +656,7 @@ public class SalesforceSaveTests
     [Fact]
     public async Task Failure_reports_the_cause_not_the_rolled_back_operations()
     {
-        _respond = request => request.Body is Dictionary<string, object?> body && !body.ContainsKey("Name")
+        _respond = request => request.Body is Dictionary<string, object?> body && body.GetValueOrDefault("Name") == null
             ? Failure(request, 400, "REQUIRED_FIELD_MISSING", "Required fields are missing: [Name]")
             : Failure(request, 400, "PROCESSING_HALTED", "The transaction was rolled back since another operation in the same transaction failed.");
 
@@ -636,6 +671,9 @@ public class SalesforceSaveTests
         Assert.Contains("No changes were saved", exception.Message);
         Assert.Same(invalid, exception.Entries.Single().Entity);
         Assert.Equal("REQUIRED_FIELD_MISSING", Assert.IsType<SalesforceApiException>(exception.InnerException).ErrorCode);
+
+        // Never an empty body: Salesforce fails the whole composite request with JSON_PARSER_ERROR for {}.
+        Assert.Equal(new Dictionary<string, object?> { ["Name"] = null }, (Dictionary<string, object?>)_calls.Single()[2].Body!);
     }
 
     [Fact]

@@ -233,7 +233,7 @@ public class SoqlTranslator(
         var left = Resolve(leftExpression);
         var right = Resolve(rightExpression);
 
-        if ((left?.Field ?? right?.Field) is { ProviderClrType: var type } binary && type == typeof(byte[]))
+        if (new[] { left?.Field, right?.Field }.FirstOrDefault(f => f?.ProviderClrType == typeof(byte[])) is { } binary)
         {
             reportError?.Invoke($"SOQL can't filter by the binary field '{binary.Name}'.");
             return null;

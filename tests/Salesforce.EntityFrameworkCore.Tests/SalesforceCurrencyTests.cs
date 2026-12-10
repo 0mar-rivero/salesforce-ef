@@ -27,14 +27,17 @@ public class SalesforceCurrencyTests
         using var context = CreateContext();
         var code = "EUR";
         var amount = 2500.50m;
+        var whole = 7000;
 
         _ = context.Opportunities.Where(o => o.Amount > EF.Functions.Currency("USD", 5000)).ToList();
         _ = context.Opportunities.Where(o => o.Amount <= EF.Functions.Currency(code, amount) && o.Name != null).ToList();
+        _ = context.Opportunities.Where(o => o.Amount < EF.Functions.Currency("USD", whole)).ToList();
 
         Assert.Equal(
         [
             "SELECT Id, Amount, Name FROM Opportunity WHERE (Amount > USD5000)",
-            "SELECT Id, Amount, Name FROM Opportunity WHERE ((Amount <= EUR2500.5) AND (Name != null))"
+            "SELECT Id, Amount, Name FROM Opportunity WHERE ((Amount <= EUR2500.5) AND (Name != null))",
+            "SELECT Id, Amount, Name FROM Opportunity WHERE (Amount < USD7000)"
         ], _executedSoql);
     }
 
@@ -49,6 +52,19 @@ public class SalesforceCurrencyTests
 
         Assert.Contains("is not a valid ISO currency code", exception.Message);
         Assert.Empty(_executedSoql);
+    }
+
+    [Fact]
+    public void Values_computed_from_parameters_are_logged_as_placeholders()
+    {
+        using var context = CreateContext();
+        var prefix = "Big";
+
+        var query = context.Opportunities.Where(o => o.Name!.StartsWith(prefix + EF.Constant(" deal")));
+        _ = query.ToList();
+
+        Assert.Equal("SELECT Id, Amount, Name FROM Opportunity WHERE Name LIKE 'Big deal%'", _executedSoql.Single());
+        Assert.Contains("WHERE Name LIKE :prefix", query.ToQueryString());
     }
 
     [Fact]

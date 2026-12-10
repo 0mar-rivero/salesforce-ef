@@ -39,7 +39,7 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
         SoqlBatch batch,
         IReadOnlyDictionary<string, object?> parameterValues,
         CancellationToken cancellationToken)
-        => client is ISalesforceSyncClient sync
+        => client is ISalesforceSyncClient { SupportsSynchronousIO: true } sync
             ? batch.Query.IncludeDeleted
                 ? sync.ExecuteSoqlIncludingDeleted(batch.Text, cancellationToken)
                 : sync.ExecuteSoql(batch.Text, cancellationToken)
