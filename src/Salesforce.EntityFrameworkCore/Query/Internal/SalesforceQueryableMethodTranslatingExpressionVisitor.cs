@@ -45,6 +45,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             soql = soql.WithIncludeDeleted();
         }
 
+        if (!_isSubquery && QueryCompilationContext.Tags.Contains(SalesforceQueryableExtensions.UserModeTag))
+        {
+            soql = soql.WithUserMode();
+        }
+
         return new ShapedQueryExpression(
             soql,
             new StructuralTypeShaperExpression(entityType, Binding(soql, 0), nullable: false));

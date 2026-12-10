@@ -198,6 +198,16 @@ Aggregates over child relationships work in projections, e.g. `a.Contacts.Count(
 
 Queries are sent in the request URL, which Salesforce limits to about 16,000 characters. When a long `Contains()` list would exceed that, the query is split into several queries whose results are concatenated (or, for `Count`, summed). This is only done when it's equivalent: the query must not use `OrderBy`, `Take`/`Skip` or aggregates, and the `Contains()` must be combined with other filters using `&&`. Otherwise the query fails with an explanation instead of sending a request Salesforce would reject.
 
+When the field list itself is too long (objects with hundreds of fields, such as `User` with its parents' fields), the query is split by fields instead. The first query keeps the filter, ordering, paging, subqueries and as many fields as fit. For each page of its results, further queries read the remaining fields of those records by Id, and the results are merged. That costs one or two extra requests per page; select fewer fields to avoid it. If a record is deleted or hidden between the parts, the query fails rather than returning nulls. A field-split query with a long `Contains()` list isn't split further.
+
+### User mode
+
+`WithUserMode()` adds `WITH USER_MODE`: Salesforce explicitly checks the running user's object and field permissions and sharing for the query, and fails it (listing every inaccessible field) if it reads something the user can't access. REST API queries already run with the API user's access; user mode makes the check explicit and strict, as in Apex. The running user is the one the access token belongs to (the connected app's run-as user with client credentials). Recent API versions reject the older `WITH SECURITY_ENFORCED`. On `FromSoql`, it's added to the text unless the text has another `WITH` clause, in which case the query fails rather than dropping user mode.
+
+```csharp
+var visible = await context.Accounts.WithUserMode().Where(a => a.Industry == "Energy").ToListAsync();
+```
+
 ### Async and sync
 
 Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls (`ToList`, `SaveChanges`, `ExecuteUpdate`) use synchronous HTTP (`HttpClient.Send`) through the same authentication, retry and limit-tracking handlers, so they don't block on async work and can't deadlock under a synchronization context. Fetching a new access token (about once an hour) is the exception: it runs on the thread pool. This applies to the client `AddSalesforceClient()` or a `SalesforceConfig` creates. A `SalesforceClient` you construct over your own `HttpClient` uses it only with `SupportsSynchronousIO = true`, which requires every handler in that `HttpClient` to override `Send` (a handler that only overrides `SendAsync` would be skipped). A custom `ISalesforceClient` gets synchronous I/O by implementing `ISalesforceSyncClient`. Otherwise, synchronous calls run the async methods on the thread pool.

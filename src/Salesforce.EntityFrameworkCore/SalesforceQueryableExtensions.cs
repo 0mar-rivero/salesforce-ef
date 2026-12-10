@@ -19,6 +19,23 @@ public static class SalesforceQueryableExtensions
     public static IQueryable<T> IncludeDeleted<T>(this IQueryable<T> source)
         => source.TagWith(IncludeDeletedTag);
 
+    /// <summary>Query tag that makes the provider add <c>WITH USER_MODE</c> to the query.</summary>
+    public const string UserModeTag = "Salesforce:USER_MODE";
+
+    /// <summary>
+    /// Adds <c>WITH USER_MODE</c>: Salesforce explicitly checks the running user's object and field permissions and sharing
+    /// for the query, and fails it (reporting every inaccessible field) if it reads something the user can't access.
+    /// REST API queries already run with the API user's access; this makes the check explicit and strict, as in Apex
+    /// user mode.
+    /// </summary>
+    /// <remarks>
+    /// The "running user" is the one the access token belongs to: with the client credentials flow, the connected app's
+    /// run-as user; with the JWT bearer flow, the user named in the assertion. (<c>WITH SECURITY_ENFORCED</c>, the older
+    /// form, is rejected by recent API versions.)
+    /// </remarks>
+    public static IQueryable<T> WithUserMode<T>(this IQueryable<T> source)
+        => source.TagWith(UserModeTag);
+
     /// <summary>
     /// Runs a hand-written SOQL query and materializes its rows as <typeparamref name="TEntity"/>, e.g.
     /// <c>context.Accounts.FromSoql($"SELECT Id, Name FROM Account WHERE Name = {name} FOR VIEW")</c>.

@@ -101,6 +101,25 @@ public class SalesforceRelationshipTests
     }
 
     [Fact]
+    public void WithUserMode_adds_WITH_USER_MODE_to_the_top_level_query_only()
+    {
+        using var context = CreateContext();
+
+        _ = context.Accounts.WithUserMode().Where(a => a.Name == "Acme").OrderBy(a => a.Name).Include(a => a.Contacts).ToList();
+        _ = context.Contacts.WithUserMode().Count(c => c.Account!.Contacts.Any(x => x.LastName == "Doe"));
+        _ = context.Accounts.FromSoql($"SELECT Id, Name, OwnerId FROM Account WHERE Name != null").WithUserMode().ToList();
+
+        Assert.Equal(
+            "SELECT Id, Name, OwnerId, (SELECT Id, AccountId, LastName FROM Contacts) FROM Account WHERE (Name = 'Acme') WITH USER_MODE ORDER BY Name ASC",
+            _executedSoql[0]);
+        // Not inside the semi-join's subquery.
+        Assert.StartsWith("SELECT COUNT() FROM Contact WHERE ", _executedSoql[1]);
+        Assert.EndsWith(")) WITH USER_MODE", _executedSoql[1]);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(_executedSoql[1], "WITH"));
+        Assert.Equal("SELECT Id, Name, OwnerId FROM Account WHERE Name != null WITH USER_MODE", _executedSoql[2]);
+    }
+
+    [Fact]
     public void Include_with_Take_and_Skip()
     {
         // EF Core puts Take/Skip before the join; a parent's fields don't change which rows are returned.

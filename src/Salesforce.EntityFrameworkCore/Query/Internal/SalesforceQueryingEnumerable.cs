@@ -44,6 +44,7 @@ public class SalesforceQueryingEnumerable<T>(
         private readonly SoqlExpression _soql = enumerable._soqlExpression;
 
         private IEnumerator<SoqlBatch>? _batches;
+        private SalesforceQuerySqlGenerator.SoqlWidePlan? _wide;
         private SalesforceQueryResult? _page;
         private IEnumerator<ValueBuffer>? _rows;
         private int _rowCount;
@@ -75,7 +76,7 @@ public class SalesforceQueryingEnumerable<T>(
             {
                 _queryContext.InitializeStateManager(enumerable._standAloneStateManager);
 
-                var batches = new SalesforceQuerySqlGenerator().GenerateBatches(_soql, _queryContext.Parameters);
+                var batches = new SalesforceQuerySqlGenerator().GenerateBatches(_soql, _queryContext.Parameters, out _wide);
 
                 // COUNT() queries, and grouped queries whose groups are being counted: totalSize is the answer.
                 if (_soql.IsCount || _soql.CountsRows)
@@ -125,7 +126,102 @@ public class SalesforceQueryingEnumerable<T>(
                     return false;
                 }
 
-                _rows = (await ReadRowsAsync(_page.Records, _soql, async).ConfigureAwait(false)).GetEnumerator();
+                var records = _wide == null ? _page.Records : await AddWideFieldsAsync(_page.Records, _wide, async).ConfigureAwait(false);
+                _rows = (await ReadRowsAsync(records, _soql, async).ConfigureAwait(false)).GetEnumerator();
+            }
+        }
+
+        /// <summary>
+        /// For a query split by fields: reads the other fields of this page's records by Id, and merges them into the
+        /// records (relationship paths such as <c>Account.Name</c> into the nested objects).
+        /// </summary>
+        private async Task<IReadOnlyList<JsonElement>> AddWideFieldsAsync(
+            IReadOnlyList<JsonElement> records, SalesforceQuerySqlGenerator.SoqlWidePlan wide, bool async)
+        {
+            var merged = records.Select(r => System.Text.Json.Nodes.JsonNode.Parse(r.GetRawText())!.AsObject()).ToList();
+            var byId = new Dictionary<string, System.Text.Json.Nodes.JsonObject>();
+            foreach (var record in merged)
+            {
+                if (ReadId(record) is { } id)
+                {
+                    byId[id] = record;
+                }
+            }
+
+            if (byId.Count != merged.Count)
+            {
+                throw new InvalidOperationException(
+                    $"A query of {_soql.ObjectName} too long for one request was split by fields, but some records came back "
+                    + $"without their '{wide.IdField.Name}', so their other fields can't be read. Select fewer fields.");
+            }
+
+            var generator = new SalesforceQuerySqlGenerator();
+            foreach (var rest in wide.Rest)
+            {
+                var missing = new HashSet<string>(byId.Keys, StringComparer.Ordinal);
+                var query = SalesforceQuerySqlGenerator.SoqlWidePlan.ForIds(rest, wide.IdField, byId.Keys.ToList());
+                foreach (var batch in generator.GenerateBatches(query, _queryContext.Parameters))
+                {
+                    var result = await ExecuteAsync(batch, async).ConfigureAwait(false);
+                    while (true)
+                    {
+                        foreach (var extra in result.Records)
+                        {
+                            var extraRecord = System.Text.Json.Nodes.JsonNode.Parse(extra.GetRawText())!.AsObject();
+                            if (ReadId(extraRecord) is { } key && byId.TryGetValue(key, out var target))
+                            {
+                                missing.Remove(key);
+                                Merge(target, extraRecord);
+                            }
+                        }
+
+                        if (result is not { Done: false, NextRecordsUrl: { Length: > 0 } next })
+                        {
+                            break;
+                        }
+
+                        var stopwatch = Stopwatch.StartNew();
+                        result = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(next, ct), (s, ct) => s.GetNextRecords(next, ct), async)
+                            .ConfigureAwait(false);
+                        _queryContext.CommandLogger.ExecutedNextRecords(result.Records.Count, stopwatch.Elapsed);
+                    }
+                }
+
+                // Deleted, or no longer visible to the user, between the queries: its fields would silently read as null.
+                if (missing.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"A query of {_soql.ObjectName} too long for one request was split by fields, and {missing.Count} record(s) "
+                        + $"(e.g. '{missing.First()}') changed between the parts: deleted, or no longer visible. Run the query again, "
+                        + "or select fewer fields so it fits one request.");
+                }
+            }
+
+            return merged.Select(r => JsonSerializer.SerializeToElement(r)).ToList();
+
+            // Salesforce returns "Id" whatever the case it was mapped with.
+            string? ReadId(System.Text.Json.Nodes.JsonObject record)
+                => record.FirstOrDefault(p => string.Equals(p.Key, wide.IdField.Name, StringComparison.OrdinalIgnoreCase)).Value?.GetValue<string>();
+
+            static void Merge(System.Text.Json.Nodes.JsonObject target, System.Text.Json.Nodes.JsonObject source)
+            {
+                foreach (var (name, value) in source.ToList())
+                {
+                    if (name == "attributes")
+                    {
+                        continue;
+                    }
+
+                    if (value is System.Text.Json.Nodes.JsonObject nested && target[name] is System.Text.Json.Nodes.JsonObject existing)
+                    {
+                        Merge(existing, nested);
+                    }
+                    else if (!target.ContainsKey(name))
+                    {
+                        source.Remove(name);
+                        target[name] = value;
+                    }
+                }
             }
         }
 
@@ -139,7 +235,7 @@ public class SalesforceQueryingEnumerable<T>(
 
             // Parameter values are inlined into the SOQL, so they are only logged with sensitive data logging.
             var logger = _queryContext.CommandLogger;
-            logger.ExecutedQuery(logger.ShouldLogSensitiveData() ? batch.Text : new SalesforceQuerySqlGenerator().Generate(_soql), stopwatch.Elapsed);
+            logger.ExecutedQuery(logger.ShouldLogSensitiveData() ? batch.Text : new SalesforceQuerySqlGenerator().Generate(batch.Query), stopwatch.Elapsed);
 
             return result;
         }

@@ -282,6 +282,16 @@ public class SoqlExpression : Expression
         return copy;
     }
 
+    /// <summary>Adds <c>WITH USER_MODE</c> (only to the top-level query; SOQL doesn't allow it in subqueries).</summary>
+    public bool UserMode { get; private set; }
+
+    public SoqlExpression WithUserMode()
+    {
+        var copy = Copy();
+        copy.UserMode = true;
+        return copy;
+    }
+
     public SoqlExpression WithIncludeDeleted()
     {
         var copy = Copy();
