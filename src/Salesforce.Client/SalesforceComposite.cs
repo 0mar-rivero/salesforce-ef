@@ -43,3 +43,19 @@ public sealed record SalesforceCompositeSubresponse(
     /// </summary>
     public bool WasRolledBack => Errors is [{ ErrorCode: "PROCESSING_HALTED" }];
 }
+
+/// <summary>The result of an upsert: the record's Id, and whether it was created (rather than updated).</summary>
+public sealed record SalesforceUpsertResult(string Id, bool Created);
+
+/// <summary>A record to update through sObject Collections: its object, Id and the fields to set.</summary>
+public sealed record SalesforceRecord(string ObjectName, string Id, IReadOnlyDictionary<string, object?> Fields);
+
+/// <summary>The result for one record of an sObject Collections call.</summary>
+public sealed record SalesforceRecordResult(string? Id, bool Success, IReadOnlyList<SalesforceError> Errors)
+{
+    /// <summary>
+    /// With <c>allOrNone</c>, records that didn't fail themselves but were rolled back because another one failed
+    /// report this error code.
+    /// </summary>
+    public bool WasRolledBack => Errors is [{ ErrorCode: "ALL_OR_NONE_OPERATION_ROLLED_BACK" }];
+}

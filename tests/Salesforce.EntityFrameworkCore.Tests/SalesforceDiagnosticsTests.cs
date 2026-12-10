@@ -146,11 +146,15 @@ public class SalesforceModelValidationTests
     }
 
     [Fact]
-    public void Complex_properties_are_rejected()
+    public void Complex_collections_are_rejected()
     {
-        var message = BuildModelError(b => b.Entity<Order>().ComplexProperty(o => o.Address));
+        var message = BuildModelError(b => b.Entity<OrderWithHistory>(o =>
+        {
+            o.ComplexProperty(x => x.Address);
+            o.ComplexCollection(x => x.PreviousAddresses);
+        }));
 
-        Assert.Contains("complex property 'Order.Address'", message);
+        Assert.Contains("complex property 'OrderWithHistory.PreviousAddresses' is a collection", message);
     }
 
     [Fact]
@@ -168,6 +172,26 @@ public class SalesforceModelValidationTests
 
         Assert.Contains("concurrency token 'Account.Name' is not supported", message);
         Assert.Contains("If-Unmodified-Since", message);
+    }
+
+    [Fact]
+    public void Only_one_external_Id_is_allowed()
+    {
+        var message = BuildModelError(b =>
+        {
+            b.Entity<Account>().Property(a => a.Name).IsSalesforceExternalId();
+            b.Entity<Account>().Property(a => a.Description).IsSalesforceExternalId();
+        });
+
+        Assert.Contains("more than one Salesforce external Id", message);
+    }
+
+    [Fact]
+    public void The_key_cannot_be_the_external_Id()
+    {
+        var message = BuildModelError(b => b.Entity<Account>().Property(a => a.Id).IsSalesforceExternalId());
+
+        Assert.Contains("external Id 'Account.Id'", message);
     }
 
     [Fact]
@@ -252,6 +276,13 @@ public class SalesforceModelValidationTests
     {
         public string Id { get; set; } = null!;
         public Address Address { get; set; } = new();
+    }
+
+    private class OrderWithHistory
+    {
+        public string Id { get; set; } = null!;
+        public Address Address { get; set; } = new();
+        public List<Address> PreviousAddresses { get; set; } = [];
     }
 
     private class WithUnsupportedType

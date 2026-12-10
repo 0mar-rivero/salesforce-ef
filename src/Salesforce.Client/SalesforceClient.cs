@@ -14,6 +14,9 @@ public interface ISalesforceClient
     /// </summary>
     Task<SalesforceQueryResult> ExecuteSoqlIncludingDeletedAsync(string soql, CancellationToken cancellationToken = default);
 
+    /// <summary>Gets an object's metadata: its fields and child relationships.</summary>
+    Task<SalesforceObjectDescription> DescribeAsync(string objectName, CancellationToken cancellationToken = default);
+
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);
 
@@ -32,6 +35,32 @@ public interface ISalesforceClient
 
     /// <summary>Deletes a record.</summary>
     Task DeleteAsync(string objectName, string id, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Updates the record whose external Id field has the given value, or creates one if none matches.
+    /// </summary>
+    Task<SalesforceUpsertResult> UpsertAsync(
+        string objectName,
+        string externalIdField,
+        string externalIdValue,
+        IReadOnlyDictionary<string, object?> fields,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Updates up to <see cref="SalesforceClient.MaxCollectionRecords"/> records in one sObject Collections call.
+    /// </summary>
+    /// <returns>One result per record, in request order. Failed records don't throw; inspect the results.</returns>
+    Task<IReadOnlyList<SalesforceRecordResult>> UpdateRecordsAsync(
+        IReadOnlyList<SalesforceRecord> records,
+        bool allOrNone = true,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes up to <see cref="SalesforceClient.MaxCollectionRecords"/> records in one sObject Collections call.</summary>
+    /// <returns>One result per record, in request order. Failed records don't throw; inspect the results.</returns>
+    Task<IReadOnlyList<SalesforceRecordResult>> DeleteRecordsAsync(
+        IReadOnlyList<string> ids,
+        bool allOrNone = true,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Executes up to <see cref="SalesforceClient.MaxCompositeSubrequests"/> operations in one Composite API call.
@@ -53,6 +82,9 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient
 {
     /// <summary>The Composite API's limit on subrequests per call.</summary>
     public const int MaxCompositeSubrequests = 25;
+
+    /// <summary>The sObject Collections API's limit on records per call.</summary>
+    public const int MaxCollectionRecords = 200;
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -120,6 +152,34 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient
         using var _ = await SendAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<SalesforceUpsertResult> UpsertAsync(
+        string objectName,
+        string externalIdField,
+        string externalIdValue,
+        IReadOnlyDictionary<string, object?> fields,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(externalIdValue);
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Patch,
+            $"sobjects/{EscapeSegment(objectName)}/{EscapeSegment(externalIdField)}/{EscapeSegment(externalIdValue)}")
+        {
+            Content = JsonContent.Create(fields, options: SerializerOptions)
+        };
+
+        using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+        // 201 Created or 200 OK, both with { id, success, created } (API version 46.0 and later).
+        var result = await response.Content.ReadFromJsonAsync<SalesforceSaveResult>(cancellationToken).ConfigureAwait(false);
+        if (result is not { Success: true, Id.Length: > 0 })
+        {
+            throw new SalesforceApiException(response.StatusCode, result?.Errors ?? [], null);
+        }
+
+        return new SalesforceUpsertResult(result.Id, result.Created ?? response.StatusCode == System.Net.HttpStatusCode.Created);
+    }
+
     public async Task DeleteAsync(string objectName, string id, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
@@ -127,6 +187,99 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient
         using var request = new HttpRequestMessage(HttpMethod.Delete, $"sobjects/{EscapeSegment(objectName)}/{EscapeSegment(id)}");
         using var _ = await SendAsync(request, cancellationToken).ConfigureAwait(false);
     }
+
+    public async Task<SalesforceObjectDescription> DescribeAsync(string objectName, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"sobjects/{EscapeSegment(objectName)}/describe");
+        using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+        return await response.Content.ReadFromJsonAsync<SalesforceObjectDescription>(cancellationToken).ConfigureAwait(false)
+               ?? throw new InvalidOperationException($"Received an empty description of '{objectName}' from Salesforce.");
+    }
+
+    public async Task<IReadOnlyList<SalesforceRecordResult>> UpdateRecordsAsync(
+        IReadOnlyList<SalesforceRecord> records,
+        bool allOrNone = true,
+        CancellationToken cancellationToken = default)
+    {
+        CheckCollectionSize(records.Count);
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["allOrNone"] = allOrNone,
+            ["records"] = records.Select(record =>
+            {
+                var body = new Dictionary<string, object?>
+                {
+                    ["attributes"] = new Dictionary<string, string> { ["type"] = record.ObjectName },
+                    ["id"] = record.Id
+                };
+
+                foreach (var (field, value) in record.Fields)
+                {
+                    body[field] = value;
+                }
+
+                return body;
+            }).ToList()
+        };
+
+        using var request = new HttpRequestMessage(HttpMethod.Patch, "composite/sobjects")
+        {
+            Content = JsonContent.Create(payload, options: SerializerOptions)
+        };
+
+        return await ReadCollectionResultsAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<SalesforceRecordResult>> DeleteRecordsAsync(
+        IReadOnlyList<string> ids,
+        bool allOrNone = true,
+        CancellationToken cancellationToken = default)
+    {
+        CheckCollectionSize(ids.Count);
+
+        var query = $"composite/sobjects?ids={string.Join(",", ids.Select(Uri.EscapeDataString))}&allOrNone={(allOrNone ? "true" : "false")}";
+        using var request = new HttpRequestMessage(HttpMethod.Delete, query);
+
+        return await ReadCollectionResultsAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void CheckCollectionSize(int count)
+    {
+        if (count is 0 or > MaxCollectionRecords)
+        {
+            throw new ArgumentException(
+                $"An sObject Collections call must contain between 1 and {MaxCollectionRecords} records, but {count} were given.");
+        }
+    }
+
+    private async Task<IReadOnlyList<SalesforceRecordResult>> ReadCollectionResultsAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+        var results = await response.Content.ReadFromJsonAsync<List<CollectionResultDto>>(cancellationToken).ConfigureAwait(false)
+                      ?? throw new InvalidOperationException("Received an empty sObject Collections response from Salesforce.");
+
+        // sObject Collections report errors with "statusCode" where other resources use "errorCode".
+        return results
+            .Select(r => new SalesforceRecordResult(
+                r.Id,
+                r.Success,
+                (r.Errors ?? []).Select(e => new SalesforceError(e.StatusCode, e.Message, e.Fields)).ToList()))
+            .ToList();
+    }
+
+    private sealed record CollectionResultDto(
+        [property: JsonPropertyName("id")] string? Id,
+        [property: JsonPropertyName("success")] bool Success,
+        [property: JsonPropertyName("errors")] IReadOnlyList<CollectionErrorDto>? Errors);
+
+    private sealed record CollectionErrorDto(
+        [property: JsonPropertyName("statusCode")] string? StatusCode,
+        [property: JsonPropertyName("message")] string? Message,
+        [property: JsonPropertyName("fields")] IReadOnlyList<string>? Fields);
 
     public async Task<IReadOnlyList<SalesforceCompositeSubresponse>> ExecuteCompositeAsync(
         IReadOnlyList<SalesforceCompositeSubrequest> subrequests,
@@ -220,5 +373,6 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient
     private sealed record SalesforceSaveResult(
         [property: JsonPropertyName("id")] string? Id,
         [property: JsonPropertyName("success")] bool Success,
-        [property: JsonPropertyName("errors")] IReadOnlyList<SalesforceError>? Errors);
+        [property: JsonPropertyName("errors")] IReadOnlyList<SalesforceError>? Errors,
+        [property: JsonPropertyName("created")] bool? Created = null);
 }

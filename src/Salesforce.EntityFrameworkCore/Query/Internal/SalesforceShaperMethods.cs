@@ -16,6 +16,7 @@ public static class SalesforceShaperMethods
     public static readonly MethodInfo IncludeReferenceMethod = GetMethod(nameof(IncludeReference));
     public static readonly MethodInfo IncludeCollectionMethod = GetMethod(nameof(IncludeCollection));
     public static readonly MethodInfo MaterializeCollectionMethod = GetMethod(nameof(MaterializeCollection));
+    public static readonly MethodInfo DateOnlyToDateTimeMethod = GetMethod(nameof(DateOnlyToDateTime));
 
     private static MethodInfo GetMethod(string name)
         => typeof(SalesforceShaperMethods).GetMethod(name, BindingFlags.Public | BindingFlags.Static)!;
@@ -23,6 +24,10 @@ public static class SalesforceShaperMethods
     /// <summary>Reads a value, returning <c>default</c> for null.</summary>
     public static T? ReadValue<T>(ValueBuffer valueBuffer, int index)
         => valueBuffer[index] is T value ? value : default;
+
+    /// <summary>A date (e.g. from <c>DAY_ONLY</c>) where the LINQ expression is a <see cref="DateTime"/> (<c>CreatedDate.Date</c>).</summary>
+    public static DateTime? DateOnlyToDateTime(DateOnly? date)
+        => date?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
 
     /// <summary>Reads an aggregate (MIN/MAX/AVG) into a non-nullable type; null means the input was empty.</summary>
     public static T ReadRequiredAggregate<T>(ValueBuffer valueBuffer, int index)

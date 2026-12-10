@@ -110,6 +110,90 @@ public class SalesforceClientTests
         Assert.Equal(BaseAddress + "sobjects/Account/001", handler.Requests.Single().RequestUri!.AbsoluteUri);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Created, """{"id":"01tNEW","success":true,"created":true,"errors":[]}""", true)]
+    [InlineData(HttpStatusCode.OK, """{"id":"01tOLD","success":true,"created":false,"errors":[]}""", false)]
+    public async Task Upsert_patches_by_external_Id(HttpStatusCode status, string json, bool created)
+    {
+        var (client, handler) = CreateClient(_ => Json(status, json));
+
+        var result = await client.UpsertAsync("Product2", "Sku__c", "ABC 1", new Dictionary<string, object?> { ["Name"] = "Widget" });
+
+        var request = handler.Requests.Single();
+        Assert.Equal(HttpMethod.Patch, request.Method);
+        Assert.Equal(BaseAddress + "sobjects/Product2/Sku__c/ABC%201", request.RequestUri!.AbsoluteUri);
+        Assert.Equal("""{"Name":"Widget"}""", handler.Bodies.Single());
+        Assert.Equal(created, result.Created);
+        Assert.StartsWith("01t", result.Id);
+    }
+
+    [Fact]
+    public async Task UpdateRecords_patches_a_collection()
+    {
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK, """
+            [{"id":"001A","success":true,"errors":[]},
+             {"id":"001B","success":false,"errors":[{"statusCode":"FIELD_INTEGRITY_EXCEPTION","message":"bad","fields":["Name"]}]}]
+            """));
+
+        var results = await client.UpdateRecordsAsync(
+        [
+            new SalesforceRecord("Account", "001A", new Dictionary<string, object?> { ["Name"] = "A" }),
+            new SalesforceRecord("Account", "001B", new Dictionary<string, object?> { ["Name"] = null })
+        ]);
+
+        Assert.Equal(HttpMethod.Patch, handler.Requests.Single().Method);
+        Assert.Equal(BaseAddress + "composite/sobjects", handler.Requests.Single().RequestUri!.AbsoluteUri);
+        Assert.Equal(
+            """{"allOrNone":true,"records":[{"attributes":{"type":"Account"},"id":"001A","Name":"A"},{"attributes":{"type":"Account"},"id":"001B","Name":null}]}""",
+            handler.Bodies.Single());
+
+        Assert.True(results[0].Success);
+        // sObject Collections report "statusCode"; it's exposed as the error code like elsewhere.
+        Assert.Equal("FIELD_INTEGRITY_EXCEPTION", results[1].Errors.Single().ErrorCode);
+        Assert.Equal(["Name"], results[1].Errors.Single().Fields);
+    }
+
+    [Fact]
+    public async Task DeleteRecords_deletes_a_collection()
+    {
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK,
+            """[{"id":"001A","success":true,"errors":[]},{"id":"001B","success":false,"errors":[{"statusCode":"ALL_OR_NONE_OPERATION_ROLLED_BACK","message":"rolled back"}]}]"""));
+
+        var results = await client.DeleteRecordsAsync(["001A", "001B"], allOrNone: false);
+
+        Assert.Equal(HttpMethod.Delete, handler.Requests.Single().Method);
+        Assert.Equal(BaseAddress + "composite/sobjects?ids=001A,001B&allOrNone=false", handler.Requests.Single().RequestUri!.AbsoluteUri);
+        Assert.True(results[1].WasRolledBack);
+    }
+
+    [Fact]
+    public async Task Collections_reject_more_than_200_records()
+    {
+        var (client, _) = CreateClient(_ => throw new InvalidOperationException("Should not be sent"));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            client.DeleteRecordsAsync(Enumerable.Range(0, 201).Select(i => i.ToString()).ToList()));
+    }
+
+    [Fact]
+    public async Task Describe_parses_fields_and_child_relationships()
+    {
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK, """
+            {"name":"Account","label":"Account","fields":[
+              {"name":"Name","type":"string","nillable":false,"createable":true,"updateable":true,"externalId":false,"idLookup":true,"relationshipName":null,"referenceTo":[]},
+              {"name":"OwnerId","type":"reference","nillable":false,"createable":true,"updateable":true,"externalId":false,"idLookup":false,"relationshipName":"Owner","referenceTo":["User"]}],
+             "childRelationships":[{"relationshipName":"Contacts","childSObject":"Contact","field":"AccountId","cascadeDelete":false}]}
+            """));
+
+        var description = await client.DescribeAsync("Account");
+
+        Assert.Equal(BaseAddress + "sobjects/Account/describe", handler.Requests.Single().RequestUri!.AbsoluteUri);
+        Assert.True(description.FindField("name")!.IdLookup);
+        Assert.Equal("Owner", description.FindField("OwnerId")!.RelationshipName);
+        Assert.Equal(["User"], description.FindField("OwnerId")!.ReferenceTo);
+        Assert.Equal("Contacts", description.ChildRelationships!.Single().RelationshipName);
+    }
+
     [Fact]
     public async Task Path_segments_are_escaped()
     {

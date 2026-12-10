@@ -129,6 +129,79 @@ public class SalesforceOperatorTests
 
     #endregion
 
+    #region Distinct
+
+    [Fact]
+    public async Task Distinct_projection_becomes_GROUP_BY()
+    {
+        Returns("""{"g0":"Prospecting"}""", """{"g0":"Closed Won"}""");
+        await using var context = CreateContext();
+
+        var stages = await context.Opportunities.Where(o => o.Amount > 0).Select(o => o.StageName).Distinct().ToListAsync();
+
+        Assert.Equal("SELECT StageName g0 FROM Opportunity WHERE (Amount > 0) GROUP BY StageName", _executedSoql.Single());
+        Assert.Equal(["Prospecting", "Closed Won"], stages);
+    }
+
+    [Fact]
+    public void Distinct_on_several_fields_can_be_ordered()
+    {
+        using var context = CreateContext();
+
+        Assert.Equal(
+            "SELECT StageName g0, IsWon g1 FROM Opportunity GROUP BY StageName, IsWon ORDER BY StageName ASC",
+            context.Opportunities.Select(o => new { o.StageName, o.IsWon }).Distinct().OrderBy(x => x.StageName).ToQueryString());
+    }
+
+    [Fact]
+    public void Distinct_entities_are_already_distinct()
+    {
+        using var context = CreateContext();
+
+        Assert.Equal(context.Opportunities.ToQueryString(), context.Opportunities.Distinct().ToQueryString());
+    }
+
+    [Fact]
+    public async Task Counting_distinct_values_and_groups_uses_the_number_of_groups()
+    {
+        // An aggregate query's totalSize is its number of groups.
+        _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Result(["""{"g0":"A"}""", """{"g0":"B"}"""], totalSize: 2));
+        await using var context = CreateContext();
+
+        Assert.Equal(2, await context.Opportunities.Select(o => o.StageName).Distinct().CountAsync());
+        Assert.Equal(2, context.Opportunities.GroupBy(o => o.StageName).Count());
+        Assert.True(context.Opportunities.GroupBy(o => o.StageName).Select(g => new { g.Key, N = g.Count() }).Where(x => x.N > 5).Any());
+
+        Assert.Equal("SELECT StageName g0 FROM Opportunity GROUP BY StageName", _executedSoql[0]);
+        Assert.Equal("SELECT StageName g0 FROM Opportunity GROUP BY StageName", _executedSoql[1]);
+        Assert.Equal("SELECT StageName g0, COUNT(Id) a1 FROM Opportunity GROUP BY StageName HAVING (COUNT(Id) > 5)", _executedSoql[2]);
+    }
+
+    [Fact]
+    public async Task ConvertCurrency_converts_in_projections()
+    {
+        Returns("""{"Amount":100,"cc0":92.5}""");
+        await using var context = CreateContext();
+
+        var row = await context.Opportunities
+            .Select(o => new { o.Amount, Converted = EF.Functions.ConvertCurrency(o.Amount) })
+            .SingleAsync();
+
+        Assert.Equal("SELECT Amount, convertCurrency(Amount) cc0 FROM Opportunity LIMIT 2", _executedSoql.Single());
+        Assert.Equal((100m, 92.5m), (row.Amount, row.Converted));
+    }
+
+    [Fact]
+    public void ConvertCurrency_cannot_filter()
+    {
+        using var context = CreateContext();
+
+        Assert.Throws<InvalidOperationException>(() =>
+            context.Opportunities.Where(o => EF.Functions.ConvertCurrency(o.Amount) > 100).ToList());
+    }
+
+    #endregion
+
     #region Composition after Select
 
     [Fact]
@@ -166,6 +239,40 @@ public class SalesforceOperatorTests
 
         Assert.EndsWith("WHERE (DAY_IN_MONTH(CloseDate) = 1)",
             context.Opportunities.Where(o => o.CloseDate.Day == 1).ToQueryString());
+    }
+
+    [Fact]
+    public async Task Grouping_by_date_reads_DAY_ONLY_as_DateTime()
+    {
+        Returns("""{"g0":"2024-01-15","a1":3}""");
+        await using var context = CreateContext();
+
+        var row = await context.Opportunities
+            .GroupBy(o => o.CreatedDate.Date)
+            .Select(g => new { Day = g.Key, Count = g.Count() })
+            .SingleAsync();
+
+        Assert.Equal((new DateTime(2024, 1, 15), 3), (row.Day, row.Count));
+    }
+
+    [Fact]
+    public void Date_parts_can_use_the_user_s_time_zone()
+    {
+        using var context = CreateContext();
+
+        Assert.EndsWith("WHERE (HOUR_IN_DAY(convertTimezone(CreatedDate)) >= 9)",
+            context.Opportunities.Where(o => EF.Functions.ConvertTimezone(o.CreatedDate).Hour >= 9).ToQueryString());
+
+        Assert.Equal(
+            "SELECT DAY_ONLY(convertTimezone(CreatedDate)) g0, COUNT(Id) a1 FROM Opportunity GROUP BY DAY_ONLY(convertTimezone(CreatedDate))",
+            context.Opportunities
+                .GroupBy(o => EF.Functions.ConvertTimezone(o.CreatedDate).Date)
+                .Select(g => new { Day = g.Key, Count = g.Count() })
+                .ToQueryString());
+
+        // SOQL only allows convertTimezone() inside a date function.
+        Assert.Throws<InvalidOperationException>(() =>
+            context.Opportunities.Where(o => EF.Functions.ConvertTimezone(o.CreatedDate) > DateTime.UtcNow).ToList());
     }
 
     [Fact]

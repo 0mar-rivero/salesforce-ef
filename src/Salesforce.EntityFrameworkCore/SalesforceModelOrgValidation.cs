@@ -1,0 +1,272 @@
+using System.Net;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Salesforce.Client;
+
+namespace Salesforce.EntityFrameworkCore;
+
+public enum SalesforceModelIssueSeverity
+{
+    /// <summary>Queries or saves involving the mapping will fail.</summary>
+    Error,
+
+    /// <summary>The mapping works, but may fail for some records or operations.</summary>
+    Warning
+}
+
+/// <summary>A difference between the EF Core model and the Salesforce org.</summary>
+public sealed record SalesforceModelIssue(
+    SalesforceModelIssueSeverity Severity,
+    string EntityType,
+    string? Member,
+    string Message)
+{
+    public override string ToString()
+        => $"{Severity}: {EntityType}{(Member == null ? "" : "." + Member)}: {Message}";
+}
+
+/// <summary>The result of <see cref="SalesforceDatabaseFacadeExtensions.ValidateSalesforceModelAsync"/>.</summary>
+public sealed class SalesforceModelValidationResult(IReadOnlyList<SalesforceModelIssue> issues)
+{
+    public IReadOnlyList<SalesforceModelIssue> Issues { get; } = issues;
+
+    public bool HasErrors => Issues.Any(i => i.Severity == SalesforceModelIssueSeverity.Error);
+
+    /// <summary>Throws an <see cref="InvalidOperationException"/> listing every issue if there is any error.</summary>
+    public void ThrowIfInvalid()
+    {
+        if (HasErrors)
+        {
+            throw new InvalidOperationException(
+                "The EF Core model doesn't match the Salesforce org:" + Environment.NewLine
+                + string.Join(Environment.NewLine, Issues.Select(i => "  " + i)));
+        }
+    }
+
+    public override string ToString() => string.Join(Environment.NewLine, Issues);
+}
+
+public static class SalesforceDatabaseFacadeExtensions
+{
+    /// <summary>
+    /// Compares the model with the org's metadata (the describe API) and reports every mismatch at once: missing
+    /// objects and fields, incompatible types, writes to read-only fields, wrong relationship names, and more.
+    /// Call it at startup or in a test to catch mapping mistakes before the first query fails.
+    /// </summary>
+    /// <remarks>Makes one describe request per mapped object.</remarks>
+    public static async Task<SalesforceModelValidationResult> ValidateSalesforceModelAsync(
+        this DatabaseFacade database,
+        CancellationToken cancellationToken = default)
+    {
+        var client = database.GetService<ISalesforceClient>();
+        var model = database.GetService<ICurrentDbContext>().Context.Model;
+
+        var descriptions = new Dictionary<string, SalesforceObjectDescription?>(StringComparer.OrdinalIgnoreCase);
+        var issues = new List<SalesforceModelIssue>();
+
+        async Task<SalesforceObjectDescription?> DescribeAsync(string objectName)
+        {
+            if (!descriptions.TryGetValue(objectName, out var description))
+            {
+                try
+                {
+                    description = await client.DescribeAsync(objectName, cancellationToken).ConfigureAwait(false);
+                }
+                catch (SalesforceApiException e) when (e.StatusCode == HttpStatusCode.NotFound || e.ErrorCode == "NOT_FOUND")
+                {
+                    description = null;
+                }
+
+                descriptions[objectName] = description;
+            }
+
+            return description;
+        }
+
+        foreach (var entityType in model.GetEntityTypes())
+        {
+            var objectName = entityType.GetSalesforceObjectName();
+            var description = await DescribeAsync(objectName).ConfigureAwait(false);
+
+            if (description == null)
+            {
+                issues.Add(Error(entityType, null,
+                    $"The object '{objectName}' doesn't exist, or the API user can't access it. Check ToSalesforceObject(...) and the user's permissions."));
+                continue;
+            }
+
+            foreach (var property in entityType.GetFlattenedProperties())
+            {
+                CheckProperty(entityType, property, description, issues);
+            }
+
+            foreach (var foreignKey in entityType.GetForeignKeys())
+            {
+                CheckParentRelationship(entityType, foreignKey, description, issues);
+            }
+
+            foreach (var navigation in entityType.GetNavigations().Where(n => n.IsCollection))
+            {
+                CheckChildRelationship(entityType, navigation, description, issues);
+            }
+        }
+
+        return new SalesforceModelValidationResult(issues);
+    }
+
+    private static void CheckProperty(
+        IEntityType entityType, IProperty property, SalesforceObjectDescription description, List<SalesforceModelIssue> issues)
+    {
+        var fieldName = property.GetSalesforceFieldName();
+
+        if (fieldName.Contains('.'))
+        {
+            // Relationship path such as Owner.Name: check the first hop.
+            var relationship = fieldName[..fieldName.IndexOf('.')];
+            if (!description.Fields.Any(f => string.Equals(f.RelationshipName, relationship, StringComparison.OrdinalIgnoreCase)))
+            {
+                issues.Add(Error(entityType, property.Name,
+                    $"'{description.Name}' has no relationship named '{relationship}' (used by field path '{fieldName}')."));
+            }
+
+            return;
+        }
+
+        var field = description.FindField(fieldName);
+        if (field == null)
+        {
+            issues.Add(Error(entityType, property.Name,
+                $"'{description.Name}' has no field '{fieldName}', or the API user can't see it (field-level security). Check HasSalesforceFieldName(...)."));
+            return;
+        }
+
+        var providerType = property.GetTypeMapping().Converter?.ProviderClrType ?? property.ClrType;
+        var clrType = Nullable.GetUnderlyingType(providerType) ?? providerType;
+        if (!IsCompatible(field.Type, clrType))
+        {
+            issues.Add(Error(entityType, property.Name,
+                $"The field '{field.Name}' is of Salesforce type '{field.Type}', which can't be mapped to '{clrType.Name}'"
+                + (SuggestedTypes(field.Type) is { } suggestion ? $"; use {suggestion}." : "; it isn't supported by the provider.")));
+        }
+
+        if (field.Nillable && !property.IsPrimaryKey() && property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) == null)
+        {
+            issues.Add(Warning(entityType, property.Name,
+                $"The field '{field.Name}' can be blank, but the property is non-nullable, so reading a record where it's blank fails. "
+                + $"Make the property nullable ({property.ClrType.Name}?)."));
+        }
+
+        var isWritten = !property.IsPrimaryKey() && property.ValueGenerated == ValueGenerated.Never;
+        if (isWritten && property.GetBeforeSaveBehavior() == PropertySaveBehavior.Save && !field.Createable)
+        {
+            issues.Add(Error(entityType, property.Name,
+                $"The field '{field.Name}' can't be set when creating records (it's read-only, e.g. a formula or system field), "
+                + "but inserts would send it. Configure the property with ValueGeneratedOnAddOrUpdate()."));
+        }
+        else if (isWritten && property.GetAfterSaveBehavior() == PropertySaveBehavior.Save && !field.Updateable)
+        {
+            issues.Add(Warning(entityType, property.Name,
+                $"The field '{field.Name}' can't be changed after a record is created; saving a change to it fails."));
+        }
+
+        if (property.IsSalesforceExternalId() && !field.ExternalId && !field.IdLookup)
+        {
+            issues.Add(Error(entityType, property.Name,
+                $"The property is marked as the external Id, but '{field.Name}' isn't an External ID field, so upserts by it fail."));
+        }
+    }
+
+    private static void CheckParentRelationship(
+        IEntityType entityType, IForeignKey foreignKey, SalesforceObjectDescription description, List<SalesforceModelIssue> issues)
+    {
+        var field = description.FindField(foreignKey.Properties[0].GetSalesforceFieldName());
+        if (field == null)
+        {
+            return; // Reported as a missing field.
+        }
+
+        var expected = foreignKey.GetSalesforceParentRelationshipName();
+        var member = foreignKey.DependentToPrincipal?.Name ?? foreignKey.Properties[0].Name;
+
+        if (field.RelationshipName == null)
+        {
+            issues.Add(Error(entityType, member, $"The field '{field.Name}' isn't a lookup or master-detail field."));
+        }
+        else if (!string.Equals(field.RelationshipName, expected, StringComparison.OrdinalIgnoreCase))
+        {
+            issues.Add(Error(entityType, member,
+                $"The relationship of field '{field.Name}' is named '{field.RelationshipName}', not '{expected}'. "
+                + $"Configure it with HasSalesforceRelationshipName(\"{field.RelationshipName}\")."));
+        }
+
+        var principalObject = foreignKey.PrincipalEntityType.GetSalesforceObjectName();
+        if (field.ReferenceTo is { Count: > 0 } referenceTo
+            && !referenceTo.Contains(principalObject, StringComparer.OrdinalIgnoreCase))
+        {
+            issues.Add(Warning(entityType, member,
+                $"The field '{field.Name}' references {string.Join(", ", referenceTo)}, not '{principalObject}'."));
+        }
+    }
+
+    private static void CheckChildRelationship(
+        IEntityType entityType, INavigation navigation, SalesforceObjectDescription description, List<SalesforceModelIssue> issues)
+    {
+        var expected = navigation.GetSalesforceChildRelationshipName();
+        var children = description.ChildRelationships ?? [];
+        if (children.Any(c => string.Equals(c.RelationshipName, expected, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        var childObject = navigation.TargetEntityType.GetSalesforceObjectName();
+        var childField = navigation.ForeignKey.Properties[0].GetSalesforceFieldName();
+        var actual = children.FirstOrDefault(c =>
+            string.Equals(c.ChildSObject, childObject, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(c.Field, childField, StringComparison.OrdinalIgnoreCase));
+
+        issues.Add(Error(entityType, navigation.Name,
+            actual?.RelationshipName is { } name
+                ? $"The child relationship is named '{name}', not '{expected}'. Configure it with HasSalesforceRelationshipName(\"{name}\")."
+                : $"'{description.Name}' has no child relationship named '{expected}'."));
+    }
+
+    private static bool IsCompatible(string salesforceType, Type clrType)
+        => salesforceType.ToLowerInvariant() switch
+        {
+            "string" or "textarea" or "picklist" or "multipicklist" or "combobox" or "email" or "phone" or "url" or "id"
+                or "reference" or "encryptedstring"
+                => clrType == typeof(string) || clrType == typeof(char) || clrType.IsEnum || clrType == typeof(Guid),
+            "boolean" => clrType == typeof(bool),
+            "int" or "double" or "currency" or "percent" => IsNumber(clrType),
+            "date" => clrType == typeof(DateOnly) || clrType == typeof(DateTime) || clrType == typeof(DateTimeOffset),
+            "datetime" => clrType == typeof(DateTime) || clrType == typeof(DateTimeOffset),
+            "time" => clrType == typeof(TimeOnly) || clrType == typeof(TimeSpan),
+            _ => false
+        };
+
+    private static string? SuggestedTypes(string salesforceType)
+        => salesforceType.ToLowerInvariant() switch
+        {
+            "string" or "textarea" or "picklist" or "multipicklist" or "combobox" or "email" or "phone" or "url" or "id"
+                or "reference" or "encryptedstring" => "string (or an enum for picklists)",
+            "boolean" => "bool",
+            "int" => "int or long",
+            "double" or "currency" or "percent" => "decimal or double",
+            "date" => "DateOnly",
+            "datetime" => "DateTime or DateTimeOffset",
+            "time" => "TimeOnly or TimeSpan",
+            _ => null
+        };
+
+    private static bool IsNumber(Type type)
+        => type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte)
+           || type == typeof(decimal) || type == typeof(double) || type == typeof(float)
+           || type == typeof(uint) || type == typeof(ulong) || type == typeof(ushort) || type == typeof(sbyte);
+
+    private static SalesforceModelIssue Error(IEntityType entityType, string? member, string message)
+        => new(SalesforceModelIssueSeverity.Error, entityType.DisplayName(), member, message);
+
+    private static SalesforceModelIssue Warning(IEntityType entityType, string? member, string message)
+        => new(SalesforceModelIssueSeverity.Warning, entityType.DisplayName(), member, message);
+}

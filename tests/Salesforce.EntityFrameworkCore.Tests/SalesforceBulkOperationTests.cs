@@ -1,0 +1,200 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using NSubstitute;
+using Salesforce.Client;
+
+namespace Salesforce.EntityFrameworkCore.Tests;
+
+public class SalesforceBulkOperationTests
+{
+    private readonly ISalesforceClient _client = Substitute.For<ISalesforceClient>();
+    private readonly List<string> _executedSoql = [];
+    private readonly List<IReadOnlyList<string>> _deletes = [];
+    private readonly List<IReadOnlyList<SalesforceRecord>> _updates = [];
+    private Func<int, bool> _failCall = _ => false;
+
+    public SalesforceBulkOperationTests()
+    {
+        _client.When(c => c.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()))
+            .Do(call => _executedSoql.Add(call.Arg<string>()));
+        ReturnsIds(3);
+
+        _client.DeleteRecordsAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var ids = call.Arg<IReadOnlyList<string>>();
+                _deletes.Add(ids);
+                return Results(ids, _failCall(_deletes.Count));
+            });
+
+        _client.UpdateRecordsAsync(Arg.Any<IReadOnlyList<SalesforceRecord>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var records = call.Arg<IReadOnlyList<SalesforceRecord>>();
+                _updates.Add(records);
+                return Results(records.Select(r => r.Id).ToList(), _failCall(_updates.Count));
+            });
+    }
+
+    private static IReadOnlyList<SalesforceRecordResult> Results(IReadOnlyList<string> ids, bool fail)
+        => ids.Select((id, i) => fail
+                ? new SalesforceRecordResult(id, false, i == 0
+                    ? [new SalesforceError("FIELD_CUSTOM_VALIDATION_EXCEPTION", "Not allowed")]
+                    : [new SalesforceError("ALL_OR_NONE_OPERATION_ROLLED_BACK", "Rolled back")])
+                : new SalesforceRecordResult(id, true, []))
+            .ToList();
+
+    private void ReturnsIds(int count, string? nextRecordsUrl = null)
+        => _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Page(Enumerable.Range(0, count).Select(i => $"006{i:D15}"), nextRecordsUrl));
+
+    private static SalesforceQueryResult Page(IEnumerable<string> ids, string? nextRecordsUrl = null)
+    {
+        var records = string.Join(",", ids.Select(id => $$"""{"attributes":{"type":"Opportunity"},"Id":"{{id}}"}"""));
+        var next = nextRecordsUrl == null ? "null" : $"\"{nextRecordsUrl}\"";
+        return JsonSerializer.Deserialize<SalesforceQueryResult>(
+            $$"""{"totalSize":0,"done":{{(nextRecordsUrl == null ? "true" : "false")}},"nextRecordsUrl":{{next}},"records":[{{records}}]}""")!;
+    }
+
+    private SalesContext CreateContext() => new(new DbContextOptionsBuilder<SalesContext>().UseSalesforce(_client).Options);
+
+    [Fact]
+    public async Task ExecuteDelete_deletes_the_matching_records()
+    {
+        await using var context = CreateContext();
+
+        var deleted = await context.Opportunities.Where(o => !o.IsWon && o.StageName == "Closed Lost").ExecuteDeleteAsync();
+
+        Assert.Equal(3, deleted);
+        Assert.Equal("SELECT Id FROM Opportunity WHERE ((IsWon = FALSE) AND (StageName = 'Closed Lost'))", _executedSoql.Single());
+        Assert.Equal(["006000000000000000", "006000000000000001", "006000000000000002"], _deletes.Single());
+        await _client.Received().DeleteRecordsAsync(Arg.Any<IReadOnlyList<string>>(), true, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Large_bulk_operations_are_split_into_collections_of_200()
+    {
+        ReturnsIds(150, nextRecordsUrl: "/next");
+        _client.GetNextRecordsAsync("/next", Arg.Any<CancellationToken>())
+            .Returns(Page(Enumerable.Range(150, 100).Select(i => $"006{i:D15}")));
+        await using var context = CreateContext();
+
+        Assert.Equal(250, context.Opportunities.ExecuteDelete());
+
+        Assert.Equal([200, 50], _deletes.Select(d => d.Count));
+        Assert.Equal(250, _deletes.SelectMany(d => d).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task Nothing_matching_sends_nothing()
+    {
+        ReturnsIds(0);
+        await using var context = CreateContext();
+
+        Assert.Equal(0, await context.Opportunities.ExecuteDeleteAsync());
+        Assert.Empty(_deletes);
+    }
+
+    [Fact]
+    public async Task ExecuteUpdate_sets_fields_to_constants_and_variables()
+    {
+        await using var context = CreateContext();
+        var close = new DateOnly(2024, 6, 30);
+
+        var updated = await context.Opportunities
+            .Where(o => o.Amount > 1000)
+            .OrderBy(o => o.CloseDate)
+            .Take(10)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(o => o.StageName, "Negotiation")
+                .SetProperty(o => o.CloseDate, close)
+                .SetProperty(o => o.Priority, Priority.High));
+
+        Assert.Equal(3, updated);
+        Assert.Equal("SELECT Id FROM Opportunity WHERE (Amount > 1000) ORDER BY CloseDate ASC LIMIT 10", _executedSoql.Single());
+
+        var records = _updates.Single();
+        Assert.Equal(3, records.Count);
+        Assert.All(records, r =>
+        {
+            Assert.Equal("Opportunity", r.ObjectName);
+            Assert.Equal(
+                new Dictionary<string, object?> { ["StageName"] = "Negotiation", ["CloseDate"] = "2024-06-30", ["Priority__c"] = "High Priority" },
+                r.Fields);
+        });
+    }
+
+    [Fact]
+    public void ExecuteUpdate_from_the_record_s_own_values_fails_clearly()
+    {
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            context.Opportunities.ExecuteUpdate(s => s.SetProperty(o => o.Amount, o => o.Amount * 2)));
+
+        Assert.Contains("constant or a variable", exception.Message);
+        Assert.Empty(_executedSoql);
+    }
+
+    [Fact]
+    public void ExecuteUpdate_cannot_set_the_Id()
+    {
+        using var context = CreateContext();
+
+        Assert.Throws<InvalidOperationException>(() => context.Opportunities.ExecuteUpdate(s => s.SetProperty(o => o.Id, "006X")));
+    }
+
+    [Fact]
+    public async Task Failures_report_what_was_already_changed()
+    {
+        ReturnsIds(250);
+        _failCall = call => call == 2;
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.Opportunities.ExecuteDeleteAsync());
+
+        Assert.Contains("FIELD_CUSTOM_VALIDATION_EXCEPTION", exception.Message);
+        Assert.Contains("200 record(s) were already deleted", exception.Message);
+    }
+
+    [Fact]
+    public async Task ExecuteDelete_does_not_change_tracked_entities()
+    {
+        _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(JsonSerializer.Deserialize<SalesforceQueryResult>(
+                """{"totalSize":1,"done":true,"records":[{"Id":"006000000000000000","Name":"A","Amount":1,"IsWon":false,"StageName":null,"CloseDate":"2024-01-01","Priority__c":null}]}""")!);
+        await using var context = CreateContext();
+        var opportunity = await context.Opportunities.SingleAsync();
+
+        await context.Opportunities.ExecuteDeleteAsync();
+
+        // As with relational providers: bulk operations bypass the change tracker.
+        Assert.Equal(EntityState.Unchanged, context.Entry(opportunity).State);
+    }
+
+    private class SalesContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Opportunity> Opportunities => Set<Opportunity>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Opportunity>().Property(o => o.Priority).HasSalesforceFieldName("Priority__c");
+    }
+
+    private enum Priority
+    {
+        Low,
+        [System.Text.Json.Serialization.JsonStringEnumMemberName("High Priority")]
+        High
+    }
+
+    private class Opportunity
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public decimal Amount { get; set; }
+        public bool IsWon { get; set; }
+        public string? StageName { get; set; }
+        public DateOnly CloseDate { get; set; }
+        public Priority? Priority { get; set; }
+    }
+}

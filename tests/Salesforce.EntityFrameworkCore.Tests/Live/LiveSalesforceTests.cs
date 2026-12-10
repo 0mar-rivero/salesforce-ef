@@ -278,6 +278,34 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
     }
 
+    [LiveFact]
+    public async Task Model_matches_the_org()
+    {
+        await using var context = CreateContext();
+
+        var result = await context.Database.ValidateSalesforceModelAsync();
+
+        output.WriteLine(result.ToString());
+        result.ThrowIfInvalid();
+    }
+
+    [LiveFact]
+    public async Task Bulk_update_and_delete()
+    {
+        await CreateAccountAsync("bulk-1");
+        await CreateAccountAsync("bulk-2");
+
+        await using var context = CreateContext();
+        var prefix = _runName + "-bulk-";
+
+        Assert.Equal(2, await context.Accounts.Where(a => a.Name!.StartsWith(prefix))
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.Description, "bulk updated")));
+        Assert.Equal(2, await context.Accounts.CountAsync(a => a.Name!.StartsWith(prefix) && a.Description == "bulk updated"));
+
+        Assert.Equal(2, await context.Accounts.Where(a => a.Name!.StartsWith(prefix)).ExecuteDeleteAsync());
+        Assert.False(await context.Accounts.AnyAsync(a => a.Name!.StartsWith(prefix)));
+    }
+
     [LiveJwtFact]
     public async Task Authenticates_with_the_JWT_bearer_flow()
     {

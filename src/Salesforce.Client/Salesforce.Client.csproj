@@ -1,9 +1,11 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <PackageId>Salesforce.Client</PackageId>
+    <Description>A Salesforce REST API client: OAuth (client credentials, JWT bearer), SOQL queries with paging, sObject, Composite and Collections APIs, retries and API-limit tracking.</Description>
   </PropertyGroup>
 
   <ItemGroup>

@@ -24,6 +24,11 @@ public class SalesforceQuerySqlGenerator
 
     public string Generate(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues = null)
     {
+        if (soql.RawSoql is { } raw)
+        {
+            return GenerateRaw(raw, soql.RawArguments, inlineValues: parameterValues != null);
+        }
+
         var builder = new StringBuilder("SELECT ");
 
         if (soql.IsCount)
@@ -77,10 +82,21 @@ public class SalesforceQuerySqlGenerator
     }
 
     /// <summary>
+    /// FromSoql text with its arguments as escaped literals, or as <c>:p0</c> placeholders for logging.
+    /// </summary>
+    private static string GenerateRaw(string format, object?[] arguments, bool inlineValues)
+        => arguments.Length == 0
+            ? format
+            : string.Format(
+                CultureInfo.InvariantCulture,
+                format,
+                arguments.Select((value, i) => (object)(inlineValues ? FormatLiteral(value) : ":p" + i)).ToArray());
+
+    /// <summary>
     /// Generates the SOQL to execute, split into several queries when a long <c>IN</c> list would exceed
     /// <paramref name="maxEncodedLength"/>. The results of the queries are concatenated (or, for counts, summed).
     /// </summary>
-    public IReadOnlyList<string> GenerateBatches(
+    public IReadOnlyList<SoqlBatch> GenerateBatches(
         SoqlExpression soql,
         IReadOnlyDictionary<string, object?> parameterValues,
         int maxEncodedLength = MaxEncodedQueryLength)
@@ -89,19 +105,19 @@ public class SalesforceQuerySqlGenerator
         var length = EncodedLength(text);
         if (length <= maxEncodedLength)
         {
-            return [text];
+            return [new SoqlBatch(text, soql)];
         }
 
         // Splitting an IN list is only equivalent when every row matches at most one batch and nothing depends on
         // seeing all rows at once (ordering, paging, aggregates).
-        if (soql is { Predicate: not null, Orderings.Count: 0, HasLimitOrOffset: false, IsAggregate: false }
+        if (soql is { IsRaw: false, Predicate: not null, Orderings.Count: 0, HasLimitOrOffset: false, IsAggregate: false }
             && FindLargestInList(soql.Predicate, parameterValues) is var (node, field, literals))
         {
-            string WithLiterals(IReadOnlyList<string> batch)
-                => Generate(soql.ReplacePredicate(ReplaceNode(soql.Predicate, node, new SoqlInLiterals(field, batch))), parameterValues);
+            SoqlExpression WithLiterals(IReadOnlyList<string> batch)
+                => soql.ReplacePredicate(ReplaceNode(soql.Predicate, node, new SoqlInLiterals(field, batch)));
 
             var separator = EncodedLength(", ");
-            var budget = maxEncodedLength - (EncodedLength(WithLiterals(["X"])) - 1);
+            var budget = maxEncodedLength - (EncodedLength(Generate(WithLiterals(["X"]), parameterValues)) - 1);
             var batches = new List<List<string>>();
             var current = new List<string>();
             var used = 0;
@@ -134,7 +150,13 @@ public class SalesforceQuerySqlGenerator
 
             if (batches.Sum(b => b.Count) == literals.Count)
             {
-                return batches.Select(WithLiterals).ToList();
+                return batches
+                    .Select(batch =>
+                    {
+                        var query = WithLiterals(batch);
+                        return new SoqlBatch(Generate(query, parameterValues), query);
+                    })
+                    .ToList();
             }
         }
 
@@ -263,6 +285,12 @@ public class SalesforceQuerySqlGenerator
         return $"{like.Field.Expression} LIKE '{pattern}'";
     }
 
+    /// <summary>The provider values of a collection parameter used with Contains().</summary>
+    public static IReadOnlyList<object?> ResolveCollection(SoqlInParameter inParameter, IReadOnlyDictionary<string, object?> parameterValues)
+        => ResolveRawValue(inParameter.Collection.Value, parameterValues) is IEnumerable enumerable and not string
+            ? enumerable.Cast<object?>().Select(v => ConvertToProvider(v, inParameter.Field.Property, null)).ToList()
+            : throw new InvalidOperationException($"The collection used in Contains() for field '{inParameter.Field.Name}' is not enumerable.");
+
     private static IReadOnlyList<string> FormatCollection(SoqlInParameter inParameter, IReadOnlyDictionary<string, object?> parameterValues)
     {
         var collection = ResolveRawValue(inParameter.Collection.Value, parameterValues);
@@ -288,7 +316,8 @@ public class SalesforceQuerySqlGenerator
         return Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
     }
 
-    private static object? ResolveValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
+    /// <summary>The provider value of a SOQL value at execution time (parameters resolved, conversions applied).</summary>
+    public static object? ResolveValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
         => ConvertToProvider(ResolveRawValue(value.Value, parameterValues), value.Property, value.TargetType);
 
     private static object? ResolveRawValue(Expression expression, IReadOnlyDictionary<string, object?>? parameterValues)

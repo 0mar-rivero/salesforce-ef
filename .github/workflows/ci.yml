@@ -44,6 +44,25 @@ jobs:
           --logger "trx;LogFilePrefix=results"
           --results-directory TestResults
 
+      # The EF Core specification suite runs against Northwind data through an in-memory SOQL evaluator. Many of its
+      # tests use LINQ that SOQL can't express, so they're compared with a baseline of expected failures instead.
+      - name: Specification tests (against baseline)
+        run: |
+          dotnet test tests/Salesforce.EntityFrameworkCore.Tests --no-build --configuration Release \
+            --filter "FullyQualifiedName~Salesforce.EntityFrameworkCore.Query." \
+            --logger "trx;LogFileName=spec.trx" --results-directory TestResults || true
+          python3 eng/check-spec-baseline.py TestResults/spec.trx
+
+      - name: Pack
+        run: dotnet pack salesforce-ef.slnx --no-build --configuration Release --output artifacts
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: artifacts/*
+          if-no-files-found: error
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4

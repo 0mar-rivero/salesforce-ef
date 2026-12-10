@@ -36,7 +36,8 @@ public class SalesforceDatabase(
     DatabaseDependencies dependencies,
     ISalesforceClient salesforceClient,
     IDiagnosticsLogger<DbLoggerCategory.Database.Command> commandLogger,
-    IDiagnosticsLogger<DbLoggerCategory.Update> updateLogger)
+    IDiagnosticsLogger<DbLoggerCategory.Update> updateLogger,
+    SalesforceUpsertTracker upsertTracker)
     : Database(dependencies)
 {
     public override int SaveChanges(IList<IUpdateEntry> entries)
@@ -138,6 +139,12 @@ public class SalesforceDatabase(
             }
 
             savedEntries.AddRange(batch.Select(o => o.Entry));
+
+            foreach (var operation in batch.Where(o => o.IsUpsert))
+            {
+                // Saved: a later Add of the same instance is an ordinary insert again.
+                upsertTracker.Unmark(operation.Entry.ToEntityEntry().Entity);
+            }
         }
     }
 
@@ -262,7 +269,8 @@ public class SalesforceDatabase(
             var keyProperty = GetIdProperty(entry.EntityType);
             var entrySize = 1 + ((IsReplacement(entry) ? EntityState.Modified : entry.EntityState) switch
             {
-                EntityState.Added => GetRefreshProperties(entry.EntityType, keyProperty, ValueGenerated.OnAdd).Any() ? 1 : 0,
+                // Upserts also re-read fields set on update, so count both to be safe.
+                EntityState.Added => GetRefreshProperties(entry.EntityType, keyProperty, ValueGenerated.OnAdd | ValueGenerated.OnUpdate).Any() ? 1 : 0,
                 EntityState.Modified => GetRefreshProperties(entry.EntityType, keyProperty, ValueGenerated.OnUpdate).Any() ? 1 : 0,
                 _ => 0
             });
@@ -350,7 +358,7 @@ public class SalesforceDatabase(
               + "rolled back; they're now marked as saved, so calling SaveChanges again only retries the remaining changes."
             : "";
 
-    private static SaveOperation? CreateOperation(IUpdateEntry entry, int index, KeyResolver keys)
+    private SaveOperation? CreateOperation(IUpdateEntry entry, int index, KeyResolver keys)
     {
         var entityType = entry.EntityType;
         var objectName = entityType.GetSalesforceObjectName();
@@ -381,6 +389,9 @@ public class SalesforceDatabase(
 
         switch (entry.EntityState)
         {
+            case EntityState.Added when upsertTracker.IsMarked(entry.ToEntityEntry().Entity):
+                return CreateUpsert(entry, keyProperty, referenceId, objectPath, keys);
+
             case EntityState.Added:
             {
                 var fields = new Dictionary<string, object?>();
@@ -448,6 +459,54 @@ public class SalesforceDatabase(
         }
     }
 
+    /// <summary>
+    /// <c>PATCH sobjects/{Object}/{ExternalIdField}/{value}</c>: updates the record with that external Id, or
+    /// creates one. The response carries the record's Id in both cases.
+    /// </summary>
+    private static SaveOperation CreateUpsert(IUpdateEntry entry, IProperty keyProperty, string referenceId, string objectPath, KeyResolver keys)
+    {
+        var entityType = entry.EntityType;
+        var externalId = entityType.FindSalesforceExternalIdProperty()
+                         ?? throw new InvalidOperationException($"'{entityType.DisplayName()}' has no external Id to upsert by.");
+
+        var externalIdValue = ToSalesforceValue(externalId, entry.GetCurrentValue(externalId)) switch
+        {
+            null => throw new InvalidOperationException(
+                $"Cannot upsert '{entityType.DisplayName()}' because its external Id '{externalId.Name}' is null."),
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            var value => value.ToString()!
+        };
+
+        var fields = new Dictionary<string, object?>();
+        foreach (var property in GetWritableProperties(entityType, keyProperty))
+        {
+            if (property == externalId
+                || property.GetBeforeSaveBehavior() != PropertySaveBehavior.Save
+                || (entry.HasTemporaryValue(property) && !property.IsForeignKey()))
+            {
+                continue;
+            }
+
+            // Omitting nulls leaves existing values unchanged on update, and applies defaults on create.
+            if (GetValue(entry, property, keys) is { } value)
+            {
+                fields[property.GetSalesforceFieldName()] = value;
+            }
+        }
+
+        var url = $"{objectPath}/{Uri.EscapeDataString(externalId.GetSalesforceFieldName())}/{Uri.EscapeDataString(externalIdValue)}";
+        var refresh = GetRefreshProperties(entityType, keyProperty, ValueGenerated.OnAdd | ValueGenerated.OnUpdate)
+            .Where(p => !fields.ContainsKey(p.GetSalesforceFieldName()))
+            .ToList();
+
+        return new SaveOperation(entry, EntityState.Added, keyProperty, null, TemporaryKey(entry), referenceId,
+            new SalesforceCompositeSubrequest("PATCH", url, referenceId, fields),
+            $"{objectPath}/@{{{referenceId}.id}}", refresh, [externalId.GetSalesforceFieldName(), ..fields.Keys])
+        {
+            IsUpsert = true
+        };
+    }
+
     private static object? GetValue(IUpdateEntry entry, IProperty property, KeyResolver keys)
     {
         var value = entry.GetCurrentValue(property);
@@ -495,13 +554,13 @@ public class SalesforceDatabase(
 
     /// <summary>Store-generated properties to re-read after an insert (<see cref="ValueGenerated.OnAdd"/>) or update.</summary>
     private static IEnumerable<IProperty> GetRefreshProperties(IEntityType entityType, IProperty keyProperty, ValueGenerated when)
-        => entityType.GetProperties().Where(p =>
+        => entityType.GetFlattenedProperties().Where(p =>
             p != keyProperty
             && (p.ValueGenerated & when) != 0
             && !p.GetSalesforceFieldName().Contains('.'));
 
     private static IEnumerable<IProperty> GetWritableProperties(IEntityType entityType, IProperty keyProperty)
-        => entityType.GetProperties().Where(p =>
+        => entityType.GetFlattenedProperties().Where(p =>
             p != keyProperty
             // Relationship paths such as Owner.Name are read-only.
             && !p.GetSalesforceFieldName().Contains('.'));
@@ -630,12 +689,16 @@ public class SalesforceDatabase(
             return createdId;
         }
 
+        /// <summary>An insert sent as an upsert by external Id.</summary>
+        public bool IsUpsert { get; init; }
+
         public string Describe(bool includeId)
         {
             var objectName = Entry.EntityType.GetSalesforceObjectName();
             var target = includeId && Id != null ? $"{objectName}/{Id}" : objectName;
             var verb = State switch
             {
+                EntityState.Added when IsUpsert => "UPSERT",
                 EntityState.Added => "INSERT",
                 EntityState.Modified => "UPDATE",
                 _ => "DELETE"

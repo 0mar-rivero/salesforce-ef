@@ -43,11 +43,13 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
                 + "Map its fields as properties of the owning entity instead.");
         }
 
-        if (entityType.GetComplexProperties().FirstOrDefault() is { } complexProperty)
+        // Complex types map their members to fields of the object (e.g. an Address on BillingStreet, BillingCity, ...).
+        if (entityType.GetFlattenedComplexProperties().FirstOrDefault(c => c.IsCollection || c.IsNullable) is { } complexProperty)
         {
             throw new InvalidOperationException(
-                $"The complex property '{name}.{complexProperty.Name}' is not supported by the Salesforce provider. "
-                + "Map its fields as properties of the entity instead.");
+                $"The complex property '{name}.{complexProperty.Name}' is {(complexProperty.IsCollection ? "a collection" : "optional")}, "
+                + "which the Salesforce provider doesn't support. Complex properties must be required single values whose members "
+                + "map to fields of the object.");
         }
 
         if (entityType.GetSkipNavigations().FirstOrDefault() is { } skipNavigation)
@@ -73,12 +75,12 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
             }
         }
 
-        if (entityType.GetProperties()
+        if (entityType.GetFlattenedProperties()
                 .GroupBy(p => p.GetSalesforceFieldName(), StringComparer.OrdinalIgnoreCase)
                 .FirstOrDefault(g => g.Count() > 1) is { } duplicate)
         {
             throw new InvalidOperationException(
-                $"The properties {string.Join(", ", duplicate.Select(p => $"'{name}.{p.Name}'"))} are all mapped to the "
+                $"The properties {string.Join(", ", duplicate.Select(p => $"'{p.DeclaringType.DisplayName()}.{p.Name}'"))} are all mapped to the "
                 + $"Salesforce field '{duplicate.Key}'. Map each property to a different field.");
         }
 
@@ -90,6 +92,34 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
         }
 
         ValidateConcurrencyTokens(entityType);
+        ValidateExternalId(entityType);
+    }
+
+    protected virtual void ValidateExternalId(IEntityType entityType)
+    {
+        var externalIds = entityType.GetProperties().Where(p => p.IsSalesforceExternalId()).ToList();
+        if (externalIds.Count == 0)
+        {
+            return;
+        }
+
+        var name = entityType.DisplayName();
+        if (externalIds.Count > 1)
+        {
+            throw new InvalidOperationException(
+                $"The entity type '{name}' has more than one Salesforce external Id ({string.Join(", ", externalIds.Select(p => p.Name))}). "
+                + "Upserts match on a single field.");
+        }
+
+        var property = externalIds[0];
+        var type = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+        if (property.IsPrimaryKey() || property.GetSalesforceFieldName().Contains('.')
+            || !(type == typeof(string) || type == typeof(int) || type == typeof(long) || type == typeof(decimal)))
+        {
+            throw new InvalidOperationException(
+                $"The external Id '{name}.{property.Name}' must be a string or number property mapped to a field of the "
+                + "object itself (not its key or a relationship path).");
+        }
     }
 
     protected virtual void ValidateRelationship(IForeignKey foreignKey)
