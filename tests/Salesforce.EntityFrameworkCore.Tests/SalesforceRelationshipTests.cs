@@ -119,7 +119,7 @@ public class SalesforceRelationshipTests
         Assert.Equal("SELECT Id, Name, OwnerId FROM Account WHERE Name != null WITH USER_MODE", _executedSoql[2]);
     }
 
-        [Fact]
+    [Fact]
     public void Include_with_Take_and_Skip()
     {
         // EF Core puts Take/Skip before the join; a parent's fields don't change which rows are returned.

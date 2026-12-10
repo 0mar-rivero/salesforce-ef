@@ -23,9 +23,10 @@ public static class SalesforceQueryableExtensions
     public const string UserModeTag = "Salesforce:USER_MODE";
 
     /// <summary>
-    /// Runs the query in user mode (<c>WITH USER_MODE</c>): Salesforce enforces the running user's object and field
-    /// permissions and sharing rules, and fails the query if it reads a field the user can't see. Without it, queries run
-    /// in system mode and return whatever the API user's access allows.
+    /// Adds <c>WITH USER_MODE</c>: Salesforce explicitly checks the running user's object and field permissions and sharing
+    /// for the query, and fails it (reporting every inaccessible field) if it reads something the user can't access.
+    /// REST API queries already run with the API user's access; this makes the check explicit and strict, as in Apex
+    /// user mode.
     /// </summary>
     /// <remarks>
     /// The "running user" is the one the access token belongs to: with the client credentials flow, the connected app's

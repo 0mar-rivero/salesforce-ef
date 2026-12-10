@@ -98,10 +98,15 @@ public class SalesforceQuerySqlGenerator
             clauses = clauses with { Where = clauses.Where == null ? predicate : $"({clauses.Where}) AND {predicate}" };
         }
 
-        // WithUserMode() on FromSoql text that has no WITH clause of its own.
-        if (soql.UserMode && clauses.With == null)
+        // WithUserMode() on FromSoql text: added unless the text already says so. Another WITH clause can't be combined
+        // with it, and silently dropping user mode would skip the permission checks the caller asked for.
+        if (soql.UserMode && !string.Equals(clauses.With?.Trim(), "USER_MODE", StringComparison.OrdinalIgnoreCase))
         {
-            clauses = clauses with { With = "USER_MODE" };
+            clauses = clauses.With == null
+                ? clauses with { With = "USER_MODE" }
+                : throw new InvalidOperationException(
+                    $"WithUserMode() can't be added to this FromSoql query, which already has 'WITH {clauses.With}'. "
+                    + "Write WITH USER_MODE in the SOQL instead, or remove the other WITH clause.");
         }
 
         if (soql.Orderings.Count > 0)
@@ -163,7 +168,7 @@ public class SalesforceQuerySqlGenerator
     /// batch selects the Id and the fields that fit, and <paramref name="wide"/> holds queries for the other fields,
     /// to run for each page's Ids and merge by Id.
     /// </summary>
-    public IReadOnlyList<SoqlBatch> GenerateBatches(
+    internal IReadOnlyList<SoqlBatch> GenerateBatches(
         SoqlExpression soql,
         IReadOnlyDictionary<string, object?> parameterValues,
         out SoqlWidePlan? wide,
@@ -261,7 +266,10 @@ public class SalesforceQuerySqlGenerator
         var idField = SoqlExpression.CreateField(keyProperty);
         static bool IsSimple(SoqlField f) => f is { IsPlainField: true, Alias: null, PolymorphicType: null, Subquery: null };
 
-        var movable = soql.Projection.Where(IsSimple).Where(f => f.Name != idField.Name).DistinctBy(f => f.Name).ToList();
+        var movable = soql.Projection.Where(IsSimple)
+            .Where(f => !string.Equals(f.Name, idField.Name, StringComparison.OrdinalIgnoreCase))
+            .DistinctBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var fixedFields = soql.Projection.Where(f => !IsSimple(f)).ToList();
 
         // The first query: Id, the fields that must stay, then as many others as fit.
@@ -298,7 +306,7 @@ public class SalesforceQuerySqlGenerator
     }
 
     /// <summary>The queries of a query split by fields; see <see cref="GenerateBatches(SoqlExpression, IReadOnlyDictionary{string, object?}, out SoqlWidePlan?, bool, int)"/>.</summary>
-    public sealed record SoqlWidePlan(SoqlExpression First, SoqlField IdField, IReadOnlyList<SoqlExpression> Rest)
+    internal sealed record SoqlWidePlan(SoqlExpression First, SoqlField IdField, IReadOnlyList<SoqlExpression> Rest)
     {
         /// <summary>A query for the given records, selecting the fields of one of <see cref="Rest"/>.</summary>
         public static SoqlExpression ForIds(SoqlExpression rest, SoqlField idField, IReadOnlyList<string> ids)

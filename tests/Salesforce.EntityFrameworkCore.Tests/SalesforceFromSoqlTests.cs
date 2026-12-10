@@ -226,6 +226,20 @@ public class SalesforceFromSoqlTests
     }
 
     [Fact]
+    public void WithUserMode_is_not_dropped_when_the_text_has_another_WITH_clause()
+    {
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .FromSoql($"SELECT Id, Name FROM Account WITH DATA CATEGORY Geography__c AT asia__c").WithUserMode().ToList());
+        Assert.Contains("already has 'WITH DATA CATEGORY", exception.Message);
+
+        // Already user mode: kept as is.
+        context.Accounts.FromSoql($"SELECT Id, Name FROM Account WITH USER_MODE").WithUserMode().ToList();
+        Assert.Equal("SELECT Id, Name FROM Account WITH USER_MODE", _executedSoql.Single());
+    }
+
+        [Fact]
     public void Keywords_in_literals_and_subqueries_are_not_clauses()
     {
         using var context = CreateContext();

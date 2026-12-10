@@ -502,7 +502,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal(1, await context.Accounts.WithUserMode().CountAsync(a => a.Id == created.Id));
     }
 
-        [LiveJwtFact]
+    [LiveJwtFact]
     public async Task Authenticates_with_the_JWT_bearer_flow()
     {
         await using var context = new LiveContext(new DbContextOptionsBuilder<LiveContext>()

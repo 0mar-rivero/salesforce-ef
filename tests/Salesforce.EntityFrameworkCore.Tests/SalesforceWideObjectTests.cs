@@ -11,6 +11,7 @@ public class SalesforceWideObjectTests
 {
     private readonly ISalesforceClient _client = Substitute.For<ISalesforceClient>();
     private readonly List<string> _executedSoql = [];
+    private string? _vanished;
 
     private static string FieldName(int i) => $"F{i:00}_" + new string('x', 400) + "__c";
 
@@ -22,10 +23,14 @@ public class SalesforceWideObjectTests
                 var soql = call.Arg<string>();
                 _executedSoql.Add(soql);
                 var fields = Regex.Match(soql, "^SELECT (.*?) FROM").Groups[1].Value.Split(", ");
-                var ids = Regex.Match(soql, @"Id IN \(([^)]*)\)") is { Success: true } m
-                    ? m.Groups[1].Value.Split(", ").Select(v => v.Trim('\'')).ToArray()
+                var byId = Regex.Match(soql, @"Id IN \(([^)]*)\)", RegexOptions.IgnoreCase);
+                var ids = byId.Success
+                    ? byId.Groups[1].Value.Split(", ").Select(v => v.Trim('\'')).Where(id => id != _vanished).ToArray()
                     : ["W1", "W2", "W3"];
-                var records = ids.Select(id => "{" + string.Join(",", fields.Select(f => f == "Id" ? $"\"Id\":\"{id}\"" : $"\"{f}\":\"{id}:{f[..3]}\"")) + "}");
+                // Salesforce returns "Id" however it was spelled in the query.
+                var records = ids.Select(id => "{" + string.Join(",", fields.Select(f => f.Equals("Id", StringComparison.OrdinalIgnoreCase)
+                    ? $"\"Id\":\"{id}\""
+                    : $"\"{f}\":\"{id}:{f[..3]}\"")) + "}");
                 return JsonSerializer.Deserialize<SalesforceQueryResult>(
                     $"{{\"totalSize\":{ids.Length},\"done\":true,\"records\":[{string.Join(",", records)}]}}")!;
             });
@@ -42,11 +47,23 @@ public class SalesforceWideObjectTests
         Assert.All(_executedSoql, q => Assert.True(Uri.EscapeDataString(q).Length <= 15_000));
         Assert.Contains("ORDER BY", _executedSoql[0]);
         Assert.EndsWith("LIMIT 3", _executedSoql[0]);
-        Assert.All(_executedSoql.Skip(1), q => Assert.Contains("WHERE Id IN ('W1', 'W2', 'W3')", q));
+        Assert.All(_executedSoql.Skip(1), q => Assert.Contains("WHERE ID IN ('W1', 'W2', 'W3')", q));
 
         Assert.Equal(["W1", "W2", "W3"], rows.Select(r => r.Id));
         var properties = typeof(Wide).GetProperties().Where(p => p.Name.StartsWith('P')).ToList();
         Assert.All(rows, row => Assert.All(properties, p => Assert.Equal($"{row.Id}:F{p.Name[1..]}", p.GetValue(row))));
+    }
+
+    [Fact]
+    public async Task A_record_that_vanishes_between_the_parts_fails_the_query()
+    {
+        _vanished = "W2";
+        await using var context = new WideContext(new DbContextOptionsBuilder<WideContext>().UseSalesforce(_client).Options);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Wides.ToListAsync());
+
+        Assert.Contains("changed between the parts", exception.Message);
+        Assert.Contains("W2", exception.Message);
     }
 
     private class WideContext(DbContextOptions options) : DbContext(options)
@@ -57,6 +74,8 @@ public class SalesforceWideObjectTests
             => modelBuilder.Entity<Wide>(b =>
             {
                 b.ToSalesforceObject("Wide__c");
+                // Spelled differently from what Salesforce returns ("Id").
+                b.Property(w => w.Id).HasSalesforceFieldName("ID");
                 foreach (var property in typeof(Wide).GetProperties().Where(p => p.Name.StartsWith('P')))
                 {
                     b.Property(property.Name).HasSalesforceFieldName(FieldName(int.Parse(property.Name[1..])));

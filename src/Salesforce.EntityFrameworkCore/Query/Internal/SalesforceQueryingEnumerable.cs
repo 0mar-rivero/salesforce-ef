@@ -142,20 +142,23 @@ public class SalesforceQueryingEnumerable<T>(
             var byId = new Dictionary<string, System.Text.Json.Nodes.JsonObject>();
             foreach (var record in merged)
             {
-                if (record[wide.IdField.Name]?.GetValue<string>() is { } id)
+                if (ReadId(record) is { } id)
                 {
                     byId[id] = record;
                 }
             }
 
-            if (byId.Count == 0)
+            if (byId.Count != merged.Count)
             {
-                return records;
+                throw new InvalidOperationException(
+                    $"A query of {_soql.ObjectName} too long for one request was split by fields, but some records came back "
+                    + $"without their '{wide.IdField.Name}', so their other fields can't be read. Select fewer fields.");
             }
 
             var generator = new SalesforceQuerySqlGenerator();
             foreach (var rest in wide.Rest)
             {
+                var missing = new HashSet<string>(byId.Keys, StringComparer.Ordinal);
                 var query = SalesforceQuerySqlGenerator.SoqlWidePlan.ForIds(rest, wide.IdField, byId.Keys.ToList());
                 foreach (var batch in generator.GenerateBatches(query, _queryContext.Parameters))
                 {
@@ -164,10 +167,11 @@ public class SalesforceQueryingEnumerable<T>(
                     {
                         foreach (var extra in result.Records)
                         {
-                            if (extra.TryGetProperty(wide.IdField.Name, out var id) && id.GetString() is { } key
-                                && byId.TryGetValue(key, out var target))
+                            var extraRecord = System.Text.Json.Nodes.JsonNode.Parse(extra.GetRawText())!.AsObject();
+                            if (ReadId(extraRecord) is { } key && byId.TryGetValue(key, out var target))
                             {
-                                Merge(target, System.Text.Json.Nodes.JsonNode.Parse(extra.GetRawText())!.AsObject());
+                                missing.Remove(key);
+                                Merge(target, extraRecord);
                             }
                         }
 
@@ -176,13 +180,28 @@ public class SalesforceQueryingEnumerable<T>(
                             break;
                         }
 
+                        var stopwatch = Stopwatch.StartNew();
                         result = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(next, ct), (s, ct) => s.GetNextRecords(next, ct), async)
                             .ConfigureAwait(false);
+                        _queryContext.CommandLogger.ExecutedNextRecords(result.Records.Count, stopwatch.Elapsed);
                     }
+                }
+
+                // Deleted, or no longer visible to the user, between the queries: its fields would silently read as null.
+                if (missing.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"A query of {_soql.ObjectName} too long for one request was split by fields, and {missing.Count} record(s) "
+                        + $"(e.g. '{missing.First()}') changed between the parts: deleted, or no longer visible. Run the query again, "
+                        + "or select fewer fields so it fits one request.");
                 }
             }
 
             return merged.Select(r => JsonSerializer.SerializeToElement(r)).ToList();
+
+            // Salesforce returns "Id" whatever the case it was mapped with.
+            string? ReadId(System.Text.Json.Nodes.JsonObject record)
+                => record.FirstOrDefault(p => string.Equals(p.Key, wide.IdField.Name, StringComparison.OrdinalIgnoreCase)).Value?.GetValue<string>();
 
             static void Merge(System.Text.Json.Nodes.JsonObject target, System.Text.Json.Nodes.JsonObject source)
             {
@@ -216,7 +235,7 @@ public class SalesforceQueryingEnumerable<T>(
 
             // Parameter values are inlined into the SOQL, so they are only logged with sensitive data logging.
             var logger = _queryContext.CommandLogger;
-            logger.ExecutedQuery(logger.ShouldLogSensitiveData() ? batch.Text : new SalesforceQuerySqlGenerator().Generate(_soql), stopwatch.Elapsed);
+            logger.ExecutedQuery(logger.ShouldLogSensitiveData() ? batch.Text : new SalesforceQuerySqlGenerator().Generate(batch.Query), stopwatch.Elapsed);
 
             return result;
         }
