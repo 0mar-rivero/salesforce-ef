@@ -75,6 +75,17 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
             return (soql, shaper);
         }
 
+        // Child subqueries select only what their own shapers use (e.g. one field for a.Opportunities.Sum(o => o.Amount)).
+        var projection = soql.Projection.ToList();
+        shaper = new ChildCollectionVisitor(collection =>
+        {
+            var (child, childShaper) = Prune(collection.ChildQuery, collection.ChildShaper);
+            projection[collection.ColumnIndex] = projection[collection.ColumnIndex] with { Subquery = child };
+            return new SoqlCollectionShaperExpression(
+                collection.ColumnIndex, childShaper, child, collection.Navigation, collection.ElementType, collection.Type);
+        }).Visit(shaper)!;
+        soql = soql.WithProjection(projection, soql.Blocks);
+
         var collector = new UsageCollector(soql);
         collector.Visit(shaper);
 
@@ -95,6 +106,12 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
             soql.Blocks.Where(b => collector.UsedBlocks.Contains(b.Offset)).Select(b => b with { Offset = map[b.Offset] }).ToList());
 
         return (pruned, new UsageRemapper(pruned, map).Visit(shaper)!);
+    }
+
+    private sealed class ChildCollectionVisitor(Func<SoqlCollectionShaperExpression, Expression> replace) : ExpressionVisitor
+    {
+        protected override Expression VisitExtension(Expression node)
+            => node is SoqlCollectionShaperExpression collection ? replace(collection) : base.VisitExtension(node);
     }
 
     private sealed class UsageCollector(SoqlExpression soql) : ExpressionVisitor

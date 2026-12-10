@@ -189,6 +189,8 @@ Anything else (`Distinct` after `Take`, arbitrary joins, returning whole groups,
 
 Note that SOQL string comparisons are case-insensitive, unlike C#.
 
+Aggregates over child relationships work in projections, e.g. `a.Contacts.Count()` or `a.Opportunities.Where(o => o.IsWon).Sum(o => o.Amount)`. SOQL can't aggregate inside a child subquery, so the subquery selects one value per child (`(SELECT Amount FROM Opportunities WHERE IsWon = TRUE)`) and the aggregate is computed as rows are read. That fetches every matching child, so for large totals prefer a grouped query on the child object: `context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Total = g.Sum(o => o.Amount) })`.
+
 ### Long queries
 
 Queries are sent in the request URL, which Salesforce limits to about 16,000 characters. When a long `Contains()` list would exceed that, the query is split into several queries whose results are concatenated (or, for `Count`, summed). This is only done when it's equivalent: the query must not use `OrderBy`, `Take`/`Skip` or aggregates, and the `Contains()` must be combined with other filters using `&&`. Otherwise the query fails with an explanation instead of sending a request Salesforce would reject.

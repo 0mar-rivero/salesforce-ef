@@ -343,7 +343,93 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             }
         }
 
-        private Expression TranslateCollection(Expression subquery, INavigationBase navigation, Type type, bool forInclude)
+        private static readonly HashSet<string> ChildAggregates =
+        [
+            nameof(Queryable.Count), nameof(Queryable.LongCount), nameof(Queryable.Any),
+            nameof(Queryable.Sum), nameof(Queryable.Min), nameof(Queryable.Max), nameof(Queryable.Average)
+        ];
+
+        /// <summary>
+        /// <c>a.Contacts.Count()</c>, <c>a.Opportunities.Sum(o =&gt; o.Amount)</c>, ...: SOQL can't aggregate in a child
+        /// subquery, so the subquery selects the aggregated value of each child row (just the Id for Count and Any),
+        /// and the aggregate is computed when the row is read.
+        /// </summary>
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (!ChildAggregates.Contains(node.Method.Name)
+                || (node.Method.DeclaringType != typeof(Queryable) && node.Method.DeclaringType != typeof(Enumerable))
+                || !node.Method.IsGenericMethod
+                || !typeof(IQueryable).IsAssignableFrom(node.Arguments[0].Type))
+            {
+                return base.VisitMethodCall(node);
+            }
+
+            var childType = node.Method.GetGenericArguments()[0];
+            var source = node.Arguments[0];
+            var lambda = node.Arguments.Count == 2
+                ? node.Arguments[1] is UnaryExpression { NodeType: ExpressionType.Quote, Operand: LambdaExpression quoted } ? quoted : node.Arguments[1] as LambdaExpression
+                : null;
+            var isCount = node.Method.Name is nameof(Queryable.Count) or nameof(Queryable.LongCount) or nameof(Queryable.Any);
+
+            // Count(predicate) and Any(predicate) filter the children; Sum(selector) and the others project them.
+            if (isCount && lambda != null)
+            {
+                source = Expression.Call(QueryableMethods.Where.MakeGenericMethod(childType), source, Expression.Quote(lambda));
+                lambda = null;
+            }
+
+            var parameter = Expression.Parameter(childType, "child");
+            var selector = lambda ?? (isCount
+                ? Expression.Lambda(Expression.Constant(true), parameter)
+                : Expression.Lambda(parameter, parameter));
+            var valueType = selector.ReturnType;
+            source = Expression.Call(QueryableMethods.Select.MakeGenericMethod(childType, valueType), source, Expression.Quote(selector));
+
+            var navigation = FindChildNavigation(source);
+            if (navigation == null)
+            {
+                return base.VisitMethodCall(node);
+            }
+
+            var values = TranslateCollection(source, navigation, typeof(IEnumerable<>).MakeGenericType(valueType), forInclude: false, valueType);
+            if (Failed)
+            {
+                return node;
+            }
+
+            var aggregate = node.Method.Name switch
+            {
+                nameof(Queryable.Min) or nameof(Queryable.Max) => EnumerableMethod(node.Method.Name, valueType, generic: true),
+                nameof(Queryable.Count) or nameof(Queryable.LongCount) or nameof(Queryable.Any) => EnumerableMethod(node.Method.Name, valueType, generic: true),
+                _ => EnumerableMethod(node.Method.Name, valueType, generic: false)
+            };
+
+            var result = Expression.Call(aggregate, values);
+            return result.Type == node.Type ? result : Expression.Convert(result, node.Type);
+        }
+
+        private static System.Reflection.MethodInfo EnumerableMethod(string name, Type valueType, bool generic)
+        {
+            var enumerableType = typeof(IEnumerable<>).MakeGenericType(valueType);
+            return generic
+                ? typeof(Enumerable).GetMethods()
+                    .Single(m => m.Name == name && m.GetParameters().Length == 1 && m.GetGenericArguments().Length == 1)
+                    .MakeGenericMethod(valueType)
+                : typeof(Enumerable).GetMethods()
+                    .Single(m => m.Name == name && !m.IsGenericMethodDefinition && m.GetParameters() is [var p] && p.ParameterType == enumerableType);
+        }
+
+        /// <summary>The collection navigation a correlated child query (<c>DbSet&lt;Contact&gt;().Where(c =&gt; a.Id == c.AccountId)</c>) follows.</summary>
+        private INavigation? FindChildNavigation(Expression source)
+            => visitor.TranslateSubquery(source) is { QueryExpression: SoqlExpression { Correlation: var (_, inner) } child }
+               && inner.Property is { } foreignKeyProperty
+                ? foreignKeyProperty.GetContainingForeignKeys()
+                    .Where(fk => fk.PrincipalEntityType.IsAssignableFrom(Soql.EntityType))
+                    .Select(fk => fk.PrincipalToDependent)
+                    .FirstOrDefault(n => n is { IsCollection: true })
+                : null;
+
+        private Expression TranslateCollection(Expression subquery, INavigationBase navigation, Type type, bool forInclude, Type? elementType = null)
         {
             // Only the queried object (not joined parents) can have child relationship subqueries, and a FromSoql
             // query's text can't be extended with one.
@@ -368,7 +454,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 translated.ShaperExpression,
                 child,
                 forInclude ? navigation : null,
-                navigation.TargetEntityType.ClrType,
+                elementType ?? navigation.TargetEntityType.ClrType,
                 type);
         }
     }
