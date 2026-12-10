@@ -211,7 +211,25 @@ var accounts = await context.Accounts
     .ToListAsync();
 ```
 
-Interpolated values are sent as escaped SOQL literals, so user input can't change the query; they're logged as `:p0` placeholders unless sensitive data logging is on. `FromSoqlRaw(string)` runs text as-is (never build it from user input). The query must select every field the entity maps, and can only be followed by `First`/`Single`, `Select`, `AsNoTracking` or `AsEnumerable`: SOQL can't wrap it in another query.
+Interpolated values are sent as escaped SOQL literals, so user input can't change the query; they're logged as `:p0` placeholders unless sensitive data logging is on. `FromSoqlRaw(string)` runs text as-is (never build it from user input). The query must select every field the entity maps.
+
+SOQL can't wrap a query in another, so LINQ operators after `FromSoql` are merged into its text:
+- `Where` is combined with its `WHERE`, including global query filters.
+- `OrderBy` replaces its `ORDER BY`.
+- `Take`/`Skip` become `LIMIT`/`OFFSET`, `Count`/`Any` become `COUNT()`, and `First`/`Single` add a `LIMIT`.
+- `Select` works as usual.
+
+```csharp
+var page = await context.Accounts
+    .FromSoql($"SELECT Id, Name, Industry FROM Account WHERE Industry = {industry} WITH SECURITY_ENFORCED")
+    .Where(a => a.Name.StartsWith("A"))
+    .OrderBy(a => a.Name)
+    .Take(20)
+    .ToListAsync();
+// SELECT Id, Name, Industry FROM Account WHERE (Industry = 'Energy') AND (Name LIKE 'A%') WITH SECURITY_ENFORCED ORDER BY Name ASC LIMIT 20
+```
+
+Operators that would change what the text means fail with an explanation, e.g. a filter after its `LIMIT`, `GROUP BY` or `OFFSET`. So do joins through navigations, which would need fields the text doesn't select.
 
 ## Saving
 

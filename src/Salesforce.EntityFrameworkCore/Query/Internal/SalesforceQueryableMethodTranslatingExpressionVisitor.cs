@@ -85,22 +85,51 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         return false;
     }
 
+    /// <summary>
+    /// A FromSoql query onto which an operator can be composed: <paramref name="allowed"/> decides from the SOQL's own
+    /// clauses (e.g. a filter can't be added after its LIMIT). Otherwise explains why not.
+    /// </summary>
+    private bool TryGetComposableRaw(
+        ShapedQueryExpression source, string operation, Func<SoqlClauses, SoqlExpression, bool> allowed, out SoqlExpression soql)
+    {
+        soql = null!;
+        if (source.QueryExpression is not SoqlExpression { IsRaw: true, IsCount: false } raw)
+        {
+            return false;
+        }
+
+        var clauses = SoqlClauses.Parse(raw.RawSoql!);
+        if (clauses == null || !allowed(clauses, raw))
+        {
+            AddTranslationErrorDetails(
+                $"{operation} can't be composed onto this FromSoql query (after its GROUP BY, LIMIT or OFFSET, or onto "
+                + "text that isn't SELECT ... FROM ...): put it in the SOQL, or call AsEnumerable() first.");
+            return false;
+        }
+
+        soql = raw;
+        return true;
+    }
+
     #region Filtering, ordering and paging
 
     protected override ShapedQueryExpression? TranslateWhere(ShapedQueryExpression source, LambdaExpression predicate)
     {
+        // FromSoql: combined with the SOQL's own WHERE.
         if (source.QueryExpression is SoqlExpression { IsRaw: true })
         {
-            AddTranslationErrorDetails(
-                "A FromSoql query can't be filtered further: put the condition in the SOQL. If the entity has a global "
-                + "query filter, call IgnoreQueryFilters() and include the filter's condition in the SOQL.");
+            if (!TryGetComposableRaw(source, "A filter",
+                    (c, raw) => c is { GroupBy: null, Limit: null, Offset: null } && !raw.HasLimitOrOffset, out _))
+            {
+                return null;
+            }
+        }
+        else if (!TryGetComposable(source, out _) || ((SoqlExpression)source.QueryExpression).HasLimitOrOffset)
+        {
             return null;
         }
 
-        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset)
-        {
-            return null;
-        }
+        var soql = (SoqlExpression)source.QueryExpression;
 
         var translator = Translator(soql);
         var body = Body(predicate, source.ShaperExpression);
@@ -139,7 +168,18 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     private ShapedQueryExpression? TranslateOrdering(ShapedQueryExpression source, LambdaExpression keySelector, bool ascending, bool thenBy)
     {
-        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || (thenBy && soql.Orderings.Count == 0))
+        SoqlExpression soql;
+        if (source.QueryExpression is SoqlExpression { IsRaw: true })
+        {
+            // FromSoql: replaces the SOQL's ORDER BY.
+            if (!TryGetComposableRaw(source, "An ordering",
+                    (c, raw) => c is { Limit: null, Offset: null, GroupBy: null } && !raw.HasLimitOrOffset, out soql)
+                || (thenBy && soql.Orderings.Count == 0))
+            {
+                return null;
+            }
+        }
+        else if (!TryGetComposable(source, out soql) || soql.HasLimitOrOffset || (thenBy && soql.Orderings.Count == 0))
         {
             return null;
         }
@@ -178,7 +218,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     protected override ShapedQueryExpression? TranslateTake(ShapedQueryExpression source, Expression count)
     {
         // Take after Take would need min(a, b); not worth emulating.
-        if (!TryGetComposable(source, out var soql) || soql.Limit != null || !IsValue(count))
+        if (!IsValue(count)
+            || (TryGetComposable(source, out var soql)
+                ? soql.Limit != null
+                : !TryGetComposableRaw(source, "Take", (c, raw) => c.Limit == null && raw.Limit == null, out soql)))
         {
             return null;
         }
@@ -189,7 +232,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     protected override ShapedQueryExpression? TranslateSkip(ShapedQueryExpression source, Expression count)
     {
         // SOQL applies OFFSET before LIMIT, so Take(n).Skip(m) can't be expressed.
-        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || !IsValue(count))
+        if (!IsValue(count)
+            || (TryGetComposable(source, out var soql)
+                ? soql.HasLimitOrOffset
+                : !TryGetComposableRaw(source, "Skip",
+                    (c, raw) => c is { Limit: null, Offset: null } && !raw.HasLimitOrOffset, out soql)))
         {
             return null;
         }
@@ -941,9 +988,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     private ShapedQueryExpression? TranslateSingleResult(
         ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty, int limit)
     {
-        // FromSoql: the text can't get a LIMIT, so stop reading after the first row (First) or the second (Single, so
-        // that EF Core can detect more than one).
-        if (source.QueryExpression is SoqlExpression { IsRaw: true } rawSoql && predicate == null)
+        // FromSoql with its own LIMIT or OFFSET, which another LIMIT can't be combined with: stop reading after the
+        // first row (First) or the second (Single, so that EF Core can detect more than one).
+        if (source.QueryExpression is SoqlExpression { IsRaw: true } rawSoql && predicate == null
+            && (rawSoql.HasLimitOrOffset || SoqlClauses.Parse(rawSoql.RawSoql!) is not { Limit: null, Offset: null, GroupBy: null }))
         {
             source = source.UpdateQueryExpression(rawSoql.WithClientRowLimit(limit));
             if (source.ShaperExpression.Type != returnType)
@@ -963,7 +1011,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             }
         }
 
-        if (!TryGetComposable(source, out var soql) || soql.Limit != null)
+        if (TryGetComposable(source, out var soql) ? soql.Limit != null : !TryGetComposableRaw(source, "First/Single", (c, raw) => c.Limit == null && raw.Limit == null, out soql))
         {
             return null;
         }
@@ -1023,7 +1071,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         }
 
         // COUNT() doesn't apply LIMIT/OFFSET the way LINQ does; refuse rather than miscount.
-        if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || soql.GroupBy.Count > 0)
+        if (TryGetComposable(source, out var soql)
+                ? soql.HasLimitOrOffset || soql.GroupBy.Count > 0
+                : !TryGetComposableRaw(source, "Count",
+                    (c, raw) => c is { GroupBy: null, Limit: null, Offset: null } && !raw.HasLimitOrOffset, out soql))
         {
             return null;
         }

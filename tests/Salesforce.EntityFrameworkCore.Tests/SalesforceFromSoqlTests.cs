@@ -109,7 +109,7 @@ public class SalesforceFromSoqlTests
     }
 
     [Fact]
-    public async Task First_and_Single_work_without_changing_the_text()
+    public async Task First_and_Single_add_a_LIMIT_unless_the_text_has_one()
     {
         Returns("""{"Id":"001","Name":"Acme"}""");
         await using var context = CreateContext();
@@ -119,20 +119,21 @@ public class SalesforceFromSoqlTests
 
         Assert.Same(first, single);
         Assert.Equal("SELECT Id, Name FROM Account ORDER BY Name LIMIT 1", _executedSoql[0]);
-        Assert.Equal("SELECT Id, Name FROM Account WHERE Id = '001'", _executedSoql[1]);
+        Assert.Equal("SELECT Id, Name FROM Account WHERE Id = '001' LIMIT 2", _executedSoql[1]);
     }
 
     [Fact]
     public async Task First_takes_the_first_of_several_rows_and_Single_detects_several()
     {
-        // The constructor's mock returns two accounts.
+        // The constructor's mock returns two accounts. The text has its own LIMIT, so rows are counted on the client.
         await using var context = CreateContext();
 
-        var first = await context.Accounts.FromSoql($"SELECT Id, Name FROM Account ORDER BY Name").FirstAsync();
+        var first = await context.Accounts.FromSoql($"SELECT Id, Name FROM Account ORDER BY Name LIMIT 100").FirstAsync();
         Assert.Equal("Acme", first.Name);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            context.Accounts.FromSoql($"SELECT Id, Name FROM Account").SingleAsync());
+            context.Accounts.FromSoql($"SELECT Id, Name FROM Account LIMIT 100").SingleAsync());
+        Assert.All(_executedSoql, q => Assert.EndsWith("LIMIT 100", q));
     }
 
     [Fact]
@@ -156,15 +157,16 @@ public class SalesforceFromSoqlTests
     }
 
     [Fact]
-    public void Global_query_filters_explain_how_to_use_FromSoql()
+    public void Global_query_filters_apply_to_FromSoql()
     {
         using var context = new FilteredContext(new DbContextOptionsBuilder<FilteredContext>().UseSalesforce(_client).Options);
 
-        var exception = Assert.Throws<InvalidOperationException>(() =>
-            context.Accounts.FromSoql($"SELECT Id, Name FROM Account").ToList());
+        context.Accounts.FromSoql($"SELECT Id, Name FROM Account WHERE Industry = 'Energy'").ToList();
+        context.Accounts.FromSoql($"SELECT Id, Name FROM Account").IgnoreQueryFilters().ToList();
 
-        Assert.Contains("IgnoreQueryFilters()", exception.Message);
-        Assert.Equal(2, context.Accounts.FromSoql($"SELECT Id, Name FROM Account").IgnoreQueryFilters().ToList().Count);
+        Assert.Equal(
+            ["SELECT Id, Name FROM Account WHERE (Industry = 'Energy') AND (Name != null)", "SELECT Id, Name FROM Account"],
+            _executedSoql);
     }
 
     private class FilteredContext(DbContextOptions options) : DbContext(options)
@@ -199,14 +201,61 @@ public class SalesforceFromSoqlTests
     }
 
     [Fact]
-    public void Composing_LINQ_operators_fails_clearly()
+    public void LINQ_operators_are_merged_into_the_SOQL()
+    {
+        using var context = CreateContext();
+        var industry = "Energy";
+        var name = "Acme";
+        var accounts = () => context.Accounts.FromSoql($"SELECT Id, Name FROM Account WHERE Industry = {industry} ORDER BY Name FOR VIEW");
+
+        accounts().Where(a => a.Name == name).ToList();
+        accounts().OrderByDescending(a => a.Id).Skip(10).Take(5).ToList();
+        context.Accounts.FromSoql($"SELECT Id, Name FROM Account").Where(a => a.Name!.StartsWith("A")).OrderBy(a => a.Name).ToList();
+
+        _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(JsonSerializer.Deserialize<SalesforceQueryResult>("""{"totalSize":7,"done":true,"records":[]}""")!);
+        Assert.Equal(7, accounts().Count(a => a.Name != null));
+
+        Assert.Equal(
+        [
+            "SELECT Id, Name FROM Account WHERE (Industry = 'Energy') AND (Name = 'Acme') ORDER BY Name FOR VIEW",
+            "SELECT Id, Name FROM Account WHERE Industry = 'Energy' ORDER BY Id DESC LIMIT 5 OFFSET 10 FOR VIEW",
+            "SELECT Id, Name FROM Account WHERE Name LIKE 'A%' ORDER BY Name ASC",
+            "SELECT COUNT() FROM Account WHERE (Industry = 'Energy') AND (Name != null)"
+        ], _executedSoql);
+    }
+
+    [Fact]
+    public void Keywords_in_literals_and_subqueries_are_not_clauses()
     {
         using var context = CreateContext();
 
+        context.Accounts
+            .FromSoql($"SELECT Id, Name, (SELECT Id FROM Contacts WHERE Title = 'VP' ORDER BY Name) FROM Account WHERE Name != 'LIMIT 5 WHERE x'")
+            .Where(a => a.Id != null)
+            .ToList();
+
+        Assert.Equal(
+            "SELECT Id, Name, (SELECT Id FROM Contacts WHERE Title = 'VP' ORDER BY Name) FROM Account WHERE (Name != 'LIMIT 5 WHERE x') AND (Id != null)",
+            _executedSoql.Single());
+    }
+
+    [Fact]
+    public void Operators_that_would_change_the_SOQL_s_meaning_fail_clearly()
+    {
+        using var context = CreateContext();
+
+        // A filter after LIMIT would filter the first rows only.
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.FromSoql($"SELECT Id, Name FROM Account LIMIT 10").Where(a => a.Name == "x").ToList());
+        Assert.Contains("A filter can't be composed onto this FromSoql query", exception.Message);
+
         Assert.Throws<InvalidOperationException>(() =>
-            context.Accounts.FromSoql($"SELECT Id, Name FROM Account").Where(a => a.Name == "x").ToList());
+            context.Accounts.FromSoql($"SELECT Id, Name FROM Account LIMIT 10").Take(5).ToList());
         Assert.Throws<InvalidOperationException>(() =>
-            context.Accounts.FromSoql($"SELECT Id, Name FROM Account").Count());
+            context.Accounts.FromSoql($"SELECT Id, Name FROM Account OFFSET 10").Count());
+        Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.FromSoql($"SELECT Id, Name FROM Account").Take(5).Where(a => a.Name == "x").ToList());
         Assert.Empty(_executedSoql);
     }
 

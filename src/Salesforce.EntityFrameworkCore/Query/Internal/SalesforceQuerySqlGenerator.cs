@@ -26,7 +26,10 @@ public class SalesforceQuerySqlGenerator
     {
         if (soql.RawSoql is { } raw)
         {
-            return GenerateRaw(raw, soql.RawArguments, parameterValues);
+            var text = GenerateRaw(raw, soql.RawArguments, parameterValues);
+            return soql is { Predicate: null, Orderings.Count: 0, Limit: null, Offset: null, IsCount: false }
+                ? text
+                : ComposeRaw(text, soql, parameterValues);
         }
 
         var builder = new StringBuilder("SELECT ");
@@ -76,6 +79,42 @@ public class SalesforceQuerySqlGenerator
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>LINQ operators composed onto FromSoql text: merged into its clauses (validated when translated).</summary>
+    private string ComposeRaw(string text, SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        var clauses = SoqlClauses.Parse(text)
+                      ?? throw new InvalidOperationException($"Can't compose a query onto the FromSoql text '{text}'.");
+
+        if (soql.Predicate != null)
+        {
+            var predicate = GeneratePredicate(soql.Predicate, parameterValues);
+            clauses = clauses with { Where = clauses.Where == null ? predicate : $"({clauses.Where}) AND {predicate}" };
+        }
+
+        if (soql.Orderings.Count > 0)
+        {
+            clauses = clauses with
+            {
+                OrderBy = string.Join(", ", soql.Orderings.Select(o => $"{o.Field.Expression} {(o.IsAscending ? "ASC" : "DESC")}"))
+            };
+        }
+
+        if (soql.Limit != null)
+        {
+            clauses = clauses with { Limit = GenerateInteger(soql.Limit, parameterValues) };
+        }
+
+        if (soql.Offset != null)
+        {
+            clauses = clauses with { Offset = GenerateInteger(soql.Offset, parameterValues) };
+        }
+
+        // COUNT() can't be ordered; FOR VIEW/REFERENCE/UPDATE can't be combined with it either.
+        return soql.IsCount
+            ? (clauses with { Select = "COUNT()", OrderBy = null, Tail = null }).ToString()
+            : clauses.ToString();
     }
 
     /// <summary>
