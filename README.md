@@ -217,6 +217,12 @@ dotnet test salesforce-ef.slnx
 
 The EF Core specification tests (`Northwind*`) run against a mock that returns no rows, so most of them fail by design. They track which query shapes translate, not result correctness.
 
+CI (`.github/workflows/ci.yml`) builds and runs the tests on every push to `master`/`initial` and on pull requests. It excludes the specification suite until its fixture is fixed:
+
+```powershell
+dotnet test salesforce-ef.slnx --filter "FullyQualifiedName!~Salesforce.EntityFrameworkCore.Query."
+```
+
 ### Live tests
 
 Tests in `tests/Salesforce.EntityFrameworkCore.Tests/Live` run against a real org and are skipped unless enabled. They create, update and delete `Account` and `Contact` records named `efcore-live-*` and clean them up afterwards. **Use a sandbox or developer org.**
