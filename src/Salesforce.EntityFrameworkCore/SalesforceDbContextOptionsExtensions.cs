@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Salesforce.Client;
 using Salesforce.Client.Configuration;
+using Salesforce.EntityFrameworkCore.Infrastructure;
 using Salesforce.EntityFrameworkCore.Infrastructure.Internal;
 
 namespace Salesforce.EntityFrameworkCore;
@@ -12,68 +13,94 @@ public static class SalesforceDbContextOptionsExtensions
     /// Uses Salesforce, resolving <see cref="ISalesforceClient"/> from the application's service provider
     /// (register it with <c>services.AddSalesforceClient()</c> and the context with <c>AddDbContext</c>).
     /// </summary>
-    public static DbContextOptionsBuilder UseSalesforce(this DbContextOptionsBuilder optionsBuilder)
-        => ApplyExtension(optionsBuilder, extension => extension);
+    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseCompositeGraphForLargeSaves()</c>.</param>
+    public static DbContextOptionsBuilder UseSalesforce(
+        this DbContextOptionsBuilder optionsBuilder,
+        Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction = null)
+        => ApplyExtension(optionsBuilder, extension => extension, salesforceOptionsAction);
 
     /// <summary>Uses Salesforce with connection and authentication settings configured in code.</summary>
-    public static DbContextOptionsBuilder UseSalesforce(this DbContextOptionsBuilder optionsBuilder, Action<SalesforceConfig> configure)
+    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseCompositeGraphForLargeSaves()</c>.</param>
+    public static DbContextOptionsBuilder UseSalesforce(
+        this DbContextOptionsBuilder optionsBuilder,
+        Action<SalesforceConfig> configure,
+        Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction = null)
     {
         ArgumentNullException.ThrowIfNull(configure);
 
         var config = new SalesforceConfig { DomainUrl = "", Authentication = null };
         configure(config);
 
-        return optionsBuilder.UseSalesforce(config);
+        return optionsBuilder.UseSalesforce(config, salesforceOptionsAction);
     }
 
     /// <summary>Uses Salesforce with the given connection and authentication settings.</summary>
-    public static DbContextOptionsBuilder UseSalesforce(this DbContextOptionsBuilder optionsBuilder, SalesforceConfig config)
+    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseCompositeGraphForLargeSaves()</c>.</param>
+    public static DbContextOptionsBuilder UseSalesforce(
+        this DbContextOptionsBuilder optionsBuilder,
+        SalesforceConfig config,
+        Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentException.ThrowIfNullOrWhiteSpace(config.DomainUrl, $"{nameof(config)}.{nameof(SalesforceConfig.DomainUrl)}");
 
-        return ApplyExtension(optionsBuilder, extension => extension.WithConfig(config));
+        return ApplyExtension(optionsBuilder, extension => extension.WithConfig(config), salesforceOptionsAction);
     }
 
     /// <summary>Uses Salesforce through the given client, e.g. one with a custom authentication handler.</summary>
-    public static DbContextOptionsBuilder UseSalesforce(this DbContextOptionsBuilder optionsBuilder, ISalesforceClient client)
+    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseCompositeGraphForLargeSaves()</c>.</param>
+    public static DbContextOptionsBuilder UseSalesforce(
+        this DbContextOptionsBuilder optionsBuilder,
+        ISalesforceClient client,
+        Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction = null)
     {
         ArgumentNullException.ThrowIfNull(client);
 
-        return ApplyExtension(optionsBuilder, extension => extension.WithClient(client));
+        return ApplyExtension(optionsBuilder, extension => extension.WithClient(client), salesforceOptionsAction);
     }
 
-    /// <inheritdoc cref="UseSalesforce(DbContextOptionsBuilder)" />
-    public static DbContextOptionsBuilder<TContext> UseSalesforce<TContext>(this DbContextOptionsBuilder<TContext> optionsBuilder)
-        where TContext : DbContext
-        => (DbContextOptionsBuilder<TContext>)UseSalesforce((DbContextOptionsBuilder)optionsBuilder);
-
-    /// <inheritdoc cref="UseSalesforce(DbContextOptionsBuilder, Action{SalesforceConfig})" />
+    /// <inheritdoc cref="UseSalesforce(DbContextOptionsBuilder, Action{SalesforceDbContextOptionsBuilder})" />
     public static DbContextOptionsBuilder<TContext> UseSalesforce<TContext>(
-        this DbContextOptionsBuilder<TContext> optionsBuilder, Action<SalesforceConfig> configure)
+        this DbContextOptionsBuilder<TContext> optionsBuilder,
+        Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction = null)
         where TContext : DbContext
-        => (DbContextOptionsBuilder<TContext>)UseSalesforce((DbContextOptionsBuilder)optionsBuilder, configure);
+        => (DbContextOptionsBuilder<TContext>)UseSalesforce((DbContextOptionsBuilder)optionsBuilder, salesforceOptionsAction);
 
-    /// <inheritdoc cref="UseSalesforce(DbContextOptionsBuilder, SalesforceConfig)" />
+    /// <inheritdoc cref="UseSalesforce(DbContextOptionsBuilder, Action{SalesforceConfig}, Action{SalesforceDbContextOptionsBuilder})" />
     public static DbContextOptionsBuilder<TContext> UseSalesforce<TContext>(
-        this DbContextOptionsBuilder<TContext> optionsBuilder, SalesforceConfig config)
+        this DbContextOptionsBuilder<TContext> optionsBuilder,
+        Action<SalesforceConfig> configure,
+        Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction = null)
         where TContext : DbContext
-        => (DbContextOptionsBuilder<TContext>)UseSalesforce((DbContextOptionsBuilder)optionsBuilder, config);
+        => (DbContextOptionsBuilder<TContext>)UseSalesforce((DbContextOptionsBuilder)optionsBuilder, configure, salesforceOptionsAction);
 
-    /// <inheritdoc cref="UseSalesforce(DbContextOptionsBuilder, ISalesforceClient)" />
+    /// <inheritdoc cref="UseSalesforce(DbContextOptionsBuilder, SalesforceConfig, Action{SalesforceDbContextOptionsBuilder})" />
     public static DbContextOptionsBuilder<TContext> UseSalesforce<TContext>(
-        this DbContextOptionsBuilder<TContext> optionsBuilder, ISalesforceClient client)
+        this DbContextOptionsBuilder<TContext> optionsBuilder,
+        SalesforceConfig config,
+        Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction = null)
         where TContext : DbContext
-        => (DbContextOptionsBuilder<TContext>)UseSalesforce((DbContextOptionsBuilder)optionsBuilder, client);
+        => (DbContextOptionsBuilder<TContext>)UseSalesforce((DbContextOptionsBuilder)optionsBuilder, config, salesforceOptionsAction);
+
+    /// <inheritdoc cref="UseSalesforce(DbContextOptionsBuilder, ISalesforceClient, Action{SalesforceDbContextOptionsBuilder})" />
+    public static DbContextOptionsBuilder<TContext> UseSalesforce<TContext>(
+        this DbContextOptionsBuilder<TContext> optionsBuilder,
+        ISalesforceClient client,
+        Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction = null)
+        where TContext : DbContext
+        => (DbContextOptionsBuilder<TContext>)UseSalesforce((DbContextOptionsBuilder)optionsBuilder, client, salesforceOptionsAction);
 
     private static DbContextOptionsBuilder ApplyExtension(
         DbContextOptionsBuilder optionsBuilder,
-        Func<SalesforceOptionsExtension, SalesforceOptionsExtension> configure)
+        Func<SalesforceOptionsExtension, SalesforceOptionsExtension> configure,
+        Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction)
     {
         ArgumentNullException.ThrowIfNull(optionsBuilder);
 
         var extension = optionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
         ((IDbContextOptionsBuilderInfrastructure)optionsBuilder).AddOrUpdateExtension(configure(extension));
+
+        salesforceOptionsAction?.Invoke(new SalesforceDbContextOptionsBuilder(optionsBuilder));
 
         return optionsBuilder;
     }

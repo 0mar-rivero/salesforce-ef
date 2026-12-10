@@ -207,7 +207,15 @@ Interpolated values are sent as escaped SOQL literals, so user input can't chang
 
 Store-generated fields such as `LastModifiedDate` are read back within the same request, so tracked entities stay current.
 
-The Composite API allows 25 operations per request (an insert or update with store-generated fields counts as two). Larger saves are split into several requests: each is atomic, but a failure in a later request does not roll back earlier ones. A `SalesforceEventId.SaveSpansMultipleRequests` warning is logged when this happens. If a later request fails, the entities saved by earlier requests are marked as saved (with their new Ids), so calling `SaveChanges` again only retries the rest.
+The Composite API allows 25 operations per request (an insert or update with store-generated fields counts as two). Larger saves are split into several requests: each is atomic, but a failure in a later request does not roll back earlier ones. A `SalesforceEventId.SaveSpansMultipleRequests` warning is logged when this happens.
+
+To make such saves atomic too, opt in to the Composite Graph API, which applies up to 500 operations all-or-nothing:
+
+```csharp
+options.UseSalesforce(config, o => o.UseCompositeGraphForLargeSaves());
+```
+
+Saves that fit one composite request are unaffected. For larger ones, the graph holds the writes, and store-generated values (`LastModifiedDate`, ...) are read back after it commits, in separate requests. Saves over 500 operations are split into several graphs. This option isn't yet verified against a live org; the live tests include it. If a later request fails, the entities saved by earlier requests are marked as saved (with their new Ids), so calling `SaveChanges` again only retries the rest.
 
 Removing an entity and adding a new instance with the same `Id` updates the record, replacing every writable field.
 

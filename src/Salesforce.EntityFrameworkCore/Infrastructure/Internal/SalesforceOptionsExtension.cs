@@ -32,11 +32,18 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
     {
         Config = copyFrom.Config;
         Client = copyFrom.Client;
+        UseCompositeGraph = copyFrom.UseCompositeGraph;
     }
 
     public SalesforceConfig? Config { get; private set; }
 
     public ISalesforceClient? Client { get; private set; }
+
+    /// <summary>Save changes that don't fit one composite request as an all-or-nothing composite graph.</summary>
+    public bool UseCompositeGraph { get; private set; }
+
+    public SalesforceOptionsExtension WithCompositeGraph(bool enabled)
+        => new SalesforceOptionsExtension(this) { UseCompositeGraph = enabled };
 
     public DbContextOptionsExtensionInfo Info => _info ??= new ExtensionInfo(this);
 

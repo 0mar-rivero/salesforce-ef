@@ -39,7 +39,8 @@ public class SalesforceDatabase(
     IDiagnosticsLogger<DbLoggerCategory.Database.Command> commandLogger,
     IDiagnosticsLogger<DbLoggerCategory.Update> updateLogger,
     SalesforceUpsertTracker upsertTracker,
-    ICurrentDbContext currentContext)
+    ICurrentDbContext currentContext,
+    IDbContextOptions contextOptions)
     : Database(dependencies)
 {
     public override int SaveChanges(IList<IUpdateEntry> entries)
@@ -58,7 +59,16 @@ public class SalesforceDatabase(
 
         CheckUpserts(ordered);
 
-        var batches = Batch(ordered);
+        var batches = Batch(ordered, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true);
+
+        // Opt-in: a save that doesn't fit one composite request is sent as an all-or-nothing composite graph instead.
+        var useGraph = batches.Count > 1
+                       && contextOptions.FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.UseCompositeGraph == true;
+        if (useGraph)
+        {
+            batches = Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false);
+        }
+
         if (batches.Count > 1)
         {
             updateLogger.SaveSpansMultipleRequests(ordered.Count, batches.Count);
@@ -109,17 +119,29 @@ public class SalesforceDatabase(
                 return;
             }
 
-            var subrequests = batch.SelectMany(o => o.Subrequests).ToList();
+            // In a graph, only the writes: store-generated values are read back after it commits.
+            var subrequests = useGraph
+                ? batch.Select(o => o.Subrequests[0]).ToList()
+                : batch.SelectMany(o => o.Subrequests).ToList();
             IReadOnlyList<SalesforceCompositeSubresponse> results;
 
             var stopwatch = Stopwatch.StartNew();
             try
             {
-                results = async
-                    ? await salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: true, cancellationToken).ConfigureAwait(false)
-                    // On the thread pool, so blocking can't deadlock under a synchronization context.
-                    : Task.Run(() => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: true, cancellationToken), cancellationToken)
-                        .GetAwaiter().GetResult();
+                if (useGraph)
+                {
+                    var graph = await RunAsync(ct => salesforceClient.ExecuteGraphAsync(subrequests, ct)).ConfigureAwait(false);
+                    results = graph.Responses;
+                    if (!graph.IsSuccessful && results.All(r => r.IsSuccess))
+                    {
+                        throw new SalesforceApiException(System.Net.HttpStatusCode.BadRequest,
+                            [new SalesforceError("GRAPH_FAILED", "The composite graph wasn't applied, and no operation reported why.")], null);
+                    }
+                }
+                else
+                {
+                    results = await RunAsync(ct => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: true, ct)).ConfigureAwait(false);
+                }
             }
             catch (SalesforceApiException e)
             {
@@ -133,6 +155,11 @@ public class SalesforceDatabase(
 
             var resultsById = results.ToDictionary(r => r.ReferenceId);
             ThrowIfFailed(batch, resultsById, saved);
+
+            if (useGraph)
+            {
+                await RefreshAfterGraphAsync(batch, resultsById).ConfigureAwait(false);
+            }
 
             foreach (var operation in batch)
             {
@@ -149,6 +176,38 @@ public class SalesforceDatabase(
                 upsertTracker.Unmark(operation.Entry);
             }
         }
+
+        // The graph is committed; read back store-generated values (e.g. LastModifiedDate) of the records it wrote.
+        // A failed read can't undo the save, so it's skipped: the values are just not refreshed.
+        async Task RefreshAfterGraphAsync(List<SaveOperation> batch, Dictionary<string, SalesforceCompositeSubresponse> resultsById)
+        {
+            var reads = batch
+                .Where(o => o.Subrequests.Count > 1)
+                .Select(o => o.ResolveRefresh(resultsById))
+                .OfType<SalesforceCompositeSubrequest>()
+                .ToList();
+
+            foreach (var chunk in reads.Chunk(SalesforceClient.MaxCompositeSubrequests))
+            {
+                try
+                {
+                    var refreshed = await RunAsync(ct => salesforceClient.ExecuteCompositeAsync(chunk, allOrNone: false, ct)).ConfigureAwait(false);
+                    foreach (var result in refreshed.Where(r => r.IsSuccess))
+                    {
+                        resultsById[result.ReferenceId] = result;
+                    }
+                }
+                catch (SalesforceApiException)
+                {
+                }
+            }
+        }
+
+        // On the thread pool when synchronous, so blocking can't deadlock under a synchronization context.
+        async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> call)
+            => async
+                ? await call(cancellationToken).ConfigureAwait(false)
+                : Task.Run(() => call(cancellationToken), cancellationToken).GetAwaiter().GetResult();
     }
 
     /// <summary>
@@ -299,8 +358,8 @@ public class SalesforceDatabase(
         return entry.HasTemporaryValue(key) ? entry.GetCurrentValue(key) as string : null;
     }
 
-    /// <summary>Splits entries into composite requests of at most 25 subrequests.</summary>
-    private static List<List<IUpdateEntry>> Batch(List<IUpdateEntry> entries)
+    /// <summary>Splits entries into requests of at most <paramref name="maxSize"/> subrequests.</summary>
+    private static List<List<IUpdateEntry>> Batch(List<IUpdateEntry> entries, int maxSize, bool countRefreshes)
     {
         var batches = new List<List<IUpdateEntry>>();
         var current = new List<IUpdateEntry>();
@@ -310,7 +369,7 @@ public class SalesforceDatabase(
         {
             // A write and the read-back of its store-generated values must be in the same request.
             var keyProperty = GetIdProperty(entry.EntityType);
-            var entrySize = 1 + ((IsReplacement(entry) ? EntityState.Modified : entry.EntityState) switch
+            var entrySize = 1 + (!countRefreshes ? 0 : (IsReplacement(entry) ? EntityState.Modified : entry.EntityState) switch
             {
                 // Upserts also re-read fields set on update, so count both to be safe.
                 EntityState.Added => GetRefreshProperties(entry.EntityType, keyProperty, ValueGenerated.OnAdd | ValueGenerated.OnUpdate).Any() ? 1 : 0,
@@ -318,7 +377,7 @@ public class SalesforceDatabase(
                 _ => 0
             });
 
-            if (size + entrySize > SalesforceClient.MaxCompositeSubrequests)
+            if (size + entrySize > maxSize)
             {
                 batches.Add(current);
                 current = [];
@@ -699,6 +758,24 @@ public class SalesforceDatabase(
         public string? TemporaryKey { get; }
         public IReadOnlyList<SalesforceCompositeSubrequest> Subrequests { get; }
 
+        /// <summary>
+        /// The read-back of store-generated values, with a reference to this request's insert (<c>@{opN.id}</c>) replaced
+        /// by the new record's Id, for running after a graph commits.
+        /// </summary>
+        public SalesforceCompositeSubrequest? ResolveRefresh(Dictionary<string, SalesforceCompositeSubresponse> results)
+        {
+            var refresh = Subrequests[1];
+            var reference = $"@{{{Subrequests[0].ReferenceId}.id}}";
+            if (!refresh.Url.Contains(reference))
+            {
+                return refresh;
+            }
+
+            return results.TryGetValue(Subrequests[0].ReferenceId, out var written) && written.Body.TryGetProperty("id", out var id)
+                ? refresh with { Url = refresh.Url.Replace(reference, Uri.EscapeDataString(id.GetString()!)) }
+                : null;
+        }
+
         /// <summary>Writes back store-generated values; returns the new record's Id for an insert.</summary>
         public string? ApplyResults(Dictionary<string, SalesforceCompositeSubresponse> results)
         {
@@ -711,7 +788,7 @@ public class SalesforceDatabase(
                 Entry.SetStoreGeneratedValue(_keyProperty, createdId);
             }
 
-            if (Subrequests.Count > 1 && results.TryGetValue(Subrequests[1].ReferenceId, out var refreshed))
+            if (Subrequests.Count > 1 && results.TryGetValue(Subrequests[1].ReferenceId, out var refreshed) && refreshed.IsSuccess)
             {
                 foreach (var property in _refreshProperties)
                 {

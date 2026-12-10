@@ -2,7 +2,7 @@
 
 Planned work, roughly in priority order.
 
-Done so far: polymorphic lookups (`TYPEOF`); `ConvertTimezone`; NuGet packages built in CI; samples under `samples/`; compound fields as complex types; `ConvertCurrency`; counting groups and distinct values; `ExecuteUpdate`/`ExecuteDelete`; `Distinct`; checking the model against the org (`ValidateSalesforceModelAsync`); upsert by external Id; raw SOQL (`FromSoql`); specification tests checked against Northwind data with a failure baseline in CI; configuration and validation; client credentials and JWT bearer authentication; LINQ→SOQL for objects and their parent/child relationships (includes, relationship paths, semi-joins); aggregates and `GroupBy`; date functions and literals; `queryAll`; automatic splitting of long `IN` lists; change tracking; atomic composite saves (including new parents with children); optimistic concurrency; logging; model validation; retries, timeouts and API-limit tracking; deadlock-safe sync calls; and opt-in live tests.
+Done so far: opt-in atomic large saves (Composite Graph); polymorphic lookups (`TYPEOF`); `ConvertTimezone`; NuGet packages built in CI; samples under `samples/`; compound fields as complex types; `ConvertCurrency`; counting groups and distinct values; `ExecuteUpdate`/`ExecuteDelete`; `Distinct`; checking the model against the org (`ValidateSalesforceModelAsync`); upsert by external Id; raw SOQL (`FromSoql`); specification tests checked against Northwind data with a failure baseline in CI; configuration and validation; client credentials and JWT bearer authentication; LINQ→SOQL for objects and their parent/child relationships (includes, relationship paths, semi-joins); aggregates and `GroupBy`; date functions and literals; `queryAll`; automatic splitting of long `IN` lists; change tracking; atomic composite saves (including new parents with children); optimistic concurrency; logging; model validation; retries, timeouts and API-limit tracking; deadlock-safe sync calls; and opt-in live tests.
 
 ## Gaps users will hit quickly
 
@@ -37,5 +37,5 @@ Sync calls currently run their async HTTP calls on the thread pool and block. A 
 
 ## Follow-ups from the save/concurrency work
 
-- **Saves over 25 operations aren't fully atomic.** They're split into several composite requests. The Composite Graph API (up to 500 nodes per all-or-nothing graph) could make them atomic. Confirm that it supports per-node `httpHeaders` for `If-Unmodified-Since`.
+- **Verify Composite Graph saves against an org.** `UseCompositeGraphForLargeSaves()` is opt-in because the Graph API's behavior (subrequest headers such as `If-Unmodified-Since`, response format) couldn't be confirmed from the docs. Once the live test passes, consider making it the default.
 - **Concurrency precision is one second.** `If-Unmodified-Since` can't detect a competing change within the same second as the loaded version. ETag/`If-Match` might be an option where Salesforce supports it.
