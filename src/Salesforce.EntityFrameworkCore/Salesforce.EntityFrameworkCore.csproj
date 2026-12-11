@@ -3,7 +3,20 @@
     <ItemGroup>
       <ProjectReference Include="..\Salesforce.Rest\Salesforce.Rest.csproj" />
       <ProjectReference Include="..\Salesforce.Bulk\Salesforce.Bulk.csproj" />
+      <!-- The source generator for [SalesforcePolymorphic] structs: built first, packed as an analyzer for apps. -->
+      <ProjectReference Include="..\Salesforce.EntityFrameworkCore.Generators\Salesforce.EntityFrameworkCore.Generators.csproj"
+                        ReferenceOutputAssembly="false" PrivateAssets="all" />
     </ItemGroup>
+
+    <!-- Packs the generator from wherever its build put it (custom output paths included), as an analyzer. -->
+    <Target Name="PackPolymorphicGenerator" BeforeTargets="_GetPackageFiles">
+      <MSBuild Projects="..\Salesforce.EntityFrameworkCore.Generators\Salesforce.EntityFrameworkCore.Generators.csproj" Targets="GetTargetPath">
+        <Output TaskParameter="TargetOutputs" ItemName="_SalesforceGenerator" />
+      </MSBuild>
+      <ItemGroup>
+        <None Include="@(_SalesforceGenerator)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+      </ItemGroup>
+    </Target>
 
     <ItemGroup>
       <PackageReference Include="Microsoft.EntityFrameworkCore" Version="$(EfCoreVersion)" />
