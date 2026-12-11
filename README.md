@@ -271,7 +271,7 @@ Results larger than one batch are paged automatically via `nextRecordsUrl`. Quer
 
 Related data can also be loaded later: explicitly (`await context.Entry(account).Collection(a => a.Contacts).LoadAsync()`, or `.Query()` to filter or count it) or lazily with `UseLazyLoadingProxies()` (Microsoft.EntityFrameworkCore.Proxies) and `virtual` navigations. Each load is a query.
 
-For faster startup (and trimming/AOT), generate a compiled model with `dotnet ef dbcontext optimize` (the startup project needs Microsoft.EntityFrameworkCore.Design, and the configuration the context needs to be created; nothing connects to Salesforce). Every feature of the provider works with it.
+For faster startup, generate a compiled model with `dotnet ef dbcontext optimize` (the startup project needs Microsoft.EntityFrameworkCore.Design, and the configuration the context needs to be created; nothing connects to Salesforce). The provider's features work with it, and with models generated with `--nativeaot`; publishing an app with native AOT hasn't been tested.
 
 Anything else (`Distinct` after `Take`, arbitrary joins, returning whole groups, filtering after `Take`, methods without a SOQL equivalent) fails with EF Core's standard "could not be translated" exception. Add `AsEnumerable()` to evaluate the rest on the client.
 

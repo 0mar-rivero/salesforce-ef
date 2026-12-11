@@ -62,8 +62,10 @@ public class SalesforceCompiledModelTests
             });
     }
 
-    [Fact]
-    public async Task A_compiled_model_generates_compiles_and_runs()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_compiled_model_generates_compiles_and_runs(bool forNativeAot)
     {
         // Generate, as the EF Core tools do with the provider's design-time services.
         IReadOnlyCollection<ScaffoldedFile> files;
@@ -77,13 +79,15 @@ public class SalesforceCompiledModelTests
                 ContextType = typeof(CompiledContext),
                 ModelNamespace = "Generated",
                 Language = "C#",
-                UseNullableReferenceTypes = true
+                UseNullableReferenceTypes = true,
+                ForNativeAot = forNativeAot
             };
             files = provider.GetRequiredService<ICompiledModelCodeGeneratorSelector>().Select(options)
                 .GenerateModel(context.GetService<IDesignTimeModel>().Model, options);
         }
 
-        var model = (IModel)Compile(files).GetType("Generated.CompiledContextModel")!
+        var loadContext = new AssemblyLoadContext("CompiledModel", isCollectible: true);
+        var model = (IModel)Compile(files, loadContext).GetType("Generated.CompiledContextModel")!
             .GetProperty("Instance", BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
 
         await using var compiled = new CompiledContext(new DbContextOptionsBuilder<CompiledContext>().UseModel(model).UseSalesforce(_client).Options);
@@ -117,9 +121,10 @@ public class SalesforceCompiledModelTests
         Assert.Contains("Interests__c INCLUDES ('Golf')", _executedSoql[0]);
         Assert.Contains("BillingCity = 'Paris'", _executedSoql[0]);
         Assert.Contains("TYPEOF What WHEN Account THEN", _executedSoql[1]);
+        loadContext.Unload();
     }
 
-    private static Assembly Compile(IReadOnlyCollection<ScaffoldedFile> files)
+    private static Assembly Compile(IReadOnlyCollection<ScaffoldedFile> files, AssemblyLoadContext loadContext)
     {
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
@@ -142,6 +147,6 @@ public class SalesforceCompiledModelTests
         Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors.Take(20)));
 
         stream.Position = 0;
-        return AssemblyLoadContext.Default.LoadFromStream(stream);
+        return loadContext.LoadFromStream(stream);
     }
 }
