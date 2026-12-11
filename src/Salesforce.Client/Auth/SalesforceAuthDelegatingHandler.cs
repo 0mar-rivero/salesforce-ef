@@ -30,13 +30,11 @@ public class SalesforceAuthDelegatingHandler(
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var authenticator = GetAuthenticator();
-        var cacheKey = GetCacheKey(authenticator);
-
-        var token = await cache.GetOrCreateAsync(
-            cacheKey,
-            authenticator,
-            static async (state, ct) => await state.GetTokenAsync(ct).ConfigureAwait(false),
+        var source = await GetTokenSourceAsync(request, cancellationToken).ConfigureAwait(false);
+        var token = source.Token ?? await cache.GetOrCreateAsync(
+            source.CacheKey!,
+            source.Fetch!,
+            static async (fetch, ct) => await fetch(ct).ConfigureAwait(false),
             _cacheOptions,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
@@ -44,7 +42,8 @@ public class SalesforceAuthDelegatingHandler(
 
         var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
-        if (response.StatusCode is not HttpStatusCode.Unauthorized)
+        // A token the user supplied can't be refreshed here.
+        if (response.StatusCode is not HttpStatusCode.Unauthorized || source.Fetch == null)
         {
             return response;
         }
@@ -52,8 +51,8 @@ public class SalesforceAuthDelegatingHandler(
         // The cached token was most likely revoked or expired early; refresh it and retry once.
         response.Dispose();
 
-        token = await authenticator.GetTokenAsync(cancellationToken).ConfigureAwait(false);
-        await cache.SetAsync(cacheKey, token, _cacheOptions, cancellationToken: cancellationToken).ConfigureAwait(false);
+        token = await source.Fetch(cancellationToken).ConfigureAwait(false);
+        await cache.SetAsync(source.CacheKey!, token, _cacheOptions, cancellationToken: cancellationToken).ConfigureAwait(false);
 
         // A request message can only be sent once, so the retry needs a copy.
         var retry = CloneRequest(request);
@@ -68,30 +67,31 @@ public class SalesforceAuthDelegatingHandler(
     /// </summary>
     protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var authenticator = GetAuthenticator();
-        var cacheKey = GetCacheKey(authenticator);
-
         // Started on the thread pool, so continuations of a token request (whose code may not use ConfigureAwait(false))
-        // never need this thread's synchronization context. On a cache hit this completes immediately.
-        var token = Wait(() => cache.GetOrCreateAsync(
-            cacheKey,
-            authenticator,
-            static async (state, ct) => await state.GetTokenAsync(ct).ConfigureAwait(false),
+        // never need this thread's synchronization context. On a cache hit this completes immediately. Without a user
+        // context, the token source is known without any asynchronous work.
+        var source = request.Options.TryGetValue(SalesforceRequestOptions.UserContext, out _)
+            ? Wait(() => GetTokenSourceAsync(request, cancellationToken).AsTask(), cancellationToken)
+            : GetDefaultTokenSource();
+        var token = source.Token ?? Wait(() => cache.GetOrCreateAsync(
+            source.CacheKey!,
+            source.Fetch!,
+            static async (fetch, ct) => await fetch(ct).ConfigureAwait(false),
             _cacheOptions,
             cancellationToken: cancellationToken).AsTask(), cancellationToken);
 
         Authorize(request, token);
 
         var response = base.Send(request, cancellationToken);
-        if (response.StatusCode is not HttpStatusCode.Unauthorized)
+        if (response.StatusCode is not HttpStatusCode.Unauthorized || source.Fetch == null)
         {
             return response;
         }
 
         response.Dispose();
 
-        token = Wait(() => authenticator.GetTokenAsync(cancellationToken), cancellationToken);
-        Wait(() => cache.SetAsync(cacheKey, token, _cacheOptions, cancellationToken: cancellationToken).AsTask(), cancellationToken);
+        token = Wait(() => source.Fetch(cancellationToken), cancellationToken);
+        Wait(() => cache.SetAsync(source.CacheKey!, token, _cacheOptions, cancellationToken: cancellationToken).AsTask(), cancellationToken);
 
         var retry = CloneRequest(request);
         Authorize(retry, token);
@@ -142,6 +142,39 @@ public class SalesforceAuthDelegatingHandler(
         return clone;
     }
 
+    /// <summary>
+    /// Where the request's token comes from: a token the user supplied (<see cref="TokenSource.Token"/>), or a flow's token
+    /// cached under <see cref="TokenSource.CacheKey"/> (per user when acting as one).
+    /// </summary>
+    private sealed record TokenSource(SalesforceToken? Token, string? CacheKey, Func<CancellationToken, Task<SalesforceToken>>? Fetch);
+
+    private async ValueTask<TokenSource> GetTokenSourceAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        request.Options.TryGetValue(SalesforceRequestOptions.UserContext, out var user);
+        if (user != null && await user.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false) is { } userToken)
+        {
+            return new TokenSource(userToken, null, null);
+        }
+
+        var authenticator = GetAuthenticator();
+        if (user?.Username is { Length: > 0 } username)
+        {
+            return authenticator is JwtBearerAuthenticator jwt
+                ? new TokenSource(null, GetCacheKey(authenticator, username), ct => jwt.GetTokenAsync(username, ct))
+                : throw new InvalidOperationException(
+                    $"Acting as a user (ISalesforceUserContext.Username) requires the JWT bearer flow, not {authenticator.GetType().Name}. "
+                    + "Configure Salesforce:Authentication:Flow = JwtBearer, or return the user's own token from GetAccessTokenAsync.");
+        }
+
+        return GetDefaultTokenSource(authenticator);
+    }
+
+    private TokenSource GetDefaultTokenSource(ISalesforceAuthenticator? authenticator = null)
+    {
+        authenticator ??= GetAuthenticator();
+        return new TokenSource(null, GetCacheKey(authenticator, options.Value.Authentication?.Username), authenticator.GetTokenAsync);
+    }
+
     private ISalesforceAuthenticator GetAuthenticator()
         => options.Value.Authentication switch
         {
@@ -152,9 +185,10 @@ public class SalesforceAuthDelegatingHandler(
                                   ?? throw new InvalidOperationException($"No Salesforce authenticator is registered for the {flow} flow.")
         };
 
-    private string GetCacheKey(ISalesforceAuthenticator authenticator)
+    private string GetCacheKey(ISalesforceAuthenticator authenticator, string? username)
     {
         var config = options.Value;
-        return $"SalesforceToken:{authenticator.GetType().FullName}:{config.DomainUrl}:{config.Authentication?.ClientId}:{config.Authentication?.Username}";
+        // Usernames are case-insensitive: one cache entry (and token) per user.
+        return $"SalesforceToken:{authenticator.GetType().FullName}:{config.DomainUrl}:{config.Authentication?.ClientId}:{username?.ToLowerInvariant()}";
     }
 }
