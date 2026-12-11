@@ -23,6 +23,12 @@ public sealed class SalesforceScaffoldingOptions
     /// <summary>Use <c>LastModifiedDate</c> as an optimistic concurrency token (<c>If-Unmodified-Since</c> on saves).</summary>
     public bool ConcurrencyTokens { get; init; } = true;
 
+    /// <summary>
+    /// Generate a class deriving from the object's class for each of its active record types (an inheritance hierarchy
+    /// on <c>RecordType.DeveloperName</c>), so records are materialized as their record type's class.
+    /// </summary>
+    public bool RecordTypes { get; init; }
+
     /// <summary>Include fields Salesforce marks as deprecated and hidden.</summary>
     public bool IncludeDeprecatedFields { get; init; }
 }

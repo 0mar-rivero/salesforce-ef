@@ -281,6 +281,15 @@ public class SalesforceQueryingEnumerable<T>(
                         + "Select every field the entity maps.");
                 }
 
+                // A record type hierarchy's records are told apart by RecordType.DeveloperName ("RecordType": null without one).
+                if (soql.IsRaw && field.Property != null && Metadata.Internal.SalesforceRecordTypes.IsDiscriminator(field.Property)
+                    && !SalesforceValueReader.TryGetPath(record, "RecordType", out _))
+                {
+                    throw new InvalidOperationException(
+                        $"The FromSoql query didn't select RecordType.DeveloperName, which tells the types of the "
+                        + $"'{field.Property.DeclaringType.DisplayName()}' hierarchy apart. Select it, along with every field the hierarchy's types map.");
+                }
+
                 // Queries return binary fields as a URL to the content: one more request per value.
                 if (field.ProviderClrType == typeof(byte[])
                     && SalesforceValueReader.TryGetPath(record, field.ResultName, out var blob)

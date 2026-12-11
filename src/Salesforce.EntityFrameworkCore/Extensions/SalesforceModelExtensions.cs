@@ -172,7 +172,8 @@ public static class SalesforceModelExtensions
     /// <summary>Gets the Salesforce object API name the entity type is mapped to.</summary>
     public static string GetSalesforceObjectName(this IReadOnlyEntityType entityType)
         => entityType.FindAnnotation(SalesforceAnnotationNames.ObjectName)?.Value as string
-           ?? entityType.ClrType.Name;
+           // Types of an inheritance hierarchy (record types) map to the root's object.
+           ?? (entityType.BaseType != null ? entityType.GetRootType().GetSalesforceObjectName() : entityType.ClrType.Name);
 
     /// <summary>
     /// Maps the members of a complex property to fields named with this prefix: with <c>"Billing"</c>, an

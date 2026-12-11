@@ -17,12 +17,21 @@ public static partial class SalesforceValueReader
     public static object? ReadField(JsonElement record, SoqlField field)
     {
         // A parent mapped to a record type: null when the record's parent is of another record type.
-        if (field is { RecordType: { } recordType, RecordTypePath: { } recordTypePath }
+        if (field is { RecordTypes: { } recordTypes, RecordTypePath: { } recordTypePath }
             && !(TryGetPath(record, recordTypePath + ".RecordType.DeveloperName", out var actual)
                  && actual.ValueKind == JsonValueKind.String
-                 && string.Equals(actual.GetString(), recordType, StringComparison.OrdinalIgnoreCase)))
+                 && recordTypes.Contains(actual.GetString()!, StringComparer.OrdinalIgnoreCase)))
         {
             return null;
+        }
+
+        // A record type hierarchy's discriminator: other record types (and none) are the root's.
+        if (field.Property is { } property && Metadata.Internal.SalesforceRecordTypes.IsDiscriminator(property))
+        {
+            return Metadata.Internal.SalesforceRecordTypes.NormalizeDiscriminator(
+                property, field.PolymorphicType == null && TryGetPath(record, field.ResultName, out var value) && value.ValueKind == JsonValueKind.String
+                    ? value.GetString()
+                    : null);
         }
 
         JsonElement current;

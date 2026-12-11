@@ -76,7 +76,7 @@ public class SoqlTranslator(
                 var inner = StripConvert(instance);
                 if (inner is StructuralTypeShaperExpression shaper)
                 {
-                    return FromShaper(shaper, (shaper.StructuralType as IEntityType)?.FindProperty(member));
+                    return FromShaper(shaper, FindProperty(shaper.StructuralType as IEntityType, member));
                 }
 
                 // a.BillingAddress.City: a member of a complex property, read from the entity's value buffer.
@@ -159,6 +159,48 @@ public class SoqlTranslator(
             : null;
     }
 
+    private static SoqlNode TranslateEntityTypeCheck(IEntityType entityType, SoqlEntityBlock? block, Type type)
+    {
+        var path = block?.Path;
+
+        // A polymorphic parent is always loaded as the hierarchy's root (TYPEOF can't read its record type).
+        if (block?.PolymorphicType is { } polymorphicType)
+        {
+            return type.IsAssignableFrom(entityType.ClrType) ? PolymorphicTypeCheck(path!, polymorphicType) : new SoqlBool(false);
+        }
+
+        if (type.IsAssignableFrom(entityType.ClrType))
+        {
+            // A parent restricted to record types is null (absent) for others.
+            return path == null
+                ? new SoqlBool(true)
+                : Metadata.Internal.SalesforceRecordTypes.Filter(entityType) is { } filter
+                    ? RecordTypeCheck(path + ".", filter, equal: true)
+                    : ParentExists(path);
+        }
+
+        var matched = entityType.GetDerivedTypes().Where(t => !t.IsAbstract() && type.IsAssignableFrom(t.ClrType)).ToList();
+        var recordTypes = matched.Select(t => t.GetSalesforceRecordType()).OfType<string>().ToList();
+        if (matched.Count == 0 || recordTypes.Count != matched.Count)
+        {
+            // Not an entity type below this one (or, invalid, one without a record type).
+            return new SoqlBool(false);
+        }
+
+        return RecordTypeCheck(path == null ? "" : path + ".", recordTypes, equal: true);
+
+        static SoqlNode ParentExists(string parentPath)
+            => new SoqlBinary("!=", new SoqlField(parentPath + ".Id", typeof(string), null), new SoqlValue(Expression.Constant(null, typeof(string)), null));
+    }
+
+    /// <summary>A property of the entity type, or (for <c>((EnterpriseAccount)a).Tier</c>) of one of its derived types.</summary>
+    private static IProperty? FindProperty(IEntityType? entityType, MemberInfo member)
+        => entityType?.FindProperty(member)
+           ?? entityType?.GetDerivedTypes()
+               .Where(d => member.DeclaringType != null && member.DeclaringType.IsAssignableFrom(d.ClrType))
+               .Select(d => d.FindProperty(member))
+               .FirstOrDefault(p => p != null);
+
     private SoqlFieldReference? FromShaper(StructuralTypeShaperExpression shaper, IProperty? property)
     {
         if (property == null
@@ -169,7 +211,14 @@ public class SoqlTranslator(
 
         var isOuter = owner.QueryId != soql.QueryId;
         var projection = isOuter ? owner.Projection : soql.Projection;
-        var index = offset + property.GetIndex();
+        var block = (isOuter ? owner : soql).FindBlock(offset);
+        var position = block == null ? property.GetIndex() : Metadata.Internal.SalesforceRecordTypes.Position(block.EntityType, property);
+        if (position < 0)
+        {
+            return null;
+        }
+
+        var index = offset + position;
 
         // The projection no longer contains the entity (e.g. after an aggregate Select).
         return index < projection.Count && projection[index].Property == property
@@ -212,6 +261,15 @@ public class SoqlTranslator(
         {
             case ConstantExpression { Value: bool value }:
                 return new SoqlBool(value);
+
+            // a is EnterpriseAccount (a record type hierarchy) => RecordType.DeveloperName = 'Enterprise'
+            case TypeBinaryExpression { NodeType: ExpressionType.TypeIs, Expression: var tested, TypeOperand: var type }
+                when StripConvert(tested) is StructuralTypeShaperExpression
+                {
+                    StructuralType: IEntityType entityType,
+                    ValueBufferExpression: ProjectionBindingExpression { Index: { } offset, QueryExpression: SoqlExpression owner }
+                } && owner.QueryId == soql.QueryId:
+                return TranslateEntityTypeCheck(entityType, soql.FindBlock(offset), type);
 
             // t.What.Value is Account => What.Type = 'Account'
             case TypeBinaryExpression { NodeType: ExpressionType.TypeIs, Expression: var tested, TypeOperand: var type }
@@ -447,13 +505,20 @@ public class SoqlTranslator(
     }
 
     /// <summary>
-    /// <c>What.Type = 'Account'</c> for a polymorphic relationship, or <c>Account.RecordType.DeveloperName = 'Enterprise'</c>
-    /// for a parent mapped to a record type.
+    /// <c>RecordType.DeveloperName = 'Enterprise'</c> (or <c>IN (...)</c> for several), through a parent relationship when
+    /// <paramref name="pathPrefix"/> is set (<c>Account.</c>).
     /// </summary>
-    public static SoqlNode TypeCheck(string path, string type, bool isRecordType, bool equal)
-        => isRecordType
-            ? new SoqlBinary(equal ? "=" : "!=", new SoqlField(path + ".RecordType.DeveloperName", typeof(string), null), new SoqlValue(Expression.Constant(type), null))
-            : PolymorphicTypeCheck(path, type, equal);
+    public static SoqlNode RecordTypeCheck(string pathPrefix, IReadOnlyList<string> recordTypes, bool equal)
+    {
+        var field = new SoqlField(pathPrefix + Metadata.Internal.SalesforceRecordTypes.DiscriminatorField, typeof(string), null);
+        if (recordTypes.Count == 1)
+        {
+            return new SoqlBinary(equal ? "=" : "!=", field, new SoqlValue(Expression.Constant(recordTypes[0]), null));
+        }
+
+        var @in = new SoqlIn(field, recordTypes.Select(t => new SoqlValue(Expression.Constant(t), null)).ToList());
+        return equal ? @in : new SoqlNot(@in);
+    }
 
     /// <summary><c>What.Type = 'Account'</c>: the polymorphic relationship's parent is of this type.</summary>
     public static SoqlNode PolymorphicTypeCheck(string path, string type, bool equal = true)
@@ -466,12 +531,28 @@ public class SoqlTranslator(
     /// </summary>
     private SoqlNode? Polymorphic(SoqlField field, SoqlNode node, bool nullMatches)
     {
+        // ((EnterpriseAccount)a).Tier on a query of the hierarchy's root: the field is shared by all record types, but only
+        // the derived type's records have the property.
+        if (field is { RecordTypes: null, PolymorphicType: null, Property.DeclaringType: IEntityType { BaseType: not null } declaring }
+            && field.Name.EndsWith(field.Property.GetSalesforceFieldName(), StringComparison.Ordinal)
+            && Metadata.Internal.SalesforceRecordTypes.Filter(declaring) is { } filter)
+        {
+            var prefix = field.Name[..^field.Property.GetSalesforceFieldName().Length];
+            var restricted = prefix.Length == 0
+                ? !declaring.IsAssignableFrom(soql.EntityType)
+                : soql.Blocks.FirstOrDefault(b => b.Path + "." == prefix) is { } parent && !declaring.IsAssignableFrom(parent.EntityType);
+            if (restricted)
+            {
+                node = new SoqlBinary("AND", RecordTypeCheck(prefix, filter, equal: true), node);
+            }
+        }
+
         // A field of a parent mapped to a record type: the same, with the parent's record type.
-        if (field is { PolymorphicType: null, RecordType: { } recordType, RecordTypePath: { } recordTypePath })
+        if (field is { PolymorphicType: null, RecordTypes: { } recordTypes, RecordTypePath: { } recordTypePath })
         {
             return nullMatches
-                ? new SoqlBinary("OR", TypeCheck(recordTypePath, recordType, isRecordType: true, equal: false), node)
-                : new SoqlBinary("AND", TypeCheck(recordTypePath, recordType, isRecordType: true, equal: true), node);
+                ? new SoqlBinary("OR", RecordTypeCheck(recordTypePath + ".", recordTypes, equal: false), node)
+                : new SoqlBinary("AND", RecordTypeCheck(recordTypePath + ".", recordTypes, equal: true), node);
         }
 
         if (field.PolymorphicType is not { } type)
@@ -497,10 +578,10 @@ public class SoqlTranslator(
     /// </summary>
     private SoqlNode? PolymorphicComparison(SoqlField field, SoqlBinary comparison, SoqlNode value)
     {
-        if (field is { PolymorphicType: null, RecordType: { } recordType, RecordTypePath: { } recordTypePath })
+        if (field is { PolymorphicType: null, RecordTypes: { } recordTypes, RecordTypePath: { } recordTypePath })
         {
             return comparison.Operator is ("=" or "!=") && value is SoqlValue recordTypeValue
-                ? new SoqlPolymorphicComparison(recordTypePath, recordType, comparison, recordTypeValue, IsRecordType: true)
+                ? new SoqlPolymorphicComparison(recordTypePath, "", comparison, recordTypeValue, recordTypes)
                 : Polymorphic(field, comparison, nullMatches: false);
         }
 

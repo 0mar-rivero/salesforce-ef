@@ -97,7 +97,9 @@ public static class SalesforceDatabaseFacadeExtensions
                 continue;
             }
 
-            foreach (var property in entityType.GetFlattenedProperties())
+            // A derived type (record type) of a hierarchy: only what it adds, its base type checks the rest.
+            var isDerived = entityType.BaseType != null;
+            foreach (var property in isDerived ? entityType.GetFlattenedDeclaredProperties() : entityType.GetFlattenedProperties())
             {
                 CheckProperty(entityType, property, description, issues);
             }
@@ -107,12 +109,12 @@ public static class SalesforceDatabaseFacadeExtensions
                 CheckRecordType(entityType, recordType, description, issues);
             }
 
-            foreach (var foreignKey in entityType.GetForeignKeys())
+            foreach (var foreignKey in isDerived ? entityType.GetDeclaredForeignKeys() : entityType.GetForeignKeys())
             {
                 CheckParentRelationship(entityType, foreignKey, description, issues);
             }
 
-            foreach (var navigation in entityType.GetNavigations().Where(n => n.IsCollection))
+            foreach (var navigation in (isDerived ? entityType.GetDeclaredNavigations() : entityType.GetNavigations()).Where(n => n.IsCollection))
             {
                 CheckChildRelationship(entityType, navigation, description, issues);
             }

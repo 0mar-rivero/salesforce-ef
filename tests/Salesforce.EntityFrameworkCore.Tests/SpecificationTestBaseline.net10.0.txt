@@ -1,8 +1,8 @@
 # EF Core specification tests (Salesforce.EntityFrameworkCore.Query.*) that are expected to fail, one per line.
 # Most use LINQ that SOQL can't express and correctly fail translation.
 # Checked in CI by eng/check-spec-baseline.py; regenerate with:
-#   dotnet test tests/Salesforce.EntityFrameworkCore.Tests --filter "FullyQualifiedName~Salesforce.EntityFrameworkCore.Query." --logger "trx;LogFileName=spec.trx" --results-directory TestResults
-#   python eng/check-spec-baseline.py TestResults/spec.trx --update
+#   dotnet test tests/Salesforce.EntityFrameworkCore.Tests -f <framework> --filter "FullyQualifiedName~Salesforce.EntityFrameworkCore.Query." --logger "trx;LogFileName=spec.trx" --results-directory TestResults
+#   python eng/check-spec-baseline.py TestResults/spec.trx --framework <framework> --update
 Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Case_block_simplification_works_correctly(async: False)
 Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Case_block_simplification_works_correctly(async: True)
 Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.ElementAtOrDefault_over_custom_projection_compared_to_null(async: False)
@@ -55,8 +55,6 @@ Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Take_and_
 Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Take_and_Where_evaluation_order(async: True)
 Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Using_same_parameter_twice_in_query_generates_one_sql_parameter(async: False)
 Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Using_same_parameter_twice_in_query_generates_one_sql_parameter(async: True)
-Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Where_Is_on_same_type(async: False)
-Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Where_Is_on_same_type(async: True)
 Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Where_Queryable_AsEnumerable_Contains(async: False)
 Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Where_Queryable_AsEnumerable_Contains(async: True)
 Salesforce.EntityFrameworkCore.Query.NorthwindWhereQuerySalesforceTest.Where_Queryable_AsEnumerable_Contains_negated(async: False)

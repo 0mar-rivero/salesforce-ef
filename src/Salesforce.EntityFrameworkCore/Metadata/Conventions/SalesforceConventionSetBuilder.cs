@@ -16,11 +16,43 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
         conventionSet.ModelFinalizingConventions.Add(new SalesforceIdConvention());
         conventionSet.ModelFinalizingConventions.Add(new SalesforceSystemFieldConvention());
         conventionSet.ModelFinalizingConventions.Add(new SalesforceDeleteBehaviorConvention());
+        conventionSet.ModelFinalizingConventions.Add(new SalesforceRecordTypeHierarchyConvention());
         // Before the others: relationships it adds are then configured by them like any other.
         var polymorphic = new SalesforcePolymorphicConvention();
         conventionSet.EntityTypeAddedConventions.Add(polymorphic);
         conventionSet.ModelFinalizingConventions.Insert(0, polymorphic);
         return conventionSet;
+    }
+}
+
+/// <summary>
+/// Inheritance maps record types: the hierarchy's discriminator is read from <c>RecordType.DeveloperName</c>, and each
+/// concrete type's value is its record type (<c>HasSalesforceRecordType</c>), or, for a root without one, any other.
+/// </summary>
+public class SalesforceRecordTypeHierarchyConvention : IModelFinalizingConvention
+{
+    public void ProcessModelFinalizing(IConventionModelBuilder modelBuilder, IConventionContext<IConventionModelBuilder> context)
+    {
+        foreach (var root in modelBuilder.Metadata.GetEntityTypes().Where(t => t.BaseType == null && t.GetDirectlyDerivedTypes().Any()).ToList())
+        {
+            // A shadow property of its own: EF Core's default name (Discriminator) could be a mapped CLR property.
+            var discriminator = root.Builder.HasDiscriminator(SalesforceRecordTypes.DiscriminatorPropertyName, typeof(string));
+            if (discriminator == null || root.FindDiscriminatorProperty() is not { } property || property.ClrType != typeof(string))
+            {
+                // Configured explicitly with another type: the validator explains.
+                continue;
+            }
+
+            property.Builder.HasAnnotation(SalesforceAnnotationNames.FieldName, SalesforceRecordTypes.DiscriminatorField);
+            property.Builder.HasAnnotation(SalesforceRecordTypes.DiscriminatorAnnotation, true);
+
+            foreach (var type in root.GetDerivedTypesInclusive().Where(t => !t.IsAbstract()))
+            {
+                // Above EF Core's discriminator convention, which resets values to type names when the property changes;
+                // values configured explicitly still win (and are rejected by the validator).
+                discriminator.HasValue(type, type.GetSalesforceRecordType() ?? SalesforceRecordTypes.OtherRecordTypes, fromDataAnnotation: true);
+            }
+        }
     }
 }
 

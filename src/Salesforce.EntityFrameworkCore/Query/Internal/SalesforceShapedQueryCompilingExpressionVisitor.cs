@@ -58,6 +58,10 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
         // Generates EF Core's standard materialization code, including change tracking and identity resolution.
         shaper = InjectStructuralTypeMaterializers(shaper);
 
+        // Record type hierarchies: EF Core reads each property at its index, but sibling types share indexes, so the
+        // rows hold every type's fields in another order (see SalesforceRecordTypes.Layout).
+        shaper = new HierarchyReadRemapper(soql).Visit(shaper)!;
+
         // Includes are processed after materializers are injected: EF Core rejects constants such as navigations
         // and compiled child shapers in the expression it materializes.
         shaper = new IncludeProcessor(this, valueBuffer).Visit(shaper)!;
@@ -94,10 +98,10 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
         var used = collector.Used;
 
         // The record type check (Account.RecordType.DeveloperName) of a parent mapped to a record type, when it's read.
-        var checkedPaths = used.Select(i => soql.Projection[i]).Where(f => f.RecordType != null).Select(f => f.RecordTypePath).ToHashSet();
+        var checkedPaths = used.Select(i => soql.Projection[i]).Where(f => f.RecordTypes != null).Select(f => f.RecordTypePath).ToHashSet();
         for (var i = 0; i < soql.Projection.Count; i++)
         {
-            if (soql.Projection[i] is { RecordType: null, RecordTypePath: { } path } && checkedPaths.Contains(path))
+            if (soql.Projection[i] is { RecordTypes: null, RecordTypePath: { } path } && checkedPaths.Contains(path))
             {
                 used.Add(i);
             }
@@ -139,7 +143,7 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
                 case StructuralTypeShaperExpression { ValueBufferExpression: ProjectionBindingExpression { Index: { } offset } }
                     when soql.FindBlock(offset) is { } block:
                     UsedBlocks.Add(offset);
-                    for (var i = 0; i < block.EntityType.GetFlattenedProperties().Count(); i++)
+                    for (var i = 0; i < Metadata.Internal.SalesforceRecordTypes.Layout(block.EntityType).Count; i++)
                     {
                         Used.Add(offset + i);
                     }
@@ -327,6 +331,57 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
 
         private ConstantExpression CompileChild(SoqlCollectionShaperExpression collection)
             => Expression.Constant(compiler.CompileShaper(collection.ChildQuery, collection.ChildShaper).Compile());
+    }
+
+    /// <summary>
+    /// Points the materializer's reads of an entity in a record type hierarchy (<c>ValueBufferTryReadValue(buffer, index,
+    /// property)</c>) at the property's position in the hierarchy's field layout.
+    /// </summary>
+    private sealed class HierarchyReadRemapper(SoqlExpression soql) : ExpressionVisitor
+    {
+        // EF Core reads through materializationContext.ValueBuffer, assigned from new MaterializationContext(buffer, ...).
+        private readonly Dictionary<ParameterExpression, int> _contextOffsets = [];
+
+        protected override Expression VisitBinary(BinaryExpression node)
+        {
+            if (node is { NodeType: ExpressionType.Assign, Left: ParameterExpression variable, Right: NewExpression { Arguments.Count: > 0 } created }
+                && created.Type.Name == "MaterializationContext"
+                && Offset(created.Arguments[0]) is { } offset)
+            {
+                _contextOffsets[variable] = offset;
+            }
+
+            return base.VisitBinary(node);
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (node.Method.Name == "ValueBufferTryReadValue"
+                && node.Arguments is [var buffer, ConstantExpression { Value: int index }, ConstantExpression { Value: IProperty property }]
+                && Offset(buffer) is { } offset
+                && soql.FindBlock(offset) is { } block
+                && Metadata.Internal.SalesforceRecordTypes.IsInHierarchy(block.EntityType)
+                && Metadata.Internal.SalesforceRecordTypes.Position(block.EntityType, property) is var position and >= 0
+                && position != index)
+            {
+                return node.Update(node.Object, [buffer, Expression.Constant(position), node.Arguments[2]]);
+            }
+
+            return base.VisitMethodCall(node);
+        }
+
+        private int? Offset(Expression buffer)
+            => buffer switch
+            {
+                ParameterExpression { Type: var type } when type == typeof(ValueBuffer) => 0,
+                MethodCallExpression { Arguments: [_, ConstantExpression { Value: int offset }] } slice
+                    when slice.Method == SalesforceShaperMethods.SliceMethod => offset,
+                MemberExpression { Member.Name: "ValueBuffer", Expression: ParameterExpression context }
+                    when _contextOffsets.TryGetValue(context, out var offset) => offset,
+                MethodCallExpression { Method.Name: "get_ValueBuffer", Object: ParameterExpression context }
+                    when _contextOffsets.TryGetValue(context, out var offset) => offset,
+                _ => null
+            };
     }
 
     /// <summary>
