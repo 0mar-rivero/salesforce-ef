@@ -26,6 +26,18 @@ public interface ISalesforcePubSubClient
     IAsyncEnumerable<SalesforceEvent> SubscribeAsync(
         string topicName, SalesforceSubscribeOptions? options = null, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Subscribes through a managed subscription (a <c>ManagedEventSubscription</c>, by developer name or Id): Salesforce
+    /// stores how far it got, so a new subscription (after a restart, on another server) resumes there. Each batch is
+    /// committed when the next is asked for, i.e. once its events were all delivered: at-least-once delivery. Stopping
+    /// right after receiving an event (a <c>break</c>) doesn't commit that event, which is delivered again; a subscription
+    /// that never committed starts at its configured default replay (usually the latest event). A managed
+    /// subscription has one subscriber at a time: while another is active (or one that just stopped hasn't expired), the
+    /// connection is retried with backoff, up to <see cref="SalesforceManagedSubscribeOptions.MaxReconnectAttempts"/>.
+    /// </summary>
+    IAsyncEnumerable<SalesforceEvent> SubscribeManagedAsync(
+        string subscription, SalesforceManagedSubscribeOptions? options = null, CancellationToken cancellationToken = default);
+
     /// <summary>A topic's schema and permissions.</summary>
     Task<SalesforceTopicInfo> GetTopicAsync(string topicName, CancellationToken cancellationToken = default);
 
@@ -73,42 +85,81 @@ public sealed class SalesforcePubSubClient(
     /// <summary>For tests: the gRPC client to use instead of one over the channel.</summary>
     internal Eventbus.V1.PubSub.PubSubClient? GrpcClient { get; init; }
 
-    public async IAsyncEnumerable<SalesforceEvent> SubscribeAsync(
-        string topicName, SalesforceSubscribeOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<SalesforceEvent> SubscribeAsync(
+        string topicName, SalesforceSubscribeOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(topicName);
         options ??= new SalesforceSubscribeOptions();
         ArgumentOutOfRangeException.ThrowIfLessThan(options.BatchSize, 1, nameof(options));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.BatchSize, 100, nameof(options));
 
+        // Each connection resumes after the last event delivered.
         var replayAfter = options.ReplayAfter is { } stored ? ByteString.FromBase64(stored) : null;
+        return StreamAsync(
+            $"the subscription to '{topicName}'",
+            async (refresh, ct) => await SubscribeOnceAsync(topicName, options, replayAfter, refresh, ct).ConfigureAwait(false),
+            options.MaxReconnectAttempts,
+            e => replayAfter = ByteString.FromBase64(e.ReplayId),
+            retryAlreadyExists: false,
+            cancellationToken);
+    }
+
+    public IAsyncEnumerable<SalesforceEvent> SubscribeManagedAsync(
+        string subscription, SalesforceManagedSubscribeOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(subscription);
+        options ??= new SalesforceManagedSubscribeOptions();
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.BatchSize, 1, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.BatchSize, 100, nameof(options));
+
+        // Salesforce resumes each connection after the last committed event.
+        return StreamAsync(
+            $"the managed subscription '{subscription}'",
+            async (refresh, ct) => await ManagedSubscribeOnceAsync(subscription, options, refresh, ct).ConfigureAwait(false),
+            options.MaxReconnectAttempts,
+            null,
+            // One consumer at a time: a subscriber that just stopped (a restart) holds the subscription until it expires.
+            retryAlreadyExists: true,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Streams events over successive connections: every step of a connection (opening it, asking for events,
+    /// receiving and decoding them) can fail with a dropped connection or an expired session, and is resumed.
+    /// </summary>
+    private static async IAsyncEnumerable<SalesforceEvent> StreamAsync(
+        string description,
+        Func<bool, CancellationToken, Task<IEventStream>> open,
+        int maxReconnectAttempts,
+        Action<SalesforceEvent>? delivered,
+        bool retryAlreadyExists,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         var failures = 0;
         var refreshToken = false;
 
         while (true)
         {
-            Subscription? subscription = null;
+            IEventStream? stream = null;
             try
             {
-                // Every step of a connection (opening it, asking for events, receiving and decoding them) can fail
-                // with a dropped connection or an expired session: each resumes after the last event delivered.
                 while (true)
                 {
                     IReadOnlyList<SalesforceEvent>? batch;
                     try
                     {
-                        subscription ??= await SubscribeOnceAsync(topicName, options, replayAfter, refreshToken, cancellationToken)
-                            .ConfigureAwait(false);
+                        stream ??= await open(refreshToken, cancellationToken).ConfigureAwait(false);
                         refreshToken = false;
-                        batch = await subscription.NextAsync(cancellationToken).ConfigureAwait(false);
+                        batch = await stream.NextAsync(cancellationToken).ConfigureAwait(false);
                     }
                     catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled && cancellationToken.IsCancellationRequested)
                     {
                         throw new OperationCanceledException("The subscription was canceled.", e, cancellationToken);
                     }
-                    catch (RpcException e) when (IsTransient(e.StatusCode) && !cancellationToken.IsCancellationRequested)
+                    catch (RpcException e) when ((IsTransient(e.StatusCode) || retryAlreadyExists && e.StatusCode == StatusCode.AlreadyExists)
+                                                 && !cancellationToken.IsCancellationRequested)
                     {
-                        if (++failures > options.MaxReconnectAttempts)
+                        if (++failures > maxReconnectAttempts)
                         {
                             throw;
                         }
@@ -125,10 +176,9 @@ public sealed class SalesforcePubSubClient(
                     if (batch == null)
                     {
                         // The server closed the stream: resubscribe, but not in a tight loop if it keeps doing so.
-                        if (++failures > options.MaxReconnectAttempts)
+                        if (++failures > maxReconnectAttempts)
                         {
-                            throw new InvalidOperationException(
-                                $"The Pub/Sub API closed the subscription to '{topicName}' {failures} times in a row.");
+                            throw new InvalidOperationException($"The Pub/Sub API closed {description} {failures} times in a row.");
                         }
 
                         await Task.Delay(Backoff(failures), cancellationToken).ConfigureAwait(false);
@@ -138,14 +188,185 @@ public sealed class SalesforcePubSubClient(
                     failures = 0;
                     foreach (var e in batch)
                     {
-                        replayAfter = ByteString.FromBase64(e.ReplayId);
+                        delivered?.Invoke(e);
                         yield return e;
+
+                        // Asked for the next one: this one was processed.
+                        stream.Processed(e);
                     }
                 }
             }
             finally
             {
-                subscription?.Dispose();
+                if (stream != null)
+                {
+                    await stream.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
+    /// <summary>One subscribe call's stream of batches.</summary>
+    private interface IEventStream : IAsyncDisposable
+    {
+        /// <summary>The next batch (empty for a keepalive), or null when the server closed the stream.</summary>
+        Task<IReadOnlyList<SalesforceEvent>?> NextAsync(CancellationToken cancellationToken);
+
+        /// <summary>The consumer asked for the event after this one: it's done with it.</summary>
+        void Processed(SalesforceEvent e)
+        {
+        }
+    }
+
+    private async Task<IEventStream> ManagedSubscribeOnceAsync(
+        string subscription, SalesforceManagedSubscribeOptions options, bool refreshToken, CancellationToken cancellationToken)
+    {
+        var headers = await HeadersAsync(refreshToken, cancellationToken).ConfigureAwait(false);
+
+        // Not canceled with the consumer's token: stopping still commits what was processed, on this call.
+        var call = Grpc.ManagedSubscribe(headers, cancellationToken: CancellationToken.None);
+        try
+        {
+            // A ManagedEventSubscription Id (key prefix 18x; a developer name starts with a letter) or its developer name.
+            var first = new ManagedFetchRequest { NumRequested = options.BatchSize };
+            if (subscription.StartsWith("18x", StringComparison.Ordinal) && subscription.Length is 15 or 18 && subscription.All(char.IsAsciiLetterOrDigit))
+            {
+                first.SubscriptionId = subscription;
+            }
+            else
+            {
+                first.DeveloperName = subscription;
+            }
+
+            await call.RequestStream.WriteAsync(first).WaitAsync(cancellationToken).ConfigureAwait(false);
+            return new ManagedSubscription(this, call, headers, subscription, options.BatchSize);
+        }
+        catch
+        {
+            call.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// One ManagedSubscribe call. Asking for the next batch first commits the batch before it, since its events were all
+    /// delivered (at-least-once: a crash before then redelivers them); an empty batch commits Salesforce's latest replay
+    /// id, so the position keeps up on quiet topics. The consumer's cancellation stops waiting, not the call, so stopping
+    /// can still commit.
+    /// </summary>
+    private sealed class ManagedSubscription(
+        SalesforcePubSubClient client, AsyncDuplexStreamingCall<ManagedFetchRequest, ManagedFetchResponse> call, Metadata headers,
+        string subscription, int batchSize)
+        : IEventStream
+    {
+        private bool _needsRequest;
+        private ByteString? _toCommit;
+        private ByteString? _processed;
+        private bool _processedSinceCommit;
+        private Task<bool>? _pendingRead;
+
+        public void Processed(SalesforceEvent e)
+        {
+            _processed = ByteString.FromBase64(e.ReplayId);
+            _processedSinceCommit = true;
+        }
+
+        private async Task CommitAsync(ByteString replayId, CancellationToken cancellationToken)
+        {
+            await call.RequestStream.WriteAsync(new ManagedFetchRequest
+            {
+                CommitReplayIdRequest = new CommitReplayRequest { CommitRequestId = Guid.NewGuid().ToString("N"), ReplayId = replayId }
+            }).WaitAsync(cancellationToken).ConfigureAwait(false);
+            _processedSinceCommit = false;
+        }
+
+        /// <summary>The next response; a cancellation stops waiting for it, and the read stays pending for later.</summary>
+        private async Task<bool> ReadAsync(CancellationToken cancellationToken)
+        {
+            _pendingRead ??= call.ResponseStream.MoveNext(CancellationToken.None);
+            var read = await _pendingRead.WaitAsync(cancellationToken).ConfigureAwait(false);
+            _pendingRead = null;
+            return read;
+        }
+
+        public async Task<IReadOnlyList<SalesforceEvent>?> NextAsync(CancellationToken cancellationToken)
+        {
+            if (_toCommit != null)
+            {
+                await CommitAsync(_toCommit, cancellationToken).ConfigureAwait(false);
+                _toCommit = null;
+            }
+
+            if (_needsRequest)
+            {
+                await call.RequestStream.WriteAsync(new ManagedFetchRequest { NumRequested = batchSize }).WaitAsync(cancellationToken).ConfigureAwait(false);
+                _needsRequest = false;
+            }
+
+            while (true)
+            {
+                if (!await ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    return null;
+                }
+
+                var response = call.ResponseStream.Current;
+                if (response.CommitResponse is { Error: { } error })
+                {
+                    // Reconnects (with backoff) and resumes after the last committed event: those after it come again.
+                    throw new RpcException(new Status(StatusCode.Aborted,
+                        $"Salesforce couldn't commit the position of managed subscription '{subscription}': {error.Code}: {error.Msg}"));
+                }
+
+                // A commit acknowledgment isn't a batch (its latest replay id may be ahead of events still to come).
+                if (response.Events.Count == 0 && response.CommitResponse != null)
+                {
+                    continue;
+                }
+
+                var events = new List<SalesforceEvent>(response.Events.Count);
+                foreach (var consumed in response.Events)
+                {
+                    events.Add(await client.DecodeAsync("managed:" + subscription, consumed, headers, cancellationToken).ConfigureAwait(false));
+                }
+
+                _toCommit = response.Events.Count > 0 ? response.Events[^1].ReplayId : response.LatestReplayId.IsEmpty ? null : response.LatestReplayId;
+                _needsRequest = response.PendingNumRequested == 0;
+                return events;
+            }
+        }
+
+        /// <summary>
+        /// Stopping (a break, an exception, a cancellation): commits the events the consumer was done with since the last
+        /// commit (not the last one it got, which it may not have finished: it's delivered again), then closes the stream,
+        /// so Salesforce frees the subscription for the next subscriber right away.
+        /// </summary>
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var committed = false;
+                if (_processedSinceCommit && _processed != null)
+                {
+                    await CommitAsync(_processed, timeout.Token).ConfigureAwait(false);
+                    committed = true;
+                }
+
+                await call.RequestStream.CompleteAsync().WaitAsync(timeout.Token).ConfigureAwait(false);
+
+                // Only a commit is waited for: its acknowledgment (or the end of the stream), briefly.
+                while (committed && await ReadAsync(timeout.Token).ConfigureAwait(false) && call.ResponseStream.Current.CommitResponse == null)
+                {
+                }
+            }
+            catch (Exception e) when (e is RpcException or OperationCanceledException or InvalidOperationException or IOException or TimeoutException)
+            {
+                // Best effort: an uncommitted event is delivered again.
+            }
+            finally
+            {
+                call.Dispose();
             }
         }
     }
@@ -156,7 +377,7 @@ public sealed class SalesforcePubSubClient(
 
     private static TimeSpan Backoff(int failures) => TimeSpan.FromSeconds(Math.Min(30, Math.Pow(2, failures)));
 
-    private async Task<Subscription> SubscribeOnceAsync(
+    private async Task<IEventStream> SubscribeOnceAsync(
         string topicName, SalesforceSubscribeOptions options, ByteString? replayAfter, bool refreshToken, CancellationToken cancellationToken)
     {
         var headers = await HeadersAsync(refreshToken, cancellationToken).ConfigureAwait(false);
@@ -187,11 +408,10 @@ public sealed class SalesforcePubSubClient(
     /// <summary>One Subscribe call: asks for the next batch when the previous one is delivered.</summary>
     private sealed class Subscription(
         SalesforcePubSubClient client, AsyncDuplexStreamingCall<FetchRequest, FetchResponse> call, Metadata headers, string topicName, int batchSize)
-        : IDisposable
+        : IEventStream
     {
         private bool _needsRequest;
 
-        /// <summary>The next batch (empty for a keepalive), or null when the server closed the stream.</summary>
         public async Task<IReadOnlyList<SalesforceEvent>?> NextAsync(CancellationToken cancellationToken)
         {
             if (_needsRequest)
@@ -217,7 +437,11 @@ public sealed class SalesforcePubSubClient(
             return events;
         }
 
-        public void Dispose() => call.Dispose();
+        public ValueTask DisposeAsync()
+        {
+            call.Dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 
     public async Task<SalesforceTopicInfo> GetTopicAsync(string topicName, CancellationToken cancellationToken = default)
@@ -293,7 +517,10 @@ public sealed class SalesforcePubSubClient(
         var schema = await SchemaAsync(producer.SchemaId, headers, cancellationToken).ConfigureAwait(false);
         var fields = SalesforceAvro.Decode(schema, producer.Payload.ToByteArray());
         return new SalesforceEvent(
-            topicName, producer.Id, consumed.ReplayId.ToBase64(), producer.SchemaId, fields, ChangeEventHeader(schema, fields));
+            topicName, producer.Id, consumed.ReplayId.ToBase64(), producer.SchemaId, fields, ChangeEventHeader(schema, fields))
+        {
+            EventName = schema.Name
+        };
     }
 
     private static SalesforceChangeEventHeader? ChangeEventHeader(RecordSchema schema, IReadOnlyDictionary<string, object?> fields)

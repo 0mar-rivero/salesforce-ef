@@ -258,6 +258,20 @@ public class ToolingTests
     }
 
     [Fact]
+    public async Task Managed_event_subscriptions_are_found_and_created()
+    {
+        _respond = request => request.Method == HttpMethod.Get ? Json("""{"done":true,"records":[]}""") : Json("""{"id":"18x1"}""");
+        var tooling = CreateClient();
+
+        Assert.Null(await tooling.FindManagedEventSubscriptionAsync("Order_Sync"));
+        Assert.Equal("18x1", await tooling.CreateManagedEventSubscriptionAsync("Order_Sync", "/event/Order_Shipped__e", fromEarliest: true));
+
+        Assert.Contains("FROM ManagedEventSubscription WHERE DeveloperName = 'Order_Sync'", Uri.UnescapeDataString(_requests[0].Url));
+        Assert.Equal("/services/data/v67.0/tooling/sobjects/ManagedEventSubscription/", _requests[1].Url);
+        Assert.Equal("""{"FullName":"Order_Sync","Metadata":{"label":"Order Sync","topicName":"/event/Order_Shipped__e","defaultReplay":"EARLIEST","errorRecoveryReplay":"EARLIEST","state":"RUN"}}""", _requests[1].Body);
+    }
+
+    [Fact]
     public async Task Data_requests_stay_under_the_data_API()
     {
         var tooling = CreateClient();

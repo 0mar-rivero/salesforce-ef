@@ -55,19 +55,68 @@ public static class SalesforceChangeDataCaptureExtensions
     /// object in Setup, and the application must register the Pub/Sub client
     /// (<c>services.AddSalesforce().AddPubSubClient()</c>).
     /// </summary>
-    public static async IAsyncEnumerable<SalesforceEntityChange<TEntity>> SubscribeChangesAsync<TEntity>(
+    public static IAsyncEnumerable<SalesforceEntityChange<TEntity>> SubscribeChangesAsync<TEntity>(
         this DbSet<TEntity> set,
         SalesforceSubscribeOptions? options = null,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(set);
+        CheckConstructible(set.EntityType);
+        var topic = ChangeTopic(set.EntityType);
+        return SubscribeChanges(set, (pubSub, ct) => pubSub.SubscribeAsync(topic, options, ct), cancellationToken);
+    }
+
+    /// <summary>
+    /// Subscribes to the entity's changes through a managed subscription (a <c>ManagedEventSubscription</c> on its change
+    /// topic, by developer name or Id): Salesforce stores how far it got, so a restarted app resumes there. A change counts
+    /// as processed once the next batch is asked for (at-least-once delivery).
+    /// </summary>
+    public static IAsyncEnumerable<SalesforceEntityChange<TEntity>> SubscribeManagedChangesAsync<TEntity>(
+        this DbSet<TEntity> set,
+        string managedSubscription,
+        SalesforceManagedSubscribeOptions? options = null,
+        CancellationToken cancellationToken = default)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(set);
+        ArgumentException.ThrowIfNullOrWhiteSpace(managedSubscription);
+        CheckConstructible(set.EntityType);
+        var eventName = ChangeTopic(set.EntityType)["/data/".Length..];
+        return SubscribeChanges(set, (pubSub, ct) => OfEvent(
+            pubSub.SubscribeManagedAsync(managedSubscription, options, ct), managedSubscription, eventName, set.EntityType), cancellationToken);
+    }
+
+    /// <summary>
+    /// A managed subscription's events, checked to be of the entity's event type: a subscription on another topic would
+    /// otherwise map unrelated fields onto the entity.
+    /// </summary>
+    internal static async IAsyncEnumerable<SalesforceEvent> OfEvent(
+        IAsyncEnumerable<SalesforceEvent> events, string subscription, string eventName, IEntityType entityType)
+    {
+        await foreach (var e in events.ConfigureAwait(false))
+        {
+            if (e.EventName != null && !string.Equals(e.EventName, eventName, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Managed subscription '{subscription}' delivers {e.EventName} events, not the {eventName} events of '{entityType.DisplayName()}': "
+                    + "subscribe with the entity whose events it's on.");
+            }
+
+            yield return e;
+        }
+    }
+
+    private static async IAsyncEnumerable<SalesforceEntityChange<TEntity>> SubscribeChanges<TEntity>(
+        DbSet<TEntity> set,
+        Func<ISalesforcePubSubClient, CancellationToken, IAsyncEnumerable<SalesforceEvent>> subscribe,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
         where TEntity : class
     {
         var entityType = set.EntityType;
-        CheckConstructible(entityType);
-
         await using var scope = PubSubScope(set);
         var pubSub = scope.ServiceProvider.GetRequiredService<ISalesforcePubSubClient>();
-
-        await foreach (var e in pubSub.SubscribeAsync(ChangeTopic(entityType), options, cancellationToken).ConfigureAwait(false))
+        await foreach (var e in subscribe(pubSub, cancellationToken).ConfigureAwait(false))
         {
             if (e.ChangeEventHeader is { } header)
             {

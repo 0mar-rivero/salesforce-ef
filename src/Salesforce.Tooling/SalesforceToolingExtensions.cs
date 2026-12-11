@@ -93,6 +93,44 @@ public static class SalesforceToolingExtensions
         return records.Select(r => r.GetProperty("Id").GetString()).FirstOrDefault();
     }
 
+    /// <summary>The Id of a managed event subscription (by developer name), or null if it doesn't exist.</summary>
+    public static async Task<string?> FindManagedEventSubscriptionAsync(
+        this ISalesforceToolingClient tooling, string developerName, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tooling);
+        ArgumentException.ThrowIfNullOrWhiteSpace(developerName);
+        var records = await tooling.QueryAsync(
+            $"SELECT Id FROM ManagedEventSubscription WHERE DeveloperName = '{Literal(developerName)}'", cancellationToken).ConfigureAwait(false);
+        return records.Select(r => r.GetProperty("Id").GetString()).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Creates a managed event subscription to a topic (<c>/event/Order_Shipped__e</c>, <c>/data/AccountChangeEvent</c>),
+    /// for <c>SubscribeManagedAsync</c>: Salesforce then stores the subscription's position. It starts at the latest event
+    /// (or the earliest retained one with <paramref name="fromEarliest"/>). Returns its Id.
+    /// </summary>
+    public static Task<string> CreateManagedEventSubscriptionAsync(
+        this ISalesforceToolingClient tooling, string developerName, string topicName, bool fromEarliest = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tooling);
+        ArgumentException.ThrowIfNullOrWhiteSpace(developerName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(topicName);
+        var replay = fromEarliest ? "EARLIEST" : "LATEST";
+        return tooling.CreateAsync("ManagedEventSubscription", new Dictionary<string, object>
+        {
+            ["FullName"] = developerName,
+            ["Metadata"] = new Dictionary<string, object>
+            {
+                ["label"] = developerName.Replace('_', ' '),
+                ["topicName"] = topicName,
+                ["defaultReplay"] = replay,
+                ["errorRecoveryReplay"] = replay,
+                ["state"] = "RUN"
+            }
+        }, cancellationToken);
+    }
+
     /// <summary>The Id of a custom field (<c>Account</c>, <c>External_Key__c</c>), or null if it doesn't exist.</summary>
     public static async Task<string?> FindCustomFieldAsync(
         this ISalesforceToolingClient tooling, string objectName, string fieldName, CancellationToken cancellationToken = default)

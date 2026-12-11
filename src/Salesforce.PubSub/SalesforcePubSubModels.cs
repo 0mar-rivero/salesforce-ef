@@ -32,6 +32,16 @@ public sealed record SalesforceSubscribeOptions
     public int MaxReconnectAttempts { get; init; } = 5;
 }
 
+/// <summary>Options of a managed subscription (<c>SubscribeManagedAsync</c>).</summary>
+public sealed record SalesforceManagedSubscribeOptions
+{
+    /// <summary>How many events to ask Salesforce for at a time (at most 100).</summary>
+    public int BatchSize { get; init; } = 100;
+
+    /// <summary>Consecutive failed reconnections before giving up; each resumes after the last committed event.</summary>
+    public int MaxReconnectAttempts { get; init; } = 5;
+}
+
 /// <summary>An event received from a topic, with its fields decoded from Avro.</summary>
 /// <param name="Topic">The topic it was received on, e.g. <c>/data/AccountChangeEvent</c>.</param>
 /// <param name="EventId">The event's id (unique per event).</param>
@@ -48,7 +58,14 @@ public sealed record SalesforceEvent(
     string ReplayId,
     string SchemaId,
     IReadOnlyDictionary<string, object?> Fields,
-    SalesforceChangeEventHeader? ChangeEventHeader);
+    SalesforceChangeEventHeader? ChangeEventHeader)
+{
+    /// <summary>
+    /// The event type its schema names: the Platform Event (<c>Order_Shipped__e</c>) or change event
+    /// (<c>AccountChangeEvent</c>). Through a managed subscription, this tells which topic it's on.
+    /// </summary>
+    public string? EventName { get; init; }
+}
 
 /// <summary>The header of a Change Data Capture event.</summary>
 /// <param name="EntityName">The object, e.g. <c>Account</c>.</param>
