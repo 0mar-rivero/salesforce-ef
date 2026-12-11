@@ -9,10 +9,10 @@ namespace Salesforce.EntityFrameworkCore.Tests;
 public class SalesforceRecordTypeInheritanceTests
 {
     private const string Accounts = """
-        [{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","RecordTypeId":"012E","Tier__c":"Gold","NumberOfEmployees":null,"RecordType":{"DeveloperName":"Enterprise"}},
-         {"attributes":{"type":"Account"},"Id":"001S","Name":"Small","RecordTypeId":"012S","Tier__c":null,"NumberOfEmployees":12,"RecordType":{"DeveloperName":"small_business"}},
-         {"attributes":{"type":"Account"},"Id":"001P","Name":"Partner","RecordTypeId":"012P","Tier__c":null,"NumberOfEmployees":null,"RecordType":{"DeveloperName":"Partner"}},
-         {"attributes":{"type":"Account"},"Id":"001N","Name":"None","RecordTypeId":null,"Tier__c":null,"NumberOfEmployees":null,"RecordType":null}]
+        [{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","OwnerId":null,"RecordTypeId":"012E","Tier__c":"Gold","NumberOfEmployees":null,"RecordType":{"DeveloperName":"Enterprise"}},
+         {"attributes":{"type":"Account"},"Id":"001S","Name":"Small","OwnerId":null,"RecordTypeId":"012S","Tier__c":null,"NumberOfEmployees":12,"RecordType":{"DeveloperName":"small_business"}},
+         {"attributes":{"type":"Account"},"Id":"001P","Name":"Partner","OwnerId":null,"RecordTypeId":"012P","Tier__c":null,"NumberOfEmployees":null,"RecordType":{"DeveloperName":"Partner"}},
+         {"attributes":{"type":"Account"},"Id":"001N","Name":"None","OwnerId":null,"RecordTypeId":null,"Tier__c":null,"NumberOfEmployees":null,"RecordType":null}]
         """;
 
     private readonly ISalesforceClient _client = Substitute.For<ISalesforceClient>();
@@ -31,7 +31,7 @@ public class SalesforceRecordTypeInheritanceTests
                 var records = soql.Contains("FROM RecordType")
                     ? """[{"attributes":{"type":"RecordType"},"Id":"012E","DeveloperName":"Enterprise"},{"attributes":{"type":"RecordType"},"Id":"012S","DeveloperName":"Small_Business"}]"""
                     : soql.Contains("WHERE (RecordType.DeveloperName = 'Enterprise')")
-                        ? """[{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","RecordTypeId":"012E","Tier__c":"Gold","NumberOfEmployees":null,"RecordType":{"DeveloperName":"Enterprise"}}]"""
+                        ? """[{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","OwnerId":null,"RecordTypeId":"012E","Tier__c":"Gold","NumberOfEmployees":null,"RecordType":{"DeveloperName":"Enterprise"}}]"""
                         : _records;
                 return JsonSerializer.Deserialize<SalesforceQueryResult>($$"""{"totalSize":1,"done":true,"records":{{records}}}""")!;
             });
@@ -86,17 +86,74 @@ public class SalesforceRecordTypeInheritanceTests
             "SELECT Tier__c FROM Account WHERE (RecordType.DeveloperName = 'Enterprise')",
             "SELECT NumberOfEmployees FROM Account WHERE (RecordType.DeveloperName = 'Small_Business')",
             "SELECT Id FROM Account WHERE ((RecordType.DeveloperName = 'Enterprise') OR (Name = 'x'))",
-            "SELECT Id FROM Account WHERE (Tier__c = 'Gold')",
+            "SELECT Id FROM Account WHERE ((RecordType.DeveloperName = 'Enterprise') AND (Tier__c = 'Gold'))",
             "SELECT Id FROM Contact WHERE (Account.RecordType.DeveloperName = 'Small_Business')"
         ], _executedSoql);
+    }
+
+    [Fact]
+    public void Parents_are_checked_by_their_own_record_type()
+    {
+        _records = "[]";
+        using var context = CreateContext();
+
+        _ = context.Contacts.Select(c => c.Account).OfType<EnterpriseAccount>().Select(a => a.Tier).ToList();
+        _ = context.Contacts.Where(c => ((EnterpriseAccount)c.Account!).Tier == "Gold").Select(c => c.Id).ToList();
+        _ = context.Contacts.Where(c => c.Account is Account).Select(c => c.Id).ToList();
+        _ = context.Set<EnterpriseAccount>().Where(a => a.Tier == "Gold").Select(a => a.Id).ToList();
+
+        Assert.Equal(
+        [
+            "SELECT Account.Tier__c FROM Contact WHERE (Account.RecordType.DeveloperName = 'Enterprise')",
+            "SELECT Id FROM Contact WHERE ((Account.RecordType.DeveloperName = 'Enterprise') AND (Account.Tier__c = 'Gold'))",
+            "SELECT Id FROM Contact WHERE (Account.Id != null)",
+            "SELECT Id FROM Account WHERE ((RecordType.DeveloperName = 'Enterprise') AND (Tier__c = 'Gold'))"
+        ], _executedSoql);
+    }
+
+    [Fact]
+    public void FromSoql_on_a_hierarchy_must_select_the_record_type()
+    {
+        _records = """[{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","OwnerId":null,"RecordTypeId":"012E","Tier__c":"Gold","NumberOfEmployees":null}]""";
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.FromSoqlRaw("SELECT Id, Name, OwnerId, RecordTypeId, Tier__c, NumberOfEmployees FROM Account").ToList());
+
+        Assert.Contains("didn't select RecordType.DeveloperName", exception.Message);
+
+        _records = Accounts;
+        var accounts = context.Accounts.FromSoqlRaw("SELECT Id, Name, OwnerId, RecordTypeId, Tier__c, NumberOfEmployees, RecordType.DeveloperName FROM Account").ToList();
+        Assert.Single(accounts.OfType<EnterpriseAccount>());
+    }
+
+    [Fact]
+    public void A_CLR_property_named_Discriminator_keeps_its_field()
+    {
+        using var context = new DiscriminatorPropertyContext(new DbContextOptionsBuilder<DiscriminatorPropertyContext>().UseSalesforce(_client).Options);
+
+        var property = context.Model.FindEntityType(typeof(TaggedAccount))!.FindProperty(nameof(TaggedAccount.Discriminator))!;
+
+        Assert.Equal("Discriminator", property.GetSalesforceFieldName());
+        Assert.NotEqual(property, context.Model.FindEntityType(typeof(TaggedAccount))!.FindDiscriminatorProperty());
+    }
+
+    [Fact]
+    public void Explicit_discriminator_values_are_rejected()
+    {
+        using var context = new ExplicitValuesContext(new DbContextOptionsBuilder<ExplicitValuesContext>().UseSalesforce(_client).Options);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Model);
+
+        Assert.Contains("discriminator value of", exception.Message);
     }
 
     [Fact]
     public void Included_parents_are_materialized_as_their_record_type()
     {
         _records = """
-            [{"attributes":{"type":"Contact"},"Id":"003A","AccountId":"001E","Account":{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","RecordTypeId":"012E","Tier__c":"Gold","NumberOfEmployees":null,"RecordType":{"DeveloperName":"Enterprise"}}},
-             {"attributes":{"type":"Contact"},"Id":"003B","AccountId":"001P","Account":{"attributes":{"type":"Account"},"Id":"001P","Name":"Partner","RecordTypeId":"012P","Tier__c":null,"NumberOfEmployees":null,"RecordType":{"DeveloperName":"Partner"}}}]
+            [{"attributes":{"type":"Contact"},"Id":"003A","AccountId":"001E","Account":{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","OwnerId":null,"RecordTypeId":"012E","Tier__c":"Gold","NumberOfEmployees":null,"RecordType":{"DeveloperName":"Enterprise"}}},
+             {"attributes":{"type":"Contact"},"Id":"003B","AccountId":"001P","Account":{"attributes":{"type":"Account"},"Id":"001P","Name":"Partner","OwnerId":null,"RecordTypeId":"012P","Tier__c":null,"NumberOfEmployees":null,"RecordType":{"DeveloperName":"Partner"}}}]
             """;
         using var context = CreateContext();
 
@@ -166,7 +223,7 @@ public class SalesforceRecordTypeInheritanceTests
     public void A_hierarchy_root_can_be_a_polymorphic_parent_but_its_record_types_can_not()
     {
         _records = """
-            [{"attributes":{"type":"Task"},"Id":"00TA","WhatId":"001E","What":{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","RecordTypeId":"012E","Tier__c":"Gold","NumberOfEmployees":null}}]
+            [{"attributes":{"type":"Task"},"Id":"00TA","WhatId":"001E","What":{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","OwnerId":null,"RecordTypeId":"012E","Tier__c":"Gold","NumberOfEmployees":null}}]
             """;
         using var context = new PolymorphicContext(new DbContextOptionsBuilder<PolymorphicContext>().UseSalesforce(_client).Options);
 
@@ -223,6 +280,36 @@ public class SalesforceRecordTypeInheritanceTests
             modelBuilder.Entity<Contact>().HasOne(c => c.Account).WithMany().HasForeignKey(c => c.AccountId);
         }
     }
+
+    private class DiscriminatorPropertyContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<TaggedAccount> Accounts => Set<TaggedAccount>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<TaggedAccount>().ToSalesforceObject("Account");
+            modelBuilder.Entity<TaggedEnterpriseAccount>().HasSalesforceRecordType("Enterprise");
+        }
+    }
+
+    private class ExplicitValuesContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Account> Accounts => Set<Account>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Account>().HasDiscriminator<string>("SalesforceRecordType").HasValue<EnterpriseAccount>("E");
+            modelBuilder.Entity<EnterpriseAccount>().HasSalesforceRecordType("Enterprise").Property(a => a.Tier).HasSalesforceFieldName("Tier__c");
+        }
+    }
+
+    private class TaggedAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Discriminator { get; set; }
+    }
+
+    private class TaggedEnterpriseAccount : TaggedAccount;
 
     private class AbstractContext(DbContextOptions options) : DbContext(options)
     {

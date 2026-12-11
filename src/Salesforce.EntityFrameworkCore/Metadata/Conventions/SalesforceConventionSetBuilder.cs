@@ -35,9 +35,8 @@ public class SalesforceRecordTypeHierarchyConvention : IModelFinalizingConventio
     {
         foreach (var root in modelBuilder.Metadata.GetEntityTypes().Where(t => t.BaseType == null && t.GetDirectlyDerivedTypes().Any()).ToList())
         {
-            var discriminator = root.FindDiscriminatorProperty() == null
-                ? root.Builder.HasDiscriminator(typeof(string))
-                : root.Builder.HasDiscriminator();
+            // A shadow property of its own: EF Core's default name (Discriminator) could be a mapped CLR property.
+            var discriminator = root.Builder.HasDiscriminator(SalesforceRecordTypes.DiscriminatorPropertyName, typeof(string));
             if (discriminator == null || root.FindDiscriminatorProperty() is not { } property || property.ClrType != typeof(string))
             {
                 // Configured explicitly with another type: the validator explains.
@@ -49,7 +48,9 @@ public class SalesforceRecordTypeHierarchyConvention : IModelFinalizingConventio
 
             foreach (var type in root.GetDerivedTypesInclusive().Where(t => !t.IsAbstract()))
             {
-                discriminator.HasValue(type, type.GetSalesforceRecordType() ?? SalesforceRecordTypes.OtherRecordTypes);
+                // Above EF Core's discriminator convention, which resets values to type names when the property changes;
+                // values configured explicitly still win (and are rejected by the validator).
+                discriminator.HasValue(type, type.GetSalesforceRecordType() ?? SalesforceRecordTypes.OtherRecordTypes, fromDataAnnotation: true);
             }
         }
     }

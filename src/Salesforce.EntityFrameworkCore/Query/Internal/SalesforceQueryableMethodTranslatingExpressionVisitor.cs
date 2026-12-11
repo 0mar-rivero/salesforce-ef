@@ -1261,7 +1261,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     /// </summary>
     protected override ShapedQueryExpression? TranslateOfType(ShapedQueryExpression source, Type resultType)
     {
-        if (source.ShaperExpression is not StructuralTypeShaperExpression { StructuralType: IEntityType entityType } shaper)
+        if (source.ShaperExpression is not StructuralTypeShaperExpression
+            {
+                StructuralType: IEntityType entityType,
+                ValueBufferExpression: ProjectionBindingExpression { Index: { } offset }
+            } shaper)
         {
             return null;
         }
@@ -1274,14 +1278,17 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         if (entityType.GetDerivedTypes().FirstOrDefault(t => t.ClrType == resultType) is not { } derived
             || !TryGetComposable(source, out var soql)
             || soql.HasLimitOrOffset
-            || soql.IsAggregate)
+            || soql.IsAggregate
+            || soql.FindBlock(offset) is not { PolymorphicType: null } block)
         {
             return null;
         }
 
+        // The record type of the entity selected: the queried object's, or a parent's (Select(c => c.Account).OfType<T>()).
+        // A parent's check also excludes rows without one.
         var filter = SalesforceRecordTypes.Filter(derived);
         return new ShapedQueryExpression(
-            filter == null ? soql : soql.WithPredicate(SoqlTranslator.RecordTypeCheck("", filter, equal: true)),
+            filter == null ? soql : soql.WithPredicate(SoqlTranslator.RecordTypeCheck(block.Path == null ? "" : block.Path + ".", filter, equal: true)),
             new StructuralTypeShaperExpression(derived, shaper.ValueBufferExpression, shaper.IsNullable));
     }
     protected override ShapedQueryExpression? TranslateReverse(ShapedQueryExpression source) => null;

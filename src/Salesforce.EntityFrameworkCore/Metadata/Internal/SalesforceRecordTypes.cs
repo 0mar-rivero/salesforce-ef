@@ -13,6 +13,9 @@ namespace Salesforce.EntityFrameworkCore.Metadata.Internal;
 /// </remarks>
 public static class SalesforceRecordTypes
 {
+    /// <summary>The shadow property holding a record type hierarchy's discriminator.</summary>
+    public const string DiscriminatorPropertyName = "SalesforceRecordType";
+
     /// <summary>The field the discriminator of a record type hierarchy is read from.</summary>
     public const string DiscriminatorField = "RecordType.DeveloperName";
 

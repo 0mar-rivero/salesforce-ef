@@ -52,6 +52,17 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
                     + "configuration: the provider configures it. " + help);
             }
 
+            foreach (var type in entityType.GetDerivedTypesInclusive().Where(t => !t.IsAbstract()))
+            {
+                var expected = type.GetSalesforceRecordType() ?? Metadata.Internal.SalesforceRecordTypes.OtherRecordTypes;
+                if (!Equals(type.GetDiscriminatorValue(), expected))
+                {
+                    throw new InvalidOperationException(
+                        $"The discriminator value of '{type.DisplayName()}' is '{type.GetDiscriminatorValue()}', but the record type hierarchy's "
+                        + $"values are the record types' developer names ('{expected}'). Remove the HasDiscriminator() configuration. " + help);
+                }
+            }
+
             var duplicate = entityType.GetDerivedTypesInclusive()
                 .Where(t => !t.IsAbstract() && t.GetSalesforceRecordType() != null)
                 .GroupBy(t => t.GetSalesforceRecordType(), StringComparer.OrdinalIgnoreCase)
