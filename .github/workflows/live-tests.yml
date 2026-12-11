@@ -51,41 +51,49 @@ jobs:
             10.0.x
             11.0.x
 
-      # Optional: the JWT bearer test runs when SALESFORCE_JWT_USERNAME and SALESFORCE_JWT_PRIVATE_KEY are set. The key
-      # is written to a file outside the workspace, readable only by the runner user.
+      # Optional: the JWT bearer test runs when SALESFORCE_JWT_USERNAME and SALESFORCE_JWT_PRIVATE_KEY are both set. The
+      # key is written to a file outside the workspace, readable only by the runner user, and removed at the end.
       - name: JWT key
         if: steps.secrets.outputs.configured == 'true'
         env:
           JWT_KEY: ${{ secrets.SALESFORCE_JWT_PRIVATE_KEY }}
         run: |
           if [ -n "$JWT_KEY" ] && [ -n "$SALESFORCE_JWT_USERNAME" ]; then
+            if [[ "$JWT_KEY" != -----BEGIN* ]]; then
+              echo "::warning::SALESFORCE_JWT_PRIVATE_KEY isn't a PEM key (-----BEGIN ...): paste the key file's contents, line breaks included."
+            fi
             key="$RUNNER_TEMP/salesforce-jwt.pem"
             (umask 077; printf '%s\n' "$JWT_KEY" > "$key")
             echo "SALESFORCE_JWT_PRIVATE_KEY_FILE=$key" >> "$GITHUB_ENV"
+          elif [ -n "$JWT_KEY" ] || [ -n "$SALESFORCE_JWT_USERNAME" ]; then
+            echo "::notice::The JWT bearer test is skipped: set both SALESFORCE_JWT_USERNAME and SALESFORCE_JWT_PRIVATE_KEY to run it."
           fi
 
       - name: Build
         if: steps.secrets.outputs.configured == 'true'
         run: dotnet build tests/Salesforce.EntityFrameworkCore.Tests --configuration Release
 
+      # The results stay in the job log, where secrets are masked. They aren't uploaded as an artifact, since the test
+      # output names the org and its records.
       - name: Live tests
         if: steps.secrets.outputs.configured == 'true'
         run: |
           status=0
           for framework in net10.0 net11.0; do
+            trx="$RUNNER_TEMP/live/live-$framework.trx"
             dotnet test tests/Salesforce.EntityFrameworkCore.Tests --no-build --configuration Release -f $framework \
-              --filter "FullyQualifiedName~Live" \
-              --logger "trx;LogFileName=live-$framework.trx" --results-directory TestResults || status=1
-          done
-          exit $status
+              --filter "Category=Live" \
+              --logger "trx;LogFileName=live-$framework.trx" --results-directory "$RUNNER_TEMP/live" || status=1
 
-      - name: Upload test results
-        if: always() && steps.secrets.outputs.configured == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: live-test-results
-          path: TestResults/*.trx
-          if-no-files-found: ignore
+            # A run that finds no tests (renamed, filtered out) mustn't pass silently.
+            executed=$(grep -o 'executed="[0-9]*"' "$trx" 2>/dev/null | head -1 | tr -dc '0-9')
+            if [ -z "$executed" ] || [ "$executed" = "0" ]; then
+              echo "::error::No live tests ran on $framework."
+              status=1
+            fi
+          done
+          rm -rf "$RUNNER_TEMP/live"
+          exit $status
 
       - name: Remove the JWT key
         if: always()

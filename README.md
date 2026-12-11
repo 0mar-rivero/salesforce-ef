@@ -431,9 +431,9 @@ Without the first three, the workflow is skipped with a notice.
 The **Release** workflow publishes the packages:
 
 1. Push a tag with the version, e.g. `git tag v0.1.0-preview.2 && git push origin v0.1.0-preview.2`. The tag's version (without the `v`) is the packages' version; a version with a suffix (`-preview.2`) is a prerelease.
-2. The workflow builds, runs the unit and specification tests, packs the four packages with that version, and pushes them to NuGet.org. Then it creates a GitHub release with the packages and generated notes.
+2. The workflow builds, runs the unit and specification tests, packs the four packages with that version, and pushes them to NuGet.org. Then it creates a GitHub release with the packages and generated notes. Only tags on commits that are on `master` are published.
 
-It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push permission for the `Salesforce.*` package IDs. Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. Tick "Push the packages to NuGet.org" to publish, e.g. after a failed push.
+It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push permission for the `Salesforce.*` package IDs. Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. To publish by hand (e.g. after a failed push), run it on the release's tag with "Publish" ticked; re-runs skip packages already on NuGet.org and update the existing GitHub release.
 
 ## Breaking changes
 

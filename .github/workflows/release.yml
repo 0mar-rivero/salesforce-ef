@@ -1,8 +1,8 @@
 name: Release
 
-# Pushing a tag such as v0.1.0-preview.2 builds, tests and packs that version, publishes it to NuGet.org and creates a
-# GitHub release. Run it by hand (Actions > Release > Run workflow) to build and pack a version without publishing,
-# or to publish one again.
+# Pushing a tag such as v0.1.0-preview.2 (on a commit that is on master) builds, tests and packs that version, publishes
+# it to NuGet.org and creates a GitHub release. Run it by hand (Actions > Release > Run workflow) to build and pack a
+# version without publishing; to publish by hand (e.g. after a failed push), run it on the release's tag.
 on:
   push:
     tags: ["v*"]
@@ -12,21 +12,27 @@ on:
         description: Package version, e.g. 0.1.0-preview.2
         required: true
       publish:
-        description: Push the packages to NuGet.org
+        description: Publish (only when run on the tag v<version>)
         type: boolean
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
+  # Builds, tests and packs with read-only access: nothing that runs here (tests, build targets, packages) can push.
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      publish: ${{ steps.version.outputs.publish }}
 
     env:
       DOTNET_NOLOGO: true
@@ -34,6 +40,43 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # to check that the tagged commit is on master
+
+      # The version comes from the tag (v1.2.3 -> 1.2.3) or the input; passed through the environment, never inlined
+      # into the script, and checked to be a SemVer version. Publishing needs the run to be on the tag v<version>,
+      # whose commit is on master.
+      - name: Version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          TAG: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$EVENT" = "push" ]; then version="${TAG#v}"; else version="$INPUT_VERSION"; fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$version' is not a version such as 1.2.3 or 0.1.0-preview.2."
+            exit 1
+          fi
+
+          publish=false
+          if [ "$EVENT" = "push" ] || [ "$INPUT_PUBLISH" = "true" ]; then
+            if [ "$REF" != "refs/tags/v$version" ]; then
+              echo "::error::Publishing $version must run on the tag v$version (this run is on $REF)."
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor HEAD origin/master; then
+              echo "::error::The tag v$version isn't on master: only merged code is published."
+              exit 1
+            fi
+            publish=true
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -41,25 +84,8 @@ jobs:
             10.0.x
             11.0.x
 
-      # The version comes from the tag (v1.2.3 -> 1.2.3) or the input. Passed through the environment, never inlined
-      # into the script, and checked to be a SemVer version.
-      - name: Version
-        id: version
-        env:
-          EVENT: ${{ github.event_name }}
-          TAG: ${{ github.ref_name }}
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [ "$EVENT" = "push" ]; then version="${TAG#v}"; else version="$INPUT_VERSION"; fi
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::'$version' is not a version such as 1.2.3 or 0.1.0-preview.2."
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [[ "$version" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
-
       - name: Restore
-        run: dotnet restore salesforce-ef.slnx
+        run: dotnet restore salesforce-ef.slnx -p:Version=${{ steps.version.outputs.version }}
 
       - name: Build
         run: >
@@ -88,13 +114,33 @@ jobs:
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
-          name: packages-${{ steps.version.outputs.version }}
+          name: packages
           path: artifacts/*
           if-no-files-found: error
 
-      # Symbol packages (.snupkg) next to the packages are pushed with them.
+  # Publishes the packages built above. Only this job can write (the GitHub release); it runs no project code.
+  publish:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: artifacts
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      # Symbol packages (.snupkg) next to the packages are pushed with them. Versions already on NuGet.org are skipped,
+      # so the job can be re-run after a partial failure.
       - name: Push to NuGet.org
-        if: github.event_name == 'push' || inputs.publish
         env:
           NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
         run: |
@@ -105,13 +151,18 @@ jobs:
           dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" \
             --source https://api.nuget.org/v3/index.json --skip-duplicate
 
+      # Creates the release, or (on a re-run) replaces its packages.
       - name: GitHub release
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
         run: |
-          flags=(--title "$TAG" --generate-notes --verify-tag)
-          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
-          gh release create "$TAG" artifacts/*.nupkg "${flags[@]}"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/*.nupkg --clobber
+          else
+            flags=(--title "$TAG" --generate-notes --verify-tag)
+            if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
+            gh release create "$TAG" artifacts/*.nupkg "${flags[@]}"
+          fi
