@@ -343,6 +343,32 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 return CreateRead(Soql, reference.Field, reference.Index, node.Type);
             }
 
+            // EF.Functions.Highlight(a.Name) in a search: Name, read from highlight.Name (WITH HIGHLIGHT)
+            if (node is MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Highlight) } highlightCall
+                && highlightCall.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions))
+            {
+                if (!Soql.IsSearch)
+                {
+                    visitor.AddTranslationErrorDetails("EF.Functions.Highlight can only be used in a Search() query: highlights are SOSL's.");
+                    Failed = true;
+                    return node;
+                }
+
+                if (visitor.Translator(Soql).TranslateField(highlightCall.Arguments[1]) is not { IsPlainField: true } text
+                    || text.Name.Contains('.', StringComparison.Ordinal) || text.ProviderClrType != typeof(string))
+                {
+                    visitor.AddTranslationErrorDetails(
+                        $"EF.Functions.Highlight needs a text field of the searched object, not '{highlightCall.Arguments[1]}'.");
+                    Failed = true;
+                    return node;
+                }
+
+                var index = Soql.Projection.Count;
+                var item = text with { Function = "highlight", Property = null, IsOptional = true };
+                Soql = Soql.WithProjection([..Soql.Projection, item], Soql.Blocks);
+                return CreateRead(Soql, item, index, node.Type);
+            }
+
             // EF.Functions.Distance(s.Location, lat, lon, unit) => DISTANCE(...) d0 in the SELECT list
             if (node is MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Distance) } distanceCall
                 && distanceCall.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions))

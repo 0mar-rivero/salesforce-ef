@@ -75,7 +75,8 @@ public static class SalesforceSearchExtensions
         }
 
         // 2. One request for every object.
-        var sosl = parts[0].Find + " RETURNING " + string.Join(", ", parts.Select(p => p.Returning));
+        var options = SalesforceQuerySqlGenerator.SearchOptions(parts.Select(p => p.Query));
+        var sosl = parts[0].Find + " RETURNING " + string.Join(", ", parts.Select(p => p.Returning)) + options;
         if (Uri.EscapeDataString(sosl).Length > SalesforceQuerySqlGenerator.MaxEncodedQueryLength)
         {
             throw new InvalidOperationException(
@@ -87,7 +88,7 @@ public static class SalesforceSearchExtensions
             .ExecuteAsync(new SoqlBatch(sosl, parts[0].Query), new Dictionary<string, object?>(), cancellationToken).ConfigureAwait(false);
         var logger = context.GetService<IDiagnosticsLogger<DbLoggerCategory.Database.Command>>();
         logger.ExecutedQuery(
-            logger.ShouldLogSensitiveData() ? sosl : parts[0].LoggedFind + " RETURNING " + string.Join(", ", parts.Select(p => p.LoggedReturning)),
+            logger.ShouldLogSensitiveData() ? sosl : parts[0].LoggedFind + " RETURNING " + string.Join(", ", parts.Select(p => p.LoggedReturning)) + options,
             stopwatch.Elapsed);
 
         var byObject = result.Records.ToLookup(

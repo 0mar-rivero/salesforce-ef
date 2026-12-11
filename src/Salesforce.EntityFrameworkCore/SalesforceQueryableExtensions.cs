@@ -178,6 +178,16 @@ public static class SalesforceSearch
 public static partial class SalesforceDbFunctionsExtensions
 {
     /// <summary>
+    /// In a <c>Search()</c> query's <c>Select</c>, a field's value as HTML with the search terms marked:
+    /// <c>Select(a =&gt; EF.Functions.Highlight(a.Name))</c> reads <c>"&lt;mark&gt;Acme&lt;/mark&gt; R&amp;amp;D"</c>
+    /// (SOSL's <c>WITH HIGHLIGHT</c>). The text is HTML-encoded, as Salesforce returns it, also for values without a
+    /// highlight; Salesforce highlights name fields (<c>Name</c>). Filter and order by the field itself.
+    /// </summary>
+    public static string? Highlight(this DbFunctions _, string? value)
+        => throw new InvalidOperationException(
+            $"{nameof(Highlight)} can only be used in a Search() query translated by the Salesforce provider.");
+
+    /// <summary>
     /// The distance from a geolocation (a <see cref="SalesforceGeolocation"/> property, or an address) to a point:
     /// <c>DISTANCE(Location__c, GEOLOCATION(latitude, longitude), 'km')</c>. Use it in <c>Select</c>, in <c>OrderBy</c>,
     /// and in <c>Where</c> with <c>&lt;</c> or <c>&gt;</c> (the only comparisons SOQL allows), e.g.

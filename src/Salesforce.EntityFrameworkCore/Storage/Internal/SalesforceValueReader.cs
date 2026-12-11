@@ -34,6 +34,27 @@ public static partial class SalesforceValueReader
                     : null);
         }
 
+        // WITH HIGHLIGHT: HTML, the value encoded with the terms in <mark> (as Salesforce returns it, whatever the case
+        // of the field's name); a value without a highlight is encoded alike.
+        if (field.Function == "highlight")
+        {
+            if (record.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var member in record.EnumerateObject())
+                {
+                    if (member.Value.ValueKind == JsonValueKind.String
+                        && member.Name.Equals("highlight." + field.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return member.Value.GetString();
+                    }
+                }
+            }
+
+            return TryGetPath(record, field.Name, out var plain) && plain.ValueKind == JsonValueKind.String
+                ? System.Net.WebUtility.HtmlEncode(plain.GetString())
+                : null;
+        }
+
         JsonElement current;
         if (field is { PolymorphicType: { } type, PolymorphicPath: { } path })
         {

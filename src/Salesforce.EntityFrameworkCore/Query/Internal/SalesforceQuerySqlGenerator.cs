@@ -97,8 +97,12 @@ public class SalesforceQuerySqlGenerator
     private string GenerateSearch(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
     {
         var (find, returning) = GenerateSearchParts(soql, parameterValues);
-        return find + " RETURNING " + returning;
+        return find + " RETURNING " + returning + SearchOptions([soql]);
     }
+
+    /// <summary>What follows a search's RETURNING clause: <c> WITH HIGHLIGHT</c> when a query highlights.</summary>
+    internal static string SearchOptions(IEnumerable<SoqlExpression> searches)
+        => searches.Any(s => s.Projection.Any(f => f.Function == "highlight")) ? " WITH HIGHLIGHT" : "";
 
     /// <summary>
     /// A SOSL search's parts: <c>FIND {terms} IN ALL FIELDS</c>, and the object's <c>RETURNING</c> item
@@ -526,6 +530,12 @@ public class SalesforceQuerySqlGenerator
         if (field.Subquery != null)
         {
             return "(" + Generate(field.Subquery, parameterValues) + ")";
+        }
+
+        // A highlighted field is selected as itself; Salesforce adds highlight.Name.
+        if (field.Function == "highlight")
+        {
+            return field.Name;
         }
 
         return field.Alias == null ? FieldText(field, parameterValues) : $"{FieldText(field, parameterValues)} {field.Alias}";

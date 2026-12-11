@@ -27,6 +27,9 @@ public class SoqlTranslator(
     Func<Expression, ShapedQueryExpression?>? translateSubquery = null,
     Action<string>? reportError = null)
 {
+    private const string HighlightOnlyInResults =
+        "EF.Functions.Highlight can only be selected (in the Select of a Search() query): filter and order by the field itself.";
+
     /// <summary>Explains why an expression couldn't be translated (shown with EF Core's translation failure).</summary>
     public void Report(string message) => reportError?.Invoke(message);
 
@@ -125,6 +128,12 @@ public class SoqlTranslator(
                 return null;
             }
 
+            // Highlights exist only in a search's results: not in its WHERE or ORDER BY.
+            case MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Highlight) } highlight
+                when highlight.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions):
+                reportError?.Invoke(HighlightOnlyInResults);
+                return null;
+
             // EF.Functions.Distance(s.Location, lat, lon, unit) => DISTANCE(Location__c, GEOLOCATION(lat, lon), 'km')
             case MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Distance), Method.IsGenericMethod: true } distance
                 when distance.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions):
@@ -139,6 +148,12 @@ public class SoqlTranslator(
                 when call.Method.GetGenericMethodDefinition() == SalesforceShaperMethods.ReadValueMethod
                      && call.Arguments[0] is ProjectionBindingExpression { QueryExpression: SoqlExpression owner }
                      && call.Arguments[1] is ConstantExpression { Value: int index }:
+                if (owner.QueryId == soql.QueryId && index < soql.Projection.Count && soql.Projection[index].Function == "highlight")
+                {
+                    reportError?.Invoke(HighlightOnlyInResults);
+                    return null;
+                }
+
                 return owner.QueryId == soql.QueryId && index < soql.Projection.Count
                     ? new SoqlFieldReference(soql.Projection[index], index, false)
                     : null;

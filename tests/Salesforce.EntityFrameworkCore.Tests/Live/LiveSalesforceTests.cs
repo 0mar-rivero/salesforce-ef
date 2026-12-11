@@ -254,6 +254,29 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             context.Users.Search(terms, SalesforceSearchScope.NameFields).Where(u => u.IsActive),
             context.Accounts.Search(terms, SalesforceSearchScope.NameFields).Take(5));
         Assert.Contains(results.Of<LiveUser>(), u => u.Id == user.Id);
+
+        // With the terms marked in the name (Salesforce highlights name fields).
+        await using var named = new HighlightContext(new DbContextOptionsBuilder<HighlightContext>()
+            .UseSalesforce(LiveSettings.CreateConfig()).LogTo(output.WriteLine, LogLevel.Information).Options);
+        var highlighted = await named.Users.Search(terms, SalesforceSearchScope.NameFields)
+            .Where(u => u.Id == user.Id)
+            .Select(u => new { u.Name, Highlighted = EF.Functions.Highlight(u.Name) })
+            .SingleAsync();
+        Assert.Contains("<mark>", highlighted.Highlighted);
+        Assert.Equal(highlighted.Name, System.Net.WebUtility.HtmlDecode(highlighted.Highlighted!.Replace("<mark>", "").Replace("</mark>", "")));
+    }
+
+    private class HighlightContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<NamedUser> Users => Set<NamedUser>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<NamedUser>().ToSalesforceObject("User");
+    }
+
+    private class NamedUser
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
     }
 
     [LiveFact]
