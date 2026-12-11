@@ -439,6 +439,23 @@ await context.Contacts.Where(c => c.Account!.Name == "Defunct Inc").ExecuteDelet
 
 The provider queries the matching Ids (any translatable `Where`, `OrderBy` and `Take` work), then updates or deletes them through sObject Collections, 200 records per call. Each call is all-or-nothing, but a failure in a later call doesn't undo earlier ones; the exception says how many records were already changed. New values must be constants or variables: Salesforce can't compute a field's new value from the record, so `SetProperty(o => o.Amount, o => o.Amount * 2)` fails with an explanation. As with other providers, tracked entities aren't updated.
 
+### Bulk API 2.0
+
+For thousands to millions of records, use Bulk API 2.0 jobs instead: a few asynchronous jobs instead of one API call per 200 records.
+
+```csharp
+// This operation, whatever its size:
+await context.Contacts.Where(c => c.LeadSource == "Old campaign").WithBulkApi().ExecuteDeleteAsync();
+
+// Or every ExecuteUpdate/ExecuteDelete of at least 10,000 records:
+options.UseSalesforce(sf => { ... }, o => o.UseBulkApi(minimumRecords: 10_000));
+
+// Loading data: each entity gets its new Id (they aren't tracked).
+await context.Contacts.BulkInsertAsync(contacts);
+```
+
+Bulk jobs are queued by Salesforce and take seconds to minutes, so they're only worth it for large operations. They aren't atomic: each record succeeds or fails on its own. If some fail (or a job fails), a `DbUpdateException` says how many and why, and what was already applied (inserted entities have their Ids); at the client level, a failure after some jobs completed is a `SalesforceBulkException` carrying their results. Updates send `null` as a cleared field. `BulkInsertAsync` creates the records immediately (not in `SaveChanges`); parents must already be saved, and store-generated fields aren't read back. `SalesforceBulkOptions` sets how often jobs are checked and how long to wait (1 hour by default). The client exposes the jobs directly through `ISalesforceBulkClient.RunBulkJobAsync` (insert, update, upsert, delete, hard delete).
+
 ## Checking the model against the org
 
 Mapping mistakes otherwise only surface when a query or save first uses them. Compare the model with the org's metadata at startup, or in a test against a sandbox:

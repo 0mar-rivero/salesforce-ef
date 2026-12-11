@@ -1043,9 +1043,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     // EF Core 11 declares these non-nullable; null still means "can't be translated" (with the reason added above).
 #pragma warning disable CS8764
 
+    private bool UsesBulkApi => QueryCompilationContext.Tags.Contains(SalesforceQueryableExtensions.BulkApiTag);
+
     protected override Expression? TranslateExecuteDelete(ShapedQueryExpression source)
         => TryGetBulkSource(source, out var idQuery)
-            ? new SoqlBulkOperationExpression(SoqlBulkOperationKind.Delete, idQuery, [])
+            ? new SoqlBulkOperationExpression(SoqlBulkOperationKind.Delete, idQuery, [], UsesBulkApi)
             : NotTranslated("ExecuteDelete");
 
     protected override Expression? TranslateExecuteUpdate(ShapedQueryExpression source, IReadOnlyList<ExecuteUpdateSetter> setters)
@@ -1085,7 +1087,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             bulkSetters.Add(new SoqlBulkSetter(field, property, value));
         }
 
-        return new SoqlBulkOperationExpression(SoqlBulkOperationKind.Update, idQuery, bulkSetters);
+        return new SoqlBulkOperationExpression(SoqlBulkOperationKind.Update, idQuery, bulkSetters, UsesBulkApi);
     }
 
     /// <summary>The query's matching records, selecting only their Ids.</summary>

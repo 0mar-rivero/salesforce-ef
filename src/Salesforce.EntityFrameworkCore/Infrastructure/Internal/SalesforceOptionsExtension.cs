@@ -34,7 +34,17 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         Client = copyFrom.Client;
         UseCompositeGraph = copyFrom.UseCompositeGraph;
         UseSObjectCollections = copyFrom.UseSObjectCollections;
+        BulkApiThreshold = copyFrom.BulkApiThreshold;
+        BulkOptions = copyFrom.BulkOptions;
     }
+
+    /// <summary><c>ExecuteUpdate</c>/<c>ExecuteDelete</c> of at least this many records use the Bulk API; null: only when asked.</summary>
+    public int? BulkApiThreshold { get; private set; }
+
+    public SalesforceBulkOptions? BulkOptions { get; private set; }
+
+    public SalesforceOptionsExtension WithBulkApi(int? threshold, SalesforceBulkOptions? options)
+        => new SalesforceOptionsExtension(this) { BulkApiThreshold = threshold, BulkOptions = options };
 
     public SalesforceConfig? Config { get; private set; }
 

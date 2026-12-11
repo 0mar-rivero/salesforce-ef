@@ -19,6 +19,17 @@ public static class SalesforceQueryableExtensions
     public static IQueryable<T> IncludeDeleted<T>(this IQueryable<T> source)
         => source.TagWith(IncludeDeletedTag);
 
+    /// <summary>Query tag that makes <c>ExecuteUpdate</c>/<c>ExecuteDelete</c> use the Bulk API.</summary>
+    public const string BulkApiTag = "Salesforce:BulkApi";
+
+    /// <summary>
+    /// Runs the <c>ExecuteUpdate</c>/<c>ExecuteDelete</c> that follows as a Bulk API 2.0 job, whatever the number of
+    /// records (see <c>UseBulkApi</c> to do it above a number of records): e.g.
+    /// <c>context.Contacts.Where(c =&gt; c.Status == "Old").WithBulkApi().ExecuteDeleteAsync()</c>.
+    /// </summary>
+    public static IQueryable<T> WithBulkApi<T>(this IQueryable<T> source)
+        => source.TagWith(BulkApiTag);
+
     /// <summary>Query tag that makes the provider add <c>WITH USER_MODE</c> to the query.</summary>
     public const string UserModeTag = "Salesforce:USER_MODE";
 

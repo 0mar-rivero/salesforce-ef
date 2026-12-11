@@ -350,6 +350,42 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Bulk_API_jobs_insert_update_and_delete()
+    {
+        await using var context = CreateContext();
+        var accounts = Enumerable.Range(0, 50)
+            .Select(i => new LiveAccount { Name = $"{_runName}-bulk-{i:00}", Description = i % 2 == 0 ? "even, \"quoted\"" : null })
+            .ToList();
+
+        try
+        {
+            Assert.Equal(50, await context.Accounts.BulkInsertAsync(accounts));
+            Assert.All(accounts, a => Assert.StartsWith("001", a.Id));
+            _createdIds.AddRange(accounts.Select(a => a.Id));
+
+            // Each entity got its own record's Id.
+            var loaded = await context.Accounts.AsNoTracking().Where(a => a.Name!.StartsWith(_runName + "-bulk-")).ToDictionaryAsync(a => a.Id);
+            Assert.All(accounts, a => Assert.Equal(a.Name, loaded[a.Id].Name));
+            Assert.Equal("even, \"quoted\"", loaded[accounts[0].Id].Description);
+
+            var updated = await context.Accounts.Where(a => a.Name!.StartsWith(_runName + "-bulk-"))
+                .WithBulkApi().ExecuteUpdateAsync(s => s.SetProperty(a => a.Description, (string?)null));
+            Assert.Equal(50, updated);
+            // (Description is a long text area, which SOQL can't filter by.)
+            Assert.All(await context.Accounts.AsNoTracking().Where(a => a.Name!.StartsWith(_runName + "-bulk-")).ToListAsync(),
+                a => Assert.Null(a.Description));
+
+            var deleted = await context.Accounts.Where(a => a.Name!.StartsWith(_runName + "-bulk-")).WithBulkApi().ExecuteDeleteAsync();
+            Assert.Equal(50, deleted);
+            Assert.Equal(0, await context.Accounts.CountAsync(a => a.Name!.StartsWith(_runName + "-bulk-")));
+        }
+        finally
+        {
+            output.WriteLine($"Bulk test records: {accounts.Count(a => a.Id != null)} with Ids");
+        }
+    }
+
+    [LiveFact]
     public async Task Bulk_update_and_delete()
     {
         await CreateAccountAsync("bulk-1");

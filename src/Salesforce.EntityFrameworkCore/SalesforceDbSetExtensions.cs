@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Salesforce.Client;
+using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
 using Salesforce.EntityFrameworkCore.Storage.Internal;
 
 namespace Salesforce.EntityFrameworkCore;
@@ -182,4 +183,166 @@ public static class SalesforceDbSetExtensions
             ? binary
             : throw new ArgumentException(
                 $"The expression must select a binary (byte[]) property of '{entityType.DisplayName()}', e.g. v => v.VersionData.", nameof(property));
+
+    /// <summary>
+    /// Inserts many records with Bulk API 2.0 jobs: a few jobs instead of one API call per 200 records, for loading
+    /// thousands to millions of records. Each inserted entity gets its new Id; the entities aren't tracked.
+    /// </summary>
+    /// <returns>The number of records inserted.</returns>
+    /// <remarks>
+    /// The records are created when this runs, not by <c>SaveChanges</c>. Jobs take seconds to minutes and aren't atomic:
+    /// if some records fail, the others are still inserted (and get their Ids), and a <see cref="DbUpdateException"/>
+    /// reports the failures. Parents must already be saved; store-generated fields aren't read back.
+    /// </remarks>
+    public static async Task<int> BulkInsertAsync<TEntity>(
+        this DbSet<TEntity> set,
+        IEnumerable<TEntity> entities,
+        SalesforceBulkOptions? options = null,
+        CancellationToken cancellationToken = default)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(entities);
+        var list = entities.ToList();
+        if (list.Count == 0)
+        {
+            return 0;
+        }
+
+        if (set.GetService<ISalesforceClient>() is not ISalesforceBulkClient bulk)
+        {
+            throw new NotSupportedException("The Salesforce client doesn't implement ISalesforceBulkClient, which the Bulk API needs.");
+        }
+
+        var context = set.GetService<ICurrentDbContext>().Context;
+        var resolver = set.GetService<SalesforceRecordTypeResolver>();
+        var records = new List<(TEntity Entity, IProperty Key, Dictionary<string, object?> Fields)>(list.Count);
+        foreach (var entity in list)
+        {
+            var entityType = context.Model.FindRuntimeEntityType(entity.GetType()) ?? set.EntityType;
+            var key = entityType.FindPrimaryKey()?.Properties is [var keyProperty] && !keyProperty.IsShadowProperty()
+                ? keyProperty
+                : throw new InvalidOperationException($"'{entityType.DisplayName()}' needs a single Id property to be bulk inserted.");
+            if (ToProvider(key, key.GetGetter().GetClrValueUsingContainingEntity(entity)) is string { Length: > 0 })
+            {
+                throw new InvalidOperationException($"A '{entityType.DisplayName()}' to bulk insert already has an Id.");
+            }
+
+            var fields = InsertFields(entityType, key, entity);
+            if (!fields.Keys.Any(f => string.Equals(f, "RecordTypeId", StringComparison.OrdinalIgnoreCase))
+                && await resolver.FindIdAsync(entityType, async: true, cancellationToken).ConfigureAwait(false) is { } recordTypeId)
+            {
+                fields["RecordTypeId"] = recordTypeId;
+            }
+
+            records.Add((entity, key, fields));
+        }
+
+        // Results come back in any order, with the fields as submitted: match them to the entities by those fields
+        // (records with identical fields are interchangeable).
+        var columns = records.SelectMany(r => r.Fields.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        var pending = new Dictionary<string, Queue<(TEntity Entity, IProperty Key)>>(StringComparer.Ordinal);
+        foreach (var (entity, key, fields) in records)
+        {
+            var signature = Signature(columns, c => fields.FirstOrDefault(f => string.Equals(f.Key, c, StringComparison.OrdinalIgnoreCase)).Value);
+            if (!pending.TryGetValue(signature, out var queue))
+            {
+                pending[signature] = queue = new Queue<(TEntity, IProperty)>();
+            }
+
+            queue.Enqueue((entity, key));
+        }
+
+        var objectName = set.EntityType.GetSalesforceObjectName();
+        options ??= set.GetService<IDbContextOptions>().FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.BulkOptions;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        SalesforceBulkResult result;
+        try
+        {
+            result = await bulk.RunBulkJobAsync(
+                new SalesforceBulkJob(objectName, SalesforceBulkOperation.Insert),
+                records.Select(r => (IReadOnlyDictionary<string, object?>)r.Fields).ToList(),
+                options,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (SalesforceBulkException e)
+        {
+            // Earlier jobs were applied: give their entities their Ids before reporting the failure.
+            AssignIds(e.PartialResult);
+            throw new DbUpdateException(
+                $"Bulk inserting {objectName} records failed: {e.Message} The {e.PartialResult.Successful.Count} records already inserted have their Ids.", e);
+        }
+
+        set.GetService<Microsoft.EntityFrameworkCore.Diagnostics.IDiagnosticsLogger<DbLoggerCategory.Database.Command>>()
+            .ExecutedSave([$"INSERT {objectName} ({records.Count} records, Bulk API job {string.Join(", ", result.JobIds)})"], stopwatch.Elapsed);
+
+        AssignIds(result);
+
+        if (result.Failed.Count > 0 || result.Unprocessed > 0)
+        {
+            var errors = result.Failed.Select(f => f.Error).Where(e => e != null).Distinct().Take(3);
+            throw new DbUpdateException(
+                $"Bulk inserting {objectName} records failed for {result.Failed.Count + result.Unprocessed} of {records.Count} records: "
+                + $"{string.Join("; ", errors)}. The other {result.Successful.Count} were inserted and have their Ids: Bulk API jobs aren't atomic. "
+                + $"See job {string.Join(", ", result.JobIds)} in Setup > Bulk Data Load Jobs.");
+        }
+
+        return result.Successful.Count;
+
+        void AssignIds(SalesforceBulkResult bulkResult)
+        {
+            foreach (var inserted in bulkResult.Successful)
+            {
+                var signature = Signature(columns, c => inserted.Fields.TryGetValue(c, out var value) ? value : null);
+                if (inserted.Id != null && pending.TryGetValue(signature, out var queue) && queue.TryDequeue(out var match))
+                {
+                    // Through EF Core's setter: fields, getter-only properties and value converters (e.g. a typed Id).
+                    var converter = match.Key.GetTypeMapping().Converter;
+#pragma warning disable EF1001 // Internal EF Core API: EF Core's own setter for the property.
+                    ((Microsoft.EntityFrameworkCore.Metadata.Internal.IRuntimePropertyBase)match.Key).GetSetter().SetClrValueUsingContainingEntity(
+                        match.Entity, converter == null ? inserted.Id : converter.ConvertFromProvider(inserted.Id));
+#pragma warning restore EF1001
+                }
+            }
+        }
+
+        static string Signature(IReadOnlyList<string> columns, Func<string, object?> value)
+            => string.Join("\u001f", columns.Select(c => SalesforceBulkFormat.Format(value(c))));
+    }
+
+    private static object? ToProvider(IProperty property, object? value)
+        => value != null && property.GetTypeMapping().Converter is { } converter ? converter.ConvertToProvider(value) : value;
+
+    /// <summary>The fields an insert of an untracked entity sends: writable, set, with foreign keys from saved parents.</summary>
+    private static Dictionary<string, object?> InsertFields(IEntityType entityType, IProperty key, object entity)
+    {
+        var fields = new Dictionary<string, object?>();
+        foreach (var field in entityType.GetFlattenedProperties())
+        {
+            if (field == key || field.IsShadowProperty() || field.GetSalesforceFieldName().Contains('.')
+                || field.GetBeforeSaveBehavior() != PropertySaveBehavior.Save
+                || field.GetGetter().GetClrValueUsingContainingEntity(entity) is not { } value)
+            {
+                continue;
+            }
+
+            fields[field.GetSalesforceFieldName()] = SalesforceDatabase.ToSalesforceValue(field, value);
+        }
+
+        // A parent set through a navigation: its Id, which it must already have.
+        foreach (var reference in entityType.GetNavigations().Where(n => n is { IsCollection: false, IsOnDependent: true }))
+        {
+            var foreignKey = reference.ForeignKey.Properties[0];
+            var fieldName = foreignKey.GetSalesforceFieldName();
+            if (fields.ContainsKey(fieldName) || reference.GetGetter().GetClrValueUsingContainingEntity(entity) is not { } parent)
+            {
+                continue;
+            }
+
+            fields[fieldName] = reference.ForeignKey.PrincipalKey.Properties[0].GetGetter().GetClrValueUsingContainingEntity(parent) as string
+                                ?? throw new InvalidOperationException(
+                                    $"'{entityType.DisplayName()}.{reference.Name}' is a parent that isn't saved yet. Save parents before bulk inserting.");
+        }
+
+        return fields;
+    }
 }

@@ -10,15 +10,6 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     protected virtual DbContextOptionsBuilder OptionsBuilder { get; } = optionsBuilder;
 
     /// <summary>
-    /// Saves changes that don't fit one composite request (25 operations) as a Composite Graph, which Salesforce applies
-    /// all-or-nothing for up to 500 operations. Without it, such saves are split into several composite requests that
-    /// are each all-or-nothing, but not together.
-    /// </summary>
-    /// <remarks>
-    /// Store-generated values (e.g. <c>LastModifiedDate</c>) are read back after the graph commits, in separate
-    /// requests. Requires API version 50.0 or later.
-    /// </remarks>
-    /// <summary>
     /// Whether saves that don't fit one composite request (25 operations) send inserts, and updates and deletes without
     /// a concurrency token, through sObject Collections: 200 records per request instead of 25. On by default.
     /// </summary>
@@ -34,10 +25,37 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
         return this;
     }
 
+    /// <summary>
+    /// Saves changes that don't fit one composite request (25 operations) as a Composite Graph, which Salesforce applies
+    /// all-or-nothing for up to 500 operations. Without it, such saves are split into several composite requests that
+    /// are each all-or-nothing, but not together.
+    /// </summary>
+    /// <remarks>
+    /// Store-generated values (e.g. <c>LastModifiedDate</c>) are read back after the graph commits, in separate
+    /// requests. Requires API version 50.0 or later.
+    /// </remarks>
     public virtual SalesforceDbContextOptionsBuilder UseCompositeGraphForLargeSaves(bool enabled = true)
     {
         var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
         ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithCompositeGraph(enabled));
+        return this;
+    }
+
+    /// <summary>
+    /// Runs <c>ExecuteUpdate</c>/<c>ExecuteDelete</c> over at least <paramref name="minimumRecords"/> records as Bulk API
+    /// 2.0 jobs instead of sObject Collections calls (200 records each): a few jobs instead of thousands of API calls.
+    /// Smaller operations, and queries marked with <c>WithBulkApi()</c>, are unaffected by the threshold (the latter always
+    /// use the Bulk API).
+    /// </summary>
+    /// <remarks>
+    /// Bulk jobs take seconds to minutes (Salesforce queues them), and aren't atomic: each record succeeds or fails on its
+    /// own. A failure throws <see cref="DbUpdateException"/> after the job, reporting what was changed.
+    /// </remarks>
+    public virtual SalesforceDbContextOptionsBuilder UseBulkApi(int minimumRecords = 10_000, Salesforce.Client.SalesforceBulkOptions? options = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minimumRecords);
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithBulkApi(minimumRecords, options));
         return this;
     }
 }

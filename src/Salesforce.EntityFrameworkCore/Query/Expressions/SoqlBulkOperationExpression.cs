@@ -19,9 +19,13 @@ public sealed record SoqlBulkSetter(SoqlField Field, IProperty Property, Express
 public sealed class SoqlBulkOperationExpression(
     SoqlBulkOperationKind kind,
     SoqlExpression idQuery,
-    IReadOnlyList<SoqlBulkSetter> setters) : Expression
+    IReadOnlyList<SoqlBulkSetter> setters,
+    bool useBulkApi = false) : Expression
 {
     public SoqlBulkOperationKind Kind { get; } = kind;
+
+    /// <summary>Marked with <c>WithBulkApi()</c>: run as a Bulk API job whatever the number of records.</summary>
+    public bool UseBulkApi { get; } = useBulkApi;
     public SoqlExpression IdQuery { get; } = idQuery;
     public IReadOnlyList<SoqlBulkSetter> Setters { get; } = setters;
 

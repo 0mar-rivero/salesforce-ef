@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Salesforce.Client;
 using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
 using Salesforce.EntityFrameworkCore.Query.Expressions;
@@ -39,6 +40,15 @@ public static class SalesforceBulkOperations
 
         var client = queryContext.SalesforceClient;
         var logger = queryContext.CommandLogger;
+
+        // WithBulkApi(), or more records than UseBulkApi's threshold: Bulk API 2.0 jobs.
+        var extension = queryContext.Context.GetService<IDbContextOptions>().FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>();
+        if (ids.Count > 0 && (operation.UseBulkApi || extension?.BulkApiThreshold is { } threshold && ids.Count >= threshold))
+        {
+            return await RunBulkJobAsync(queryContext, operation, objectName, ids, fields, extension?.BulkOptions, async, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var done = 0;
 
         foreach (var chunk in ids.Chunk(SalesforceClient.MaxCollectionRecords))
@@ -78,6 +88,68 @@ public static class SalesforceBulkOperations
         }
 
         return done;
+    }
+
+    private static async Task<int> RunBulkJobAsync(
+        SalesforceQueryContext queryContext,
+        SoqlBulkOperationExpression operation,
+        string objectName,
+        IReadOnlyList<string> ids,
+        IReadOnlyDictionary<string, object?> fields,
+        SalesforceBulkOptions? options,
+        bool async,
+        CancellationToken cancellationToken)
+    {
+        if (queryContext.SalesforceClient is not ISalesforceBulkClient bulk)
+        {
+            throw new NotSupportedException(
+                $"The Salesforce client ({queryContext.SalesforceClient.GetType().Name}) doesn't implement ISalesforceBulkClient, which the Bulk API needs.");
+        }
+
+        var isDelete = operation.Kind == SoqlBulkOperationKind.Delete;
+        var records = ids
+            .Select(id => (IReadOnlyDictionary<string, object?>)(isDelete
+                ? new Dictionary<string, object?> { ["Id"] = id }
+                : new Dictionary<string, object?>(fields) { ["Id"] = id }))
+            .ToList();
+
+        var stopwatch = Stopwatch.StartNew();
+        var job = new SalesforceBulkJob(objectName, isDelete ? SalesforceBulkOperation.Delete : SalesforceBulkOperation.Update);
+
+        // Synchronous calls wait for the job on the thread pool (SalesforceCalls): a bulk job has no synchronous API.
+        SalesforceBulkResult result;
+        try
+        {
+            result = await SalesforceCalls.RunAsync<SalesforceBulkResult>(queryContext.SalesforceClient, async,
+                ct => bulk.RunBulkJobAsync(job, records, options, ct), null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is SalesforceBulkException or SalesforceApiException or TimeoutException or InvalidOperationException)
+        {
+            var partial = (e as SalesforceBulkException)?.PartialResult;
+            throw new DbUpdateException(
+                $"{(isDelete ? "Deleting" : "Updating")} {objectName} records with the Bulk API failed: {e.Message}"
+                + (partial is { Successful.Count: > 0 }
+                    ? $" {partial.Successful.Count} records were already {(isDelete ? "deleted" : "updated")} and weren't undone."
+                    : ""),
+                e);
+        }
+
+        var verb = isDelete ? "DELETE" : "UPDATE";
+        queryContext.CommandLogger.ExecutedSave(
+            [$"{verb} {objectName} ({records.Count} records, Bulk API job {string.Join(", ", result.JobIds)}"
+             + (isDelete ? ")" : $": {string.Join(", ", fields.Keys)})")],
+            stopwatch.Elapsed);
+
+        if (result.Failed.Count > 0 || result.Unprocessed > 0)
+        {
+            var errors = result.Failed.Select(f => f.Error).Where(e => e != null).Distinct().Take(3);
+            throw new DbUpdateException(
+                $"{(isDelete ? "Deleting" : "Updating")} {objectName} records with the Bulk API failed for {result.Failed.Count + result.Unprocessed} "
+                + $"of {records.Count} records: {string.Join("; ", errors)}. The other {result.Successful.Count} were "
+                + $"{(isDelete ? "deleted" : "updated")}: Bulk API jobs aren't atomic. See job {string.Join(", ", result.JobIds)} in Setup > Bulk Data Load Jobs.");
+        }
+
+        return result.Successful.Count;
     }
 
     private static DbUpdateException Failure(SoqlBulkOperationExpression operation, string objectName, int done, SalesforceApiException e)
