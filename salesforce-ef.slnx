@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="benchmarks/Salesforce.Benchmarks/Salesforce.Benchmarks.csproj" />
   <Project Path="samples/Salesforce.Client.Sample/Salesforce.Client.Sample.csproj" />
   <Project Path="samples/Salesforce.EntityFrameworkCore.Sample/Salesforce.EntityFrameworkCore.Sample.csproj" />
   <Project Path="samples/Salesforce.EntityFrameworkCore.Events.Sample/Salesforce.EntityFrameworkCore.Events.Sample.csproj" />

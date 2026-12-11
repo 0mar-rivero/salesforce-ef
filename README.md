@@ -759,6 +759,17 @@ builder.Services.AddHealthChecks().AddSalesforce(tags: ["ready"]);
 dotnet build salesforce-ef.slnx
 ```
 
+### Benchmarks
+
+`benchmarks/Salesforce.Benchmarks` (BenchmarkDotNet) measures the provider's and clients' own work with responses served from memory:
+- LINQ queries materialized as tracked entities, untracked entities and projections
+- reading Bulk API query results
+- decoding and encoding Pub/Sub events
+
+```powershell
+dotnet run -c Release --project benchmarks/Salesforce.Benchmarks -- --filter '*'
+```
+
 ### Running Tests
 
 Tests use a mocked Salesforce client or mocked HTTP handlers; no org is needed.
