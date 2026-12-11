@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BenchmarkDotNet.Attributes;
 using Microsoft.EntityFrameworkCore;
-using NSubstitute;
+using System.Reflection;
 using Salesforce.EntityFrameworkCore;
 using Salesforce.Rest;
 
@@ -12,8 +12,7 @@ namespace Salesforce.Benchmarks;
 [MemoryDiagnoser]
 public class QueryBenchmarks
 {
-    private ISalesforceClient _client = null!;
-    private SalesforceQueryResult _page = null!;
+    private DbContextOptions<CrmContext> _options = null!;
 
     [Params(200, 2000)]
     public int Records { get; set; }
@@ -27,16 +26,35 @@ public class QueryBenchmarks
             records.Append(i == 0 ? "" : ",").Append($$"""
                 {"attributes":{"type":"Account"},"Id":"001{{i:D15}}","Name":"Account {{i}}","Industry":"Energy",
                  "AnnualRevenue":{{i * 1000}},"CreatedDate":"2026-12-01T10:00:00.000+0000","BillingCity":"Paris","BillingCountry":"France",
-                 "Owner":{"Name":"Ann"} }
+                 "OwnerId":"005000000000001","Owner":{"Name":"Ann"} }
                 """);
         }
 
-        _page = JsonSerializer.Deserialize<SalesforceQueryResult>($$"""{"totalSize":{{Records}},"done":true,"records":[{{records}}]}""")!;
-        _client = Substitute.For<ISalesforceClient>();
-        _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_ => _page);
+        var page = JsonSerializer.Deserialize<SalesforceQueryResult>($$"""{"totalSize":{{Records}},"done":true,"records":[{{records}}]}""")!;
+        _options = new DbContextOptionsBuilder<CrmContext>().UseSalesforce(PageClient.Create(page)).Options;
     }
 
-    private CrmContext CreateContext() => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforce(_client).Options);
+    private CrmContext CreateContext() => new(_options);
+
+    /// <summary>A client whose queries all return the page, with no mocking framework's overhead.</summary>
+    public class PageClient : DispatchProxy
+    {
+        private SalesforceQueryResult _page = null!;
+
+        public static ISalesforceClient Create(SalesforceQueryResult page)
+        {
+            var client = Create<ISalesforceClient, PageClient>();
+            ((PageClient)(object)client)._page = page;
+            return client;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => targetMethod?.Name switch
+            {
+                nameof(ISalesforceClient.ExecuteSoqlAsync) => Task.FromResult(_page),
+                _ => throw new NotSupportedException($"{targetMethod?.Name} isn't used by the benchmarks.")
+            };
+    }
 
     [Benchmark(Baseline = true)]
     public async Task<int> Tracked_entities()

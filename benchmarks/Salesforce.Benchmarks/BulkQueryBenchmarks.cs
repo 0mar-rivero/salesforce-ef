@@ -35,7 +35,7 @@ public class BulkQueryBenchmarks
         await foreach (var row in _bulk.QueryAsync("SELECT Id, Name, Description, Account.Name FROM Contact",
                            new SalesforceBulkQueryOptions { PollInterval = TimeSpan.FromMilliseconds(1), PageSize = Rows }))
         {
-            count += row.Count;
+            count++;
         }
 
         return count;
