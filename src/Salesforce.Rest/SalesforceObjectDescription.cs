@@ -15,6 +15,15 @@ public sealed record SalesforceObjectDescription(
         => Fields.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase));
 }
 
+/// <summary>An object of the org, from the global describe (<c>sobjects</c>).</summary>
+public sealed record SalesforceObjectSummary(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("label")] string? Label = null,
+    [property: JsonPropertyName("custom")] bool Custom = false,
+    [property: JsonPropertyName("customSetting")] bool CustomSetting = false,
+    [property: JsonPropertyName("queryable")] bool Queryable = true,
+    [property: JsonPropertyName("deprecatedAndHidden")] bool DeprecatedAndHidden = false);
+
 /// <summary>Metadata of a field.</summary>
 /// <param name="Type">The field's SOAP type name, e.g. <c>string</c>, <c>picklist</c>, <c>currency</c>, <c>reference</c>.</param>
 public sealed record SalesforceFieldDescription(

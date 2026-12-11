@@ -5,18 +5,25 @@ using Salesforce.EntityFrameworkCore.Design;
 
 const string Usage = """
     Usage: salesforce-ef scaffold --objects <Account,Contact,...> [options]
+           salesforce-ef scaffold --all-custom [--objects <...>] [options]
 
-    Generates entity classes and a DbContext from the org's metadata.
+    Generates entity classes and a DbContext from the org's metadata. Regenerating replaces only the files that are
+    still as generated: edited files are kept (and listed), unless --force.
 
     Options:
-      --objects <names>        Comma-separated API names of the objects to scaffold (required).
+      --objects <names>        Comma-separated API names of the objects to scaffold. Patterns match the org's objects
+                               (* any characters, ? one: "Billing_*__c"); a leading ! excludes ("!*__Share").
+      --all-custom             Also scaffold every custom object (__c) of the org, except custom settings.
+      --flat-addresses         Map compound addresses as their fields (BillingStreet, ...) instead of an Address type.
+      --address-type <name>    Name of the generated address type (default: Address).
       --output <dir>           Output directory (default: current directory).
       --namespace <name>       Namespace of the generated code (default: SalesforceModels).
       --context <name>         DbContext class name (default: SalesforceContext).
       --enums                  Generate enums for picklists ([Flags] for multi-select).
       --record-types           Generate a derived class for each record type.
       --no-concurrency         Don't use LastModifiedDate as a concurrency token.
-      --force                  Overwrite existing files.
+      --force                  Also overwrite files that were edited, or that weren't generated.
+      --keep-edited            Write the other files when some are kept (the code may not compile until merged).
       --domain <url>           My Domain URL, e.g. https://acme.my.salesforce.com
       --client-id <id>         Connected app consumer key.
       --username <user>        Use the JWT bearer flow as this user (with --private-key-file).
@@ -36,8 +43,8 @@ if (args is not ["scaffold", .. var rest])
 
 var flags = new HashSet<string>(StringComparer.Ordinal);
 var values = new Dictionary<string, string>(StringComparer.Ordinal);
-string[] flagNames = ["--enums", "--record-types", "--no-concurrency", "--force"];
-string[] valueNames = ["--objects", "--output", "--namespace", "--context", "--domain", "--client-id", "--username", "--private-key-file", "--api-version"];
+string[] flagNames = ["--enums", "--record-types", "--no-concurrency", "--force", "--all-custom", "--flat-addresses", "--keep-edited"];
+string[] valueNames = ["--address-type", "--objects", "--output", "--namespace", "--context", "--domain", "--client-id", "--username", "--private-key-file", "--api-version"];
 for (var i = 0; i < rest.Length; i++)
 {
     if (flagNames.Contains(rest[i]))
@@ -73,7 +80,7 @@ var privateKeyFile = Setting("--private-key-file", "SALESFORCE_JWT_PRIVATE_KEY_F
 var clientSecret = Environment.GetEnvironmentVariable("SALESFORCE_CLIENT_SECRET");
 
 var missing = new List<string>();
-if (objects.Length == 0) missing.Add("--objects");
+if (objects.Length == 0 && !flags.Contains("--all-custom")) missing.Add("--objects (or --all-custom)");
 if (domain == null) missing.Add("--domain (or SALESFORCE_DOMAIN_URL)");
 if (clientId == null) missing.Add("--client-id (or SALESFORCE_CLIENT_ID)");
 if (username == null && clientSecret == null) missing.Add("SALESFORCE_CLIENT_SECRET, or --username and --private-key-file");
@@ -92,7 +99,10 @@ var options = new SalesforceScaffoldingOptions
     ContextName = values.GetValueOrDefault("--context") ?? "SalesforceContext",
     PicklistsAsEnums = flags.Contains("--enums"),
     RecordTypes = flags.Contains("--record-types"),
-    ConcurrencyTokens = !flags.Contains("--no-concurrency")
+    ConcurrencyTokens = !flags.Contains("--no-concurrency"),
+    AllCustomObjects = flags.Contains("--all-custom"),
+    FlattenAddresses = flags.Contains("--flat-addresses"),
+    AddressTypeName = values.GetValueOrDefault("--address-type") ?? "Address"
 };
 
 var services = new ServiceCollection();
@@ -129,19 +139,36 @@ catch (Exception e) when (e is not OutOfMemoryException)
     return 1;
 }
 
-var existing = files.Select(f => Path.Combine(output, f.FileName)).Where(File.Exists).ToList();
-if (existing.Count > 0 && !flags.Contains("--force"))
+IReadOnlyList<(string Path, ScaffoldedFileOutcome Outcome)> results;
+try
 {
-    Console.Error.WriteLine("These files exist; use --force to overwrite them:" + Environment.NewLine
-                            + string.Join(Environment.NewLine, existing.Select(p => "  " + p)));
+    results = await SalesforceScaffoldedFiles.WriteAsync(files, output, flags.Contains("--force"), flags.Contains("--keep-edited"));
+}
+catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+{
+    Console.Error.WriteLine($"Writing the files failed ({e.GetType().Name}): {e.Message}");
     return 1;
 }
 
-Directory.CreateDirectory(output);
-foreach (var file in files)
+foreach (var (path, outcome) in results)
 {
-    await File.WriteAllTextAsync(Path.Combine(output, file.FileName), file.Content);
-    Console.WriteLine($"Wrote {Path.Combine(output, file.FileName)}");
+    Console.WriteLine(outcome switch
+    {
+        ScaffoldedFileOutcome.Written => $"Wrote {path}",
+        ScaffoldedFileOutcome.Unchanged => $"Unchanged {path}",
+        ScaffoldedFileOutcome.SkippedEdited => $"Kept {path}: edited since it was generated (--force overwrites it)",
+        ScaffoldedFileOutcome.SkippedNotGenerated => $"Kept {path}: not generated by salesforce-ef (--force overwrites it)",
+        ScaffoldedFileOutcome.NotWritten => $"Not written {path}: other files were kept",
+        _ => $"Stale {path}: generated earlier, not by this run (delete it if its object is gone)"
+    });
+}
+
+var skipped = results.Count(r => r.Outcome is ScaffoldedFileOutcome.SkippedEdited or ScaffoldedFileOutcome.SkippedNotGenerated);
+if (skipped > 0)
+{
+    Console.Error.WriteLine(flags.Contains("--keep-edited")
+        ? $"{skipped} file(s) kept as they are; the generated code may not compile until they're merged or regenerated with --force."
+        : $"{skipped} file(s) would be overwritten, so nothing was written: --force overwrites them, --keep-edited writes the other files.");
 }
 
 Console.WriteLine($"""
@@ -151,4 +178,4 @@ Console.WriteLine($"""
       services.AddDbContext<{options.ContextName}>(o => o.UseSalesforce());
     Customize the model in a partial class's OnModelCreatingPartial, so regenerating doesn't overwrite your changes.
     """);
-return 0;
+return skipped > 0 ? 2 : 0;

@@ -79,6 +79,21 @@ public static class SalesforceModelExtensions
         => (PropertyBuilder<TProperty>)HasSalesforceFieldName((PropertyBuilder)builder, fieldName);
 
     /// <summary>
+    /// Sets the Salesforce field of a complex type's member, e.g. a custom address's <c>Home_Address__Street__s</c>
+    /// (instead of the complex property's prefix plus the member's name).
+    /// </summary>
+    public static ComplexTypePropertyBuilder HasSalesforceFieldName(this ComplexTypePropertyBuilder builder, string fieldName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fieldName);
+        builder.HasAnnotation(SalesforceAnnotationNames.FieldName, fieldName);
+        return builder;
+    }
+
+    /// <inheritdoc cref="HasSalesforceFieldName(ComplexTypePropertyBuilder, string)" />
+    public static ComplexTypePropertyBuilder<TProperty> HasSalesforceFieldName<TProperty>(this ComplexTypePropertyBuilder<TProperty> builder, string fieldName)
+        => (ComplexTypePropertyBuilder<TProperty>)HasSalesforceFieldName((ComplexTypePropertyBuilder)builder, fieldName);
+
+    /// <summary>
     /// Marks the property as the Salesforce external Id field used by <c>DbSet.Upsert(...)</c> to match existing
     /// records, e.g. <c>Account_Number__c</c>. The field must be an External ID field in Salesforce.
     /// </summary>
