@@ -3,6 +3,14 @@
     <ItemGroup>
       <ProjectReference Include="..\Salesforce.Rest\Salesforce.Rest.csproj" />
       <ProjectReference Include="..\Salesforce.Bulk\Salesforce.Bulk.csproj" />
+      <!-- The source generator for [SalesforcePolymorphic] structs: built first, packed as an analyzer for apps. -->
+      <ProjectReference Include="..\Salesforce.EntityFrameworkCore.Generators\Salesforce.EntityFrameworkCore.Generators.csproj"
+                        ReferenceOutputAssembly="false" PrivateAssets="all" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <None Include="..\Salesforce.EntityFrameworkCore.Generators\bin\$(Configuration)\netstandard2.0\Salesforce.EntityFrameworkCore.Generators.dll"
+            Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     </ItemGroup>
 
     <ItemGroup>

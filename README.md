@@ -243,7 +243,14 @@ public class SalesforceTask
 }
 ```
 
-The scaffolder generates these structs from the org's metadata. On .NET 11, a C# 15 `union TaskWhat(Account, Opportunity);` declaration works as well.
+The provider's package includes a source generator that writes these members: declare the struct `partial` and leave it empty, and `Value`, the constructors, the conversions and (on .NET 11) `[Union]` are generated, skipping any you write yourself:
+
+```csharp
+[SalesforcePolymorphic(typeof(Account), typeof(Opportunity))]
+public readonly partial struct TaskWhat;
+```
+
+A struct that isn't `partial` is used as written, and must declare `Value` and the constructors itself (error `SFEF001` otherwise; `SFEF002` reports a type listed twice or not a class). The scaffolder generates these structs in full from the org's metadata. On .NET 11, a C# 15 `union TaskWhat(Account, Opportunity);` declaration works as well.
 
 - **Assigning:** `task.What = opportunity` compiles only for the allowed types (`task.What = user` doesn't). Saving sets `WhatId`, and inserts a new opportunity in the same request. `task.What = default` clears the field.
 - **Reading:** `Include(t => t.What)` selects `TYPEOF What WHEN Account THEN ... WHEN Opportunity THEN ... END` and fills `What` with the parent of its actual type. Without `Include`, `What` is empty, and `WhatId` still has the Id, also for parents of objects the model doesn't map.
