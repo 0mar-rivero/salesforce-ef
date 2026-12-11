@@ -57,6 +57,28 @@ public class PubSubAvroTests
     }
 
     [Fact]
+    public void Dates_and_date_times_are_encoded_as_days_and_milliseconds()
+    {
+        var schema = (RecordSchema)Schema.Parse("""
+            {"type":"record","name":"E","fields":[{"name":"Due__c","type":["null","int"],"default":null},{"name":"At__c","type":["null","long"],"default":null}]}
+            """);
+        var at = new DateTimeOffset(2026, 12, 11, 10, 0, 0, TimeSpan.Zero);
+        var days = new DateOnly(2026, 12, 11).DayNumber - DateOnly.FromDateTime(DateTime.UnixEpoch).DayNumber;
+
+        foreach (var (due, atValue) in new (object, object)[] { (new DateOnly(2026, 12, 11), at), ("2026-12-11", "2026-12-11T10:00:00.000Z") })
+        {
+            var decoded = SalesforceAvro.Decode(schema, SalesforceAvro.Encode(schema, new Dictionary<string, object?> { ["Due__c"] = due, ["At__c"] = atValue }));
+            Assert.Equal(days, decoded["Due__c"]);
+            Assert.Equal(at.ToUnixTimeMilliseconds(), decoded["At__c"]);
+        }
+
+        // Platform Events declare dates as long: midnight UTC, in milliseconds (as Salesforce publishes them).
+        var midnight = new DateTimeOffset(2026, 12, 24, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        Assert.Equal(midnight, SalesforceAvro.Decode(schema, SalesforceAvro.Encode(schema, new Dictionary<string, object?> { ["At__c"] = "2026-12-24" }))["At__c"]);
+        Assert.Equal(midnight, SalesforceAvro.Decode(schema, SalesforceAvro.Encode(schema, new Dictionary<string, object?> { ["At__c"] = new DateOnly(2026, 12, 24) }))["At__c"]);
+    }
+
+    [Fact]
     public void Required_fields_must_be_given()
     {
         var exception = Assert.Throws<ArgumentException>(() => SalesforceAvro.Encode(ChangeEvent, new Dictionary<string, object?>()));

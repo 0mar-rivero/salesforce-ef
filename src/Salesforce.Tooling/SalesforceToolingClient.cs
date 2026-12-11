@@ -156,7 +156,8 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
         using var request = new HttpRequestMessage(method, target);
         if (body != null)
         {
-            request.Content = JsonContent.Create(body, body.GetType(), options: AsWritten);
+            // Content as given (multipart deployments), otherwise JSON.
+            request.Content = body as HttpContent ?? JsonContent.Create(body, body.GetType(), options: AsWritten);
         }
 
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);

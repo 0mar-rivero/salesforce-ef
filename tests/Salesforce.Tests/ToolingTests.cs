@@ -200,6 +200,34 @@ public class ToolingTests
     }
 
     [Fact]
+    public async Task Metadata_is_deployed_as_a_zip_and_waited_for()
+    {
+        var polls = 0;
+        string? multipart = null;
+        _respond = request => request.Method == HttpMethod.Post
+            ? Json("""{"id":"0Af1","deployResult":{"status":"Pending"}}""", HttpStatusCode.Created)
+            : Json(polls++ == 0
+                ? """{"id":"0Af1","deployResult":{"status":"InProgress"}}"""
+                : """{"id":"0Af1","deployResult":{"status":"Failed","details":{"componentFailures":[{"componentType":"CustomObject","fullName":"Order_Shipped__e","problem":"Invalid eventType"}]}}}""");
+        var tooling = CreateClient();
+
+        var result = await tooling.DeployMetadataAsync(new Dictionary<string, string>
+        {
+            ["package.xml"] = "<Package/>",
+            ["objects/Order_Shipped__e.object"] = "<CustomObject/>"
+        }, new SalesforceDeployOptions { PollInterval = TimeSpan.FromMilliseconds(1), CheckOnly = true });
+        multipart = _requests[0].Body;
+
+        Assert.False(result.Success);
+        Assert.Equal(("CustomObject", "Order_Shipped__e", "Invalid eventType"), (result.Failures.Single().ComponentType, result.Failures.Single().FullName, result.Failures.Single().Problem));
+        Assert.Equal("/services/data/v67.0/metadata/deployRequest", _requests[0].Url);
+        Assert.Contains("\"checkOnly\":true", multipart);
+        Assert.Contains("application/zip", multipart);
+        Assert.Equal("/services/data/v67.0/metadata/deployRequest/0Af1?includeDetails=true", _requests[1].Url);
+        await Assert.ThrowsAsync<ArgumentException>(() => tooling.DeployMetadataAsync(new Dictionary<string, string> { ["x.object"] = "" }));
+    }
+
+    [Fact]
     public async Task Data_requests_stay_under_the_data_API()
     {
         var tooling = CreateClient();

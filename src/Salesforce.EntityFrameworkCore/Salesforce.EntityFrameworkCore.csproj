@@ -19,6 +19,11 @@
     </Target>
 
     <ItemGroup>
+      <!-- The Change Data Capture and Platform Event package writes values as the provider does. -->
+      <InternalsVisibleTo Include="Salesforce.EntityFrameworkCore.PubSub" />
+    </ItemGroup>
+
+    <ItemGroup>
       <PackageReference Include="Microsoft.EntityFrameworkCore" Version="$(EfCoreVersion)" />
     </ItemGroup>
 
