@@ -66,22 +66,6 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
         ArgumentNullException.ThrowIfNull(modelOptions);
         ArgumentNullException.ThrowIfNull(codeOptions);
 
-        // What the generated code can't do: said, not ignored.
-        if (codeOptions.UseDataAnnotations)
-        {
-            throw new OperationException("--data-annotations isn't supported: the mappings are generated as fluent configuration in the context.");
-        }
-
-        if (modelOptions.UseDatabaseNames)
-        {
-            throw new OperationException("--use-database-names isn't supported: names are C# names derived from the API names, which the mappings keep.");
-        }
-
-        if (modelOptions.NoPluralize)
-        {
-            throw new OperationException("--no-pluralize isn't supported: the context's sets are always plural.");
-        }
-
         var resolved = _connectionStrings?.ResolveConnectionString(connectionString) ?? connectionString;
         DbConnectionStringBuilder settings;
         try
@@ -157,6 +141,11 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
             Namespace = modelNamespace,
             ContextNamespace = codeOptions.ContextNamespace is { Length: > 0 } contextNamespace && contextNamespace != modelNamespace ? contextNamespace : null,
             ContextName = contextName,
+
+            // --data-annotations, --use-database-names (the API names), --no-pluralize.
+            UseDataAnnotations = codeOptions.UseDataAnnotations,
+            UseApiNames = modelOptions.UseDatabaseNames,
+            PluralizeSets = !modelOptions.NoPluralize,
             PicklistsAsEnums = Flag("Enums", false),
             RecordTypes = Flag("RecordTypes", false),
             FlattenAddresses = Flag("FlatAddresses", false),

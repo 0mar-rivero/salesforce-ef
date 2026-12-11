@@ -148,14 +148,15 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             var classNames = new HashSet<string>(StringComparer.Ordinal) { options.ContextName };
             foreach (var description in descriptions)
             {
-                Entities.Add(new EntityPlan(description, CSharpNames.Unique(CSharpNames.ClassName(description.Name), classNames)));
+                var className = options.UseApiNames ? CSharpNames.ApiClassName(description.Name) : CSharpNames.ClassName(description.Name);
+                Entities.Add(new EntityPlan(description, CSharpNames.Unique(className, classNames)));
             }
 
             var byObject = Entities.ToDictionary(e => e.Object.Name, StringComparer.OrdinalIgnoreCase);
             var dbSetNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var entity in Entities)
             {
-                entity.DbSetName = CSharpNames.Unique(CSharpNames.Plural(entity.ClassName), dbSetNames);
+                entity.DbSetName = CSharpNames.Unique(options.PluralizeSets ? CSharpNames.Plural(entity.ClassName) : entity.ClassName, dbSetNames);
                 entity.TypeNames = classNames;
             }
 
@@ -225,8 +226,12 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         /// <summary>Statements inside <c>modelBuilder.Entity&lt;T&gt;(b =&gt; { ... })</c>.</summary>
         public List<string> Configuration { get; } = [];
 
+        /// <summary>Navigations named after the API names (<see cref="SalesforceScaffoldingOptions.UseApiNames"/>).</summary>
+        public bool UseApiNames { get; private set; }
+
         public void PlanProperties(SalesforceScaffoldingOptions options, AddressPlan? address)
         {
+            UseApiNames = options.UseApiNames;
             MemberNames.Add(ClassName);
 
             // Compound address fields: one complex property each, whose members are the component fields.
@@ -245,8 +250,8 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                     }
 
                     components.UnionWith(parts.Select(p => p.Field.Name));
-                    Compounds.Add(new CompoundPlan(
-                        CSharpNames.Unique(CSharpNames.Pascal(CSharpNames.StripSuffix(compound.Name)), MemberNames), address.ClassName, compound, parts));
+                    var compoundName = options.UseApiNames ? CSharpNames.Identifier(compound.Name) : CSharpNames.Pascal(CSharpNames.StripSuffix(compound.Name));
+                    Compounds.Add(new CompoundPlan(CSharpNames.Unique(compoundName, MemberNames), address.ClassName, compound, parts));
                 }
             }
 
@@ -283,12 +288,36 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                     baseName += "Id";
                 }
 
-                var property = new PropertyPlan(field, CSharpNames.Unique(CSharpNames.Pascal(baseName), MemberNames), isKey);
+                var propertyName = options.UseApiNames ? CSharpNames.Identifier(field.Name) : CSharpNames.Pascal(baseName);
+                var property = new PropertyPlan(field, CSharpNames.Unique(propertyName, MemberNames), isKey);
                 property.Type = ClrType(field, property, options);
-                property.Configuration.AddRange(Configure(field, property, isKey, externalIds, options));
+                foreach (var call in Configure(field, property, isKey, externalIds, options))
+                {
+                    // With data annotations, what has an attribute goes on the property.
+                    if (options.UseDataAnnotations && AttributeFor(call) is { } attribute)
+                    {
+                        property.Attributes.Add(attribute);
+                    }
+                    else
+                    {
+                        property.Configuration.Add(call);
+                    }
+                }
+
                 Properties.Add(property);
             }
         }
+
+        /// <summary>The attribute for a fluent call, if there's one.</summary>
+        private static string? AttributeFor(string call)
+            => call switch
+            {
+                _ when call.StartsWith(".HasSalesforceFieldName(", StringComparison.Ordinal) => "[SalesforceField(" + call[".HasSalesforceFieldName(".Length..^1] + ")]",
+                ".IsConcurrencyToken()" => "[ConcurrencyCheck]",
+                ".ValueGeneratedOnAddOrUpdate()" => "[DatabaseGenerated(DatabaseGeneratedOption.Computed)]",
+                ".IsSalesforceExternalId()" => "[SalesforceExternalId]",
+                _ => null
+            };
 
         private static bool IsIncluded(SalesforceFieldDescription field, SalesforceScaffoldingOptions options)
             => options.IncludeDeprecatedFields || !field.DeprecatedAndHidden;
@@ -399,7 +428,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 }
 
                 var isPolymorphic = field.ReferenceTo!.Count > 1;
-                var relationship = CSharpNames.Pascal(CSharpNames.StripSuffix(field.RelationshipName!));
+                var relationship = UseApiNames ? CSharpNames.Identifier(field.RelationshipName!) : CSharpNames.Pascal(CSharpNames.StripSuffix(field.RelationshipName!));
 
                 // A polymorphic lookup: one property of a union of the scaffolded types it can point to, paired with
                 // its foreign key by name (What <-> WhatId).
@@ -437,7 +466,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
                     if (child != null)
                     {
-                        var collectionName = CSharpNames.Unique(CSharpNames.Pascal(CSharpNames.StripSuffix(child.RelationshipName!)), target.MemberNames);
+                        var collectionName = CSharpNames.Unique(
+                            UseApiNames ? CSharpNames.Identifier(child.RelationshipName!) : CSharpNames.Pascal(CSharpNames.StripSuffix(child.RelationshipName!)),
+                            target.MemberNames);
                         var collection = new NavigationPlan(collectionName, this, property, child.RelationshipName!, isPolymorphic)
                         {
                             CascadeDelete = child.CascadeDelete
@@ -462,6 +493,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
         /// <summary>Calls chained onto <c>b.Property(e =&gt; e.Name)</c>.</summary>
         public List<string> Configuration { get; } = [];
+
+        /// <summary>Attributes on the property (with data annotations).</summary>
+        public List<string> Attributes { get; } = [];
     }
 
     /// <summary>A polymorphic lookup property (<c>What</c>) of a union type (<c>SalesforceTaskWhat</c>) of its scaffolded targets.</summary>
@@ -603,14 +637,30 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
     private static string GenerateEntity(EntityPlan entity, SalesforceScaffoldingOptions options)
     {
         var builder = new StringBuilder();
-        Header(builder, options, entity.Enums.Count > 0 ? ["System", "System.Collections.Generic", "System.Text.Json.Serialization"] : ["System", "System.Collections.Generic"]);
+        string[] usings = entity.Enums.Count > 0 ? ["System", "System.Collections.Generic", "System.Text.Json.Serialization"] : ["System", "System.Collections.Generic"];
+        if (options.UseDataAnnotations)
+        {
+            usings = [.. usings, "System.ComponentModel.DataAnnotations", "System.ComponentModel.DataAnnotations.Schema", "Salesforce.EntityFrameworkCore"];
+        }
+
+        Header(builder, options, usings);
 
         Summary(builder, "", entity.Object.Label, entity.Object.Name);
+        if (options.UseDataAnnotations && entity.ClassName != entity.Object.Name)
+        {
+            builder.AppendLine($"[SalesforceObject({CSharpNames.StringLiteral(entity.Object.Name)})]");
+        }
+
         builder.AppendLine($"public partial class {entity.ClassName}").AppendLine("{");
 
         foreach (var property in entity.Properties)
         {
             Summary(builder, "    ", property.Field.Label, property.Field.Name);
+            foreach (var attribute in property.Attributes)
+            {
+                builder.AppendLine("    " + attribute);
+            }
+
             var initializer = property.IsKey ? " = null!;" : property.Type == "string[]" ? " = [];" : "";
             builder.AppendLine($"    public {property.Type} {property.Name} {{ get; set; }}{initializer}").AppendLine();
         }
@@ -750,7 +800,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         builder.AppendLine("    protected override void OnModelCreating(ModelBuilder modelBuilder)").AppendLine("    {");
         foreach (var entity in plan.Entities)
         {
-            var statements = EntityStatements(entity, plan.Address).ToList();
+            var statements = EntityStatements(entity, plan.Address, options.UseDataAnnotations).ToList();
             if (statements.Count == 0)
             {
                 continue;
@@ -783,9 +833,10 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         return builder.ToString();
     }
 
-    private static IEnumerable<string> EntityStatements(EntityPlan entity, AddressPlan? address)
+    private static IEnumerable<string> EntityStatements(EntityPlan entity, AddressPlan? address, bool dataAnnotations)
     {
-        if (entity.ClassName != entity.Object.Name)
+        // With data annotations, [SalesforceObject] on the class.
+        if (!dataAnnotations && entity.ClassName != entity.Object.Name)
         {
             yield return $"b.ToSalesforceObject({CSharpNames.StringLiteral(entity.Object.Name)});";
         }

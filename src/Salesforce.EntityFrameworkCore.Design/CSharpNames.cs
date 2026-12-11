@@ -64,6 +64,31 @@ internal static class CSharpNames
         return ClashingTypeNames.Contains(name) ? "Salesforce" + name : name;
     }
 
+    /// <summary>An API name as a valid identifier, as close to it as possible: <c>Due_Date__c</c> stays.</summary>
+    public static string Identifier(string apiName)
+    {
+        var builder = new StringBuilder(apiName.Length);
+        foreach (var c in apiName)
+        {
+            builder.Append(char.IsLetterOrDigit(c) || c == '_' ? c : '_');
+        }
+
+        var identifier = builder.Length == 0 ? "Value" : builder.ToString();
+        if (char.IsDigit(identifier[0]))
+        {
+            identifier = "_" + identifier;
+        }
+
+        return Keywords.Contains(identifier) ? "@" + identifier : identifier;
+    }
+
+    /// <summary>An object's class name from its API name (<see cref="Identifier"/>), unless it clashes with a <c>System</c> type.</summary>
+    public static string ApiClassName(string objectName)
+    {
+        var name = Identifier(objectName);
+        return ClashingTypeNames.Contains(name) ? "Salesforce" + name : name;
+    }
+
     /// <summary>A simple English plural for DbSet names.</summary>
     public static string Plural(string name)
         => name.EndsWith('y') && name.Length > 1 && !"aeiou".Contains(char.ToLowerInvariant(name[^2]))
