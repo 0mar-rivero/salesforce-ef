@@ -227,6 +227,12 @@ public class SalesforceQueryingEnumerable<T>(
 
         private async Task<SalesforceQueryResult> ExecuteAsync(SoqlBatch batch, bool async)
         {
+            // context.SearchAsync(...): this search is part of one request over several objects.
+            if (_queryContext.SearchBatch.TryIntercept(batch, _queryContext.Parameters, out var batched))
+            {
+                return batched;
+            }
+
             var stopwatch = Stopwatch.StartNew();
 
             var result = async

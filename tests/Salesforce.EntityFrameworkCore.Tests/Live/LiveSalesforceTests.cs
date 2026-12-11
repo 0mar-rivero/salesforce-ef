@@ -195,6 +195,13 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             .ToListAsync();
 
         Assert.Contains(user.Id, found);
+
+        // Two objects in one request.
+        var terms = SalesforceSearch.Escape(user.LastName!);
+        var results = await context.SearchAsync(
+            context.Users.Search(terms, SalesforceSearchScope.NameFields).Where(u => u.IsActive),
+            context.Accounts.Search(terms, SalesforceSearchScope.NameFields).Take(5));
+        Assert.Contains(results.Of<LiveUser>(), u => u.Id == user.Id);
     }
 
     [LiveFact]
@@ -605,9 +612,13 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     private class SearchContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LiveUser> Users => Set<LiveUser>();
+        public DbSet<LiveAccount> Accounts => Set<LiveAccount>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
-            => modelBuilder.Entity<LiveUser>().ToSalesforceObject("User");
+        {
+            modelBuilder.Entity<LiveUser>().ToSalesforceObject("User");
+            modelBuilder.Entity<LiveAccount>().ToSalesforceObject("Account");
+        }
     }
 
     private class LiveUser

@@ -96,6 +96,16 @@ public class SalesforceQuerySqlGenerator
     /// </summary>
     private string GenerateSearch(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
     {
+        var (find, returning) = GenerateSearchParts(soql, parameterValues);
+        return find + " RETURNING " + returning;
+    }
+
+    /// <summary>
+    /// A SOSL search's parts: <c>FIND {terms} IN ALL FIELDS</c>, and the object's <c>RETURNING</c> item
+    /// (<c>Account(Id, Name WHERE ...)</c>), which searches over several objects combine.
+    /// </summary>
+    internal (string Find, string Returning) GenerateSearchParts(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
         string? unsupported = soql switch
         {
             { IsCount: true } or { CountsRows: true } => "counted (use ToList().Count)",
@@ -110,20 +120,17 @@ public class SalesforceQuerySqlGenerator
             throw new InvalidOperationException($"A Search() query can't be {unsupported}: SOSL doesn't support it.");
         }
 
-        var builder = new StringBuilder("FIND {")
-            .Append(GenerateSearchTerms(soql.SearchTerms!, parameterValues))
-            .Append("} IN ")
-            .Append(soql.SearchScope switch
-            {
-                SalesforceSearchScope.NameFields => "NAME",
-                SalesforceSearchScope.EmailFields => "EMAIL",
-                SalesforceSearchScope.PhoneFields => "PHONE",
-                SalesforceSearchScope.SidebarFields => "SIDEBAR",
-                _ => "ALL"
-            })
-            .Append(" FIELDS RETURNING ")
-            .Append(soql.ObjectName)
-            .Append('(');
+        var find = "FIND {" + GenerateSearchTerms(soql.SearchTerms!, parameterValues) + "} IN "
+                   + soql.SearchScope switch
+                   {
+                       SalesforceSearchScope.NameFields => "NAME",
+                       SalesforceSearchScope.EmailFields => "EMAIL",
+                       SalesforceSearchScope.PhoneFields => "PHONE",
+                       SalesforceSearchScope.SidebarFields => "SIDEBAR",
+                       _ => "ALL"
+                   }
+                   + " FIELDS";
+        var builder = new StringBuilder(soql.ObjectName).Append('(');
 
         var items = GenerateSelectItems(soql, parameterValues).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         builder.AppendJoin(", ", items.Count > 0 ? items : ["Id"]);
@@ -149,7 +156,7 @@ public class SalesforceQuerySqlGenerator
             builder.Append(" OFFSET ").Append(GenerateInteger(soql.Offset, parameterValues));
         }
 
-        return builder.Append(')').ToString();
+        return (find, builder.Append(')').ToString());
     }
 
     private static bool ContainsSemiJoin(SoqlNode node)
