@@ -26,6 +26,13 @@ public static class LiveSettings
     public const string JwtUsernameVariable = "SALESFORCE_JWT_USERNAME";
     public const string JwtPrivateKeyFileVariable = "SALESFORCE_JWT_PRIVATE_KEY_FILE";
     public const string ExternalIdFieldVariable = "SALESFORCE_LIVE_EXTERNAL_ID_FIELD";
+    public const string OrgSetupVariable = "SALESFORCE_LIVE_ORG_SETUP";
+
+    /// <summary>
+    /// Whether tests may change the org's setup (create a field and a permission set, deploy Apex, toggle Change Data
+    /// Capture): yes unless <c>SALESFORCE_LIVE_ORG_SETUP=0</c>.
+    /// </summary>
+    public static bool OrgSetupEnabled => Enabled && Environment.GetEnvironmentVariable(OrgSetupVariable) != "0";
 
     /// <summary>
     /// The Account text field marked External ID for the upsert tests: <c>EfLiveExternalId__c</c>, which the tests create
@@ -123,6 +130,20 @@ public sealed class LiveJwtFactAttribute : FactAttribute
         if (!LiveSettings.JwtEnabled)
         {
             Skip = $"Live JWT test. Set {LiveSettings.EnabledVariable}=1, {LiveSettings.JwtUsernameVariable} and {LiveSettings.JwtPrivateKeyFileVariable} to run it.";
+        }
+    }
+}
+
+/// <summary>A live test that changes the org's setup (skipped with <c>SALESFORCE_LIVE_ORG_SETUP=0</c>).</summary>
+public sealed class LiveOrgSetupFactAttribute : FactAttribute
+{
+    public LiveOrgSetupFactAttribute()
+    {
+        if (!LiveSettings.OrgSetupEnabled)
+        {
+            Skip = LiveSettings.Enabled
+                ? $"Changes the org's setup; {LiveSettings.OrgSetupVariable}=0 skips it."
+                : $"Live Salesforce test. Set {LiveSettings.EnabledVariable}=1 and the connection variables to run it.";
         }
     }
 }
@@ -454,7 +475,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         result.ThrowIfInvalid();
     }
 
-    [LiveFact]
+    [LiveOrgSetupFact]
     public async Task Bulk_API_upserts_by_external_Id()
     {
         await EnsureExternalIdFieldAsync();
@@ -529,7 +550,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         await tooling.AssignPermissionSetAsync(LiveSettings.PermissionSet);
     }
 
-    [LiveFact]
+    [LiveOrgSetupFact]
     public async Task Tooling_API_sets_up_the_org()
     {
         await using var services = LiveSettings.CreateServices();
@@ -580,7 +601,10 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
     }
 
-    /// <remarks>Enables Change Data Capture for Account if it isn't (through the Tooling API).</remarks>
+    /// <remarks>
+    /// Enables Change Data Capture for Account if it isn't (through the Tooling API), unless org setup is turned off: then
+    /// it must be enabled already.
+    /// </remarks>
     [LiveFact]
     public async Task Change_Data_Capture_streams_typed_changes()
     {
@@ -598,9 +622,15 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             .BuildServiceProvider();
         await using var scope = services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<LiveContext>();
-        await using (var setup = LiveSettings.CreateServices())
+        if (LiveSettings.OrgSetupEnabled)
         {
-            await setup.GetRequiredService<Salesforce.Tooling.ISalesforceToolingClient>().EnableChangeDataCaptureAsync("Account");
+            await using var setup = LiveSettings.CreateServices();
+            if (await setup.GetRequiredService<Salesforce.Tooling.ISalesforceToolingClient>().EnableChangeDataCaptureAsync("Account"))
+            {
+                // Just enabled: give Salesforce time to start publishing the object's changes.
+                output.WriteLine("Enabled Change Data Capture for Account; waiting for it to take effect.");
+                await Task.Delay(TimeSpan.FromSeconds(60));
+            }
         }
 
         // Every change is buffered (other activity in the org may show up too) and filtered once the Id is known.

@@ -54,13 +54,14 @@ public static class SalesforceToolingExtensions
     /// Enables Change Data Capture for the object, so its changes are published to <c>/data/{Object}ChangeEvent</c>
     /// (and <c>/data/ChangeEvents</c>). Does nothing if it's enabled already. Orgs have a limit on the number of objects.
     /// </summary>
-    public static async Task EnableChangeDataCaptureAsync(
+    /// <returns>True if it was enabled now (events start flowing shortly after), false if it was already.</returns>
+    public static async Task<bool> EnableChangeDataCaptureAsync(
         this ISalesforceToolingClient tooling, string objectName, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(tooling);
         if (await FindChannelMemberAsync(tooling, objectName, cancellationToken).ConfigureAwait(false) != null)
         {
-            return;
+            return false;
         }
 
         var entity = ChangeEventName(objectName);
@@ -69,6 +70,7 @@ public static class SalesforceToolingExtensions
             ["FullName"] = $"{ChangeEventsChannel}_{entity}",
             ["Metadata"] = new Dictionary<string, object> { ["eventChannel"] = ChangeEventsChannel, ["selectedEntity"] = entity }
         }, cancellationToken).ConfigureAwait(false);
+        return true;
     }
 
     /// <summary>Disables Change Data Capture for the object. Does nothing if it isn't enabled.</summary>
@@ -97,14 +99,15 @@ public static class SalesforceToolingExtensions
     {
         ArgumentNullException.ThrowIfNull(tooling);
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
-        var developerName = DeveloperName(fieldName);
+        var (namespacePrefix, developerName) = SplitFieldName(fieldName);
 
         // Standard objects are named in TableEnumOrId; custom objects by their Id.
         var objects = await tooling.QueryAsync(
             $"SELECT DurableId FROM EntityDefinition WHERE QualifiedApiName = '{Literal(objectName)}'", cancellationToken).ConfigureAwait(false);
         var tables = objects.Select(o => o.GetProperty("DurableId").GetString()).Append(objectName).Distinct().Select(t => $"'{Literal(t!)}'");
         var fields = await tooling.QueryAsync(
-            $"SELECT Id FROM CustomField WHERE DeveloperName = '{Literal(developerName)}' AND TableEnumOrId IN ({string.Join(", ", tables)})",
+            $"SELECT Id FROM CustomField WHERE DeveloperName = '{Literal(developerName)}' AND TableEnumOrId IN ({string.Join(", ", tables)}) "
+            + (namespacePrefix == null ? "AND NamespacePrefix = null" : $"AND NamespacePrefix = '{Literal(namespacePrefix)}'"),
             cancellationToken).ConfigureAwait(false);
         return fields.Select(f => f.GetProperty("Id").GetString()).FirstOrDefault();
     }
@@ -118,7 +121,7 @@ public static class SalesforceToolingExtensions
     {
         ArgumentNullException.ThrowIfNull(tooling);
         ArgumentNullException.ThrowIfNull(field);
-        DeveloperName(field.FieldName);
+        SplitFieldName(field.FieldName);
 
         var metadata = new Dictionary<string, object?> { ["label"] = field.Label, ["type"] = field.Type };
         void Set(string name, object? value)
@@ -129,13 +132,13 @@ public static class SalesforceToolingExtensions
             }
         }
 
-        Set("length", field.Length ?? (field.Type == "Text" ? 255 : null));
+        Set("length", field.Length ?? (string.Equals(field.Type, "Text", StringComparison.OrdinalIgnoreCase) ? 255 : null));
         Set("precision", field.Precision);
         Set("scale", field.Scale);
         Set("externalId", field.ExternalId ? true : null);
         Set("unique", field.Unique ? true : null);
         Set("required", field.Required ? true : null);
-        Set("defaultValue", field.DefaultValue ?? (field.Type == "Checkbox" ? "false" : null));
+        Set("defaultValue", field.DefaultValue ?? (string.Equals(field.Type, "Checkbox", StringComparison.OrdinalIgnoreCase) ? "false" : null));
         Set("description", field.Description);
         foreach (var (name, value) in field.Metadata ?? new Dictionary<string, object?>())
         {
@@ -209,16 +212,38 @@ public static class SalesforceToolingExtensions
 
     private static async Task<IReadOnlyList<JsonElement>> DataQueryAsync(ISalesforceToolingClient tooling, string soql, CancellationToken cancellationToken)
     {
-        var result = await tooling.SendDataAsync(HttpMethod.Get, "query?q=" + Uri.EscapeDataString(soql), cancellationToken: cancellationToken).ConfigureAwait(false);
-        return result is { } body && body.TryGetProperty("records", out var records) ? records.EnumerateArray().ToList() : [];
+        var all = new List<JsonElement>();
+        var next = "query?q=" + Uri.EscapeDataString(soql);
+        while (next != null)
+        {
+            var result = await tooling.SendDataAsync(HttpMethod.Get, next, cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (result is not { } body || !body.TryGetProperty("records", out var records))
+            {
+                break;
+            }
+
+            all.AddRange(records.EnumerateArray());
+
+            // nextRecordsUrl is server-relative (/services/data/v67.0/query/01g...-2000): relative to the data API, it's query/....
+            next = body.TryGetProperty("nextRecordsUrl", out var url) && url.GetString() is { } nextUrl && nextUrl.IndexOf("/query/", StringComparison.Ordinal) is var at and >= 0
+                ? nextUrl[(at + 1)..]
+                : null;
+        }
+
+        return all;
     }
 
-    private static string DeveloperName(string fieldName)
+    /// <summary>A custom field's namespace (<c>acme</c> in <c>acme__Key__c</c>, null without one) and developer name (<c>Key</c>).</summary>
+    private static (string? Namespace, string DeveloperName) SplitFieldName(string fieldName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fieldName);
-        return fieldName.EndsWith("__c", StringComparison.OrdinalIgnoreCase)
-            ? fieldName[..^3]
-            : throw new ArgumentException($"'{fieldName}' isn't a custom field name: custom fields end with __c.", nameof(fieldName));
+        if (!fieldName.EndsWith("__c", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"'{fieldName}' isn't a custom field name: custom fields end with __c.", nameof(fieldName));
+        }
+
+        var parts = fieldName[..^3].Split("__");
+        return parts.Length == 2 ? (parts[0], parts[1]) : (null, fieldName[..^3]);
     }
 
     private static string Literal(string value) => value.Replace("\\", "\\\\").Replace("'", "\\'");

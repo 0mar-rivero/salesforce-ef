@@ -1,5 +1,7 @@
 using System.Net;
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 using Salesforce.Tooling;
 
 namespace Salesforce.Tests;
@@ -124,9 +126,85 @@ public class ToolingTests
     }
 
     [Fact]
+    public async Task Anonymous_Apex_is_never_retried_while_other_gets_are()
+    {
+        var calls = 0;
+        await using var services = new ServiceCollection()
+            .AddSalesforce(c =>
+            {
+                c.DomainUrl = "https://example.my.salesforce.com";
+                c.Authentication = new Salesforce.Configuration.SalesforceAuthenticationConfig { ClientId = "key", ClientSecret = "secret" };
+                c.Resilience = c.Resilience with { RetryDelay = TimeSpan.FromMilliseconds(1) };
+            })
+            .AddToolingClient().Services
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new StubHandler(request => Task.FromResult(
+                request.RequestUri!.AbsolutePath == "/services/oauth2/token"
+                    ? Json("""{"access_token":"t","instance_url":"https://example.my.salesforce.com"}""")
+                    : Interlocked.Increment(ref calls) > 0 ? Json("[]", HttpStatusCode.ServiceUnavailable) : null!))))
+            .BuildServiceProvider();
+        var tooling = services.GetRequiredService<ISalesforceToolingClient>();
+
+        await Assert.ThrowsAsync<SalesforceApiException>(() => tooling.ExecuteAnonymousAsync("insert new Account(Name = 'x');"));
+        Assert.Equal(1, calls);
+
+        calls = 0;
+        await Assert.ThrowsAsync<SalesforceApiException>(() => tooling.QueryAsync("SELECT Id FROM ApexClass"));
+        Assert.True(calls > 1);
+    }
+
+    [Fact]
+    public async Task The_user_Id_comes_from_the_tokens_identity_URL()
+    {
+        var tokens = Substitute.For<Salesforce.Authentication.ISalesforceTokenProvider>();
+        tokens.GetTokenAsync(default, default, default).ReturnsForAnyArgs(
+            new Salesforce.Authentication.SalesforceToken("t", Id: "https://login.salesforce.com/id/00DORG0000000001/005USER000000001"));
+        var tooling = new SalesforceToolingClient(new HttpClient(new StubHandler(_ => throw new InvalidOperationException("no request expected")))
+            { BaseAddress = new Uri(BaseAddress) }) { Tokens = tokens };
+
+        Assert.Equal("005USER000000001", await tooling.GetUserIdAsync());
+    }
+
+    [Fact]
+    public async Task Namespaced_fields_are_found_by_namespace_and_name()
+    {
+        _respond = _ => Json("""{"done":true,"records":[]}""");
+
+        await CreateClient().FindCustomFieldAsync("Account", "acme__Erp_Key__c");
+        await CreateClient().FindCustomFieldAsync("Account", "Erp_Key__c");
+
+        var queries = _requests.Select(r => Uri.UnescapeDataString(r.Url)).Where(u => u.Contains("FROM CustomField")).ToList();
+        Assert.Contains("DeveloperName = 'Erp_Key'", queries[0]);
+        Assert.Contains("NamespacePrefix = 'acme'", queries[0]);
+        Assert.Contains("NamespacePrefix = null", queries[1]);
+    }
+
+    [Fact]
+    public async Task Setup_queries_read_every_page_and_types_ignore_case()
+    {
+        // The assignment is on the second page: nothing to create.
+        _respond = request => (request.Method.Method, request.RequestUri!.AbsolutePath) switch
+        {
+            ("GET", "/services/oauth2/userinfo") => Json("""{"user_id":"005U"}"""),
+            ("GET", var path) when path.EndsWith("/query/01g-2000") => Json("""{"done":true,"records":[{"Id":"0Pa1"}]}"""),
+            ("GET", _) when Query(request).Contains("PermissionSetAssignment") => Json("""{"done":false,"nextRecordsUrl":"/services/data/v67.0/query/01g-2000","records":[]}"""),
+            ("GET", _) => Json("""{"done":true,"records":[{"Id":"0PS1"}]}"""),
+            _ => Json("""{"id":"x"}""")
+        };
+
+        await CreateClient().AssignPermissionSetAsync("Live_Tests");
+        Assert.DoesNotContain(_requests, r => r.Method == HttpMethod.Post);
+
+        _requests.Clear();
+        await CreateClient().CreateCustomFieldAsync(new SalesforceCustomField("Account", "Key__c", "Key", "text"));
+        Assert.Contains("\"length\":255", _requests.Single().Body);
+    }
+
+    [Fact]
     public async Task Data_requests_stay_under_the_data_API()
     {
         var tooling = CreateClient();
+        await Assert.ThrowsAsync<ArgumentException>(() => tooling.SendDataAsync(HttpMethod.Get, @"sobjects\..\..\..\apexrest\x"));
+        await Assert.ThrowsAsync<ArgumentException>(() => tooling.SendDataAsync(HttpMethod.Get, "sobjects/%2e%2e/%2e%2e/%2e%2e/apexrest/x"));
 
         await Assert.ThrowsAsync<ArgumentException>(() => tooling.SendDataAsync(HttpMethod.Get, "../../oauth2/token"));
         await Assert.ThrowsAsync<ArgumentException>(() => tooling.SendDataAsync(HttpMethod.Get, "/services/apexrest/x"));

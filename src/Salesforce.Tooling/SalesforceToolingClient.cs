@@ -54,6 +54,9 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
     public ISalesforceUserContext? UserContext { get; init; }
 
+    /// <summary>The tokens of the connection, whose identity URL names the user (see <see cref="GetUserIdAsync"/>).</summary>
+    public ISalesforceTokenProvider? Tokens { get; init; }
+
     private ValueTask<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         => SalesforceHttp.SendAsync(httpClient, request, UserContext, sync: false, cancellationToken);
 
@@ -68,7 +71,7 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
             using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
             var page = await SalesforceHttp.ReadJsonAsync<QueryPage>(response, sync: false, cancellationToken).ConfigureAwait(false)
                        ?? throw new InvalidOperationException("Received an empty tooling query result from Salesforce.");
-            records.AddRange(page.Records);
+            records.AddRange(page.Records ?? throw new InvalidOperationException("A tooling query result had no records."));
             next = page is { Done: false, NextRecordsUrl: { Length: > 0 } url } ? url : null;
         }
 
@@ -107,6 +110,9 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(apex);
         using var request = new HttpRequestMessage(HttpMethod.Get, "tooling/executeAnonymous/?anonymousBody=" + Uri.EscapeDataString(apex));
+
+        // A GET that runs code: never resent, even after a timeout.
+        request.Options.Set(SalesforceRequestOptions.NoRetry, true);
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
         return await SalesforceHttp.ReadJsonAsync<SalesforceAnonymousApexResult>(response, sync: false, cancellationToken).ConfigureAwait(false)
                ?? throw new InvalidOperationException("Received an empty anonymous Apex result from Salesforce.");
@@ -114,6 +120,16 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
 
     public async Task<string> GetUserIdAsync(CancellationToken cancellationToken = default)
     {
+        // The token's identity URL (https://login.salesforce.com/id/{orgId}/{userId}) needs no extra scope.
+        if (Tokens != null
+            && (await Tokens.GetTokenAsync(UserContext, cancellationToken: cancellationToken).ConfigureAwait(false)).Id is { } identity
+            && Uri.TryCreate(identity, UriKind.Absolute, out var identityUrl) && identityUrl.Segments.Length >= 3
+            && identityUrl.Segments[^1].TrimEnd('/') is { Length: >= 15 } fromToken)
+        {
+            return fromToken;
+        }
+
+        // Otherwise the OpenID Connect user info (needs the openid scope).
         using var request = new HttpRequestMessage(HttpMethod.Get, "/services/oauth2/userinfo");
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
@@ -126,12 +142,18 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        if (path.Contains("://", StringComparison.Ordinal) || path.StartsWith('/') || path.Split('?')[0].Split('/').Any(s => s is "." or ".."))
+        // Checked as the request will resolve it (Uri turns \ into / and decodes %2e before removing dot segments).
+        var pathOnly = path.Split('?', 2)[0];
+        var baseAddress = httpClient.BaseAddress ?? throw new InvalidOperationException("The HttpClient must have a BaseAddress.");
+        var target = new Uri(baseAddress, path);
+        if (path.Contains("://", StringComparison.Ordinal) || path.StartsWith('/') || pathOnly.Contains('\\')
+            || pathOnly.Contains("%2e", StringComparison.OrdinalIgnoreCase) || pathOnly.Split('/').Any(s => s is "." or "..")
+            || !target.AbsolutePath.StartsWith(baseAddress.AbsolutePath, StringComparison.Ordinal))
         {
             throw new ArgumentException("The path is relative to the data API, e.g. \"sobjects/PermissionSet\".", nameof(path));
         }
 
-        using var request = new HttpRequestMessage(method, path);
+        using var request = new HttpRequestMessage(method, target);
         if (body != null)
         {
             request.Content = JsonContent.Create(body, body.GetType(), options: AsWritten);
@@ -139,7 +161,13 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
 
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        return string.IsNullOrWhiteSpace(text) ? null : JsonDocument.Parse(text).RootElement.Clone();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        using var document = JsonDocument.Parse(text);
+        return document.RootElement.Clone();
     }
 
     /// <summary>Field names as written (<c>FullName</c>, <c>Metadata</c>): no camel-casing.</summary>
@@ -160,7 +188,11 @@ public static class SalesforceToolingBuilderExtensions
     public static SalesforceBuilder AddToolingClient(this SalesforceBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        builder.AddApiClient<ISalesforceToolingClient>((http, sp) => new SalesforceToolingClient(http) { UserContext = sp.GetService<ISalesforceUserContext>() });
+        builder.AddApiClient<ISalesforceToolingClient>((http, sp) => new SalesforceToolingClient(http)
+        {
+            UserContext = sp.GetService<ISalesforceUserContext>(),
+            Tokens = sp.GetService<ISalesforceTokenProvider>()
+        });
         return builder;
     }
 }
