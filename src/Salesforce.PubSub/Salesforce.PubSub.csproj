@@ -28,6 +28,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Salesforce.Tests" />
+    <InternalsVisibleTo Include="Salesforce.Benchmarks" />
     <!-- Lets the tests mock the internal gRPC client. -->
     <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
   </ItemGroup>
