@@ -102,7 +102,8 @@ public class SalesforceScaffolderTests
         }
     }
 
-    private Task<IReadOnlyList<ScaffoldedFile>> ScaffoldAsync(bool enums = false, bool recordTypes = false, bool flatAddresses = false)
+    private Task<IReadOnlyList<ScaffoldedFile>> ScaffoldAsync(
+        bool enums = false, bool recordTypes = false, bool flatAddresses = false, bool dataAnnotations = false, bool apiNames = false, bool pluralize = true)
         => new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions
         {
             Objects = ["Account", "Contact", "Opportunity", "Task"],
@@ -110,17 +111,26 @@ public class SalesforceScaffolderTests
             ContextName = "CrmContext",
             PicklistsAsEnums = enums,
             RecordTypes = recordTypes,
-            FlattenAddresses = flatAddresses
+            FlattenAddresses = flatAddresses,
+            UseDataAnnotations = dataAnnotations,
+            UseApiNames = apiNames,
+            PluralizeSets = pluralize
         });
 
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(true, false, false)]
-    [InlineData(false, true, false)]
-    [InlineData(false, false, true)]
-    public async Task Scaffolded_code_compiles_and_matches_the_org(bool enums, bool recordTypes, bool flatAddresses)
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(false, true, false, false, false)]
+    [InlineData(false, false, true, false, false)]
+    [InlineData(false, false, false, true, false)]
+    [InlineData(false, false, false, false, true)]
+    [InlineData(true, true, false, true, true)]
+    [InlineData(true, true, false, false, false, false)]
+    [InlineData(true, true, false, true, true, false)]
+    public async Task Scaffolded_code_compiles_and_matches_the_org(
+        bool enums, bool recordTypes, bool flatAddresses, bool dataAnnotations, bool apiNames, bool pluralize = true)
     {
-        var files = await ScaffoldAsync(enums, recordTypes, flatAddresses);
+        var files = await ScaffoldAsync(enums, recordTypes, flatAddresses, dataAnnotations, apiNames, pluralize);
 
         await using var context = CreateContext(Compile(files), "Crm.Models.CrmContext");
         var result = await context.Database.ValidateSalesforceModelAsync();
@@ -180,6 +190,73 @@ public class SalesforceScaffolderTests
         // User isn't scaffolded: the lookup is kept as an Id, without a navigation.
         Assert.Contains("public string? OwnerId { get; set; }", account);
         Assert.DoesNotContain("Owner {", account);
+    }
+
+    [Fact]
+    public async Task Data_annotations_map_names_and_generated_values_on_the_classes()
+    {
+        var files = await ScaffoldAsync(dataAnnotations: true);
+        var account = files.Single(f => f.FileName == "Account.cs").Content;
+        var task = files.Single(f => f.FileName == "SalesforceTask.cs").Content;
+        var context = files.Single(f => f.FileName == "CrmContext.cs").Content;
+
+        Assert.Contains("""
+                [SalesforceField("External_Key__c")]
+                [SalesforceExternalId]
+                public string? ExternalKey { get; set; }
+            """.ReplaceLineEndings(), account);
+        Assert.Contains("""
+                [SalesforceField("Score__c")]
+                [DatabaseGenerated(DatabaseGeneratedOption.Computed)]
+            """.ReplaceLineEndings(), account);
+        Assert.Contains("[ConcurrencyCheck]", account);
+        Assert.Contains("using System.ComponentModel.DataAnnotations.Schema;", account);
+        Assert.Contains("[SalesforceObject(\"Task\")]", task);
+
+        // Only what has no attribute stays fluent.
+        Assert.DoesNotContain("HasSalesforceFieldName(\"External_Key__c\")", context);
+        Assert.DoesNotContain("ToSalesforceObject", context);
+        Assert.Contains("b.Property(e => e.LegacyCode).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);", context);
+        Assert.Contains("b.HasOne(e => e.Parent)", context);
+    }
+
+    [Fact]
+    public void Sets_never_take_DbContext_member_names_and_API_names_pluralize_before_their_suffix()
+    {
+        var singular = SalesforceScaffolder.Generate(
+            [new SalesforceObjectDescription("Model__c", [IdField]), new SalesforceObjectDescription("Set__c", [IdField])],
+            new SalesforceScaffoldingOptions { Objects = [], PluralizeSets = false });
+        var context = singular.Single(f => f.FileName == "SalesforceContext.cs").Content;
+        Assert.Contains("public DbSet<Model> Model2 => Set<Model>();", context);
+        Assert.Contains("public DbSet<Set> Set2 => Set<Set>();", context);
+        Compile(singular);
+
+        var apiNamed = SalesforceScaffolder.Generate([new SalesforceObjectDescription("Invoice__c", [IdField,
+                new("Status__c", "picklist", PicklistValues: [new("Open")])], RecordTypeInfos: [new("Enterprise", "012E")])],
+            new SalesforceScaffoldingOptions { Objects = [], UseApiNames = true, PicklistsAsEnums = true, RecordTypes = true });
+        Assert.Contains("public DbSet<Invoice__c> Invoices__c => Set<Invoice__c>();", apiNamed.Single(f => f.FileName == "SalesforceContext.cs").Content);
+        var invoice = apiNamed.Single(f => f.FileName == "Invoice__c.cs").Content;
+        Assert.Contains("public partial class Invoice__c_Enterprise : Invoice__c", invoice);
+        Assert.Contains("public enum Invoice__c_Status__c", invoice);
+    }
+
+    [Fact]
+    public async Task API_names_and_singular_sets_can_be_kept()
+    {
+        var files = await ScaffoldAsync(apiNames: true, pluralize: false);
+        var account = files.Single(f => f.FileName == "Account.cs").Content;
+        var context = files.Single(f => f.FileName == "CrmContext.cs").Content;
+
+        Assert.Contains("public string? External_Key__c { get; set; }", account);
+        Assert.Contains("public Account? Parent__r { get; set; }", account);
+        Assert.Contains("public List<Account> Children__r { get; set; } = [];", account);
+        Assert.Contains("public Address BillingAddress { get; set; } = new();", account);
+        Assert.Contains("public DbSet<Account> Account => Set<Account>();", context);
+        Assert.Contains("public DbSet<SalesforceTask> SalesforceTask => Set<SalesforceTask>();", context);
+
+        // Names match the fields and relationships: nothing to map.
+        Assert.DoesNotContain("HasSalesforceFieldName(\"External_Key__c\")", context);
+        Assert.DoesNotContain("HasSalesforceRelationshipName(\"Children__r\")", context);
     }
 
     [Fact]

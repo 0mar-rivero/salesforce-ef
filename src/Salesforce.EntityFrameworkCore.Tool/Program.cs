@@ -16,6 +16,9 @@ const string Usage = """
       --all-custom             Also scaffold every custom object (__c) of the org, except custom settings.
       --flat-addresses         Map compound addresses as their fields (BillingStreet, ...) instead of an Address type.
       --address-type <name>    Name of the generated address type (default: Address).
+      --data-annotations       Map names and generated values with attributes on the classes where possible.
+      --api-names              Name classes and properties after the API names (Due_Date__c) instead of C# names.
+      --no-pluralize           Name the context's sets after their classes (Account), not in the plural.
       --output <dir>           Output directory (default: current directory).
       --namespace <name>       Namespace of the generated code (default: SalesforceModels).
       --context <name>         DbContext class name (default: SalesforceContext).
@@ -43,7 +46,7 @@ if (args is not ["scaffold", .. var rest])
 
 var flags = new HashSet<string>(StringComparer.Ordinal);
 var values = new Dictionary<string, string>(StringComparer.Ordinal);
-string[] flagNames = ["--enums", "--record-types", "--no-concurrency", "--force", "--all-custom", "--flat-addresses", "--keep-edited"];
+string[] flagNames = ["--enums", "--record-types", "--no-concurrency", "--force", "--all-custom", "--flat-addresses", "--keep-edited", "--data-annotations", "--api-names", "--no-pluralize"];
 string[] valueNames = ["--address-type", "--objects", "--output", "--namespace", "--context", "--domain", "--client-id", "--username", "--private-key-file", "--api-version"];
 for (var i = 0; i < rest.Length; i++)
 {
@@ -102,7 +105,10 @@ var options = new SalesforceScaffoldingOptions
     ConcurrencyTokens = !flags.Contains("--no-concurrency"),
     AllCustomObjects = flags.Contains("--all-custom"),
     FlattenAddresses = flags.Contains("--flat-addresses"),
-    AddressTypeName = values.GetValueOrDefault("--address-type") ?? "Address"
+    AddressTypeName = values.GetValueOrDefault("--address-type") ?? "Address",
+    UseDataAnnotations = flags.Contains("--data-annotations"),
+    UseApiNames = flags.Contains("--api-names"),
+    PluralizeSets = !flags.Contains("--no-pluralize")
 };
 
 var services = new ServiceCollection();

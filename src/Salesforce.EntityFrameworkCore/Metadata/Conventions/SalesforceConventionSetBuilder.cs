@@ -13,6 +13,16 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
     public override ConventionSet CreateConventionSet()
     {
         var conventionSet = base.CreateConventionSet();
+
+        // [SalesforceObject], [SalesforceField], [SalesforceExternalId].
+        conventionSet.EntityTypeAddedConventions.Add(new SalesforceObjectAttributeConvention(Dependencies));
+        var fieldAttributes = new SalesforceFieldAttributeConvention(Dependencies);
+        conventionSet.PropertyAddedConventions.Add(fieldAttributes);
+        conventionSet.PropertyFieldChangedConventions.Add(fieldAttributes);
+        var externalIdAttributes = new SalesforceExternalIdAttributeConvention(Dependencies);
+        conventionSet.PropertyAddedConventions.Add(externalIdAttributes);
+        conventionSet.PropertyFieldChangedConventions.Add(externalIdAttributes);
+
         conventionSet.ModelFinalizingConventions.Add(new SalesforceIdConvention());
         conventionSet.ModelFinalizingConventions.Add(new SalesforceSystemFieldConvention());
         conventionSet.ModelFinalizingConventions.Add(new SalesforceDeleteBehaviorConvention());
@@ -23,6 +33,33 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
         conventionSet.ModelFinalizingConventions.Insert(0, polymorphic);
         return conventionSet;
     }
+}
+
+/// <summary>Maps entity classes with <see cref="SalesforceObjectAttribute"/> to their objects.</summary>
+public class SalesforceObjectAttributeConvention(ProviderConventionSetBuilderDependencies dependencies)
+    : TypeAttributeConventionBase<SalesforceObjectAttribute>(dependencies)
+{
+    protected override void ProcessEntityTypeAdded(
+        IConventionEntityTypeBuilder entityTypeBuilder, SalesforceObjectAttribute attribute, IConventionContext<IConventionEntityTypeBuilder> context)
+        => entityTypeBuilder.HasAnnotation(SalesforceAnnotationNames.ObjectName, attribute.Name, fromDataAnnotation: true);
+}
+
+/// <summary>Maps properties with <see cref="SalesforceFieldAttribute"/> to their fields.</summary>
+public class SalesforceFieldAttributeConvention(ProviderConventionSetBuilderDependencies dependencies)
+    : PropertyAttributeConventionBase<SalesforceFieldAttribute>(dependencies)
+{
+    protected override void ProcessPropertyAdded(
+        IConventionPropertyBuilder propertyBuilder, SalesforceFieldAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
+        => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.FieldName, attribute.Name, fromDataAnnotation: true);
+}
+
+/// <summary>Marks properties with <see cref="SalesforceExternalIdAttribute"/> as the external Id.</summary>
+public class SalesforceExternalIdAttributeConvention(ProviderConventionSetBuilderDependencies dependencies)
+    : PropertyAttributeConventionBase<SalesforceExternalIdAttribute>(dependencies)
+{
+    protected override void ProcessPropertyAdded(
+        IConventionPropertyBuilder propertyBuilder, SalesforceExternalIdAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
+        => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.ExternalId, true, fromDataAnnotation: true);
 }
 
 /// <summary>
