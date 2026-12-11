@@ -121,12 +121,12 @@ public static class SalesforceSearchExtensions
     public static Task<SalesforceSearchResults> SearchAsync(this DbContext context, CancellationToken cancellationToken, params IQueryable[] queries)
         => SearchAsync(context, (IReadOnlyList<IQueryable>)queries, cancellationToken);
 
-    private static async Task<IReadOnlyList<object>> ToListAsync(IQueryable query, CancellationToken cancellationToken)
+    internal static async Task<IReadOnlyList<object>> ToListAsync(IQueryable query, CancellationToken cancellationToken)
     {
         if (query.ElementType.IsValueType || query is not IAsyncEnumerable<object> enumerable)
         {
             throw new ArgumentException(
-                $"Search results must be entities or other reference types from an EF Core query, not '{query.ElementType.Name}'.", nameof(query));
+                $"Query results must be entities or other reference types from an EF Core query, not '{query.ElementType.Name}'.", nameof(query));
         }
 
         var list = new List<object>();
@@ -141,27 +141,4 @@ public static class SalesforceSearchExtensions
 
 /// <summary>The results of <c>context.SearchAsync(...)</c>: one list per query, in order.</summary>
 public sealed class SalesforceSearchResults(IReadOnlyList<IReadOnlyList<object>> results, IReadOnlyList<Type> elementTypes)
-{
-    /// <summary>The results of the query at <paramref name="index"/>.</summary>
-    public IReadOnlyList<object> this[int index] => results[index];
-
-    /// <summary>The number of queries.</summary>
-    public int Count => results.Count;
-
-    /// <summary>
-    /// The results of the query whose elements are <typeparamref name="T"/> (or, if none, the first whose elements are
-    /// assignable to it, e.g. a base type of a record type hierarchy).
-    /// </summary>
-    public IReadOnlyList<T> Of<T>()
-    {
-        var index = elementTypes.ToList().IndexOf(typeof(T));
-        if (index < 0)
-        {
-            index = elementTypes.ToList().FindIndex(t => typeof(T).IsAssignableFrom(t));
-        }
-
-        return index >= 0
-            ? results[index].Cast<T>().ToList()
-            : throw new InvalidOperationException($"None of the searches returns '{typeof(T).Name}'.");
-    }
-}
+    : SalesforceQueryResults(results, elementTypes);

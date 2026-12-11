@@ -223,6 +223,23 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Several_queries_run_as_one_Composite_request()
+    {
+        var account = await CreateAccountAsync("batch");
+        await using var context = new SearchContext(new DbContextOptionsBuilder<SearchContext>()
+            .UseSalesforce(LiveSettings.CreateConfig()).LogTo(output.WriteLine, LogLevel.Information).Options);
+
+        var results = await context.QueryBatchAsync(
+            context.Accounts.Where(a => a.Id == account.Id),
+            context.Users.Where(u => u.IsActive).OrderBy(u => u.LastName).Take(3),
+            context.Accounts.Where(a => a.Name == "no such account " + _runName));
+
+        Assert.Equal(account.Name, Assert.IsType<LiveAccount>(Assert.Single(results[0])).Name);
+        Assert.InRange(results.Of<LiveUser>().Count, 1, 3);
+        Assert.Empty(results[2]);
+    }
+
+    [LiveFact]
     public async Task Health_check_reads_the_org_limits()
     {
         var config = LiveSettings.CreateConfig();

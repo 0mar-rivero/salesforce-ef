@@ -411,6 +411,11 @@ public class SalesforceQueryingEnumerable<T>(
                 _ when _soql.Projection.Any(f => f.ProviderClrType == typeof(byte[])) => "reading binary (base64) fields",
                 _ => null
             };
+            if (_queryContext.SearchBatch.IsCapturing)
+            {
+                unsupported = "run in a batch of queries (QueryBatchAsync, SearchAsync)";
+            }
+
             if (unsupported != null)
             {
                 throw new NotSupportedException(
