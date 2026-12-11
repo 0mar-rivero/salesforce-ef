@@ -19,7 +19,7 @@ public class SalesforceBulkApiTests
                 {"totalSize":3,"done":true,"records":[{"attributes":{"type":"Contact"},"Id":"003A"},{"attributes":{"type":"Contact"},"Id":"003B"},{"attributes":{"type":"Contact"},"Id":"003C"}]}
                 """)!);
         _respond = (_, records) => new SalesforceBulkResult(["750JOB"],
-            records.Select(r => new SalesforceBulkRecord(r.GetValueOrDefault("Id") as string, false, null,
+            records.Select((r, i) => new SalesforceBulkRecord(r.GetValueOrDefault("Id") as string ?? "003NEW" + i, false, null,
                 r.ToDictionary(f => f.Key, f => SalesforceBulkFormat.Format(f.Value)))).ToList(), [], 0);
         ((ISalesforceBulkClient)_client).RunBulkJobAsync(Arg.Any<SalesforceBulkJob>(), Arg.Any<IReadOnlyList<IReadOnlyDictionary<string, object?>>>(),
                 Arg.Any<SalesforceBulkOptions?>(), Arg.Any<CancellationToken>())
@@ -115,6 +115,40 @@ public class SalesforceBulkApiTests
     }
 
     [Fact]
+    public async Task Bulk_job_failures_are_DbUpdateExceptions()
+    {
+        ((ISalesforceBulkClient)_client).RunBulkJobAsync(Arg.Any<SalesforceBulkJob>(), Arg.Any<IReadOnlyList<IReadOnlyDictionary<string, object?>>>(),
+                Arg.Any<SalesforceBulkOptions?>(), Arg.Any<CancellationToken>())
+            .Returns<SalesforceBulkResult>(_ => throw new SalesforceBulkException("job failed",
+                new SalesforceBulkResult(["750A"], [new SalesforceBulkRecord("003A", false, null, new Dictionary<string, string>())], [], 0),
+                new TimeoutException()));
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.Contacts.WithBulkApi().ExecuteDeleteAsync());
+
+        Assert.Contains("1 records were already deleted", exception.Message);
+    }
+
+    [Fact]
+    public async Task BulkInsertAsync_sets_typed_and_getter_only_keys_and_uses_the_configured_options()
+    {
+        var options = new SalesforceBulkOptions { Timeout = TimeSpan.FromHours(4) };
+        await using var context = new TypedContext(new DbContextOptionsBuilder<TypedContext>()
+            .UseSalesforce(_client, o => o.UseBulkApi(options: options)).Options);
+        var lead = new Lead { Name = "a" };
+        var note = new Note("n");
+
+        await context.Leads.BulkInsertAsync([lead]);
+        await context.Notes.BulkInsertAsync([note]);
+
+        Assert.Equal(new LeadId("003NEW0"), lead.Id);
+        Assert.Equal("003NEW0", note.Id);
+        await ((ISalesforceBulkClient)_client).Received(2).RunBulkJobAsync(Arg.Any<SalesforceBulkJob>(),
+            Arg.Any<IReadOnlyList<IReadOnlyDictionary<string, object?>>>(), options, Arg.Any<CancellationToken>());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => context.Leads.BulkInsertAsync([new Lead { Id = new LeadId("00QOLD"), Name = "b" }]));
+    }
+
+    [Fact]
     public async Task BulkInsertAsync_rejects_unsaved_parents_before_sending_anything()
     {
         await using var context = CreateContext();
@@ -132,6 +166,39 @@ public class SalesforceBulkApiTests
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
             => modelBuilder.Entity<Contact>().HasOne(c => c.Account).WithMany().HasForeignKey(c => c.AccountId);
+    }
+
+    private class TypedContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Lead> Leads => Set<Lead>();
+        public DbSet<Note> Notes => Set<Note>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Lead>().Property(l => l.Id).HasConversion(id => id.Value, value => new LeadId(value));
+            modelBuilder.Entity<Note>(b =>
+            {
+                b.HasKey(n => n.Id);
+                b.Property(n => n.Id).HasField("_id");
+                b.Property(n => n.Name);
+            });
+        }
+    }
+
+    private readonly record struct LeadId(string Value);
+
+    private class Lead
+    {
+        public LeadId Id { get; set; }
+        public string? Name { get; set; }
+    }
+
+    private class Note(string name)
+    {
+        private string _id = null!;
+
+        public string Id => _id;
+        public string Name { get; set; } = name;
     }
 
     private class Account

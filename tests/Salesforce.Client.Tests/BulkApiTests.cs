@@ -10,6 +10,8 @@ public class BulkApiTests
 {
     private readonly List<(HttpMethod Method, string Path, string? Body)> _requests = [];
     private int _polls;
+    private int _jobs;
+    private Func<HttpRequestMessage, HttpResponseMessage?> _override = _ => null;
 
     private ServiceProvider BuildServices(string failedResults = "\"sf__Id\",\"sf__Error\",\"Id\",\"Name\"\n")
         => new ServiceCollection()
@@ -27,9 +29,14 @@ public class BulkApiTests
                 }
 
                 _requests.Add((request.Method, path.Replace("/services/data/v67.0/", ""), request.Content == null ? null : await request.Content.ReadAsStringAsync()));
+                if (_override(request) is { } overridden)
+                {
+                    return overridden;
+                }
+
                 return (request.Method.Method, path.Replace("/services/data/v67.0/", "")) switch
                 {
-                    ("POST", "jobs/ingest/") => Text(HttpStatusCode.OK, """{"id":"750JOB","state":"Open"}""", "application/json"),
+                    ("POST", "jobs/ingest/") => Text(HttpStatusCode.OK, _jobs++ == 0 ? """{"id":"750JOB","state":"Open"}""" : """{"id":"750JOB2","state":"Open"}""", "application/json"),
                     ("PUT", "jobs/ingest/750JOB/batches") => new HttpResponseMessage(HttpStatusCode.Created),
                     ("PATCH", "jobs/ingest/750JOB/") => Text(HttpStatusCode.OK, """{"id":"750JOB","state":"UploadComplete"}""", "application/json"),
                     ("GET", "jobs/ingest/750JOB/") => Text(HttpStatusCode.OK,
@@ -101,6 +108,75 @@ public class BulkApiTests
         Assert.Equal("\"Name\",\"Description\"\n\"a\",\n", _requests.Single(r => r.Method == HttpMethod.Put).Body);
         await Assert.ThrowsAsync<ArgumentException>(() =>
             bulk.RunBulkJobAsync(new SalesforceBulkJob("Account", SalesforceBulkOperation.Upsert), [new Dictionary<string, object?> { ["Name"] = "a" }]));
+    }
+
+    [Fact]
+    public void Dates_times_and_binary_are_written_in_Salesforce_formats()
+    {
+        Assert.Equal("2026-12-11T14:03:00.000Z", SalesforceBulkFormat.Format(new DateTime(2026, 12, 11, 14, 3, 0, DateTimeKind.Utc)));
+        Assert.Equal("2026-12-11T13:03:00.000Z", SalesforceBulkFormat.Format(new DateTimeOffset(2026, 12, 11, 14, 3, 0, TimeSpan.FromHours(1))));
+        Assert.Equal("2026-12-11", SalesforceBulkFormat.Format(new DateOnly(2026, 12, 11)));
+        Assert.Equal("10:30:00.000Z", SalesforceBulkFormat.Format(new TimeOnly(10, 30)));
+        Assert.Equal("AQI=", SalesforceBulkFormat.Format(new byte[] { 1, 2 }));
+        Assert.Equal("1.5", SalesforceBulkFormat.Format(1.5m));
+    }
+
+    [Fact]
+    public async Task A_failed_upload_aborts_the_job()
+    {
+        _override = request => request.Method == HttpMethod.Put
+            ? Text(HttpStatusCode.BadRequest, """[{"errorCode":"INVALIDJOB","message":"bad CSV"}]""", "application/json")
+            : null;
+        await using var services = BuildServices();
+        var bulk = (ISalesforceBulkClient)services.GetRequiredService<ISalesforceClient>();
+
+        var exception = await Assert.ThrowsAsync<SalesforceBulkException>(() =>
+            bulk.RunBulkJobAsync(new SalesforceBulkJob("Account", SalesforceBulkOperation.Insert), [new Dictionary<string, object?> { ["Name"] = "a" }]));
+
+        Assert.IsType<SalesforceApiException>(exception.InnerException);
+        Assert.Contains("\"Aborted\"", _requests.Single(r => r.Method == HttpMethod.Patch).Body);
+    }
+
+    [Fact]
+    public async Task A_failure_in_a_later_job_reports_the_earlier_jobs_results()
+    {
+        // The second job's upload fails; the first one's records were applied.
+        _override = request => request.Method == HttpMethod.Put && request.RequestUri!.AbsolutePath.Contains("750JOB2")
+            ? Text(HttpStatusCode.BadRequest, """[{"errorCode":"INVALIDJOB","message":"bad CSV"}]""", "application/json")
+            : request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("750JOB2/")
+                ? Text(HttpStatusCode.OK, """{"id":"750JOB2","state":"Failed"}""", "application/json")
+                : null;
+        await using var services = BuildServices();
+        var bulk = (ISalesforceBulkClient)services.GetRequiredService<ISalesforceClient>();
+
+        var previous = SalesforceClient.MaxBulkJobBytes;
+        SalesforceClient.MaxBulkJobBytes = 30;
+        try
+        {
+            var exception = await Assert.ThrowsAsync<SalesforceBulkException>(() => bulk.RunBulkJobAsync(
+                new SalesforceBulkJob("Account", SalesforceBulkOperation.Update),
+                [new Dictionary<string, object?> { ["Id"] = "001A", ["Name"] = "x" }, new Dictionary<string, object?> { ["Id"] = "001B", ["Name"] = "y" }],
+                new SalesforceBulkOptions { PollInterval = TimeSpan.FromMilliseconds(1) }));
+
+            Assert.Equal(["750JOB", "750JOB2"], exception.PartialResult.JobIds);
+            Assert.Equal(2, exception.PartialResult.Successful.Count);
+            Assert.Contains("weren't undone", exception.Message);
+        }
+        finally
+        {
+            SalesforceClient.MaxBulkJobBytes = previous;
+        }
+    }
+
+    [Fact]
+    public async Task Options_must_be_positive_and_one_column_blank_rows_stay_rows()
+    {
+        await using var services = BuildServices();
+        var bulk = (ISalesforceBulkClient)services.GetRequiredService<ISalesforceClient>();
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => bulk.RunBulkJobAsync(new SalesforceBulkJob("Account", SalesforceBulkOperation.Insert),
+            [new Dictionary<string, object?> { ["Name"] = "a" }], new SalesforceBulkOptions { PollInterval = TimeSpan.Zero }));
+        Assert.Equal("\"\"\n", SalesforceClient.Csv.Row(["Description"], new Dictionary<string, object?> { ["Description"] = null }, clearNulls: false));
     }
 
     private static HttpResponseMessage Text(HttpStatusCode status, string text, string mediaType)

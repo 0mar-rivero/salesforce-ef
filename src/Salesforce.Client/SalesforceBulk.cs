@@ -34,16 +34,32 @@ public sealed record SalesforceBulkOptions
 /// <summary>How bulk jobs write values in their CSV (and how results echo them).</summary>
 public static class SalesforceBulkFormat
 {
-    /// <summary>A value as written in a bulk job's CSV, unquoted: null is empty.</summary>
+    /// <summary>A value as written in a bulk job's CSV, unquoted: null is empty, dates and times in Salesforce's formats.</summary>
     public static string Format(object? value)
         => value switch
         {
             null => "",
             string s => s,
             bool b => b ? "true" : "false",
+            DateTime dt => (dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+            DateTimeOffset dto => dto.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+            DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            TimeOnly t => t.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + "Z",
+            byte[] bytes => Convert.ToBase64String(bytes),
+            Enum e => e.ToString(),
             IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
             _ => value.ToString() ?? ""
         };
+}
+
+/// <summary>
+/// A bulk ingest that failed after (possibly) some of its jobs completed: <see cref="PartialResult"/> holds the
+/// records of the jobs that finished, which Salesforce has applied.
+/// </summary>
+public sealed class SalesforceBulkException(string message, SalesforceBulkResult partialResult, Exception innerException)
+    : Exception(message, innerException)
+{
+    public SalesforceBulkResult PartialResult { get; } = partialResult;
 }
 
 /// <summary>A record processed by a bulk job.</summary>
@@ -81,7 +97,7 @@ public interface ISalesforceBulkClient
 public partial class SalesforceClient
 {
     /// <summary>The most CSV (in UTF-8 bytes) sent in one job; Salesforce accepts up to 150 MB, less after base64 expansion.</summary>
-    internal const int MaxBulkJobBytes = 100_000_000;
+    internal static int MaxBulkJobBytes = 100_000_000;
 
     public async Task<SalesforceBulkResult> RunBulkJobAsync(
         SalesforceBulkJob job,
@@ -93,6 +109,8 @@ public partial class SalesforceClient
         ArgumentException.ThrowIfNullOrWhiteSpace(job.ObjectName);
         ArgumentNullException.ThrowIfNull(records);
         options ??= new SalesforceBulkOptions();
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.PollInterval, TimeSpan.Zero, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero, nameof(options));
 
         var jobIds = new List<string>();
         var successful = new List<SalesforceBulkRecord>();
@@ -109,7 +127,16 @@ public partial class SalesforceClient
 
         foreach (var csv in Csv.Chunks(header, records.Select(r => Csv.Row(columns, r, clearNulls)), MaxBulkJobBytes))
         {
-            var jobId = await CreateIngestJobAsync(job, cancellationToken).ConfigureAwait(false);
+            string jobId;
+            try
+            {
+                jobId = await CreateIngestJobAsync(job, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OperationCanceledException && jobIds.Count > 0)
+            {
+                throw Partial(e);
+            }
+
             jobIds.Add(jobId);
             try
             {
@@ -129,9 +156,9 @@ public partial class SalesforceClient
                         $"The Bulk API job {jobId} ({job.Operation} {job.ObjectName}) {info.State.ToLowerInvariant()}: {info.ErrorMessage}");
                 }
             }
-            catch (OperationCanceledException)
+            catch (Exception e) when (e is not TimeoutException)
             {
-                // Best effort: stop the job rather than leave it running.
+                // Best effort: stop the job rather than leave it open (a job that already failed can't be aborted).
                 try
                 {
                     await SetJobStateAsync(jobId, "Aborted", CancellationToken.None).ConfigureAwait(false);
@@ -140,15 +167,42 @@ public partial class SalesforceClient
                 {
                 }
 
-                throw;
+                if (e is OperationCanceledException)
+                {
+                    throw;
+                }
+
+                throw Partial(e);
+            }
+            catch (TimeoutException e)
+            {
+                // The job keeps running: it isn't aborted.
+                throw Partial(e);
             }
 
-            successful.AddRange(await GetJobResultsAsync(jobId, "successfulResults", cancellationToken).ConfigureAwait(false));
-            failed.AddRange(await GetJobResultsAsync(jobId, "failedResults", cancellationToken).ConfigureAwait(false));
-            unprocessed += (await GetJobResultsAsync(jobId, "unprocessedrecords", cancellationToken).ConfigureAwait(false)).Count;
+            try
+            {
+                successful.AddRange(await GetJobResultsAsync(jobId, "successfulResults", cancellationToken).ConfigureAwait(false));
+                failed.AddRange(await GetJobResultsAsync(jobId, "failedResults", cancellationToken).ConfigureAwait(false));
+                unprocessed += (await GetJobResultsAsync(jobId, "unprocessedrecords", cancellationToken).ConfigureAwait(false)).Count;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                throw Partial(e);
+            }
         }
 
         return new SalesforceBulkResult(jobIds, successful, failed, unprocessed);
+
+        // The jobs that finished before the failure were applied: report them with it.
+        SalesforceBulkException Partial(Exception e)
+            => new($"The bulk {job.Operation.ToString().ToLowerInvariant()} of {job.ObjectName} records failed: {e.Message} "
+                   + (successful.Count + failed.Count > 0
+                       ? $"Earlier jobs ({string.Join(", ", jobIds.Take(jobIds.Count - 1))}) processed {successful.Count + failed.Count} records "
+                         + $"({successful.Count} successfully), which weren't undone."
+                       : "No records were changed by earlier jobs."),
+                new SalesforceBulkResult(jobIds.ToList(), successful.ToList(), failed.ToList(), unprocessed),
+                e);
     }
 
     private async Task<string> CreateIngestJobAsync(SalesforceBulkJob job, CancellationToken cancellationToken)
@@ -298,6 +352,12 @@ public partial class SalesforceClient
                     bool b => b ? "true" : "false",
                     _ => Quote(SalesforceBulkFormat.Format(value))
                 });
+            }
+
+            // A one-column row with no value would be a blank line, which isn't a record.
+            if (builder.Length == 0)
+            {
+                builder.Append("\"\"");
             }
 
             return builder.Append('\n').ToString();

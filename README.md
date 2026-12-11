@@ -454,7 +454,7 @@ options.UseSalesforce(sf => { ... }, o => o.UseBulkApi(minimumRecords: 10_000));
 await context.Contacts.BulkInsertAsync(contacts);
 ```
 
-Bulk jobs are queued by Salesforce and take seconds to minutes, so they're only worth it for large operations. They aren't atomic: each record succeeds or fails on its own. If some fail, a `DbUpdateException` says how many and why after the job, and the rest are already applied (inserted entities have their Ids). Updates send `null` as a cleared field. `BulkInsertAsync` creates the records immediately (not in `SaveChanges`); parents must already be saved, and store-generated fields aren't read back. `SalesforceBulkOptions` sets how often jobs are checked and how long to wait (1 hour by default). The client exposes the jobs directly through `ISalesforceBulkClient.RunBulkJobAsync` (insert, update, upsert, delete, hard delete).
+Bulk jobs are queued by Salesforce and take seconds to minutes, so they're only worth it for large operations. They aren't atomic: each record succeeds or fails on its own. If some fail (or a job fails), a `DbUpdateException` says how many and why, and what was already applied (inserted entities have their Ids); at the client level, a failure after some jobs completed is a `SalesforceBulkException` carrying their results. Updates send `null` as a cleared field. `BulkInsertAsync` creates the records immediately (not in `SaveChanges`); parents must already be saved, and store-generated fields aren't read back. `SalesforceBulkOptions` sets how often jobs are checked and how long to wait (1 hour by default). The client exposes the jobs directly through `ISalesforceBulkClient.RunBulkJobAsync` (insert, update, upsert, delete, hard delete).
 
 ## Checking the model against the org
 

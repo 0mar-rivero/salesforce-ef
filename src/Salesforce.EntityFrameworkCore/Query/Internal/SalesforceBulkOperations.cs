@@ -117,8 +117,22 @@ public static class SalesforceBulkOperations
         var job = new SalesforceBulkJob(objectName, isDelete ? SalesforceBulkOperation.Delete : SalesforceBulkOperation.Update);
 
         // Synchronous calls wait for the job on the thread pool (SalesforceCalls): a bulk job has no synchronous API.
-        var result = await SalesforceCalls.RunAsync<SalesforceBulkResult>(queryContext.SalesforceClient, async,
-            ct => bulk.RunBulkJobAsync(job, records, options, ct), null, cancellationToken).ConfigureAwait(false);
+        SalesforceBulkResult result;
+        try
+        {
+            result = await SalesforceCalls.RunAsync<SalesforceBulkResult>(queryContext.SalesforceClient, async,
+                ct => bulk.RunBulkJobAsync(job, records, options, ct), null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is SalesforceBulkException or SalesforceApiException or TimeoutException or InvalidOperationException)
+        {
+            var partial = (e as SalesforceBulkException)?.PartialResult;
+            throw new DbUpdateException(
+                $"{(isDelete ? "Deleting" : "Updating")} {objectName} records with the Bulk API failed: {e.Message}"
+                + (partial is { Successful.Count: > 0 }
+                    ? $" {partial.Successful.Count} records were already {(isDelete ? "deleted" : "updated")} and weren't undone."
+                    : ""),
+                e);
+        }
 
         var verb = isDelete ? "DELETE" : "UPDATE";
         queryContext.CommandLogger.ExecutedSave(

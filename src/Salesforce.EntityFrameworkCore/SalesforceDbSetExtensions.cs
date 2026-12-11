@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Salesforce.Client;
+using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
 using Salesforce.EntityFrameworkCore.Storage.Internal;
 
 namespace Salesforce.EntityFrameworkCore;
@@ -218,10 +219,10 @@ public static class SalesforceDbSetExtensions
         foreach (var entity in list)
         {
             var entityType = context.Model.FindRuntimeEntityType(entity.GetType()) ?? set.EntityType;
-            var key = entityType.FindPrimaryKey()?.Properties is [var keyProperty] && keyProperty.PropertyInfo != null
+            var key = entityType.FindPrimaryKey()?.Properties is [var keyProperty] && !keyProperty.IsShadowProperty()
                 ? keyProperty
                 : throw new InvalidOperationException($"'{entityType.DisplayName()}' needs a single Id property to be bulk inserted.");
-            if (key.GetGetter().GetClrValueUsingContainingEntity(entity) is string { Length: > 0 })
+            if (ToProvider(key, key.GetGetter().GetClrValueUsingContainingEntity(entity)) is string { Length: > 0 })
             {
                 throw new InvalidOperationException($"A '{entityType.DisplayName()}' to bulk insert already has an Id.");
             }
@@ -235,13 +236,6 @@ public static class SalesforceDbSetExtensions
 
             records.Add((entity, key, fields));
         }
-
-        var objectName = set.EntityType.GetSalesforceObjectName();
-        var result = await bulk.RunBulkJobAsync(
-            new SalesforceBulkJob(objectName, SalesforceBulkOperation.Insert),
-            records.Select(r => (IReadOnlyDictionary<string, object?>)r.Fields).ToList(),
-            options,
-            cancellationToken).ConfigureAwait(false);
 
         // Results come back in any order, with the fields as submitted: match them to the entities by those fields
         // (records with identical fields are interchangeable).
@@ -258,14 +252,30 @@ public static class SalesforceDbSetExtensions
             queue.Enqueue((entity, key));
         }
 
-        foreach (var inserted in result.Successful)
+        var objectName = set.EntityType.GetSalesforceObjectName();
+        options ??= set.GetService<IDbContextOptions>().FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.BulkOptions;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        SalesforceBulkResult result;
+        try
         {
-            var signature = Signature(columns, c => inserted.Fields.TryGetValue(c, out var value) ? value : null);
-            if (inserted.Id != null && pending.TryGetValue(signature, out var queue) && queue.TryDequeue(out var match))
-            {
-                match.Key.PropertyInfo!.SetValue(match.Entity, inserted.Id);
-            }
+            result = await bulk.RunBulkJobAsync(
+                new SalesforceBulkJob(objectName, SalesforceBulkOperation.Insert),
+                records.Select(r => (IReadOnlyDictionary<string, object?>)r.Fields).ToList(),
+                options,
+                cancellationToken).ConfigureAwait(false);
         }
+        catch (SalesforceBulkException e)
+        {
+            // Earlier jobs were applied: give their entities their Ids before reporting the failure.
+            AssignIds(e.PartialResult);
+            throw new DbUpdateException(
+                $"Bulk inserting {objectName} records failed: {e.Message} The {e.PartialResult.Successful.Count} records already inserted have their Ids.", e);
+        }
+
+        set.GetService<Microsoft.EntityFrameworkCore.Diagnostics.IDiagnosticsLogger<DbLoggerCategory.Database.Command>>()
+            .ExecutedSave([$"INSERT {objectName} ({records.Count} records, Bulk API job {string.Join(", ", result.JobIds)})"], stopwatch.Elapsed);
+
+        AssignIds(result);
 
         if (result.Failed.Count > 0 || result.Unprocessed > 0)
         {
@@ -278,9 +288,29 @@ public static class SalesforceDbSetExtensions
 
         return result.Successful.Count;
 
+        void AssignIds(SalesforceBulkResult bulkResult)
+        {
+            foreach (var inserted in bulkResult.Successful)
+            {
+                var signature = Signature(columns, c => inserted.Fields.TryGetValue(c, out var value) ? value : null);
+                if (inserted.Id != null && pending.TryGetValue(signature, out var queue) && queue.TryDequeue(out var match))
+                {
+                    // Through EF Core's setter: fields, getter-only properties and value converters (e.g. a typed Id).
+                    var converter = match.Key.GetTypeMapping().Converter;
+#pragma warning disable EF1001 // Internal EF Core API: EF Core's own setter for the property.
+                    ((Microsoft.EntityFrameworkCore.Metadata.Internal.IRuntimePropertyBase)match.Key).GetSetter().SetClrValueUsingContainingEntity(
+                        match.Entity, converter == null ? inserted.Id : converter.ConvertFromProvider(inserted.Id));
+#pragma warning restore EF1001
+                }
+            }
+        }
+
         static string Signature(IReadOnlyList<string> columns, Func<string, object?> value)
             => string.Join("\u001f", columns.Select(c => SalesforceBulkFormat.Format(value(c))));
     }
+
+    private static object? ToProvider(IProperty property, object? value)
+        => value != null && property.GetTypeMapping().Converter is { } converter ? converter.ConvertToProvider(value) : value;
 
     /// <summary>The fields an insert of an untracked entity sends: writable, set, with foreign keys from saved parents.</summary>
     private static Dictionary<string, object?> InsertFields(IEntityType entityType, IProperty key, object entity)
