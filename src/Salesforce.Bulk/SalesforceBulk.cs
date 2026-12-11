@@ -37,7 +37,17 @@ public sealed record SalesforceBulkOptions
     /// How many result pages of a query job are downloaded at once (see
     /// <see cref="SalesforceBulkQueryOptions.MaxParallelDownloads"/>); 1 reads them one after another.
     /// </summary>
-    public int QueryParallelDownloads { get; init; } = 1;
+    public int QueryParallelDownloads
+    {
+        get => _queryParallelDownloads;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(QueryParallelDownloads));
+            _queryParallelDownloads = value;
+        }
+    }
+
+    private readonly int _queryParallelDownloads = 1;
 }
 
 /// <summary>How bulk jobs write values in their CSV (and how results echo them).</summary>
@@ -379,29 +389,34 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
 
     private sealed record ResultPages(
         [property: JsonPropertyName("resultPages")] List<ResultPage>? Pages,
-        [property: JsonPropertyName("nextRecordsUrl")] string? NextRecordsUrl);
+        [property: JsonPropertyName("nextRecordsUrl")] string? NextRecordsUrl,
+        [property: JsonPropertyName("done")] bool Done);
 
-    private sealed record ResultPage([property: JsonPropertyName("resultUrl")] string ResultUrl);
+    private sealed record ResultPage([property: JsonPropertyName("resultUrl")] string? ResultUrl);
 
-    /// <summary>The first group of result pages, or null where the API version doesn't have them (before 58.0).</summary>
+    /// <summary>
+    /// The first group of result pages, or null where the org's API version doesn't have the resource (before 58.0),
+    /// however Salesforce says so: then the results are read one page after another.
+    /// </summary>
     private async Task<ResultPages?> FirstResultPagesAsync(string jobId, CancellationToken cancellationToken)
     {
         try
         {
-            return await GetResultPagesAsync($"jobs/query/{EscapeSegment(jobId)}/resultPages", cancellationToken).ConfigureAwait(false);
+            return await GetResultPagesAsync(jobId, $"jobs/query/{EscapeSegment(jobId)}/resultPages", cancellationToken).ConfigureAwait(false);
         }
-        catch (SalesforceApiException e) when (e.StatusCode == System.Net.HttpStatusCode.NotFound)
+        catch (SalesforceApiException e) when (e.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.BadRequest
+                                                   or System.Net.HttpStatusCode.MethodNotAllowed)
         {
             return null;
         }
     }
 
-    private async Task<ResultPages> GetResultPagesAsync(string path, CancellationToken cancellationToken)
+    private async Task<ResultPages> GetResultPagesAsync(string jobId, string path, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         return await ReadJsonAsync<ResultPages>(response, sync: false, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException($"Salesforce returned no result pages for Bulk API query job {path}.");
+               ?? throw new InvalidOperationException($"Salesforce returned an empty list of result pages for Bulk API query job {jobId}.");
     }
 
     /// <summary>A URL Salesforce returns (<c>/services/data/v67.0/jobs/...</c>), relative to the client's API base.</summary>
@@ -425,8 +440,30 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
     {
         using var downloads = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var queued = new Queue<Task<List<List<string>>>>();
-        var pending = new Queue<string>(first.Pages?.Select(p => p.ResultUrl) ?? []);
-        var next = first.NextRecordsUrl;
+        var pending = new Queue<string>();
+        string? next = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        // The pages of a group, and where the next group is (none once Salesforce says it's done, or it repeats itself).
+        void Add(ResultPages group)
+        {
+            foreach (var page in group.Pages ?? [])
+            {
+                if (!string.IsNullOrEmpty(page.ResultUrl))
+                {
+                    pending.Enqueue(page.ResultUrl);
+                }
+            }
+
+            next = group.Done || string.IsNullOrEmpty(group.NextRecordsUrl) ? null : group.NextRecordsUrl;
+            if (next != null && !seen.Add(next))
+            {
+                throw new InvalidOperationException(
+                    $"Salesforce returned the same group of result pages twice for Bulk API query job {jobId} ({next}).");
+            }
+        }
+
+        Add(first);
 
         async Task<List<List<string>>> DownloadAsync(string url)
         {
@@ -442,15 +479,9 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
                 // Keep `parallelism` downloads going: from this group of pages, then the next group's.
                 while (queued.Count < parallelism)
                 {
-                    if (pending.Count == 0 && !string.IsNullOrEmpty(next))
+                    if (pending.Count == 0 && next != null)
                     {
-                        var group = await GetResultPagesAsync(Relative(next), cancellationToken).ConfigureAwait(false);
-                        foreach (var page in group.Pages ?? [])
-                        {
-                            pending.Enqueue(page.ResultUrl);
-                        }
-
-                        next = group.NextRecordsUrl;
+                        Add(await GetResultPagesAsync(jobId, Relative(next), cancellationToken).ConfigureAwait(false));
                         continue;
                     }
 
