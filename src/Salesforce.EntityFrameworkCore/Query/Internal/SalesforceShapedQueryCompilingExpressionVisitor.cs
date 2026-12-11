@@ -92,6 +92,17 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
         collector.Visit(shaper);
 
         var used = collector.Used;
+
+        // The record type check (Account.RecordType.DeveloperName) of a parent mapped to a record type, when it's read.
+        var checkedPaths = used.Select(i => soql.Projection[i]).Where(f => f.RecordType != null).Select(f => f.RecordTypePath).ToHashSet();
+        for (var i = 0; i < soql.Projection.Count; i++)
+        {
+            if (soql.Projection[i] is { RecordType: null, RecordTypePath: { } path } && checkedPaths.Contains(path))
+            {
+                used.Add(i);
+            }
+        }
+
         if (used.Count == soql.Projection.Count)
         {
             return (soql, shaper);

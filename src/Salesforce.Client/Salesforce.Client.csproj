@@ -16,4 +16,8 @@
     <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" Version="$(MicrosoftExtensionsVersion)" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Salesforce.Client.Tests" />
+  </ItemGroup>
+
 </Project>

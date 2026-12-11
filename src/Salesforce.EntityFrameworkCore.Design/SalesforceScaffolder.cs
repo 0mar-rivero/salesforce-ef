@@ -159,12 +159,25 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 return "string";
             }
 
-            if (options.PicklistsAsEnums && field.Type == "picklist" && field.PicklistValues?.Any(v => v.Active) == true)
+            var isMultiSelect = field.Type == "multipicklist";
+            var activeValues = field.PicklistValues?.Count(v => v.Active) ?? 0;
+
+            // A [Flags] enum has a bit per value: up to 63 values in a long.
+            if (options.PicklistsAsEnums && (field.Type == "picklist" || isMultiSelect) && activeValues > 0
+                && (!isMultiSelect || activeValues <= 63))
             {
                 // A top-level type: unique among the classes and the other enums too.
-                var enumPlan = new EnumPlan(CSharpNames.Unique(ClassName + property.Name.TrimStart('@'), TypeNames), field);
+                var enumPlan = new EnumPlan(CSharpNames.Unique(ClassName + property.Name.TrimStart('@'), TypeNames), field, isMultiSelect);
                 Enums.Add(enumPlan);
-                return enumPlan.Name + "?";
+
+                // No selection is None (0), so a multi-select enum needn't be nullable.
+                return isMultiSelect ? enumPlan.Name : enumPlan.Name + "?";
+            }
+
+            // Multi-select picklists are the selected values ("Golf;Tennis" => ["Golf", "Tennis"]), empty for none.
+            if (isMultiSelect)
+            {
+                return "string[]";
             }
 
             var type = field.Type.ToLowerInvariant() switch
@@ -332,15 +345,23 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         public bool CascadeDelete { get; set; }
     }
 
-    private sealed class EnumPlan(string name, SalesforceFieldDescription field)
+    private sealed class EnumPlan(string name, SalesforceFieldDescription field, bool isFlags)
     {
         public string Name { get; } = name;
 
-        public IReadOnlyList<(string Member, string Value)> Members { get; } = BuildMembers(field);
+        /// <summary>A multi-select picklist's [Flags] enum: a bit per value, and None.</summary>
+        public bool IsFlags { get; } = isFlags;
 
-        private static List<(string, string)> BuildMembers(SalesforceFieldDescription field)
+        public IReadOnlyList<(string Member, string Value)> Members { get; } = BuildMembers(field, isFlags);
+
+        private static List<(string, string)> BuildMembers(SalesforceFieldDescription field, bool isFlags)
         {
             var names = new HashSet<string>(StringComparer.Ordinal);
+            if (isFlags)
+            {
+                names.Add("None");
+            }
+
             return field.PicklistValues!
                 .Where(v => v.Active)
                 .Select(v => (CSharpNames.Unique(CSharpNames.Pascal(v.Value), names), v.Value))
@@ -380,7 +401,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         foreach (var property in entity.Properties)
         {
             Summary(builder, "    ", property.Field.Label, property.Field.Name);
-            var initializer = property.IsKey ? " = null!;" : "";
+            var initializer = property.IsKey ? " = null!;" : property.Type == "string[]" ? " = [];" : "";
             builder.AppendLine($"    public {property.Type} {property.Name} {{ get; set; }}{initializer}").AppendLine();
         }
 
@@ -437,16 +458,30 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
         foreach (var enumPlan in entity.Enums)
         {
-            builder.AppendLine().AppendLine($"public enum {enumPlan.Name}").AppendLine("{");
-            foreach (var (member, value) in enumPlan.Members)
+            builder.AppendLine();
+            if (enumPlan.IsFlags)
             {
+                builder.AppendLine($"/// <summary>The values of a multi-select picklist: combine them with |.</summary>")
+                    .AppendLine("[Flags]")
+                    .AppendLine($"public enum {enumPlan.Name} : long").AppendLine("{")
+                    .AppendLine("    None = 0,");
+            }
+            else
+            {
+                builder.AppendLine($"public enum {enumPlan.Name}").AppendLine("{");
+            }
+
+            for (var i = 0; i < enumPlan.Members.Count; i++)
+            {
+                var (member, value) = enumPlan.Members[i];
+
                 // '@' only escapes a keyword; '_' (before a leading digit) is part of the name.
                 if (member.TrimStart('@') != value)
                 {
                     builder.AppendLine($"    [JsonStringEnumMemberName({CSharpNames.StringLiteral(value)})]");
                 }
 
-                builder.AppendLine($"    {member},");
+                builder.AppendLine(enumPlan.IsFlags ? $"    {member} = 1L << {i}," : $"    {member},");
             }
 
             builder.AppendLine("}");

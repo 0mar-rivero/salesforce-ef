@@ -81,6 +81,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             .TryAddCoreServices();
 
         services.TryAddScoped<SalesforceUpsertTracker>();
+        services.TryAddScoped<SalesforceRecordTypeResolver>();
         services.TryAddScoped<ISalesforceQueryExecutor, SalesforceQueryExecutor>();
 
         if (Config != null)
@@ -93,6 +94,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
                 options.ApiVersion = copy.ApiVersion;
                 options.Authentication = copy.Authentication;
                 options.Resilience = copy.Resilience;
+                options.Telemetry = copy.Telemetry;
             });
         }
         else
@@ -133,7 +135,8 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         => config with
         {
             Authentication = config.Authentication is null ? null : config.Authentication with { },
-            Resilience = config.Resilience with { }
+            Resilience = config.Resilience with { },
+            Telemetry = config.Telemetry with { }
         };
 
     private sealed class ExtensionInfo(SalesforceOptionsExtension extension) : DbContextOptionsExtensionInfo(extension)

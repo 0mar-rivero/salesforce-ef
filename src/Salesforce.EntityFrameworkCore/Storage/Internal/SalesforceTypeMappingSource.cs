@@ -40,6 +40,12 @@ public class SalesforceTypeMappingSource : TypeMappingSource
             return SalesforceTypeMapping.ForBinary();
         }
 
+        // Multi-select picklists, e.g. string[] Interests ("Golf;Tennis"), compared by their values.
+        if (SalesforceMultiSelect.IsStringCollection(clrType))
+        {
+            return SalesforceTypeMapping.ForMultiSelect(clrType);
+        }
+
         var underlying = Nullable.GetUnderlyingType(clrType) ?? clrType;
         return SupportedTypes.Contains(underlying) || underlying.IsEnum
             ? new SalesforceTypeMapping(clrType)
@@ -58,6 +64,9 @@ public class SalesforceTypeMappingSource : TypeMappingSource
                 (a, b) => a == null ? b == null : b != null && a.SequenceEqual(b),
                 v => v.Length,
                 v => v.ToArray())));
+
+        public static SalesforceTypeMapping ForMultiSelect(Type clrType)
+            => new(new CoreTypeMappingParameters(clrType, comparer: SalesforceMultiSelect.ComparerFor(clrType)));
 
         private SalesforceTypeMapping(CoreTypeMappingParameters parameters) 
             : base(parameters)

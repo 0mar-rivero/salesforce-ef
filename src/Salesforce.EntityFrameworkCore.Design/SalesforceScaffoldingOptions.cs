@@ -14,7 +14,8 @@ public sealed class SalesforceScaffoldingOptions
 
     /// <summary>
     /// Generate an enum for each picklist field (with <c>[JsonStringEnumMemberName]</c> for values that aren't valid
-    /// identifiers). Otherwise picklists are strings. Reading a value missing from the enum fails, so prefer strings for
+    /// identifiers), and a <c>[Flags]</c> enum for each multi-select picklist (up to 63 values). Otherwise picklists are
+    /// strings and multi-select picklists are <c>string[]</c>. Reading a value missing from the enum fails, so prefer strings for
     /// unrestricted picklists whose values change.
     /// </summary>
     public bool PicklistsAsEnums { get; init; }

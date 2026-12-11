@@ -177,6 +177,27 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Search_finds_records_and_composes_with_LINQ()
+    {
+        // Users are in the search index already (a record just created may not be yet).
+        await using var context = new SearchContext(new DbContextOptionsBuilder<SearchContext>()
+            .UseSalesforce(LiveSettings.CreateConfig())
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+        var user = await context.Users.Where(u => u.IsActive && u.LastName != null).OrderBy(u => u.LastName).FirstAsync();
+
+        var found = await context.Users
+            .Search(SalesforceSearch.Escape(user.LastName!), SalesforceSearchScope.NameFields)
+            .Where(u => u.IsActive)
+            .OrderBy(u => u.LastName)
+            .Take(50)
+            .Select(u => u.Id)
+            .ToListAsync();
+
+        Assert.Contains(user.Id, found);
+    }
+
+    [LiveFact]
     public async Task Inserts_reads_updates_and_deletes()
     {
         var created = await CreateAccountAsync("crud");
@@ -557,6 +578,21 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
                 b.Property(v => v.ContentDocumentId).ValueGeneratedOnAddOrUpdate();
             });
         }
+    }
+
+    private class SearchContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LiveUser> Users => Set<LiveUser>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<LiveUser>().ToSalesforceObject("User");
+    }
+
+    private class LiveUser
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public bool IsActive { get; set; }
     }
 
     private class InvalidMappingContext(DbContextOptions options) : DbContext(options)

@@ -8,7 +8,8 @@ public sealed record SalesforceObjectDescription(
     [property: JsonPropertyName("fields")] IReadOnlyList<SalesforceFieldDescription> Fields,
     [property: JsonPropertyName("childRelationships")] IReadOnlyList<SalesforceChildRelationship>? ChildRelationships = null,
     [property: JsonPropertyName("label")] string? Label = null,
-    [property: JsonPropertyName("custom")] bool Custom = false)
+    [property: JsonPropertyName("custom")] bool Custom = false,
+    [property: JsonPropertyName("recordTypeInfos")] IReadOnlyList<SalesforceRecordTypeInfo>? RecordTypeInfos = null)
 {
     public SalesforceFieldDescription? FindField(string name)
         => Fields.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase));
@@ -39,6 +40,15 @@ public sealed record SalesforcePicklistValue(
     [property: JsonPropertyName("value")] string Value,
     [property: JsonPropertyName("label")] string? Label = null,
     [property: JsonPropertyName("active")] bool Active = true);
+
+/// <summary>A record type of an object (only those available to the API user are listed).</summary>
+public sealed record SalesforceRecordTypeInfo(
+    [property: JsonPropertyName("developerName")] string DeveloperName,
+    [property: JsonPropertyName("recordTypeId")] string RecordTypeId,
+    [property: JsonPropertyName("name")] string? Name = null,
+    [property: JsonPropertyName("active")] bool Active = true,
+    [property: JsonPropertyName("available")] bool Available = true,
+    [property: JsonPropertyName("master")] bool Master = false);
 
 /// <summary>A relationship from child records of another object to this one, e.g. <c>Contacts</c> on Account.</summary>
 public sealed record SalesforceChildRelationship(

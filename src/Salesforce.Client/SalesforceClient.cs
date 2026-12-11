@@ -17,6 +17,12 @@ public interface ISalesforceClient
     /// <summary>Gets an object's metadata: its fields and child relationships.</summary>
     Task<SalesforceObjectDescription> DescribeAsync(string objectName, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Executes a SOSL search (<c>FIND {acme*} IN ALL FIELDS RETURNING Account(Id, Name)</c>) through the <c>search</c>
+    /// resource. The result holds every record found (SOSL returns at most 2,000), and is never paged.
+    /// </summary>
+    Task<SalesforceQueryResult> SearchAsync(string sosl, CancellationToken cancellationToken = default);
+
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);
 
@@ -146,6 +152,26 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
 
     public SalesforceQueryResult ExecuteSoqlIncludingDeleted(string soql, CancellationToken cancellationToken = default)
         => GetQueryResultAsync(QueryUri("queryAll", soql), sync: true, cancellationToken).GetAwaiter().GetResult();
+
+    public Task<SalesforceQueryResult> SearchAsync(string sosl, CancellationToken cancellationToken = default)
+        => SearchCoreAsync(sosl, sync: false, cancellationToken).AsTask();
+
+    public SalesforceQueryResult Search(string sosl, CancellationToken cancellationToken = default)
+        => SearchCoreAsync(sosl, sync: true, cancellationToken).GetAwaiter().GetResult();
+
+    private async ValueTask<SalesforceQueryResult> SearchCoreAsync(string sosl, bool sync, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, QueryUri("search", sosl));
+        using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
+
+        var result = await ReadJsonAsync<SearchResponseDto>(response, sync, cancellationToken).ConfigureAwait(false)
+                     ?? throw new InvalidOperationException("Received an empty search response from Salesforce.");
+        var records = result.SearchRecords ?? [];
+        return new SalesforceQueryResult(records.Count, true, null, records);
+    }
+
+    private sealed record SearchResponseDto(
+        [property: JsonPropertyName("searchRecords")] IReadOnlyList<JsonElement>? SearchRecords);
 
     // nextRecordsUrl is server-relative, e.g. "/services/data/v67.0/query/01gXX-2000".
     public Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default)

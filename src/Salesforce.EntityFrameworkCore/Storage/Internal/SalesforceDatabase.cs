@@ -39,6 +39,7 @@ public class SalesforceDatabase(
     IDiagnosticsLogger<DbLoggerCategory.Database.Command> commandLogger,
     IDiagnosticsLogger<DbLoggerCategory.Update> updateLogger,
     SalesforceUpsertTracker upsertTracker,
+    SalesforceRecordTypeResolver recordTypes,
     ICurrentDbContext currentContext,
     IDbContextOptions contextOptions)
     : Database(dependencies)
@@ -63,6 +64,16 @@ public class SalesforceDatabase(
         }
 
         CheckUpserts(ordered);
+
+        // Inserts into entities mapped to a record type set its Id (looked up once per object and context).
+        var recordTypeIds = new Dictionary<IEntityType, string>();
+        foreach (var entityType in ordered.Where(e => e.EntityState == EntityState.Added).Select(e => e.EntityType).Distinct())
+        {
+            if (await recordTypes.FindIdAsync(entityType, async, cancellationToken).ConfigureAwait(false) is { } recordTypeId)
+            {
+                recordTypeIds[entityType] = recordTypeId;
+            }
+        }
 
         // Other deleted children of deleted parents: Salesforce may still cascade, so they go in an earlier request.
         var deleteParents = FindDeletedParents(toSave, cascaded);
@@ -212,7 +223,7 @@ public class SalesforceDatabase(
             var batch = new List<SaveOperation>();
             foreach (var entry in batchEntries)
             {
-                if (CreateOperation(entry, operationIndex++, keys) is { } operation)
+                if (CreateOperation(entry, operationIndex++, keys, recordTypeIds) is { } operation)
                 {
                     if (checkedEarlier.Contains(entry))
                     {
@@ -963,7 +974,8 @@ public class SalesforceDatabase(
               + "rolled back; they're now marked as saved, so calling SaveChanges again only retries the remaining changes."
             : "";
 
-    private SaveOperation? CreateOperation(IUpdateEntry entry, int index, KeyResolver keys)
+    private SaveOperation? CreateOperation(
+        IUpdateEntry entry, int index, KeyResolver keys, IReadOnlyDictionary<IEntityType, string> recordTypeIds)
     {
         var entityType = entry.EntityType;
         var objectName = entityType.GetSalesforceObjectName();
@@ -1014,6 +1026,13 @@ public class SalesforceDatabase(
                         // Omitting nulls lets Salesforce apply field defaults.
                         fields[property.GetSalesforceFieldName()] = value;
                     }
+                }
+
+                // HasSalesforceRecordType: a record of that type, unless the entity sets RecordTypeId itself.
+                if (recordTypeIds.TryGetValue(entityType, out var recordTypeId)
+                    && !fields.Keys.Any(f => string.Equals(f, "RecordTypeId", StringComparison.OrdinalIgnoreCase)))
+                {
+                    fields["RecordTypeId"] = recordTypeId;
                 }
 
                 // Salesforce fails a whole composite request with JSON_PARSER_ERROR when an insert's body is {}. With a
@@ -1225,8 +1244,10 @@ public class SalesforceDatabase(
             DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             TimeOnly t => SalesforceQuerySqlGenerator.FormatTime(t),
             TimeSpan ts => SalesforceQuerySqlGenerator.FormatTime(ts),
-            Enum e => SalesforcePicklist.ToValue(e),
+            Enum e => SalesforcePicklist.ToStoreValue(e),
             byte[] bytes => Convert.ToBase64String(bytes),
+            // A multi-select picklist: "Golf;Tennis", or null for none.
+            IEnumerable<string?> values => SalesforceMultiSelect.Join(values),
             _ => value
         };
     }

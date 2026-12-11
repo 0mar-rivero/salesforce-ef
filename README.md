@@ -67,7 +67,7 @@ $env:SALESFORCE_CLIENT_SECRET = "..."   # or --username and --private-key-file f
 salesforce-ef scaffold --objects Account,Contact,Opportunity,Task,Invoice__c --output Models --namespace Crm.Models --context CrmContext
 ```
 
-It writes one class per object and a `DbContext` with the mappings: field types and nullability, `__c` names, read-only fields as store-generated, `LastModifiedDate` as a concurrency token, the external Id (when there's only one), and relationships between the scaffolded objects, polymorphic lookups included, with `OnDelete(DeleteBehavior.Cascade)` where Salesforce cascades deletes (`--enums` makes picklists enums). Fields that can be updated but not set on insert aren't sent on inserts. Compound fields (addresses) come out as their component fields, and unsupported fields (`base64`) are listed in a comment. The classes are `partial`; customize the model in `OnModelCreatingPartial` so you can regenerate. The secret is only read from the environment, never from arguments.
+It writes one class per object and a `DbContext` with the mappings: field types and nullability, `__c` names, read-only fields as store-generated, `LastModifiedDate` as a concurrency token, the external Id (when there's only one), and relationships between the scaffolded objects, polymorphic lookups included, with `OnDelete(DeleteBehavior.Cascade)` where Salesforce cascades deletes (multi-select picklists are `string[]`; `--enums` makes picklists enums and multi-select picklists `[Flags]` enums). Fields that can be updated but not set on insert aren't sent on inserts. Compound fields (addresses) come out as their component fields, and unsupported fields (`base64`) are listed in a comment. The classes are `partial`; customize the model in `OnModelCreatingPartial` so you can regenerate. The secret is only read from the environment, never from arguments.
 
 Entities map to sObjects by CLR type name and to fields by property name. Override either with explicit mappings:
 
@@ -95,6 +95,12 @@ modelBuilder.Entity<Invoice>(b =>
 - System audit fields (`CreatedDate`, `CreatedById`, `LastModifiedDate`, `LastModifiedById`, `SystemModstamp`) are treated as store-generated: never sent on save, re-read after it.
 - Map Salesforce **Date** fields to `DateOnly` and **Date/Time** fields to `DateTime` (UTC) or `DateTimeOffset`.
 - Picklists can be mapped to `string` or to an `enum`. An enum member maps to the picklist value of the same name; for other values use `[JsonStringEnumMemberName("Closed Won")]` (or `[EnumMember(Value = "Closed Won")]`). The same mapping is used for reads, filters and saves, and a value with no matching member fails with a descriptive error.
+- **Multi-select picklists** map to a collection of strings (`string[]`, `List<string>`, `HashSet<string>` or an interface they implement) or to a `[Flags]` enum whose single-bit members are the values (named as for picklists). The stored `Golf;Tennis` reads as `["Golf", "Tennis"]` or `Interest.Golf | Interest.Tennis`, and a blank field as an empty collection or `0`. Changes inside a collection (`contact.Interests.Add("Golf")`) are detected. In filters, `c.Interests.Contains("Golf")` and `c.Interests.HasFlag(Interest.Golf | Interest.Tennis)` become `INCLUDES ('Golf')` and `INCLUDES ('Golf;Tennis')` (both values), and their negations `EXCLUDES`.
+- **Record types:** `HasSalesforceRecordType("Enterprise")` maps an entity to the records of one record type (by developer name). Its queries add `RecordType.DeveloperName = 'Enterprise'`, including child collections and inner joins; an included parent of another record type reads as `null`. Inserts set `RecordTypeId` (looked up once per context and object, unless the entity sets it). Map more entity types to the same object for its other record types, or one without a record type for all its records. `FromSoql` text, polymorphic parents and upserts aren't restricted to the record type.
+
+  ```csharp
+  modelBuilder.Entity<EnterpriseAccount>().ToSalesforceObject("Account").HasSalesforceRecordType("Enterprise");
+  ```
 - Salesforce **Time** fields map to `TimeOnly` or `TimeSpan` (a time of day).
 - Make a property nullable if the Salesforce field can be blank; a null in a non-nullable property throws a descriptive error.
 - Compound fields such as addresses map to complex types whose members are the component fields:
@@ -194,6 +200,7 @@ Supported LINQ, translated to SOQL:
 | `Where` with `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!`, bool members, null checks | `WHERE` |
 | `StartsWith`, `EndsWith`, `Contains` on strings | `LIKE` (wildcards in values are escaped) |
 | `list.Contains(e.Field)` | `IN (...)`; long lists are split into several queries (see below) |
+| `e.Interests.Contains("Golf")`, `e.Interests.HasFlag(Interest.Golf)` on multi-select picklists | `INCLUDES ('Golf')`; negated: `EXCLUDES` |
 | `OrderBy` / `ThenBy` (and descending) | `ORDER BY` |
 | `Take` / `Skip` | `LIMIT` / `OFFSET` |
 | `Select` of members / anonymous types | only the fields used are selected; `Where`/`OrderBy` can follow the `Select` |
@@ -239,6 +246,22 @@ Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls (`T
 ### Binary fields
 
 Binary (base64) fields such as `ContentVersion.VersionData` or `Attachment.Body` map to `byte[]`. Queries return them as a link to the content, so the provider downloads each non-null value: one extra request per record, so select them only when needed (e.g. project the other fields for lists). Inserts and updates send the content as base64 in the composite request, which limits it to what a JSON request can carry (Salesforce documents about 37 MB for `ContentVersion`); larger files need a multipart upload, which isn't supported yet. SOQL can't filter or sort by binary fields.
+
+### Search (SOSL)
+
+`Search` runs a SOSL search over the object's records, and the LINQ operators composed onto it go into its `RETURNING` clause:
+
+```csharp
+var found = await context.Accounts
+    .Search("acme*", SalesforceSearchScope.NameFields)   // FIND {acme*} IN NAME FIELDS
+    .Where(a => a.Industry == "Energy")
+    .OrderBy(a => a.Name)
+    .Take(20)
+    .ToListAsync();
+// FIND {acme*} IN NAME FIELDS RETURNING Account(Id, Industry, Name WHERE (Industry = 'Energy') ORDER BY Name ASC LIMIT 20)
+```
+
+The terms are a SOSL search expression (`*` and `?` wildcards, `"phrases"`, `AND`, `OR`, `AND NOT`), sent as a query parameter. To search for user input as plain text, pass `SalesforceSearch.Escape(input)`, which escapes the reserved characters. Braces are always escaped, so terms can't end the `FIND` clause. `Where`, `OrderBy`, `Skip`, `Take`, `Select`, parent fields and `First` work; counting, grouping, child relationships (`Include` of a collection), polymorphic parents and filters on child records fail with an explanation, as do `WithUserMode()` and `IncludeDeleted()`. A search returns at most 2,000 records, and Salesforce's search index updates shortly after a change, so a record just saved may not be found yet.
 
 ## Raw SOQL
 
@@ -357,6 +380,19 @@ The provider logs through EF Core's logging (`LogTo`, `ILoggerFactory`, diagnost
 
 Failed queries are logged with EF Core's standard `CoreEventId.QueryIterationFailed`.
 
+### Tracing and metrics
+
+The client (`AddSalesforceClient()` or `UseSalesforce(config)`) traces every API call and records metrics, for OpenTelemetry or any `ActivityListener`/`MeterListener`:
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithTracing(t => t.AddSource(SalesforceTelemetry.ActivitySourceName))
+    .WithMetrics(m => m.AddMeter(SalesforceTelemetry.MeterName));
+```
+
+- **Traces:** an activity per call, named after its operation and object (`query`, `search`, `describe Account`, `sobjects Account`, `composite`, `composite.sobjects`), with `db.system.name` (`salesforce`), `db.operation.name`, `db.collection.name`, `server.address`, `http.request.method`, `http.response.status_code` and, on failure, `error.type`. Retries and token requests happen inside it. The SOQL/SOSL text (`db.query.text`) is only recorded with `Telemetry.RecordQueryText = true`, since it contains the filtered values.
+- **Metrics:** `salesforce.client.request.duration` (seconds, by operation and status), and the org's daily API usage as last reported by Salesforce: `salesforce.client.api.usage` and `salesforce.client.api.limit`.
+
 ## Retries, timeouts and API limits
 
 `SalesforceConfig.Resilience` controls the HTTP pipeline:
@@ -439,7 +475,8 @@ It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push perm
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
-- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync` and `DownloadBlobAsync`. Custom implementations must add them.
+- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync` and `SearchAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them.
+- `[Flags]` enums map to multi-select picklists (values separated by `;`, blank as `0`). `ValidateSalesforceModelAsync` reports a multi-select picklist mapped to an enum without `[Flags]`, and a `[Flags]` enum or string collection mapped to another type of field. The scaffolder generates `string[]` for multi-select picklists instead of `string`.
 - Saves that don't fit one composite request now use sObject Collections by default. Store-generated values of those records are read back in a separate request after the write commits: if that read fails, the save still succeeds but the values (such as a `LastModifiedDate` concurrency token) aren't refreshed. Opt out with `UseSObjectCollectionsForLargeSaves(false)`.
 - Polymorphic lookups are union properties (`[SalesforcePolymorphic]`), replacing one navigation per parent type (`WhatAccount`, `WhatOpportunity`) and `IsSalesforcePolymorphic()`, which was removed. Re-scaffold, or replace the navigations with a union property.
 - Relationships default to `DeleteBehavior.ClientNoAction` instead of EF Core's Cascade-for-required-foreign-keys: whether children are deleted with their parent is up to Salesforce. Configure `OnDelete(DeleteBehavior.Cascade)` explicitly where Salesforce cascades; EF Core then also deletes tracked children with their parent.

@@ -16,6 +16,15 @@ public static partial class SalesforceValueReader
     /// </summary>
     public static object? ReadField(JsonElement record, SoqlField field)
     {
+        // A parent mapped to a record type: null when the record's parent is of another record type.
+        if (field is { RecordType: { } recordType, RecordTypePath: { } recordTypePath }
+            && !(TryGetPath(record, recordTypePath + ".RecordType.DeveloperName", out var actual)
+                 && actual.ValueKind == JsonValueKind.String
+                 && string.Equals(actual.GetString(), recordType, StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
         JsonElement current;
         if (field is { PolymorphicType: { } type, PolymorphicPath: { } path })
         {
@@ -64,9 +73,15 @@ public static partial class SalesforceValueReader
 
     public static object? ReadValue(JsonElement element, Type type)
     {
+        // A blank multi-select picklist is no values: an empty collection, or a [Flags] enum's 0 (null if nullable).
+        if (SalesforceMultiSelect.IsStringCollection(type))
+        {
+            return SalesforceMultiSelect.Split(element.ValueKind == JsonValueKind.String ? element.GetString() : null, type);
+        }
+
         if (element.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
         {
-            return null;
+            return type.IsEnum && SalesforceMultiSelect.IsFlagsEnum(type) ? Enum.ToObject(type, 0) : null;
         }
 
         type = Nullable.GetUnderlyingType(type) ?? type;

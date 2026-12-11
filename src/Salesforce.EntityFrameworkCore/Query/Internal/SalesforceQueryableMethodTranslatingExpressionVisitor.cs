@@ -50,6 +50,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             soql = soql.WithUserMode();
         }
 
+        // HasSalesforceRecordType: only the records of that type.
+        if (entityType.GetSalesforceRecordType() is { } recordType)
+        {
+            soql = soql.WithPredicate(RecordTypeFilter(recordType));
+        }
+
         return new ShapedQueryExpression(
             soql,
             new StructuralTypeShaperExpression(entityType, Binding(soql, 0), nullable: false));
@@ -57,14 +63,37 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     protected override Expression VisitExtension(Expression extensionExpression)
     {
+        if (extensionExpression is SoslQueryRootExpression search)
+        {
+            var shaped = CreateShapedQueryExpression(search.EntityType);
+            var soql = (SoqlExpression)shaped.QueryExpression;
+            if (soql.UserMode || soql.IncludeDeleted)
+            {
+                throw new InvalidOperationException(
+                    $"Search() can't be combined with {(soql.UserMode ? "WithUserMode()" : "IncludeDeleted()")}: SOSL searches don't support it.");
+            }
+
+            return shaped.UpdateQueryExpression(soql.AsSearch(search.Terms, search.Scope));
+        }
+
         if (extensionExpression is FromSoqlQueryRootExpression fromSoql)
         {
+            // The SOQL text is used as written: it isn't filtered by the entity's record type.
             var shaped = CreateShapedQueryExpression(fromSoql.EntityType);
-            return shaped.UpdateQueryExpression(((SoqlExpression)shaped.QueryExpression).AsRaw(fromSoql.Format, fromSoql.Arguments));
+            return shaped.UpdateQueryExpression(((SoqlExpression)shaped.QueryExpression).ReplacePredicate(null).AsRaw(fromSoql.Format, fromSoql.Arguments));
         }
 
         return base.VisitExtension(extensionExpression);
     }
+
+    /// <summary><c>RecordType.DeveloperName = 'Enterprise'</c>, or through a parent relationship (<c>Account.RecordType...</c>).</summary>
+    internal static SoqlNode RecordTypeFilter(string developerName, string pathPrefix = "")
+        => new SoqlBinary("=", new SoqlField(pathPrefix + "RecordType.DeveloperName", typeof(string), null), new SoqlValue(Expression.Constant(developerName), null));
+
+    /// <summary>Whether a query's whole predicate is its entity's record type filter (added when the query was created).</summary>
+    private static bool IsRecordTypeFilter(SoqlNode predicate, IEntityType entityType)
+        => predicate is SoqlBinary { Operator: "=", Left: SoqlField { Name: "RecordType.DeveloperName" }, Right: SoqlValue { Value: ConstantExpression { Value: string name } } }
+           && name == entityType.GetSalesforceRecordType();
 
     /// <summary>A reference to the value buffer, starting at <paramref name="offset"/> (0 for the whole buffer).</summary>
     internal static ProjectionBindingExpression Binding(SoqlExpression soql, int offset)
@@ -530,7 +559,8 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         if (!TryGetComposable(outer, out var soql)
             || (soql.HasLimitOrOffset && !optional)
             || soql.IsAggregate
-            || inner.QueryExpression is not SoqlExpression { IsCount: false, Predicate: null, HasLimitOrOffset: false, Blocks.Count: 1, Orderings.Count: 0 } innerSoql
+            || inner.QueryExpression is not SoqlExpression { IsCount: false, HasLimitOrOffset: false, Blocks.Count: 1, Orderings.Count: 0 } innerSoql
+            || (innerSoql.Predicate != null && !IsRecordTypeFilter(innerSoql.Predicate, innerSoql.EntityType))
             || innerSoql.Projection.Any(f => f.Subquery != null)
             || inner.ShaperExpression is not StructuralTypeShaperExpression)
         {
@@ -571,13 +601,19 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         var isPolymorphic = foreignKey.IsSalesforcePolymorphic();
         var polymorphicType = isPolymorphic ? innerSoql.ObjectName : null;
 
+        // A parent mapped to a record type reads as null when it's of another type.
+        var recordType = isPolymorphic ? null : innerSoql.EntityType.GetSalesforceRecordType();
         var joined = soql.AddJoin(innerSoql.EntityType, path, nullable, out var offset, polymorphicType);
+        nullable |= recordType != null;
         if (!optional)
         {
-            // An inner join only keeps rows that have a parent (of this type, for a polymorphic relationship).
+            // An inner join only keeps rows that have a parent (of this type, for a polymorphic relationship, and of
+            // this record type).
             joined = joined.WithPredicate(isPolymorphic
                 ? SoqlTranslator.PolymorphicTypeCheck(path, polymorphicType!)
-                : new SoqlBinary("!=", outerKey, new SoqlValue(Expression.Constant(null, typeof(string)), outerKey.Property)));
+                : recordType != null
+                    ? RecordTypeFilter(recordType, path + ".")
+                    : new SoqlBinary("!=", outerKey, new SoqlValue(Expression.Constant(null, typeof(string)), outerKey.Property)));
         }
 
         var innerShaper = new StructuralTypeShaperExpression(innerSoql.EntityType, Binding(joined, offset), nullable);

@@ -6,6 +6,17 @@ public record SalesforceConfig
     public string ApiVersion { get; set; } = "67.0";
     public required SalesforceAuthenticationConfig? Authentication { get; set; }
     public SalesforceResilienceConfig Resilience { get; set; } = new();
+    public SalesforceTelemetryConfig Telemetry { get; set; } = new();
+}
+
+/// <summary>Tracing settings (see <c>SalesforceTelemetry</c>).</summary>
+public record SalesforceTelemetryConfig
+{
+    /// <summary>
+    /// Records the SOQL or SOSL text of queries in traces (<c>db.query.text</c>). Off by default: the text holds the
+    /// filtered values (names, emails, Ids) as literals.
+    /// </summary>
+    public bool RecordQueryText { get; set; }
 }
 
 public record SalesforceAuthenticationConfig

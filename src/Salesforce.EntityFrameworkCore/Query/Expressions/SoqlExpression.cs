@@ -44,6 +44,16 @@ public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Pro
     /// <summary>The field's name relative to the polymorphic relationship, e.g. <c>Name</c> for <c>What.Name</c>.</summary>
     public string PolymorphicLeaf => PolymorphicPath == null ? Name : Name[(PolymorphicPath.Length + 1)..];
 
+    /// <summary>
+    /// For a field of a parent mapped to a record type (<c>HasSalesforceRecordType</c>): the record type's developer
+    /// name. The field reads as null when the parent at <see cref="RecordTypePath"/> is of another record type, so such a
+    /// parent isn't loaded as this entity.
+    /// </summary>
+    public string? RecordType { get; init; }
+
+    /// <summary>The parent relationship path checked for <see cref="RecordType"/>, e.g. <c>Account</c>.</summary>
+    public string? RecordTypePath { get; init; }
+
     public bool IsPlainField => Function == null && Subquery == null;
 
     /// <summary>Name of the property holding the value in a JSON record.</summary>
@@ -82,6 +92,12 @@ public sealed record SoqlLike(SoqlField Field, SoqlValue Pattern, SoqlLikeKind K
 
 /// <summary><c>Field IN (...)</c>; <paramref name="Values"/> holds the values (constants or parameters).</summary>
 public sealed record SoqlIn(SoqlField Field, IReadOnlyList<SoqlValue> Values) : SoqlNode;
+
+/// <summary>
+/// <c>Field INCLUDES ('a;b')</c> on a multi-select picklist: the field has all of a value's selections (several values
+/// are ORed). <c>EXCLUDES</c> when <paramref name="Excludes"/>.
+/// </summary>
+public sealed record SoqlIncludes(SoqlField Field, IReadOnlyList<SoqlValue> Values, bool Excludes) : SoqlNode;
 
 /// <summary><c>Field IN :collection</c> where the collection is a query parameter.</summary>
 public sealed record SoqlInParameter(SoqlField Field, SoqlValue Collection) : SoqlNode;
@@ -217,6 +233,23 @@ public class SoqlExpression : Expression
         return copy;
     }
 
+    /// <summary>For <c>Search</c>: the SOSL search terms (a constant or a query parameter).</summary>
+    public Expression? SearchTerms { get; private set; }
+
+    /// <summary>For <c>Search</c>: the fields searched.</summary>
+    public SalesforceSearchScope SearchScope { get; private set; }
+
+    /// <summary>A SOSL search (<c>FIND {...} RETURNING Object(...)</c>) instead of a SOQL query.</summary>
+    public bool IsSearch => SearchTerms != null;
+
+    public SoqlExpression AsSearch(Expression? terms, SalesforceSearchScope scope)
+    {
+        var copy = Copy();
+        copy.SearchTerms = terms;
+        copy.SearchScope = scope;
+        return copy;
+    }
+
     public bool HasLimitOrOffset => Limit != null || Offset != null;
 
     public bool IsAggregate => GroupBy.Count > 0 || Projection.Any(f => f.IsAggregate);
@@ -346,13 +379,26 @@ public class SoqlExpression : Expression
     {
         offset = Projection.Count;
         var copy = Copy();
+
+        // A parent mapped to a record type is null when it's of another type (TYPEOF can't select its record type).
+        var recordType = polymorphicType == null ? entityType.GetSalesforceRecordType() : null;
+        optional |= recordType != null;
         var fields = CreateEntityProjection(entityType, path, optional);
         if (polymorphicType != null)
         {
             fields = fields.Select(f => f with { PolymorphicType = polymorphicType, PolymorphicPath = path }).ToList();
         }
 
-        copy.Projection = [..Projection, ..fields];
+        if (recordType != null)
+        {
+            fields = fields.Select(f => f with { RecordType = recordType, RecordTypePath = path }).ToList();
+            copy.Projection = [..Projection, ..fields, new SoqlField(path + ".RecordType.DeveloperName", typeof(string), null) { IsOptional = true, RecordTypePath = path }];
+        }
+        else
+        {
+            copy.Projection = [..Projection, ..fields];
+        }
+
         copy.Blocks = [..Blocks, new SoqlEntityBlock(entityType, offset, path, optional, polymorphicType)];
         return copy;
     }

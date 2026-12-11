@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Salesforce.Client;
+using Salesforce.EntityFrameworkCore.Storage.Internal;
 
 namespace Salesforce.EntityFrameworkCore;
 
@@ -101,6 +102,11 @@ public static class SalesforceDatabaseFacadeExtensions
                 CheckProperty(entityType, property, description, issues);
             }
 
+            if (entityType.GetSalesforceRecordType() is { } recordType)
+            {
+                CheckRecordType(entityType, recordType, description, issues);
+            }
+
             foreach (var foreignKey in entityType.GetForeignKeys())
             {
                 CheckParentRelationship(entityType, foreignKey, description, issues);
@@ -113,6 +119,24 @@ public static class SalesforceDatabaseFacadeExtensions
         }
 
         return new SalesforceModelValidationResult(issues);
+    }
+
+    private static void CheckRecordType(
+        IEntityType entityType, string developerName, SalesforceObjectDescription description, List<SalesforceModelIssue> issues)
+    {
+        var recordTypes = (description.RecordTypeInfos ?? []).Where(r => !r.Master).ToList();
+        var match = recordTypes.FirstOrDefault(r => string.Equals(r.DeveloperName, developerName, StringComparison.OrdinalIgnoreCase));
+        if (match == null)
+        {
+            issues.Add(Error(entityType, null,
+                $"'{description.Name}' has no record type '{developerName}' available to the API user"
+                + (recordTypes.Count > 0 ? $" (it has {string.Join(", ", recordTypes.Select(r => r.DeveloperName))})." : ".")));
+        }
+        else if (!match.Active || !match.Available)
+        {
+            issues.Add(Warning(entityType, null,
+                $"The record type '{developerName}' of '{description.Name}' is {(match.Active ? "not available to the API user" : "inactive")}, so inserts fail."));
+        }
     }
 
     private static void CheckProperty(
@@ -150,7 +174,9 @@ public static class SalesforceDatabaseFacadeExtensions
                 + (SuggestedTypes(field.Type) is { } suggestion ? $"; use {suggestion}." : "; it isn't supported by the provider.")));
         }
 
-        if (field.Nillable && !property.IsPrimaryKey() && property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) == null)
+        // A blank multi-select picklist reads as a [Flags] enum's 0.
+        if (field.Nillable && !property.IsPrimaryKey() && property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) == null
+            && !SalesforceMultiSelect.IsFlagsEnum(property.ClrType))
         {
             issues.Add(Warning(entityType, property.Name,
                 $"The field '{field.Name}' can be blank, but the property is non-nullable, so reading a record where it's blank fails. "
@@ -234,7 +260,9 @@ public static class SalesforceDatabaseFacadeExtensions
     private static bool IsCompatible(string salesforceType, Type clrType)
         => salesforceType.ToLowerInvariant() switch
         {
-            "string" or "textarea" or "picklist" or "multipicklist" or "combobox" or "email" or "phone" or "url" or "id"
+            "multipicklist" => clrType == typeof(string) || SalesforceMultiSelect.IsMultiSelect(clrType),
+            _ when SalesforceMultiSelect.IsMultiSelect(clrType) => false,
+            "string" or "textarea" or "picklist" or "combobox" or "email" or "phone" or "url" or "id"
                 or "reference" or "encryptedstring"
                 => clrType == typeof(string) || clrType == typeof(char) || clrType.IsEnum || clrType == typeof(Guid),
             "boolean" => clrType == typeof(bool),
@@ -249,7 +277,8 @@ public static class SalesforceDatabaseFacadeExtensions
     private static string? SuggestedTypes(string salesforceType)
         => salesforceType.ToLowerInvariant() switch
         {
-            "string" or "textarea" or "picklist" or "multipicklist" or "combobox" or "email" or "phone" or "url" or "id"
+            "multipicklist" => "string[] (or another collection of strings, or a [Flags] enum)",
+            "string" or "textarea" or "picklist" or "combobox" or "email" or "phone" or "url" or "id"
                 or "reference" or "encryptedstring" => "string (or an enum for picklists)",
             "boolean" => "bool",
             "int" => "int or long",
