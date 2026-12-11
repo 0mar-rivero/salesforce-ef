@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Salesforce.Client.Auth;
 
 namespace Salesforce.Client;
 
@@ -31,6 +32,26 @@ public interface ISalesforceClient
     /// <c>/services/data/v67.0/sobjects/Attachment/00P.../Body</c>.
     /// </summary>
     Task<byte[]> DownloadBlobAsync(string blobUrl, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Opens the content of a record's binary field (<c>sobjects/{Object}/{Id}/{Field}</c>, e.g. a ContentVersion's
+    /// <c>VersionData</c>) as a stream, without loading it into memory. Dispose the stream to release the connection.
+    /// </summary>
+    Task<Stream> OpenBlobAsync(string objectName, string id, string fieldName, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} doesn't stream binary content.");
+
+    /// <summary>
+    /// Creates a record whose binary field (e.g. ContentVersion's <c>VersionData</c>) is sent from a stream as a multipart
+    /// request, which allows files up to 2 GB instead of what fits in a JSON request. Returns the new record's Id.
+    /// </summary>
+    Task<string> CreateWithBlobAsync(
+        string objectName,
+        IReadOnlyDictionary<string, object?> fields,
+        string blobFieldName,
+        Stream content,
+        string fileName,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} doesn't upload binary content from streams.");
 
     /// <summary>Creates a record and returns its new Salesforce ID.</summary>
     Task<string> CreateAsync(
@@ -213,6 +234,91 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         }
 
         return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<Stream> OpenBlobAsync(string objectName, string id, string fieldName, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get, $"sobjects/{EscapeSegment(objectName)}/{EscapeSegment(id)}/{EscapeSegment(fieldName)}");
+        var response = await SendAsync(request, sync: false, cancellationToken, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+        try
+        {
+            return new ResponseStream(await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), response);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+    }
+
+    public async Task<string> CreateWithBlobAsync(
+        string objectName,
+        IReadOnlyDictionary<string, object?> fields,
+        string blobFieldName,
+        Stream content,
+        string fileName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentException.ThrowIfNullOrWhiteSpace(blobFieldName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
+        // The record's fields as JSON (in a part named after the object: entity_content for ContentVersion), then the file.
+        var entityPart = objectName.Equals("ContentVersion", StringComparison.OrdinalIgnoreCase)
+            ? "entity_content"
+            : "entity_" + objectName.ToLowerInvariant();
+        var multipart = new MultipartFormDataContent("salesforce-" + Guid.NewGuid().ToString("N"))
+        {
+            { JsonContent.Create(fields, options: SerializerOptions), entityPart },
+        };
+        var file = new StreamContent(content);
+        file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+        multipart.Add(file, blobFieldName, fileName);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"sobjects/{EscapeSegment(objectName)}/") { Content = multipart };
+
+        // The stream can only be sent once: authentication mustn't retry it after a 401.
+        request.Options.Set(SalesforceRequestOptions.NotReplayable, true);
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+
+        var result = await ReadJsonAsync<SalesforceSaveResult>(response, sync: false, cancellationToken).ConfigureAwait(false)
+                     ?? throw new InvalidOperationException("Received an empty response from Salesforce when creating a record.");
+
+        return result is { Success: true, Id: { Length: > 0 } id }
+            ? id
+            : throw new SalesforceApiException(response.StatusCode, result.Errors ?? [], null);
+    }
+
+    /// <summary>A response's content stream that disposes the response with it.</summary>
+    private sealed class ResponseStream(Stream inner, HttpResponseMessage response) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => inner.ReadAsync(buffer, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+                response.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
     }
 
     public async Task<string> CreateAsync(
@@ -582,11 +688,13 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
     /// Sends a request; with <paramref name="sync"/>, through <see cref="HttpClient.Send(HttpRequestMessage, CancellationToken)"/>,
     /// so that synchronous EF Core calls don't block on asynchronous I/O.
     /// </summary>
-    private async ValueTask<HttpResponseMessage> SendAsync(HttpRequestMessage request, bool sync, CancellationToken cancellationToken)
+    private async ValueTask<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, bool sync, CancellationToken cancellationToken,
+        HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead)
     {
         var response = sync
-            ? httpClient.Send(request, cancellationToken)
-            : await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            ? httpClient.Send(request, completionOption, cancellationToken)
+            : await httpClient.SendAsync(request, completionOption, cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {

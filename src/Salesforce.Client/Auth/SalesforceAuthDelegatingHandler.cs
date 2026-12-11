@@ -44,7 +44,7 @@ public class SalesforceAuthDelegatingHandler(
 
         var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
-        if (response.StatusCode is not HttpStatusCode.Unauthorized)
+        if (response.StatusCode is not HttpStatusCode.Unauthorized || IsNotReplayable(request))
         {
             return response;
         }
@@ -83,7 +83,7 @@ public class SalesforceAuthDelegatingHandler(
         Authorize(request, token);
 
         var response = base.Send(request, cancellationToken);
-        if (response.StatusCode is not HttpStatusCode.Unauthorized)
+        if (response.StatusCode is not HttpStatusCode.Unauthorized || IsNotReplayable(request))
         {
             return response;
         }
@@ -119,6 +119,10 @@ public class SalesforceAuthDelegatingHandler(
             request.RequestUri = new UriBuilder(uri) { Scheme = instance.Scheme, Host = instance.Host, Port = instance.Port }.Uri;
         }
     }
+
+    /// <summary>A streamed upload: its content was consumed, so a retry would send nothing.</summary>
+    private static bool IsNotReplayable(HttpRequestMessage request)
+        => request.Options.TryGetValue(SalesforceRequestOptions.NotReplayable, out var notReplayable) && notReplayable;
 
     private static HttpRequestMessage CloneRequest(HttpRequestMessage request)
     {

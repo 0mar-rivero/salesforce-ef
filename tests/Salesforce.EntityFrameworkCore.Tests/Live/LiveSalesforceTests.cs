@@ -471,6 +471,40 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Binary_content_streams_both_ways()
+    {
+        // Larger than a typical JSON body, sent and read as streams.
+        var content = new byte[3 * 1024 * 1024];
+        new Random(42).NextBytes(content);
+
+        await using var context = CreateContext();
+        var version = new LiveContentVersion { Title = _runName + "-stream", PathOnClient = "live-stream.bin" };
+        await using (var upload = new MemoryStream(content))
+        {
+            var entry = await context.ContentVersions.AddWithBinaryAsync(version, v => v.VersionData, upload, "live-stream.bin");
+            Assert.Equal(EntityState.Unchanged, entry.State);
+        }
+
+        string? documentId = null;
+        try
+        {
+            documentId = await context.ContentVersions.Where(v => v.Id == version.Id).Select(v => v.ContentDocumentId).SingleAsync();
+
+            await using var download = await context.ContentVersions.OpenBinaryAsync(version.Id, v => v.VersionData);
+            using var copy = new MemoryStream();
+            await download.CopyToAsync(copy);
+            Assert.Equal(content, copy.ToArray());
+        }
+        finally
+        {
+            if (documentId != null)
+            {
+                await context.GetInfrastructure().GetRequiredService<ISalesforceClient>().DeleteAsync("ContentDocument", documentId);
+            }
+        }
+    }
+
+    [LiveFact]
     public void Synchronous_calls_work()
     {
         using var context = CreateContext();
