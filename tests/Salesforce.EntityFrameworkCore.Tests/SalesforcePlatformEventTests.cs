@@ -78,6 +78,18 @@ public class SalesforcePlatformEventTests
     }
 
     [Fact]
+    public async Task Mistakes_fail_when_called()
+    {
+        var (services, context) = Create();
+        await using var disposable = services;
+
+        // Not at the first MoveNextAsync: when called.
+        Assert.Throws<InvalidOperationException>(() => context.Set<Bound>().SubscribeAsync());
+        await Assert.ThrowsAsync<ArgumentException>(() => context.Shipments.PublishAsync([null!]));
+        _ = _pubSub.DidNotReceiveWithAnyArgs().SubscribeAsync(default!);
+    }
+
+    [Fact]
     public async Task Only_Platform_Events_have_event_topics()
     {
         var (services, context) = Create();
@@ -95,7 +107,9 @@ public class SalesforcePlatformEventTests
         public DbSet<Account> Accounts => Set<Account>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
-            => modelBuilder.Entity<OrderShipped>(b =>
+        {
+            modelBuilder.Entity<Bound>().ToSalesforceObject("Bound__e");
+            modelBuilder.Entity<OrderShipped>(b =>
             {
                 b.ToSalesforceObject("Order_Shipped__e");
                 b.Property(e => e.OrderNumber).HasSalesforceFieldName("Order_Number__c");
@@ -104,6 +118,13 @@ public class SalesforcePlatformEventTests
                 b.Property(e => e.ShippedAt).HasSalesforceFieldName("Shipped_At__c");
                 b.Property(e => e.Carrier).HasSalesforceFieldName("Carrier__c");
             });
+        }
+    }
+
+    private class Bound(string message)
+    {
+        public string? Id { get; set; }
+        public string Message { get; set; } = message;
     }
 
     private class OrderShipped

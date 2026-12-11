@@ -228,6 +228,36 @@ public class ToolingTests
     }
 
     [Fact]
+    public async Task Failed_Apex_tests_say_why_a_deployment_failed()
+    {
+        _respond = request => request.Method == HttpMethod.Post
+            ? Json("""{"id":"0Af2"}""", HttpStatusCode.Created)
+            : Json("""
+                {"deployResult":{"status":"Failed","errorMessage":null,"details":{"componentFailures":[],
+                  "runTestResult":{"failures":[{"name":"OrderTests","methodName":"ships","message":"System.AssertException: Assertion Failed"}],
+                                   "codeCoverageWarnings":[{"name":"OrderService","message":"Test coverage of selected Apex Class is 40%, at least 75% test coverage is required"}]}}}}
+                """);
+
+        var result = await CreateClient().DeployMetadataAsync(new Dictionary<string, string> { ["package.xml"] = "<Package/>" },
+            new SalesforceDeployOptions { TestLevel = "RunLocalTests", PollInterval = TimeSpan.FromMilliseconds(1) });
+
+        Assert.Equal(["ApexTest OrderTests.ships: System.AssertException: Assertion Failed", "CodeCoverage OrderService: Test coverage of selected Apex Class is 40%, at least 75% test coverage is required"],
+            result.Failures.Select(f => $"{f.ComponentType} {f.FullName}: {f.Problem}"));
+    }
+
+    [Fact]
+    public async Task Deployments_reject_bad_polling_and_report_odd_statuses()
+    {
+        var files = new Dictionary<string, string> { ["package.xml"] = "<Package/>" };
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => CreateClient().DeployMetadataAsync(files, new SalesforceDeployOptions { PollInterval = TimeSpan.Zero }));
+        Assert.Empty(_requests);
+
+        _respond = request => request.Method == HttpMethod.Post ? Json("""{"id":"0Af3"}""", HttpStatusCode.Created) : Json("""{"id":"0Af3","deployResult":{}}""");
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient().DeployMetadataAsync(files));
+        Assert.Contains("0Af3", exception.Message);
+    }
+
+    [Fact]
     public async Task Data_requests_stay_under_the_data_API()
     {
         var tooling = CreateClient();

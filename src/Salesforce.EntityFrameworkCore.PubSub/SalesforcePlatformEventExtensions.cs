@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Salesforce.EntityFrameworkCore.Storage.Internal;
@@ -25,16 +26,24 @@ public static class SalesforcePlatformEventExtensions
     /// and yields its events as they're published. Needs the Pub/Sub client
     /// (<c>services.AddSalesforce().AddPubSubClient()</c>) and the context registered with <c>AddDbContext</c>.
     /// </summary>
-    public static async IAsyncEnumerable<SalesforceEventMessage<TEntity>> SubscribeAsync<TEntity>(
+    public static IAsyncEnumerable<SalesforceEventMessage<TEntity>> SubscribeAsync<TEntity>(
         this DbSet<TEntity> set,
         SalesforceSubscribeOptions? options = null,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
+        where TEntity : class
+    {
+        // Checked when called, not at the first MoveNextAsync.
+        ArgumentNullException.ThrowIfNull(set);
+        var topic = EventTopic(set.EntityType);
+        SalesforceChangeDataCaptureExtensions.CheckConstructible(set.EntityType);
+        return Subscribe(set, topic, options, cancellationToken);
+    }
+
+    private static async IAsyncEnumerable<SalesforceEventMessage<TEntity>> Subscribe<TEntity>(
+        DbSet<TEntity> set, string topic, SalesforceSubscribeOptions? options, [EnumeratorCancellation] CancellationToken cancellationToken)
         where TEntity : class
     {
         var entityType = set.EntityType;
-        var topic = EventTopic(entityType);
-        SalesforceChangeDataCaptureExtensions.ReadEntity<TEntity>(entityType, new Dictionary<string, object?>()); // fails early if it can't be created
-
         await using var scope = SalesforceChangeDataCaptureExtensions.PubSubScope(set);
         var pubSub = scope.ServiceProvider.GetRequiredService<ISalesforcePubSubClient>();
         await foreach (var e in pubSub.SubscribeAsync(topic, options, cancellationToken).ConfigureAwait(false))
@@ -53,9 +62,14 @@ public static class SalesforcePlatformEventExtensions
         where TEntity : class
     {
         ArgumentNullException.ThrowIfNull(events);
-        var entityType = set.EntityType;
-        var topic = EventTopic(entityType);
-        var payloads = events.Select(e => Fields(entityType, e)).ToList();
+        var topic = EventTopic(set.EntityType);
+        var model = set.GetService<ICurrentDbContext>().Context.Model;
+
+        // Each event as its own entity type (a derived type's properties too).
+        var payloads = events.Select(e => e == null
+                ? throw new ArgumentException("The events can't contain null.", nameof(events))
+                : Fields(model.FindRuntimeEntityType(e.GetType()) ?? set.EntityType, e))
+            .ToList();
         if (payloads.Count == 0)
         {
             return [];

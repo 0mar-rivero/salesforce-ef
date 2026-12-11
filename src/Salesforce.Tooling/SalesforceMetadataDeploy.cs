@@ -59,6 +59,8 @@ public static class SalesforceMetadataDeployExtensions
         }
 
         options ??= new SalesforceDeployOptions();
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.PollInterval, TimeSpan.Zero, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero, nameof(options));
         using var zipStream = new MemoryStream();
         using (var zip = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: true))
         {
@@ -87,7 +89,9 @@ public static class SalesforceMetadataDeployExtensions
         content.Add(file, "file", "deploy.zip");
 
         var started = await tooling.SendDataAsync(HttpMethod.Post, "metadata/deployRequest", content, cancellationToken).ConfigureAwait(false);
-        var id = started?.GetProperty("id").GetString() ?? throw new InvalidOperationException("Salesforce didn't return the deployment's Id.");
+        var id = started is { ValueKind: JsonValueKind.Object } body && body.TryGetProperty("id", out var idElement) && idElement.GetString() is { } startedId
+            ? startedId
+            : throw new InvalidOperationException("Salesforce didn't return the deployment's Id.");
 
         var deadline = DateTimeOffset.UtcNow + options.Timeout;
         var delay = options.PollInterval;
@@ -95,14 +99,35 @@ public static class SalesforceMetadataDeployExtensions
         {
             var status = await tooling.SendDataAsync(HttpMethod.Get, $"metadata/deployRequest/{Uri.EscapeDataString(id)}?includeDetails=true", cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
-            var result = status?.GetProperty("deployResult") ?? throw new InvalidOperationException($"Received an empty status for deployment {id}.");
-            var state = result.GetProperty("status").GetString() ?? "";
+            if (status is not { ValueKind: JsonValueKind.Object } statusBody || !statusBody.TryGetProperty("deployResult", out var result)
+                || !result.TryGetProperty("status", out var stateElement))
+            {
+                throw new InvalidOperationException($"Received a status for deployment {id} without deployResult.status.");
+            }
+
+            var state = stateElement.GetString() ?? "";
             if (state is "Succeeded" or "SucceededPartial" or "Failed" or "Canceled")
             {
                 var failures = result.TryGetProperty("details", out var details) && details.ValueKind == JsonValueKind.Object
                                && details.TryGetProperty("componentFailures", out var componentFailures) && componentFailures.ValueKind == JsonValueKind.Array
                     ? componentFailures.Deserialize<List<SalesforceDeployFailure>>() ?? []
                     : [];
+                // Apex test failures and coverage warnings (with a test level) fail a deployment too.
+                if (result.TryGetProperty("details", out var testDetails) && testDetails.ValueKind == JsonValueKind.Object
+                    && testDetails.TryGetProperty("runTestResult", out var tests) && tests.ValueKind == JsonValueKind.Object)
+                {
+                    if (tests.TryGetProperty("failures", out var testFailures) && testFailures.ValueKind == JsonValueKind.Array)
+                    {
+                        failures.AddRange(testFailures.EnumerateArray().Select(f => new SalesforceDeployFailure(
+                            "ApexTest", $"{Text(f, "name")}.{Text(f, "methodName")}", Text(f, "message"))));
+                    }
+
+                    if (tests.TryGetProperty("codeCoverageWarnings", out var warnings) && warnings.ValueKind == JsonValueKind.Array)
+                    {
+                        failures.AddRange(warnings.EnumerateArray().Select(w => new SalesforceDeployFailure("CodeCoverage", Text(w, "name"), Text(w, "message"))));
+                    }
+                }
+
                 if (failures.Count == 0 && state != "Succeeded" && result.TryGetProperty("errorMessage", out var error) && error.GetString() is { } message)
                 {
                     failures.Add(new SalesforceDeployFailure(null, null, message));
@@ -120,4 +145,7 @@ public static class SalesforceMetadataDeployExtensions
             delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, options.PollInterval.Ticks * 10));
         }
     }
+
+    private static string? Text(JsonElement element, string name)
+        => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }

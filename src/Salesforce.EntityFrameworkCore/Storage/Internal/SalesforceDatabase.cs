@@ -1254,7 +1254,11 @@ public class SalesforceDatabase(
                 $"Cannot update or delete '{entry.EntityType.DisplayName()}' because its Id is not set.");
 
     /// <summary>Converts a CLR value to a JSON-serializable value in the format the Salesforce REST API expects.</summary>
-    internal static object? ToSalesforceValue(IProperty property, object? value)
+    /// <summary>
+    /// A property's value as the provider sends it to Salesforce (converted, dates as text, enums as picklist values).
+    /// Used by the provider's other packages, so it's part of their contract.
+    /// </summary>
+    public static object? ToSalesforceValue(IProperty property, object? value)
     {
         var converter = property.GetTypeMapping().Converter;
         if (value != null && converter != null)

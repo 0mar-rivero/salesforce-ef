@@ -131,7 +131,7 @@ public static class SalesforceChangeDataCaptureExtensions
         return "/data/" + (objectName.EndsWith("__c", StringComparison.OrdinalIgnoreCase) ? objectName[..^1] : objectName) + "ChangeEvent";
     }
 
-    private static void CheckConstructible(IEntityType entityType)
+    internal static void CheckConstructible(IEntityType entityType)
     {
         if (entityType.ClrType.GetConstructor(
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
