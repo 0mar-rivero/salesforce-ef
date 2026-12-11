@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Diagnostics;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
@@ -30,14 +31,31 @@ public static class SalesforceBulkOperations
     private static async Task<int> ExecuteAsync(SalesforceQueryContext queryContext, SoqlBulkOperationExpression operation, bool async)
     {
         var cancellationToken = queryContext.CancellationToken;
-        var ids = await QueryIdsAsync(queryContext, operation.IdQuery, async, cancellationToken).ConfigureAwait(false);
+        var computed = operation.Setters.Where(s => s.Computed != null).ToList();
+
+        // The records themselves only when values are computed from them; otherwise just their Ids. A record can show up
+        // twice (paging over records that change), but is changed once.
+        var matches = (await QueryRecordsAsync(queryContext, operation.IdQuery, keepRecords: computed.Count > 0, async, cancellationToken)
+                .ConfigureAwait(false))
+            .DistinctBy(m => m.Id, StringComparer.Ordinal)
+            .ToList();
+        var ids = matches.Select(m => m.Id).ToList();
 
         var objectName = operation.IdQuery.ObjectName;
-        var fields = operation.Setters.ToDictionary(
+
+        // The same values for every record, and values computed from each record.
+        var fields = operation.Setters.Where(s => s.Computed == null).ToDictionary(
             s => s.Field.Name,
             s => SalesforceDatabase.ToSalesforceValue(
                 s.Property,
                 SalesforceQuerySqlGenerator.ResolveValue(new SoqlValue(s.Value, null), queryContext.Parameters)));
+        var fieldNames = operation.Setters.Select(s => s.Field.Name).ToList();
+
+        // Every value is computed before anything is sent.
+        var computedFields = computed.Count == 0
+            ? null
+            : matches.ToDictionary(m => m.Id, m => Compute(m.Id, m.Record, fields, computed, queryContext.Parameters), StringComparer.Ordinal);
+        Func<string, IReadOnlyDictionary<string, object?>> recordFields = computedFields == null ? _ => fields : id => computedFields[id];
 
         var client = queryContext.SalesforceClient;
         var logger = queryContext.CommandLogger;
@@ -46,7 +64,7 @@ public static class SalesforceBulkOperations
         var extension = queryContext.Context.GetService<IDbContextOptions>().FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>();
         if (ids.Count > 0 && (operation.UseBulkApi || extension?.BulkApiThreshold is { } threshold && ids.Count >= threshold))
         {
-            return await RunBulkJobAsync(queryContext, operation, objectName, ids, fields, extension?.BulkOptions, async, cancellationToken)
+            return await RunBulkJobAsync(queryContext, operation, objectName, ids, recordFields, fieldNames, extension?.BulkOptions, async, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -58,7 +76,7 @@ public static class SalesforceBulkOperations
             IReadOnlyList<SalesforceRecordResult> results;
             try
             {
-                var records = chunk.Select(id => new SalesforceRecord(objectName, id, fields)).ToList();
+                var records = chunk.Select(id => new SalesforceRecord(objectName, id, recordFields(id))).ToList();
                 results = operation.Kind == SoqlBulkOperationKind.Delete
                     ? await SalesforceCalls.RunAsync(client, async,
                         ct => client.DeleteRecordsAsync(chunk, allOrNone: true, ct),
@@ -76,7 +94,7 @@ public static class SalesforceBulkOperations
             logger.ExecutedSave(
                 [operation.Kind == SoqlBulkOperationKind.Delete
                     ? $"{verb} {objectName} ({chunk.Length} records)"
-                    : $"{verb} {objectName} ({chunk.Length} records: {string.Join(", ", fields.Keys)})"],
+                    : $"{verb} {objectName} ({chunk.Length} records: {string.Join(", ", fieldNames)})"],
                 stopwatch.Elapsed);
 
             // With allOrNone, the other records report ALL_OR_NONE_OPERATION_ROLLED_BACK; the cause is the one that didn't.
@@ -96,7 +114,8 @@ public static class SalesforceBulkOperations
         SoqlBulkOperationExpression operation,
         string objectName,
         IReadOnlyList<string> ids,
-        IReadOnlyDictionary<string, object?> fields,
+        Func<string, IReadOnlyDictionary<string, object?>> recordFields,
+        IReadOnlyList<string> fieldNames,
         SalesforceBulkOptions? options,
         bool async,
         CancellationToken cancellationToken)
@@ -107,7 +126,7 @@ public static class SalesforceBulkOperations
         var records = ids
             .Select(id => (IReadOnlyDictionary<string, object?>)(isDelete
                 ? new Dictionary<string, object?> { ["Id"] = id }
-                : new Dictionary<string, object?>(fields) { ["Id"] = id }))
+                : new Dictionary<string, object?>(recordFields(id)) { ["Id"] = id }))
             .ToList();
 
         var stopwatch = Stopwatch.StartNew();
@@ -134,7 +153,7 @@ public static class SalesforceBulkOperations
         var verb = isDelete ? "DELETE" : "UPDATE";
         queryContext.CommandLogger.ExecutedSave(
             [$"{verb} {objectName} ({records.Count} records, Bulk API job {string.Join(", ", result.JobIds)}"
-             + (isDelete ? ")" : $": {string.Join(", ", fields.Keys)})")],
+             + (isDelete ? ")" : $": {string.Join(", ", fieldNames)})")],
             stopwatch.Elapsed);
 
         if (result.Failed.Count > 0 || result.Unprocessed > 0)
@@ -158,10 +177,50 @@ public static class SalesforceBulkOperations
                 : " No records were changed."),
             e);
 
-    private static async Task<List<string>> QueryIdsAsync(
-        SalesforceQueryContext queryContext, SoqlExpression idQuery, bool async, CancellationToken cancellationToken)
+    /// <summary>A record's fields to set: the shared values, and those computed from it.</summary>
+    private static Dictionary<string, object?> Compute(
+        string id, System.Text.Json.JsonElement record, IReadOnlyDictionary<string, object?> shared, IReadOnlyList<SoqlBulkSetter> computed,
+        IReadOnlyDictionary<string, object?> parameters)
     {
-        var ids = new List<string>();
+        var fields = new Dictionary<string, object?>(shared);
+        foreach (var setter in computed)
+        {
+            var inputs = setter.Computed!.Inputs.Select(field =>
+            {
+                // As the property's value (through its converter), as the expression sees it.
+                var value = SalesforceValueReader.ReadField(record, field);
+                return value != null && field.Property!.GetTypeMapping().Converter is { } converter ? converter.ConvertFromProvider(value) : value;
+            }).ToArray();
+
+            // Formatting (ToString, interpolation) the same on every machine.
+            object? value;
+            var culture = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+                value = setter.Computed.Compute(inputs, parameters);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                throw new InvalidOperationException(
+                    $"Computing '{setter.Property.Name}' ({setter.Computed.Description}) for record '{id}' failed: {e.Message} No records were changed.", e);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = culture;
+            }
+
+            fields[setter.Field.Name] = SalesforceDatabase.ToSalesforceValue(setter.Property, value);
+        }
+
+        return fields;
+    }
+
+    /// <summary>The matching records' Ids, and with <paramref name="keepRecords"/> the records (with the fields computed values read).</summary>
+    private static async Task<List<(string Id, System.Text.Json.JsonElement Record)>> QueryRecordsAsync(
+        SalesforceQueryContext queryContext, SoqlExpression idQuery, bool keepRecords, bool async, CancellationToken cancellationToken)
+    {
+        var ids = new List<(string, System.Text.Json.JsonElement)>();
         var idField = idQuery.Projection[0];
         var logger = queryContext.CommandLogger;
 
@@ -179,7 +238,7 @@ public static class SalesforceBulkOperations
                 {
                     if (SalesforceValueReader.TryGetPath(record, idField.ResultName, out var id) && id.GetString() is { } value)
                     {
-                        ids.Add(value);
+                        ids.Add((value, keepRecords ? record : default));
                     }
                 }
 

@@ -898,6 +898,33 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task ExecuteUpdate_computes_values_from_each_record()
+    {
+        await using var context = CreateContext();
+        var accounts = Enumerable.Range(0, 3).Select(i => new LiveAccount { Name = $"{_runName}-computed-{i}" }).ToList();
+        foreach (var account in accounts)
+        {
+            account.Contacts.Add(new LiveContact { LastName = "c" + account.Name![^1] });
+        }
+
+        context.Accounts.AddRange(accounts);
+        await context.SaveChangesAsync();
+        _createdIds.AddRange(accounts.Select(a => a.Id));
+
+        // From the record's fields (and a variable), through collections and through a bulk job.
+        var suffix = "-x";
+        var updated = await context.Contacts.Where(c => c.Account!.Name!.StartsWith(_runName + "-computed-"))
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.LastName, c => c.LastName + "@" + c.AccountId + suffix));
+        Assert.Equal(3, updated);
+        Assert.Equal(3, await context.Contacts.Where(c => c.Account!.Name!.StartsWith(_runName + "-computed-")).WithBulkApi()
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.LastName, c => c.LastName + "!")));
+
+        var names = await context.Contacts.AsNoTracking().Where(c => c.Account!.Name!.StartsWith(_runName + "-computed-"))
+            .Select(c => c.LastName).ToListAsync();
+        Assert.Equal(accounts.Select(a => $"c{a.Name![^1]}@{a.Id}-x!").Order(), names.Order());
+    }
+
+    [LiveFact]
     public async Task Large_SaveChanges_go_through_Bulk_API_jobs()
     {
         await using var context = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
