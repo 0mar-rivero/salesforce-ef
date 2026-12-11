@@ -1,0 +1,100 @@
+name: Live tests
+
+# Runs the tests against a real Salesforce org (tests/Salesforce.EntityFrameworkCore.Tests/Live) on both frameworks:
+# weekly, and by hand (Actions > Live tests > Run workflow). They create and delete their own records, named
+# efcore-live-..., so use a developer org or sandbox. Without the org secrets, the run is skipped with a notice.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time against the org.
+concurrency:
+  group: live-tests
+  cancel-in-progress: false
+
+jobs:
+  live-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      SALESFORCE_LIVE_TESTS: "1"
+      SALESFORCE_DOMAIN_URL: ${{ secrets.SALESFORCE_DOMAIN_URL }}
+      SALESFORCE_CLIENT_ID: ${{ secrets.SALESFORCE_CLIENT_ID }}
+      SALESFORCE_CLIENT_SECRET: ${{ secrets.SALESFORCE_CLIENT_SECRET }}
+      SALESFORCE_JWT_USERNAME: ${{ secrets.SALESFORCE_JWT_USERNAME }}
+
+    steps:
+      - name: Check the org secrets
+        id: secrets
+        run: |
+          if [ -z "$SALESFORCE_DOMAIN_URL" ] || [ -z "$SALESFORCE_CLIENT_ID" ] || [ -z "$SALESFORCE_CLIENT_SECRET" ]; then
+            echo "::notice::Skipped: set the SALESFORCE_DOMAIN_URL, SALESFORCE_CLIENT_ID and SALESFORCE_CLIENT_SECRET repository secrets to run the live tests."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.configured == 'true'
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.secrets.outputs.configured == 'true'
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      # Optional: the JWT bearer test runs when SALESFORCE_JWT_USERNAME and SALESFORCE_JWT_PRIVATE_KEY are both set. The
+      # key is written to a file outside the workspace, readable only by the runner user, and removed at the end.
+      - name: JWT key
+        if: steps.secrets.outputs.configured == 'true'
+        env:
+          JWT_KEY: ${{ secrets.SALESFORCE_JWT_PRIVATE_KEY }}
+        run: |
+          if [ -n "$JWT_KEY" ] && [ -n "$SALESFORCE_JWT_USERNAME" ]; then
+            if [[ "$JWT_KEY" != -----BEGIN* ]]; then
+              echo "::warning::SALESFORCE_JWT_PRIVATE_KEY isn't a PEM key (-----BEGIN ...): paste the key file's contents, line breaks included."
+            fi
+            key="$RUNNER_TEMP/salesforce-jwt.pem"
+            (umask 077; printf '%s\n' "$JWT_KEY" > "$key")
+            echo "SALESFORCE_JWT_PRIVATE_KEY_FILE=$key" >> "$GITHUB_ENV"
+          elif [ -n "$JWT_KEY" ] || [ -n "$SALESFORCE_JWT_USERNAME" ]; then
+            echo "::notice::The JWT bearer test is skipped: set both SALESFORCE_JWT_USERNAME and SALESFORCE_JWT_PRIVATE_KEY to run it."
+          fi
+
+      - name: Build
+        if: steps.secrets.outputs.configured == 'true'
+        run: dotnet build tests/Salesforce.EntityFrameworkCore.Tests --configuration Release
+
+      # The results stay in the job log, where secrets are masked. They aren't uploaded as an artifact, since the test
+      # output names the org and its records.
+      - name: Live tests
+        if: steps.secrets.outputs.configured == 'true'
+        run: |
+          status=0
+          for framework in net10.0 net11.0; do
+            trx="$RUNNER_TEMP/live/live-$framework.trx"
+            dotnet test tests/Salesforce.EntityFrameworkCore.Tests --no-build --configuration Release -f $framework \
+              --filter "Category=Live" \
+              --logger "trx;LogFileName=live-$framework.trx" --results-directory "$RUNNER_TEMP/live" || status=1
+
+            # A run that finds no tests (renamed, filtered out) mustn't pass silently.
+            executed=$(grep -o 'executed="[0-9]*"' "$trx" 2>/dev/null | head -1 | tr -dc '0-9')
+            if [ -z "$executed" ] || [ "$executed" = "0" ]; then
+              echo "::error::No live tests ran on $framework."
+              status=1
+            fi
+          done
+          rm -rf "$RUNNER_TEMP/live"
+          exit $status
+
+      - name: Remove the JWT key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/salesforce-jwt.pem"
