@@ -8,16 +8,19 @@ public class SalesforceQueryContextFactory : IQueryContextFactory
     private readonly QueryContextDependencies _dependencies;
     private readonly ISalesforceClient _salesforceClient;
     private readonly ISalesforceQueryExecutor _queryExecutor;
+    private readonly SalesforceSearchBatch _searchBatch;
 
     public SalesforceQueryContextFactory(
         QueryContextDependencies dependencies,
         ISalesforceClient salesforceClient,
-        ISalesforceQueryExecutor queryExecutor)
+        ISalesforceQueryExecutor queryExecutor,
+        SalesforceSearchBatch searchBatch)
     {
         _dependencies = dependencies;
         _salesforceClient = salesforceClient;
         _queryExecutor = queryExecutor;
+        _searchBatch = searchBatch;
     }
 
-    public QueryContext Create() => new SalesforceQueryContext(_dependencies, _salesforceClient, _queryExecutor);
+    public QueryContext Create() => new SalesforceQueryContext(_dependencies, _salesforceClient, _queryExecutor, _searchBatch);
 }
