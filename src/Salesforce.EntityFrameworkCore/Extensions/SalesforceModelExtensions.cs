@@ -99,6 +99,15 @@ public static class SalesforceModelExtensions
     /// </summary>
     public static PropertyBuilder IsSalesforceExternalId(this PropertyBuilder builder)
     {
+        // Fluent configuration takes over from another property's [SalesforceExternalId] (two fluent ones are an error).
+        foreach (var other in builder.Metadata.DeclaringType.GetProperties().Where(p => p != builder.Metadata).Cast<IConventionProperty>())
+        {
+            if (other.FindAnnotation(SalesforceAnnotationNames.ExternalId)?.GetConfigurationSource() == ConfigurationSource.DataAnnotation)
+            {
+                other.RemoveAnnotation(SalesforceAnnotationNames.ExternalId);
+            }
+        }
+
         builder.HasAnnotation(SalesforceAnnotationNames.ExternalId, true);
         return builder;
     }

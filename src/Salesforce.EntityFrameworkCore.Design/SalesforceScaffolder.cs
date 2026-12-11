@@ -153,10 +153,18 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             }
 
             var byObject = Entities.ToDictionary(e => e.Object.Name, StringComparer.OrdinalIgnoreCase);
-            var dbSetNames = new HashSet<string>(StringComparer.Ordinal);
+            // Not a DbContext member's name (Model, Database, Set, ...), which a set named after its class could take.
+            var dbSetNames = new HashSet<string>(
+                typeof(Microsoft.EntityFrameworkCore.DbContext).GetMembers(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                    .Select(m => m.Name),
+                StringComparer.Ordinal);
             foreach (var entity in Entities)
             {
-                entity.DbSetName = CSharpNames.Unique(options.PluralizeSets ? CSharpNames.Plural(entity.ClassName) : entity.ClassName, dbSetNames);
+                entity.DbSetName = CSharpNames.Unique(
+                    !options.PluralizeSets ? entity.ClassName
+                    : options.UseApiNames ? CSharpNames.PluralApiName(entity.ClassName)
+                    : CSharpNames.Plural(entity.ClassName),
+                    dbSetNames);
                 entity.TypeNames = classNames;
             }
 
@@ -168,7 +176,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                     foreach (var recordType in (entity.Object.RecordTypeInfos ?? []).Where(r => r is { Master: false, Active: true }))
                     {
                         entity.RecordTypes.Add(new RecordTypePlan(
-                            CSharpNames.Unique(entity.ClassName + CSharpNames.Pascal(recordType.DeveloperName), classNames), recordType));
+                            CSharpNames.Unique(options.UseApiNames
+                                ? entity.ClassName + "_" + CSharpNames.Identifier(recordType.DeveloperName)
+                                : entity.ClassName + CSharpNames.Pascal(recordType.DeveloperName), classNames), recordType));
                     }
                 }
             }
@@ -259,7 +269,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             if (externalIds.Count > 1)
             {
                 Configuration.Add($"// Several External ID fields ({string.Join(", ", externalIds.Select(f => f.Name))}); "
-                                  + "mark the one to upsert by with IsSalesforceExternalId().");
+                                  + (options.UseDataAnnotations
+                                      ? "mark the one to upsert by with [SalesforceExternalId]."
+                                      : "mark the one to upsert by with IsSalesforceExternalId()."));
             }
 
             foreach (var field in Object.Fields.OrderBy(f => f.Name == "Id" ? 0 : 1))
@@ -337,7 +349,8 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 && (!isMultiSelect || activeValues <= 63))
             {
                 // A top-level type: unique among the classes and the other enums too.
-                var enumPlan = new EnumPlan(CSharpNames.Unique(ClassName + property.Name.TrimStart('@'), TypeNames), field, isMultiSelect);
+                var enumPlan = new EnumPlan(
+                    CSharpNames.Unique(ClassName + (options.UseApiNames ? "_" : "") + property.Name.TrimStart('@'), TypeNames), field, isMultiSelect);
                 Enums.Add(enumPlan);
 
                 // No selection is None (0), so a multi-select enum needn't be nullable.
@@ -443,7 +456,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                     }
 
                     Polymorphic.Add(new PolymorphicPlan(
-                        unionProperty, CSharpNames.Unique(ClassName + unionProperty, TypeNames), property, targets));
+                        unionProperty, CSharpNames.Unique(ClassName + (UseApiNames ? "_" : "") + unionProperty, TypeNames), property, targets));
                 }
 
                 foreach (var target in targets)

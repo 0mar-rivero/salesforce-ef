@@ -89,6 +89,13 @@ internal static class CSharpNames
         return ClashingTypeNames.Contains(name) ? "Salesforce" + name : name;
     }
 
+    /// <summary>The plural of an API-named class, before its suffix: <c>Invoice__c</c> → <c>Invoices__c</c>.</summary>
+    public static string PluralApiName(string name)
+    {
+        var stripped = StripSuffix(name);
+        return stripped.Length == name.Length || stripped.Length == 0 ? Plural(name) : Plural(stripped) + name[stripped.Length..];
+    }
+
     /// <summary>A simple English plural for DbSet names.</summary>
     public static string Plural(string name)
         => name.EndsWith('y') && name.Length > 1 && !"aeiou".Contains(char.ToLowerInvariant(name[^2]))

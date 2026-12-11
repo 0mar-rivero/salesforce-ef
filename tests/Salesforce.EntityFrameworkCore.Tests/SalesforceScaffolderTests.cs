@@ -125,9 +125,12 @@ public class SalesforceScaffolderTests
     [InlineData(false, false, false, true, false)]
     [InlineData(false, false, false, false, true)]
     [InlineData(true, true, false, true, true)]
-    public async Task Scaffolded_code_compiles_and_matches_the_org(bool enums, bool recordTypes, bool flatAddresses, bool dataAnnotations, bool apiNames)
+    [InlineData(true, true, false, false, false, false)]
+    [InlineData(true, true, false, true, true, false)]
+    public async Task Scaffolded_code_compiles_and_matches_the_org(
+        bool enums, bool recordTypes, bool flatAddresses, bool dataAnnotations, bool apiNames, bool pluralize = true)
     {
-        var files = await ScaffoldAsync(enums, recordTypes, flatAddresses, dataAnnotations, apiNames);
+        var files = await ScaffoldAsync(enums, recordTypes, flatAddresses, dataAnnotations, apiNames, pluralize);
 
         await using var context = CreateContext(Compile(files), "Crm.Models.CrmContext");
         var result = await context.Database.ValidateSalesforceModelAsync();
@@ -215,6 +218,26 @@ public class SalesforceScaffolderTests
         Assert.DoesNotContain("ToSalesforceObject", context);
         Assert.Contains("b.Property(e => e.LegacyCode).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);", context);
         Assert.Contains("b.HasOne(e => e.Parent)", context);
+    }
+
+    [Fact]
+    public void Sets_never_take_DbContext_member_names_and_API_names_pluralize_before_their_suffix()
+    {
+        var singular = SalesforceScaffolder.Generate(
+            [new SalesforceObjectDescription("Model__c", [IdField]), new SalesforceObjectDescription("Set__c", [IdField])],
+            new SalesforceScaffoldingOptions { Objects = [], PluralizeSets = false });
+        var context = singular.Single(f => f.FileName == "SalesforceContext.cs").Content;
+        Assert.Contains("public DbSet<Model> Model2 => Set<Model>();", context);
+        Assert.Contains("public DbSet<Set> Set2 => Set<Set>();", context);
+        Compile(singular);
+
+        var apiNamed = SalesforceScaffolder.Generate([new SalesforceObjectDescription("Invoice__c", [IdField,
+                new("Status__c", "picklist", PicklistValues: [new("Open")])], RecordTypeInfos: [new("Enterprise", "012E")])],
+            new SalesforceScaffoldingOptions { Objects = [], UseApiNames = true, PicklistsAsEnums = true, RecordTypes = true });
+        Assert.Contains("public DbSet<Invoice__c> Invoices__c => Set<Invoice__c>();", apiNamed.Single(f => f.FileName == "SalesforceContext.cs").Content);
+        var invoice = apiNamed.Single(f => f.FileName == "Invoice__c.cs").Content;
+        Assert.Contains("public partial class Invoice__c_Enterprise : Invoice__c", invoice);
+        Assert.Contains("public enum Invoice__c_Status__c", invoice);
     }
 
     [Fact]
