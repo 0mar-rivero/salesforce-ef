@@ -497,7 +497,7 @@ await foreach (var change in context.Accounts.SubscribeChangesAsync(cancellation
 }
 ```
 
-Change Data Capture must be enabled for the object (Setup → Change Data Capture), and the context registered with `AddDbContext` in an app that calls `AddPubSubClient()`. Publishing a Platform Event also works by mapping an entity to `My_Event__e` and saving it.
+Long text fields that Salesforce sends as a diff aren't set on the entity; they're listed in `StaleProperties`, to re-read. Entities need a parameterless constructor (it can be private). Change Data Capture must be enabled for the object (Setup → Change Data Capture), and the context registered with `AddDbContext` (or `AddDbContextPool`) in an app that calls `AddPubSubClient()`. Publishing a Platform Event also works by mapping an entity to `My_Event__e` and saving it.
 
 ## Checking the model against the org
 

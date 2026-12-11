@@ -33,12 +33,17 @@ public enum SalesforceChangeType
 /// </param>
 /// <param name="ChangedProperties">The entity properties the change set (for a create, every non-null one).</param>
 /// <param name="Event">The underlying event, with its replay id (store it to resume after this change).</param>
+/// <param name="StaleProperties">
+/// Properties that changed but whose new value the event doesn't carry (long text fields Salesforce sends as a diff):
+/// not set on <paramref name="Entity"/>; re-read them.
+/// </param>
 public sealed record SalesforceEntityChange<TEntity>(
     SalesforceChangeType ChangeType,
     IReadOnlyList<string> RecordIds,
     TEntity Entity,
     IReadOnlyList<string> ChangedProperties,
-    SalesforceEvent Event)
+    SalesforceEvent Event,
+    IReadOnlyList<string> StaleProperties)
     where TEntity : class;
 
 /// <summary>Change Data Capture for entities.</summary>
@@ -57,8 +62,13 @@ public static class SalesforceChangeDataCaptureExtensions
         where TEntity : class
     {
         var entityType = set.EntityType;
-        var pubSub = set.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider
-                         ?.GetService<ISalesforcePubSubClient>()
+        CheckConstructible(entityType);
+
+        // In a scope of its own: a pooled context's application provider is the root one. The signed-in user still
+        // applies, since ISalesforceUserContext is a singleton.
+        var applicationServices = set.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
+        await using var scope = applicationServices?.CreateAsyncScope();
+        var pubSub = scope?.ServiceProvider.GetService<ISalesforcePubSubClient>()
                      ?? throw new InvalidOperationException(
                          "Subscribing to changes needs the Pub/Sub client: register it with services.AddSalesforce().AddPubSubClient(), "
                          + "and the context with AddDbContext.");
@@ -79,6 +89,18 @@ public static class SalesforceChangeDataCaptureExtensions
         return "/data/" + (objectName.EndsWith("__c", StringComparison.OrdinalIgnoreCase) ? objectName[..^1] : objectName) + "ChangeEvent";
     }
 
+    private static void CheckConstructible(IEntityType entityType)
+    {
+        if (entityType.ClrType.GetConstructor(
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
+                Type.EmptyTypes) == null)
+        {
+            throw new InvalidOperationException(
+                $"Change events are mapped to new '{entityType.DisplayName()}' instances, which needs a parameterless constructor "
+                + "(it can be private).");
+        }
+    }
+
     internal static SalesforceEntityChange<TEntity> ToChange<TEntity>(IEntityType entityType, SalesforceEvent e, SalesforceChangeEventHeader header)
         where TEntity : class
     {
@@ -91,6 +113,7 @@ public static class SalesforceChangeDataCaptureExtensions
             _ => SalesforceChangeType.Gap
         };
 
+        CheckConstructible(entityType);
         var entity = (TEntity)Activator.CreateInstance(entityType.ClrType, nonPublic: true)!;
         var key = entityType.FindPrimaryKey()?.Properties.FirstOrDefault();
         if (key != null && header.RecordIds.Count > 0)
@@ -99,6 +122,7 @@ public static class SalesforceChangeDataCaptureExtensions
         }
 
         var changed = new List<string>();
+        var stale = new List<string>();
         if (changeType is SalesforceChangeType.Create or SalesforceChangeType.Update or SalesforceChangeType.Undelete)
         {
             var values = Flatten(e.Fields);
@@ -108,9 +132,18 @@ public static class SalesforceChangeDataCaptureExtensions
                 ? new HashSet<string>(header.ChangedFields.Concat(header.NulledFields).SelectMany(FlatNames), StringComparer.OrdinalIgnoreCase)
                 : null;
 
+            // Long text fields can arrive as a diff of their old value, not the new value.
+            var diffFields = new HashSet<string>(header.DiffFields.SelectMany(FlatNames), StringComparer.OrdinalIgnoreCase);
+
             foreach (var property in entityType.GetProperties())
             {
                 var field = property.GetSalesforceFieldName();
+                if (property != key && diffFields.Contains(field))
+                {
+                    stale.Add(property.Name);
+                    continue;
+                }
+
                 if (property == key || field.Contains('.') || !values.TryGetValue(field, out var value)
                     || (setFields != null ? !setFields.Contains(field) : value == null))
                 {
@@ -122,7 +155,7 @@ public static class SalesforceChangeDataCaptureExtensions
             }
         }
 
-        return new SalesforceEntityChange<TEntity>(changeType, header.RecordIds, entity, changed, e);
+        return new SalesforceEntityChange<TEntity>(changeType, header.RecordIds, entity, changed, e, stale);
     }
 
     /// <summary>

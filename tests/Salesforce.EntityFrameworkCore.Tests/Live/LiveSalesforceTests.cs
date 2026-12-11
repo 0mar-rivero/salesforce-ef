@@ -370,47 +370,50 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         await using var scope = services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<LiveContext>();
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        // Every change is buffered (other activity in the org may show up too) and filtered once the Id is known.
+        using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var received = new System.Collections.Concurrent.ConcurrentQueue<SalesforceEntityChange<LiveAccount>>();
         var subscribed = new TaskCompletionSource();
-        var changes = new List<SalesforceEntityChange<LiveAccount>>();
-        string? id = null;
         var subscription = Task.Run(async () =>
         {
-            var stream = context.Accounts.SubscribeChangesAsync(cancellationToken: timeout.Token).GetAsyncEnumerator(timeout.Token);
+            await using var stream = context.Accounts.SubscribeChangesAsync(cancellationToken: stop.Token).GetAsyncEnumerator(stop.Token);
             var next = stream.MoveNextAsync();
             subscribed.SetResult();
             while (await next)
             {
-                // Other activity in the org may show up too.
-                if (stream.Current.RecordIds.Contains(id))
-                {
-                    changes.Add(stream.Current);
-                    if (changes.Count == 3)
-                    {
-                        break;
-                    }
-                }
-
+                received.Enqueue(stream.Current);
                 next = stream.MoveNextAsync();
             }
-
-            await stream.DisposeAsync();
         });
 
         await subscribed.Task;
         await Task.Delay(TimeSpan.FromSeconds(5)); // the subscription starts at the latest event
 
+        // A context of its own: the subscription's context is in use on the other thread.
+        await using var writes = CreateContext();
         var account = new LiveAccount { Name = $"{_runName}-cdc", Description = "created by live tests" };
-        context.Accounts.Add(account);
-        await context.SaveChangesAsync();
-        id = account.Id;
+        writes.Accounts.Add(account);
+        await writes.SaveChangesAsync();
         _createdIds.Add(account.Id);
         account.Description = null;
-        await context.SaveChangesAsync();
-        context.Accounts.Remove(account);
-        await context.SaveChangesAsync();
+        await writes.SaveChangesAsync();
+        writes.Accounts.Remove(account);
+        await writes.SaveChangesAsync();
 
-        await subscription;
+        List<SalesforceEntityChange<LiveAccount>> changes;
+        while ((changes = received.Where(c => c.RecordIds.Contains(account.Id)).ToList()).Count < 3 && !subscription.IsCompleted)
+        {
+            await Task.Delay(500);
+        }
+
+        await stop.CancelAsync();
+        try
+        {
+            await subscription;
+        }
+        catch (OperationCanceledException)
+        {
+        }
 
         Assert.Equal([SalesforceChangeType.Create, SalesforceChangeType.Update, SalesforceChangeType.Delete], changes.Select(c => c.ChangeType));
         Assert.Equal($"{_runName}-cdc", changes[0].Entity.Name);

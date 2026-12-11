@@ -68,7 +68,10 @@ public sealed class SalesforcePubSubClient(
     // Schemas are immutable per id: shared by every client of the process.
     private static readonly ConcurrentDictionary<string, RecordSchema> Schemas = new();
 
-    private Eventbus.V1.PubSub.PubSubClient Grpc => new(channel.Channel);
+    private Eventbus.V1.PubSub.PubSubClient Grpc => GrpcClient ?? new(channel.Channel);
+
+    /// <summary>For tests: the gRPC client to use instead of one over the channel.</summary>
+    internal Eventbus.V1.PubSub.PubSubClient? GrpcClient { get; init; }
 
     public async IAsyncEnumerable<SalesforceEvent> SubscribeAsync(
         string topicName, SalesforceSubscribeOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -84,10 +87,82 @@ public sealed class SalesforcePubSubClient(
 
         while (true)
         {
-            var headers = await HeadersAsync(refreshToken, cancellationToken).ConfigureAwait(false);
-            refreshToken = false;
-            using var call = Grpc.Subscribe(headers, cancellationToken: cancellationToken);
+            Subscription? subscription = null;
+            try
+            {
+                // Every step of a connection (opening it, asking for events, receiving and decoding them) can fail
+                // with a dropped connection or an expired session: each resumes after the last event delivered.
+                while (true)
+                {
+                    IReadOnlyList<SalesforceEvent>? batch;
+                    try
+                    {
+                        subscription ??= await SubscribeOnceAsync(topicName, options, replayAfter, refreshToken, cancellationToken)
+                            .ConfigureAwait(false);
+                        refreshToken = false;
+                        batch = await subscription.NextAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled && cancellationToken.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException("The subscription was canceled.", e, cancellationToken);
+                    }
+                    catch (RpcException e) when (IsTransient(e.StatusCode) && !cancellationToken.IsCancellationRequested)
+                    {
+                        if (++failures > options.MaxReconnectAttempts)
+                        {
+                            throw;
+                        }
 
+                        refreshToken = e.StatusCode == StatusCode.Unauthenticated;
+                        if (!refreshToken)
+                        {
+                            await Task.Delay(Backoff(failures), cancellationToken).ConfigureAwait(false);
+                        }
+
+                        break;
+                    }
+
+                    if (batch == null)
+                    {
+                        // The server closed the stream: resubscribe, but not in a tight loop if it keeps doing so.
+                        if (++failures > options.MaxReconnectAttempts)
+                        {
+                            throw new InvalidOperationException(
+                                $"The Pub/Sub API closed the subscription to '{topicName}' {failures} times in a row.");
+                        }
+
+                        await Task.Delay(Backoff(failures), cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    failures = 0;
+                    foreach (var e in batch)
+                    {
+                        replayAfter = ByteString.FromBase64(e.ReplayId);
+                        yield return e;
+                    }
+                }
+            }
+            finally
+            {
+                subscription?.Dispose();
+            }
+        }
+    }
+
+    internal static bool IsTransient(StatusCode code)
+        => code is StatusCode.Unauthenticated or StatusCode.Unavailable or StatusCode.Internal or StatusCode.DeadlineExceeded
+            or StatusCode.ResourceExhausted or StatusCode.Aborted;
+
+    private static TimeSpan Backoff(int failures) => TimeSpan.FromSeconds(Math.Min(30, Math.Pow(2, failures)));
+
+    private async Task<Subscription> SubscribeOnceAsync(
+        string topicName, SalesforceSubscribeOptions options, ByteString? replayAfter, bool refreshToken, CancellationToken cancellationToken)
+    {
+        var headers = await HeadersAsync(refreshToken, cancellationToken).ConfigureAwait(false);
+        var call = Grpc.Subscribe(headers, cancellationToken: cancellationToken);
+        try
+        {
             var first = new FetchRequest { TopicName = topicName, NumRequested = options.BatchSize };
             if (replayAfter != null)
             {
@@ -100,57 +175,49 @@ public sealed class SalesforcePubSubClient(
             }
 
             await call.RequestStream.WriteAsync(first, cancellationToken).ConfigureAwait(false);
-            var responses = call.ResponseStream;
-
-            while (true)
-            {
-                bool received;
-                try
-                {
-                    received = await responses.MoveNext(cancellationToken).ConfigureAwait(false);
-                }
-                catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled && cancellationToken.IsCancellationRequested)
-                {
-                    throw new OperationCanceledException("The subscription was canceled.", e, cancellationToken);
-                }
-                catch (RpcException e) when (e.StatusCode is StatusCode.Unauthenticated or StatusCode.Unavailable or StatusCode.Internal
-                                                 or StatusCode.DeadlineExceeded or StatusCode.ResourceExhausted or StatusCode.Aborted
-                                             && !cancellationToken.IsCancellationRequested && failures < options.MaxReconnectAttempts)
-                {
-                    // Reconnect and resume after the last event delivered (an expired session gets a new token first).
-                    failures++;
-                    refreshToken = e.StatusCode == StatusCode.Unauthenticated;
-                    if (!refreshToken)
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(Math.Min(30, Math.Pow(2, failures))), cancellationToken).ConfigureAwait(false);
-                    }
-
-                    break;
-                }
-
-                if (!received)
-                {
-                    // The server closed the stream: resubscribe.
-                    break;
-                }
-
-                failures = 0;
-                var response = responses.Current;
-                foreach (var consumed in response.Events)
-                {
-                    var decoded = await DecodeAsync(topicName, consumed, headers, cancellationToken).ConfigureAwait(false);
-                    replayAfter = consumed.ReplayId;
-                    yield return decoded;
-                }
-
-                // Keep the flow going: ask for the next batch once this one is delivered.
-                if (response.PendingNumRequested == 0)
-                {
-                    await call.RequestStream.WriteAsync(
-                        new FetchRequest { TopicName = topicName, NumRequested = options.BatchSize }, cancellationToken).ConfigureAwait(false);
-                }
-            }
+            return new Subscription(this, call, headers, topicName, options.BatchSize);
         }
+        catch
+        {
+            call.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>One Subscribe call: asks for the next batch when the previous one is delivered.</summary>
+    private sealed class Subscription(
+        SalesforcePubSubClient client, AsyncDuplexStreamingCall<FetchRequest, FetchResponse> call, Metadata headers, string topicName, int batchSize)
+        : IDisposable
+    {
+        private bool _needsRequest;
+
+        /// <summary>The next batch (empty for a keepalive), or null when the server closed the stream.</summary>
+        public async Task<IReadOnlyList<SalesforceEvent>?> NextAsync(CancellationToken cancellationToken)
+        {
+            if (_needsRequest)
+            {
+                await call.RequestStream.WriteAsync(new FetchRequest { TopicName = topicName, NumRequested = batchSize }, cancellationToken)
+                    .ConfigureAwait(false);
+                _needsRequest = false;
+            }
+
+            if (!await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            var response = call.ResponseStream.Current;
+            var events = new List<SalesforceEvent>(response.Events.Count);
+            foreach (var consumed in response.Events)
+            {
+                events.Add(await client.DecodeAsync(topicName, consumed, headers, cancellationToken).ConfigureAwait(false));
+            }
+
+            _needsRequest = response.PendingNumRequested == 0;
+            return events;
+        }
+
+        public void Dispose() => call.Dispose();
     }
 
     public async Task<SalesforceTopicInfo> GetTopicAsync(string topicName, CancellationToken cancellationToken = default)
@@ -181,17 +248,7 @@ public sealed class SalesforcePubSubClient(
         var request = new PublishRequest { TopicName = topicName };
         foreach (var fields in events)
         {
-            // Platform Events carry who published them and when; the API leaves it to the publisher.
-            var complete = new Dictionary<string, object?>(fields, StringComparer.OrdinalIgnoreCase);
-            if (schema.Fields.Any(f => f.Name == "CreatedDate") && complete.GetValueOrDefault("CreatedDate") == null)
-            {
-                complete["CreatedDate"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            }
-
-            if (schema.Fields.Any(f => f.Name == "CreatedById") && complete.GetValueOrDefault("CreatedById") == null && userId != null)
-            {
-                complete["CreatedById"] = userId;
-            }
+            var complete = CompleteEvent(schema, fields, userId);
 
             request.Events.Add(new ProducerEvent
             {
@@ -207,6 +264,27 @@ public sealed class SalesforcePubSubClient(
                 r.Error == null ? r.ReplayId.ToBase64() : null,
                 r.Error == null ? null : $"{r.Error.Code}: {r.Error.Msg}"))
             .ToList();
+    }
+
+    /// <summary>
+    /// Platform Events carry who published them and when, which the API leaves to the publisher: filled in when not given.
+    /// </summary>
+    internal static Dictionary<string, object?> CompleteEvent(RecordSchema schema, IReadOnlyDictionary<string, object?> fields, string? userId)
+    {
+        var complete = new Dictionary<string, object?>(fields, StringComparer.OrdinalIgnoreCase);
+        if (schema.Fields.Any(f => f.Name == "CreatedDate") && complete.GetValueOrDefault("CreatedDate") == null)
+        {
+            complete["CreatedDate"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        }
+
+        if (schema.Fields.Any(f => f.Name == "CreatedById") && complete.GetValueOrDefault("CreatedById") == null)
+        {
+            complete["CreatedById"] = userId ?? throw new ArgumentException(
+                "The event's CreatedById is required, and this access token doesn't identify its user: give CreatedById (the publishing user's Id).",
+                nameof(fields));
+        }
+
+        return complete;
     }
 
     private async Task<SalesforceEvent> DecodeAsync(string topicName, ConsumerEvent consumed, Metadata headers, CancellationToken cancellationToken)
