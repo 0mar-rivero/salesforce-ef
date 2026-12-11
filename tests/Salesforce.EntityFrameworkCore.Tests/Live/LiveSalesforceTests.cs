@@ -812,6 +812,49 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Large_SaveChanges_go_through_Bulk_API_jobs()
+    {
+        await using var context = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
+            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseBulkApi(minimumRecords: 20))
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+        var accounts = Enumerable.Range(0, 25).Select(i => new LiveAccount { Name = $"{_runName}-bulksave-{i:00}" }).ToList();
+        foreach (var account in accounts)
+        {
+            account.Contacts.Add(new LiveContact { LastName = account.Name + "-contact" });
+        }
+
+        try
+        {
+            // Accounts, then their contacts (which reference them): a job each.
+            context.Accounts.AddRange(accounts);
+            Assert.Equal(50, await context.SaveChangesAsync());
+            _createdIds.AddRange(accounts.Select(a => a.Id));
+            Assert.All(accounts, a => Assert.Equal(a.Id, a.Contacts.Single().AccountId));
+
+            var loaded = await context.Contacts.AsNoTracking().Where(c => c.LastName!.StartsWith(_runName + "-bulksave-")).ToListAsync();
+            Assert.Equal(accounts.ToDictionary(a => a.Contacts.Single().Id, a => a.Id), loaded.ToDictionary(c => c.Id, c => c.AccountId));
+
+            // Contacts have no concurrency token: their updates and deletes are jobs too.
+            foreach (var contact in accounts.Select(a => a.Contacts.Single()))
+            {
+                contact.LastName += "-updated";
+            }
+
+            Assert.Equal(25, await context.SaveChangesAsync());
+            Assert.Equal(25, await context.Contacts.CountAsync(c => c.LastName!.EndsWith("-updated") && c.LastName.StartsWith(_runName)));
+
+            context.Contacts.RemoveRange(accounts.Select(a => a.Contacts.Single()));
+            Assert.Equal(25, await context.SaveChangesAsync());
+            Assert.Equal(0, await context.Contacts.CountAsync(c => c.LastName!.StartsWith(_runName + "-bulksave-")));
+        }
+        finally
+        {
+            await context.Accounts.Where(a => a.Name!.StartsWith(_runName + "-bulksave-")).WithBulkApi().ExecuteDeleteAsync();
+        }
+    }
+
+    [LiveFact]
     public async Task Bulk_API_jobs_insert_update_and_delete()
     {
         await using var context = CreateContext();
