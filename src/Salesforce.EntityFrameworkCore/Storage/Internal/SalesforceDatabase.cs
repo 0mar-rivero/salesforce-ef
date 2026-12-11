@@ -45,6 +45,15 @@ public class SalesforceDatabase(
     IDbContextOptions contextOptions)
     : Database(dependencies)
 {
+    // Checked once per context, at its first save (see SalesforceOptionsExtension.ValidateBulkClient).
+    private readonly bool _bulkClientChecked = CheckBulkClient(contextOptions);
+
+    private static bool CheckBulkClient(IDbContextOptions options)
+    {
+        options.FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.ValidateBulkClient(options);
+        return true;
+    }
+
     public override int SaveChanges(IList<IUpdateEntry> entries)
         => SaveChangesAsync(entries, async: false, CancellationToken.None).GetAwaiter().GetResult();
 

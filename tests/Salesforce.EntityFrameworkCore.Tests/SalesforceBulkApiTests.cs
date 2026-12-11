@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Salesforce.Bulk;
 using Salesforce.Rest;
@@ -147,6 +148,43 @@ public class SalesforceBulkApiTests
         await ((ISalesforceBulkClient)_client).Received(2).RunBulkJobAsync(Arg.Any<SalesforceBulkJob>(),
             Arg.Any<IReadOnlyList<IReadOnlyDictionary<string, object?>>>(), options, Arg.Any<CancellationToken>());
         await Assert.ThrowsAsync<InvalidOperationException>(() => context.Leads.BulkInsertAsync([new Lead { Id = new LeadId("00QOLD"), Name = "b" }]));
+    }
+
+    [Fact]
+    public async Task An_explicit_client_never_falls_back_to_an_application_wide_bulk_client()
+    {
+        var restOnly = Substitute.For<ISalesforceClient>();
+        restOnly.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(
+            JsonSerializer.Deserialize<SalesforceQueryResult>("""{"totalSize":1,"done":true,"records":[{"attributes":{"type":"Contact"},"Id":"003A"}]}""")!);
+        var appBulk = Substitute.For<ISalesforceBulkClient>();
+        await using var provider = new Microsoft.Extensions.DependencyInjection.ServiceCollection()
+            .AddSingleton(appBulk)
+            .AddDbContext<CrmContext>(o => o.UseSalesforce(restOnly))
+            .BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+
+        var exception = await Assert.ThrowsAsync<NotSupportedException>(() => context.Contacts.WithBulkApi().ExecuteDeleteAsync());
+
+        Assert.Contains("UseBulkClient", exception.Message);
+        await appBulk.DidNotReceiveWithAnyArgs().RunBulkJobAsync(default!, default!, default, default);
+
+        // Given explicitly, it's used.
+        await using var explicitBulk = new CrmContext(new DbContextOptionsBuilder<CrmContext>()
+            .UseSalesforce(restOnly, o => o.UseBulkClient((ISalesforceBulkClient)_client)).Options);
+        Assert.Equal(1, await explicitBulk.Contacts.WithBulkApi().ExecuteDeleteAsync());
+    }
+
+    [Fact]
+    public void UseBulkApi_without_a_bulk_client_fails_at_the_first_query()
+    {
+        using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>()
+            .UseSalesforce(Substitute.For<ISalesforceClient>(), o => o.UseBulkApi()).Options);
+
+        // At the first query, not at the first large save.
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(c => c.LastName == "x").ToList());
+
+        Assert.Contains("UseBulkClient", exception.Message);
     }
 
     [Fact]

@@ -81,6 +81,14 @@ public sealed class SalesforceBuilder(IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(factory);
 
+        // Registered already (e.g. by a library and by the app): the pipeline is configured once.
+        if (Services.Any(d => d.ServiceType == typeof(ApiClientRegistration<TClient>)))
+        {
+            return Services.AddHttpClient(HttpClientName<TClient>());
+        }
+
+        Services.AddSingleton<ApiClientRegistration<TClient>>();
+
         // Handler order (outermost first): tracing -> limit tracking -> retries/timeouts -> authentication.
         // Retries therefore go through authentication again, and limits are read from the final response.
         // Every handler below supports synchronous Send, so synchronous calls can use synchronous I/O.
@@ -138,7 +146,10 @@ public sealed class SalesforceBuilder(IServiceCollection services)
     }
 
     /// <summary>The name of the <see cref="HttpClient"/> of an API client registered with <see cref="AddApiClient{TClient}"/>.</summary>
-    public static string HttpClientName<TClient>() => typeof(TClient).Name;
+    public static string HttpClientName<TClient>() => typeof(TClient).FullName ?? typeof(TClient).Name;
+
+    /// <summary>Marks an API client type as registered.</summary>
+    private sealed class ApiClientRegistration<TClient>;
 
     private static bool IsUpload(ResilienceContext context)
         => context.GetRequestMessage() is { } request
