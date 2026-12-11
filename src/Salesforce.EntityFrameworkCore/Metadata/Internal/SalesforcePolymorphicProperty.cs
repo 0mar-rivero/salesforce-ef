@@ -58,9 +58,11 @@ public sealed class SalesforcePolymorphicProperty
             .OfType<SalesforcePolymorphicProperty>()
             .ToList());
 
-    /// <summary>The polymorphic lookup properties mapped on an entity type (set by the model convention).</summary>
+    /// <summary>The polymorphic lookup properties mapped on an entity type (named by the model convention).</summary>
     public static IReadOnlyList<SalesforcePolymorphicProperty> For(IReadOnlyEntityType entityType)
-        => entityType.FindAnnotation(AnnotationName)?.Value as IReadOnlyList<SalesforcePolymorphicProperty> ?? [];
+        => entityType.FindAnnotation(AnnotationName)?.Value is IEnumerable<string> names
+            ? FindAll(entityType.ClrType).Where(p => names.Contains(p.Property.Name)).ToList()
+            : [];
 
     /// <summary>Whether a type is a polymorphic lookup union: [SalesforcePolymorphic], or a C# 15 union.</summary>
     public static bool IsUnionType(Type type)
