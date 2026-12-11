@@ -51,6 +51,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             soql = soql.WithUserMode();
         }
 
+        // Reads go through a query job (ExecuteUpdate/ExecuteDelete use the same tag for an ingest job).
+        if (!_isSubquery && UsesBulkApi)
+        {
+            soql = soql.WithBulkApi();
+        }
+
         // HasSalesforceRecordType, or a type of a record type hierarchy: only the records of its record types.
         if (SalesforceRecordTypes.Filter(entityType) is { } recordTypes)
         {
@@ -68,10 +74,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         {
             var shaped = CreateShapedQueryExpression(search.EntityType);
             var soql = (SoqlExpression)shaped.QueryExpression;
-            if (soql.UserMode || soql.IncludeDeleted)
+            if (soql.UserMode || soql.IncludeDeleted || soql.UsesBulkApi)
             {
                 throw new InvalidOperationException(
-                    $"Search() can't be combined with {(soql.UserMode ? "WithUserMode()" : "IncludeDeleted()")}: SOSL searches don't support it.");
+                    $"Search() can't be combined with {(soql.UserMode ? "WithUserMode()" : soql.IncludeDeleted ? "IncludeDeleted()" : "WithBulkApi()")}: SOSL searches don't support it.");
             }
 
             return shaped.UpdateQueryExpression(soql.AsSearch(search.Terms, search.Scope));

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Globalization;
 using System.Net.Http.Json;
 using System.Text;
@@ -78,9 +79,26 @@ public sealed record SalesforceBulkResult(
     IReadOnlyList<SalesforceBulkRecord> Failed,
     int Unprocessed);
 
+/// <summary>Options of a Bulk API 2.0 query job.</summary>
+public sealed record SalesforceBulkQueryOptions
+{
+    /// <summary>Include deleted and archived records (<c>queryAll</c>).</summary>
+    public bool IncludeDeleted { get; init; }
+
+    /// <summary>The most records read per request of the results.</summary>
+    public int PageSize { get; init; } = 50_000;
+
+    /// <summary>The first wait between checks of the job's state (it doubles, up to ten times this).</summary>
+    public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>How long to wait for the job to finish before giving up (the job keeps running in Salesforce).</summary>
+    public TimeSpan Timeout { get; init; } = TimeSpan.FromHours(1);
+}
+
 /// <summary>
-/// Bulk API 2.0 ingest: loads, updates or deletes up to millions of records with a few asynchronous jobs instead of one
-/// API call per 200 records. Jobs aren't atomic: each record succeeds or fails on its own.
+/// Bulk API 2.0: loads, updates or deletes up to millions of records with a few asynchronous jobs instead of one API
+/// call per 200 records, and reads millions of records with query jobs. Ingest jobs aren't atomic: each record succeeds
+/// or fails on its own.
 /// </summary>
 public interface ISalesforceBulkClient
 {
@@ -94,6 +112,17 @@ public interface ISalesforceBulkClient
         IReadOnlyList<IReadOnlyDictionary<string, object?>> records,
         SalesforceBulkOptions? options = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs a query job and yields its records as they're read, page by page: field name → value as text (relationship
+    /// fields as <c>Account.Name</c>; empty fields are null). For results too large for the REST API's query paging.
+    /// </summary>
+    /// <remarks>
+    /// Bulk queries don't support aggregates, <c>GROUP BY</c>, <c>OFFSET</c>, <c>TYPEOF</c>, child relationship
+    /// subqueries or compound fields (select their components instead). The job starts when enumeration does.
+    /// </remarks>
+    IAsyncEnumerable<IReadOnlyDictionary<string, string?>> QueryAsync(
+        string soql, SalesforceBulkQueryOptions? options = null, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -222,6 +251,107 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
                 e);
     }
 
+    public async IAsyncEnumerable<IReadOnlyDictionary<string, string?>> QueryAsync(
+        string soql, SalesforceBulkQueryOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(soql);
+        options ??= new SalesforceBulkQueryOptions();
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.PageSize, 1, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.PollInterval, TimeSpan.Zero, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero, nameof(options));
+
+        string jobId;
+        using (var create = new HttpRequestMessage(HttpMethod.Post, "jobs/query/")
+               {
+                   Content = JsonContent.Create(new Dictionary<string, string>
+                   {
+                       ["operation"] = options.IncludeDeleted ? "queryAll" : "query",
+                       ["query"] = soql,
+                       ["contentType"] = "CSV",
+                       ["lineEnding"] = "LF",
+                       ["columnDelimiter"] = "COMMA"
+                   })
+               })
+        {
+            // Not canceled midway: a job created without its Id read back couldn't be aborted.
+            using var response = await SendAsync(create, sync: false, CancellationToken.None).ConfigureAwait(false);
+            jobId = (await ReadJsonAsync<BulkJobInfo>(response, sync: false, CancellationToken.None).ConfigureAwait(false))?.Id
+                    ?? throw new InvalidOperationException("Salesforce didn't return the new Bulk API query job's Id.");
+        }
+
+        BulkJobInfo info;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            info = await WaitForJobAsync(jobId, "query", options.PollInterval, options.Timeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await AbortAsync(jobId, "query").ConfigureAwait(false);
+            throw;
+        }
+
+        if (info.State != "JobComplete")
+        {
+            throw new InvalidOperationException(
+                $"The Bulk API query job {jobId} {info.State?.ToLowerInvariant()}: {info.ErrorMessage ?? "no reason given"}.");
+        }
+
+        string? locator = null;
+        do
+        {
+            var path = $"jobs/query/{EscapeSegment(jobId)}/results?maxRecords={options.PageSize}"
+                       + (locator == null ? "" : "&locator=" + Uri.EscapeDataString(locator));
+            List<List<string>> rows;
+            using (var request = new HttpRequestMessage(HttpMethod.Get, path))
+            {
+                using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+                locator = response.Headers.TryGetValues("Sforce-Locator", out var values) ? values.FirstOrDefault() : null;
+                if (locator is "null" or "")
+                {
+                    locator = null;
+                }
+
+                rows = Csv.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+            }
+
+            if (rows.Count == 0)
+            {
+                continue;
+            }
+
+            var header = rows[0];
+            foreach (var row in rows.Skip(1))
+            {
+                var record = new Dictionary<string, string?>(header.Count, StringComparer.OrdinalIgnoreCase);
+                for (var i = 0; i < header.Count; i++)
+                {
+                    // Bulk query results don't distinguish an empty text from no value; Salesforce stores neither.
+                    record[header[i]] = i < row.Count && row[i].Length > 0 ? row[i] : null;
+                }
+
+                yield return record;
+            }
+        }
+        while (locator != null);
+    }
+
+    private async Task AbortAsync(string jobId, string kind)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Patch, $"jobs/{kind}/{EscapeSegment(jobId)}/")
+            {
+                Content = JsonContent.Create(new Dictionary<string, string> { ["state"] = "Aborted" })
+            };
+            using var _ = await SendAsync(request, sync: false, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not (OutOfMemoryException or StackOverflowException))
+        {
+            // Best effort, without hiding the cancellation: the job finishes on its own.
+        }
+    }
+
     private async Task<string> CreateIngestJobAsync(SalesforceBulkJob job, CancellationToken cancellationToken)
     {
         var body = new Dictionary<string, object?>
@@ -260,13 +390,17 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
         using var _ = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<BulkJobInfo> WaitForJobAsync(string jobId, SalesforceBulkOptions options, CancellationToken cancellationToken)
+    private Task<BulkJobInfo> WaitForJobAsync(string jobId, SalesforceBulkOptions options, CancellationToken cancellationToken)
+        => WaitForJobAsync(jobId, "ingest", options.PollInterval, options.Timeout, cancellationToken);
+
+    private async Task<BulkJobInfo> WaitForJobAsync(
+        string jobId, string kind, TimeSpan pollInterval, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var deadline = DateTimeOffset.UtcNow + options.Timeout;
-        var delay = options.PollInterval;
+        var deadline = DateTimeOffset.UtcNow + timeout;
+        var delay = pollInterval;
         while (true)
         {
-            using (var request = new HttpRequestMessage(HttpMethod.Get, $"jobs/ingest/{EscapeSegment(jobId)}/"))
+            using (var request = new HttpRequestMessage(HttpMethod.Get, $"jobs/{kind}/{EscapeSegment(jobId)}/"))
             {
                 using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
                 var info = await ReadJsonAsync<BulkJobInfo>(response, sync: false, cancellationToken).ConfigureAwait(false)
@@ -280,11 +414,11 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
             if (DateTimeOffset.UtcNow + delay > deadline)
             {
                 throw new TimeoutException(
-                    $"The Bulk API job {jobId} didn't finish within {options.Timeout}. It keeps running in Salesforce; check it in Setup > Bulk Data Load Jobs.");
+                    $"The Bulk API job {jobId} didn't finish within {timeout}. It keeps running in Salesforce; check it in Setup > Bulk Data Load Jobs.");
             }
 
             await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, options.PollInterval.Ticks * 10));
+            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, pollInterval.Ticks * 10));
         }
     }
 

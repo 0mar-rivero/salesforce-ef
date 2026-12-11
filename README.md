@@ -467,9 +467,15 @@ options.UseSalesforce(sf => { ... }, o => o.UseBulkApi(minimumRecords: 10_000));
 
 // Loading data: each entity gets its new Id (they aren't tracked).
 await context.Contacts.BulkInsertAsync(contacts);
+
+// Or upserting by external Id (IsSalesforceExternalId()): updates the matching records, creates the others.
+await context.Contacts.BulkUpsertAsync(contacts);
+
+// Reading millions of records: a query job, its results read page by page.
+await foreach (var contact in context.Contacts.Where(c => c.IsActive__c).WithBulkApi().AsAsyncEnumerable()) { ... }
 ```
 
-Bulk jobs are queued by Salesforce and take seconds to minutes, so they're only worth it for large operations. They aren't atomic: each record succeeds or fails on its own. If some fail (or a job fails), a `DbUpdateException` says how many and why, and what was already applied (inserted entities have their Ids); at the client level, a failure after some jobs completed is a `SalesforceBulkException` carrying their results. Updates send `null` as a cleared field. `BulkInsertAsync` creates the records immediately (not in `SaveChanges`); parents must already be saved, and store-generated fields aren't read back. `SalesforceBulkOptions` sets how often jobs are checked and how long to wait (1 hour by default). The client exposes the jobs directly through `ISalesforceBulkClient.RunBulkJobAsync` (insert, update, upsert, delete, hard delete). The provider uses the bulk client registered with `AddSalesforce().AddBulkClient()` (or the one `UseSalesforce(config)` creates); with `UseSalesforce(client)`, pass the same connection's bulk client with `UseBulkClient(...)`, since an application-wide one may be another org's.
+Bulk jobs are queued by Salesforce and take seconds to minutes, so they're only worth it for large operations. They aren't atomic: each record succeeds or fails on its own. If some fail (or a job fails), a `DbUpdateException` says how many and why, and what was already applied (inserted entities have their Ids); at the client level, a failure after some jobs completed is a `SalesforceBulkException` carrying their results. Updates send `null` as a cleared field. `BulkInsertAsync` creates the records immediately (not in `SaveChanges`); parents must already be saved, and store-generated fields aren't read back. `SalesforceBulkOptions` sets how often jobs are checked and how long to wait (1 hour by default). A `WithBulkApi()` query (`ToListAsync`, `AsAsyncEnumerable`, `First`...) runs as a query job, which supports filters, ordering, `Take`, parents' fields and `IncludeDeleted()`, but not counts, aggregates or `GroupBy`, `Skip`, collection includes, polymorphic parents, binary fields or `WithUserMode()`: those fail with a `NotSupportedException` (`FromSoql` text is sent as written). `BulkUpsertAsync` takes each external Id once per call. The client exposes the jobs directly through `ISalesforceBulkClient.RunBulkJobAsync` (insert, update, upsert, delete, hard delete) and `QueryAsync` (rows as field name → text). The provider uses the bulk client registered with `AddSalesforce().AddBulkClient()` (or the one `UseSalesforce(config)` creates); with `UseSalesforce(client)`, pass the same connection's bulk client with `UseBulkClient(...)`, since an application-wide one may be another org's.
 
 ## Change Data Capture and Platform Events
 
@@ -593,6 +599,7 @@ Tests in `tests/Salesforce.EntityFrameworkCore.Tests/Live` run against a real or
 | `SALESFORCE_API_VERSION` | Optional, defaults to `67.0` |
 | `SALESFORCE_JWT_USERNAME` | Optional: also test the JWT bearer flow as this user (same consumer key) |
 | `SALESFORCE_JWT_PRIVATE_KEY_FILE` | Optional: PEM private key for the JWT bearer test |
+| `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` | Optional: an Account text field marked External ID (e.g. `EfLiveExternalId__c`), for the bulk upsert test |
 
 The Run As user needs create/edit/delete permission on Account and Contact, and can create files (ContentVersion). The Change Data Capture test needs Change Data Capture enabled for Account.
 
@@ -611,7 +618,7 @@ In GitHub Actions, the **Live tests** workflow runs them on both frameworks ever
 | `SALESFORCE_JWT_USERNAME` | Optional, for the JWT bearer test |
 | `SALESFORCE_JWT_PRIVATE_KEY` | Optional: the PEM private key's contents |
 
-Without the first three, the workflow is skipped with a notice.
+Without the first three, the workflow is skipped with a notice. The bulk upsert test reads its field from the repository variable `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` (Settings → Secrets and variables → Actions → Variables).
 
 ### Releasing
 

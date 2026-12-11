@@ -181,6 +181,120 @@ public class BulkApiTests
         Assert.Equal("\"\"\n", SalesforceBulkClient.Csv.Row(["Description"], new Dictionary<string, object?> { ["Description"] = null }, clearNulls: false));
     }
 
+    private Func<HttpRequestMessage, HttpResponseMessage?> QueryJob(string finalState = "JobComplete")
+        => request => (request.Method.Method, request.RequestUri!.PathAndQuery.Replace("/services/data/v67.0/", "")) switch
+        {
+            ("POST", "jobs/query/") => Text(HttpStatusCode.OK, """{"id":"750Q","state":"UploadComplete"}""", "application/json"),
+            ("GET", "jobs/query/750Q/") => Text(HttpStatusCode.OK, _polls++ == 0
+                ? """{"id":"750Q","state":"InProgress"}"""
+                : $$"""{"id":"750Q","state":"{{finalState}}","errorMessage":"INVALID_FIELD: No such column 'Nope'"}""", "application/json"),
+            ("GET", "jobs/query/750Q/results?maxRecords=2") => WithLocator(
+                Text(HttpStatusCode.OK, "\"Id\",\"Name\",\"Account.Name\"\n\"003A\",\"Ada, \"\"the first\"\"\",\"Acme\"\n\"003B\",\"\",\"\"\n", "text/csv"), "LOC2"),
+            ("GET", "jobs/query/750Q/results?maxRecords=2&locator=LOC2") => WithLocator(
+                Text(HttpStatusCode.OK, "\"Id\",\"Name\",\"Account.Name\"\n\"003C\",\"Grace\",\"\"\n", "text/csv"), "null"),
+            ("PATCH", "jobs/query/750Q/") => Text(HttpStatusCode.OK, """{"id":"750Q","state":"Aborted"}""", "application/json"),
+            _ => null
+        };
+
+    private static HttpResponseMessage WithLocator(HttpResponseMessage response, string locator)
+    {
+        response.Headers.Add("Sforce-Locator", locator);
+        return response;
+    }
+
+    [Fact]
+    public async Task A_query_job_reads_its_results_page_by_page()
+    {
+        _override = QueryJob();
+        await using var services = BuildServices();
+        var bulk = services.GetRequiredService<ISalesforceBulkClient>();
+
+        var rows = new List<IReadOnlyDictionary<string, string?>>();
+        await foreach (var row in bulk.QueryAsync("SELECT Id, Name, Account.Name FROM Contact",
+                           new SalesforceBulkQueryOptions { PageSize = 2, PollInterval = TimeSpan.FromMilliseconds(1), IncludeDeleted = true }))
+        {
+            rows.Add(row);
+        }
+
+        Assert.Equal(["003A", "003B", "003C"], rows.Select(r => r["Id"]));
+        Assert.Equal("Ada, \"the first\"", rows[0]["Name"]);
+        Assert.Equal("Acme", rows[0]["Account.Name"]);
+        Assert.Null(rows[1]["Name"]);
+        var create = _requests.Single(r => r.Method == HttpMethod.Post);
+        Assert.Contains("\"operation\":\"queryAll\"", create.Body);
+        Assert.Contains("SELECT Id, Name, Account.Name FROM Contact", create.Body);
+    }
+
+    [Fact]
+    public async Task A_failed_query_job_reports_why()
+    {
+        _override = QueryJob("Failed");
+        await using var services = BuildServices();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in services.GetRequiredService<ISalesforceBulkClient>().QueryAsync(
+                               "SELECT Nope FROM Contact", new SalesforceBulkQueryOptions { PollInterval = TimeSpan.FromMilliseconds(1) }))
+            {
+            }
+        });
+
+        Assert.Contains("750Q failed", exception.Message);
+        Assert.Contains("No such column 'Nope'", exception.Message);
+    }
+
+    [Fact]
+    public async Task A_query_job_canceled_while_being_created_is_aborted()
+    {
+        using var cancel = new CancellationTokenSource();
+        _override = request =>
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                cancel.Cancel();
+            }
+
+            return QueryJob()(request);
+        };
+        await using var services = BuildServices();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in services.GetRequiredService<ISalesforceBulkClient>().QueryAsync("SELECT Id FROM Contact", cancellationToken: cancel.Token))
+            {
+            }
+        });
+
+        Assert.Contains(_requests, r => r.Method == HttpMethod.Patch && r.Path == "jobs/query/750Q/" && r.Body!.Contains("Aborted"));
+    }
+
+    [Fact]
+    public async Task A_canceled_query_job_is_aborted()
+    {
+        using var cancel = new CancellationTokenSource();
+        _override = request =>
+        {
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("jobs/query/750Q/"))
+            {
+                cancel.Cancel();
+                return Text(HttpStatusCode.OK, """{"id":"750Q","state":"InProgress"}""", "application/json");
+            }
+
+            return QueryJob()(request);
+        };
+        await using var services = BuildServices();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in services.GetRequiredService<ISalesforceBulkClient>().QueryAsync(
+                               "SELECT Id FROM Contact", new SalesforceBulkQueryOptions { PollInterval = TimeSpan.FromSeconds(5) }, cancel.Token))
+            {
+            }
+        });
+
+        Assert.Contains(_requests, r => r.Method == HttpMethod.Patch && r.Path == "jobs/query/750Q/" && r.Body!.Contains("Aborted"));
+    }
+
     private static HttpResponseMessage Text(HttpStatusCode status, string text, string mediaType)
         => new(status) { Content = new StringContent(text, Encoding.UTF8, mediaType) };
 

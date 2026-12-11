@@ -195,11 +195,38 @@ public static class SalesforceDbSetExtensions
     /// if some records fail, the others are still inserted (and get their Ids), and a <see cref="DbUpdateException"/>
     /// reports the failures. Parents must already be saved; store-generated fields aren't read back.
     /// </remarks>
-    public static async Task<int> BulkInsertAsync<TEntity>(
+    public static Task<int> BulkInsertAsync<TEntity>(
         this DbSet<TEntity> set,
         IEnumerable<TEntity> entities,
         SalesforceBulkOptions? options = null,
         CancellationToken cancellationToken = default)
+        where TEntity : class
+        => BulkSaveAsync(set, entities, upsert: false, options, cancellationToken);
+
+    /// <summary>
+    /// Upserts many records by their external Id (configured with <c>IsSalesforceExternalId()</c>) with Bulk API 2.0 jobs:
+    /// the record whose external Id matches is updated, or a new one is created. Each entity gets its record's Id; the
+    /// entities aren't tracked.
+    /// </summary>
+    /// <returns>The number of records upserted (created or updated).</returns>
+    /// <remarks>
+    /// As with <see cref="Upsert{TEntity}"/>, null properties aren't sent, so they leave existing values unchanged. The
+    /// records are saved when this runs, not by <c>SaveChanges</c>; jobs aren't atomic (see <see cref="BulkInsertAsync{TEntity}"/>).
+    /// </remarks>
+    public static Task<int> BulkUpsertAsync<TEntity>(
+        this DbSet<TEntity> set,
+        IEnumerable<TEntity> entities,
+        SalesforceBulkOptions? options = null,
+        CancellationToken cancellationToken = default)
+        where TEntity : class
+        => BulkSaveAsync(set, entities, upsert: true, options, cancellationToken);
+
+    private static async Task<int> BulkSaveAsync<TEntity>(
+        DbSet<TEntity> set,
+        IEnumerable<TEntity> entities,
+        bool upsert,
+        SalesforceBulkOptions? options,
+        CancellationToken cancellationToken)
         where TEntity : class
     {
         ArgumentNullException.ThrowIfNull(entities);
@@ -208,6 +235,14 @@ public static class SalesforceDbSetExtensions
         {
             return 0;
         }
+
+        var verb = upsert ? "upsert" : "insert";
+        var externalId = upsert
+            ? set.EntityType.FindSalesforceExternalIdProperty()
+              ?? throw new InvalidOperationException(
+                  $"Cannot bulk upsert '{set.EntityType.DisplayName()}': it has no external Id. Mark the property mapped to the "
+                  + "Salesforce External ID field with IsSalesforceExternalId().")
+            : null;
 
         var bulk = set.GetService<SalesforceBulkClientAccessor>().Client;
 
@@ -219,13 +254,27 @@ public static class SalesforceDbSetExtensions
             var entityType = context.Model.FindRuntimeEntityType(entity.GetType()) ?? set.EntityType;
             var key = entityType.FindPrimaryKey()?.Properties is [var keyProperty] && !keyProperty.IsShadowProperty()
                 ? keyProperty
-                : throw new InvalidOperationException($"'{entityType.DisplayName()}' needs a single Id property to be bulk inserted.");
-            if (ToProvider(key, key.GetGetter().GetClrValueUsingContainingEntity(entity)) is string { Length: > 0 })
+                : throw new InvalidOperationException($"'{entityType.DisplayName()}' needs a single Id property to be bulk {verb}ed.");
+            if (!upsert && ToProvider(key, key.GetGetter().GetClrValueUsingContainingEntity(entity)) is string { Length: > 0 })
             {
                 throw new InvalidOperationException($"A '{entityType.DisplayName()}' to bulk insert already has an Id.");
             }
 
             var fields = InsertFields(entityType, key, entity);
+            if (externalId != null)
+            {
+                // Read directly: the external Id is sent whatever its save behavior (as Upsert does).
+                var externalIdValue = externalId.GetGetter().GetClrValueUsingContainingEntity(entity);
+                if (externalIdValue is null or "")
+                {
+                    throw new InvalidOperationException(
+                        $"A '{entityType.DisplayName()}' to bulk upsert has no '{externalId.Name}': its external Id must be set.");
+                }
+
+                fields.Remove(externalId.GetSalesforceFieldName());
+                fields[externalId.GetSalesforceFieldName()] = SalesforceDatabase.ToSalesforceValue(externalId, externalIdValue);
+            }
+
             if (!fields.Keys.Any(f => string.Equals(f, "RecordTypeId", StringComparison.OrdinalIgnoreCase))
                 && await resolver.FindIdAsync(entityType, async: true, cancellationToken).ConfigureAwait(false) is { } recordTypeId)
             {
@@ -236,8 +285,10 @@ public static class SalesforceDbSetExtensions
         }
 
         // Results come back in any order, with the fields as submitted: match them to the entities by those fields
-        // (records with identical fields are interchangeable).
-        var columns = records.SelectMany(r => r.Fields.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        // (records with identical fields are interchangeable), or by external Id for an upsert.
+        var columns = externalId != null
+            ? [externalId.GetSalesforceFieldName()]
+            : records.SelectMany(r => r.Fields.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
         var pending = new Dictionary<string, Queue<(TEntity Entity, IProperty Key)>>(StringComparer.Ordinal);
         foreach (var (entity, key, fields) in records)
         {
@@ -250,6 +301,14 @@ public static class SalesforceDbSetExtensions
             queue.Enqueue((entity, key));
         }
 
+        // Results are matched by external Id: two entities with the same one would be the same record.
+        if (externalId != null && pending.FirstOrDefault(p => p.Value.Count > 1) is { Value: not null } duplicate)
+        {
+            throw new InvalidOperationException(
+                $"Several '{set.EntityType.DisplayName()}' entities to bulk upsert have the same '{externalId.Name}' ({duplicate.Key}): "
+                + "each external Id can be upserted once per call.");
+        }
+
         var objectName = set.EntityType.GetSalesforceObjectName();
         options ??= set.GetService<IDbContextOptions>().FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.BulkOptions;
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -257,7 +316,9 @@ public static class SalesforceDbSetExtensions
         try
         {
             result = await bulk.RunBulkJobAsync(
-                new SalesforceBulkJob(objectName, SalesforceBulkOperation.Insert),
+                upsert
+                    ? new SalesforceBulkJob(objectName, SalesforceBulkOperation.Upsert, externalId!.GetSalesforceFieldName())
+                    : new SalesforceBulkJob(objectName, SalesforceBulkOperation.Insert),
                 records.Select(r => (IReadOnlyDictionary<string, object?>)r.Fields).ToList(),
                 options,
                 cancellationToken).ConfigureAwait(false);
@@ -267,11 +328,11 @@ public static class SalesforceDbSetExtensions
             // Earlier jobs were applied: give their entities their Ids before reporting the failure.
             AssignIds(e.PartialResult);
             throw new DbUpdateException(
-                $"Bulk inserting {objectName} records failed: {e.Message} The {e.PartialResult.Successful.Count} records already inserted have their Ids.", e);
+                $"Bulk {verb}ing {objectName} records failed: {e.Message} The {e.PartialResult.Successful.Count} records already {verb}ed have their Ids.", e);
         }
 
         set.GetService<Microsoft.EntityFrameworkCore.Diagnostics.IDiagnosticsLogger<DbLoggerCategory.Database.Command>>()
-            .ExecutedSave([$"INSERT {objectName} ({records.Count} records, Bulk API job {string.Join(", ", result.JobIds)})"], stopwatch.Elapsed);
+            .ExecutedSave([$"{verb.ToUpperInvariant()} {objectName} ({records.Count} records, Bulk API job {string.Join(", ", result.JobIds)})"], stopwatch.Elapsed);
 
         AssignIds(result);
 
@@ -279,8 +340,8 @@ public static class SalesforceDbSetExtensions
         {
             var errors = result.Failed.Select(f => f.Error).Where(e => e != null).Distinct().Take(3);
             throw new DbUpdateException(
-                $"Bulk inserting {objectName} records failed for {result.Failed.Count + result.Unprocessed} of {records.Count} records: "
-                + $"{string.Join("; ", errors)}. The other {result.Successful.Count} were inserted and have their Ids: Bulk API jobs aren't atomic. "
+                $"Bulk {verb}ing {objectName} records failed for {result.Failed.Count + result.Unprocessed} of {records.Count} records: "
+                + $"{string.Join("; ", errors)}. The other {result.Successful.Count} were {verb}ed and have their Ids: Bulk API jobs aren't atomic. "
                 + $"See job {string.Join(", ", result.JobIds)} in Setup > Bulk Data Load Jobs.");
         }
 
