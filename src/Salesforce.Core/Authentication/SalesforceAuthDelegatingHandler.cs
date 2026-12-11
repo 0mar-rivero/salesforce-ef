@@ -18,15 +18,16 @@ public class SalesforceAuthDelegatingHandler(
     HybridCache cache)
     : DelegatingHandler
 {
-    // Salesforce sessions typically last at least an hour; refresh a little earlier. A 401 also forces a refresh.
-    // Access tokens are credentials: keep them in this process's memory only, never in a distributed cache
-    // (e.g. Redis) the application may have registered for HybridCache.
-    private readonly HybridCacheEntryOptions _cacheOptions = new()
+    private readonly SalesforceTokenProvider _tokens = new(options, serviceProvider, cache);
+    private static HybridCacheEntryOptions _cacheOptions => SalesforceTokenProvider.CacheOptions;
+
+    private ValueTask<SalesforceTokenProvider.TokenSource> GetTokenSourceAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        Expiration = TimeSpan.FromMinutes(55),
-        LocalCacheExpiration = TimeSpan.FromMinutes(55),
-        Flags = HybridCacheEntryFlags.DisableDistributedCache
-    };
+        request.Options.TryGetValue(SalesforceRequestOptions.UserContext, out var user);
+        return _tokens.GetTokenSourceAsync(user, cancellationToken);
+    }
+
+    private SalesforceTokenProvider.TokenSource GetDefaultTokenSource() => _tokens.GetDefaultTokenSource();
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -157,55 +158,5 @@ public class SalesforceAuthDelegatingHandler(
         }
 
         return clone;
-    }
-
-    /// <summary>
-    /// Where the request's token comes from: a token the user supplied (<see cref="TokenSource.Token"/>), or a flow's token
-    /// cached under <see cref="TokenSource.CacheKey"/> (per user when acting as one).
-    /// </summary>
-    private sealed record TokenSource(SalesforceToken? Token, string? CacheKey, Func<CancellationToken, Task<SalesforceToken>>? Fetch);
-
-    private async ValueTask<TokenSource> GetTokenSourceAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        request.Options.TryGetValue(SalesforceRequestOptions.UserContext, out var user);
-        if (user != null && await user.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false) is { } userToken)
-        {
-            return new TokenSource(userToken, null, null);
-        }
-
-        var authenticator = GetAuthenticator();
-        if (user?.Username is { Length: > 0 } username)
-        {
-            return authenticator is JwtBearerAuthenticator jwt
-                ? new TokenSource(null, GetCacheKey(authenticator, username), ct => jwt.GetTokenAsync(username, ct))
-                : throw new InvalidOperationException(
-                    $"Acting as a user (ISalesforceUserContext.Username) requires the JWT bearer flow, not {authenticator.GetType().Name}. "
-                    + "Configure Salesforce:Authentication:Flow = JwtBearer, or return the user's own token from GetAccessTokenAsync.");
-        }
-
-        return GetDefaultTokenSource(authenticator);
-    }
-
-    private TokenSource GetDefaultTokenSource(ISalesforceAuthenticator? authenticator = null)
-    {
-        authenticator ??= GetAuthenticator();
-        return new TokenSource(null, GetCacheKey(authenticator, options.Value.Authentication?.Username), authenticator.GetTokenAsync);
-    }
-
-    private ISalesforceAuthenticator GetAuthenticator()
-        => options.Value.Authentication switch
-        {
-            null => serviceProvider.GetService<ISalesforceAuthenticator>()
-                    ?? throw new InvalidOperationException(
-                        "No Salesforce authentication is configured. Set Salesforce:Authentication, or register a custom ISalesforceAuthenticator."),
-            { Flow: var flow } => serviceProvider.GetKeyedService<ISalesforceAuthenticator>(flow.ToString())
-                                  ?? throw new InvalidOperationException($"No Salesforce authenticator is registered for the {flow} flow.")
-        };
-
-    private string GetCacheKey(ISalesforceAuthenticator authenticator, string? username)
-    {
-        var config = options.Value;
-        // Usernames are case-insensitive: one cache entry (and token) per user.
-        return $"SalesforceToken:{authenticator.GetType().FullName}:{config.DomainUrl}:{config.Authentication?.ClientId}:{username?.ToLowerInvariant()}";
     }
 }
