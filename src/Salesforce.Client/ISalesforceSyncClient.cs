@@ -24,6 +24,9 @@ public interface ISalesforceSyncClient
     /// <inheritdoc cref="ISalesforceClient.ExecuteSoqlIncludingDeletedAsync" />
     SalesforceQueryResult ExecuteSoqlIncludingDeleted(string soql, CancellationToken cancellationToken = default);
 
+    /// <inheritdoc cref="ISalesforceClient.SearchAsync" />
+    SalesforceQueryResult Search(string sosl, CancellationToken cancellationToken = default);
+
     /// <inheritdoc cref="ISalesforceClient.GetNextRecordsAsync" />
     SalesforceQueryResult GetNextRecords(string nextRecordsUrl, CancellationToken cancellationToken = default);
 

@@ -32,6 +32,11 @@ public class SalesforceQuerySqlGenerator
                 : ComposeRaw(text, soql, parameterValues);
         }
 
+        if (soql.IsSearch)
+        {
+            return GenerateSearch(soql, parameterValues);
+        }
+
         var builder = new StringBuilder("SELECT ");
 
         if (soql.IsCount)
@@ -81,6 +86,116 @@ public class SalesforceQuerySqlGenerator
         if (soql.Offset != null)
         {
             builder.Append(" OFFSET ").Append(GenerateInteger(soql.Offset, parameterValues));
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// A SOSL search: <c>FIND {terms} IN ALL FIELDS RETURNING Object(fields WHERE ... ORDER BY ... LIMIT n OFFSET m)</c>.
+    /// </summary>
+    private string GenerateSearch(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        string? unsupported = soql switch
+        {
+            { IsCount: true } or { CountsRows: true } => "counted (use ToList().Count)",
+            _ when soql.IsAggregate => "grouped or aggregated",
+            _ when soql.Projection.Any(f => f.Subquery != null) => "combined with child relationships (Include of a collection, or a subquery in Select)",
+            _ when soql.Projection.Any(f => f.PolymorphicType != null) => "combined with polymorphic parents (TYPEOF)",
+            _ when soql.Predicate != null && ContainsSemiJoin(soql.Predicate) => "filtered by child records (Any) or by subqueries",
+            _ => null
+        };
+        if (unsupported != null)
+        {
+            throw new InvalidOperationException($"A Search() query can't be {unsupported}: SOSL doesn't support it.");
+        }
+
+        var builder = new StringBuilder("FIND {")
+            .Append(GenerateSearchTerms(soql.SearchTerms!, parameterValues))
+            .Append("} IN ")
+            .Append(soql.SearchScope switch
+            {
+                SalesforceSearchScope.NameFields => "NAME",
+                SalesforceSearchScope.EmailFields => "EMAIL",
+                SalesforceSearchScope.PhoneFields => "PHONE",
+                SalesforceSearchScope.SidebarFields => "SIDEBAR",
+                _ => "ALL"
+            })
+            .Append(" FIELDS RETURNING ")
+            .Append(soql.ObjectName)
+            .Append('(');
+
+        var items = GenerateSelectItems(soql, parameterValues).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        builder.AppendJoin(", ", items.Count > 0 ? items : ["Id"]);
+
+        if (soql.Predicate != null)
+        {
+            builder.Append(" WHERE ").Append(GeneratePredicate(soql.Predicate, parameterValues));
+        }
+
+        if (soql.Orderings.Count > 0)
+        {
+            builder.Append(" ORDER BY ")
+                .AppendJoin(", ", soql.Orderings.Select(o => $"{o.Field.Expression} {(o.IsAscending ? "ASC" : "DESC")}"));
+        }
+
+        if (soql.Limit != null)
+        {
+            builder.Append(" LIMIT ").Append(GenerateInteger(soql.Limit, parameterValues));
+        }
+
+        if (soql.Offset != null)
+        {
+            builder.Append(" OFFSET ").Append(GenerateInteger(soql.Offset, parameterValues));
+        }
+
+        return builder.Append(')').ToString();
+    }
+
+    private static bool ContainsSemiJoin(SoqlNode node)
+        => node switch
+        {
+            SoqlSemiJoin => true,
+            SoqlBinary binary => ContainsSemiJoin(binary.Left) || ContainsSemiJoin(binary.Right),
+            SoqlNot not => ContainsSemiJoin(not.Operand),
+            _ => false
+        };
+
+    /// <summary>
+    /// The search terms, kept inside the braces: an unescaped brace and a trailing backslash (which would escape the
+    /// closing brace) are escaped; everything else, wildcards and operators included, is passed as written.
+    /// </summary>
+    private static string GenerateSearchTerms(Expression terms, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (Placeholder(terms, parameterValues) is { } placeholder)
+        {
+            return placeholder;
+        }
+
+        var text = ResolveRawValue(terms, parameterValues) as string;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            throw new InvalidOperationException("The terms of a Search() must not be null or blank.");
+        }
+
+        var builder = new StringBuilder(text.Length + 4);
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '\\')
+            {
+                // An escape sequence (\*, \{) is kept; a backslash at the end is escaped itself.
+                builder.Append(c).Append(i + 1 < text.Length ? text[++i] : '\\');
+            }
+            else
+            {
+                if (c is '{' or '}')
+                {
+                    builder.Append('\\');
+                }
+
+                builder.Append(c);
+            }
         }
 
         return builder.ToString();
@@ -185,7 +300,7 @@ public class SalesforceQuerySqlGenerator
 
         // Splitting an IN list is only equivalent when every row matches at most one batch and nothing depends on
         // seeing all rows at once (ordering, paging, aggregates).
-        if (soql is { IsRaw: false, Predicate: not null, Orderings.Count: 0, HasLimitOrOffset: false, IsAggregate: false }
+        if (soql is { IsRaw: false, IsSearch: false, Predicate: not null, Orderings.Count: 0, HasLimitOrOffset: false, IsAggregate: false }
             && FindLargestInList(soql.Predicate, parameterValues) is var (node, field, literals))
         {
             SoqlExpression WithLiterals(IReadOnlyList<string> batch)
@@ -264,7 +379,8 @@ public class SalesforceQuerySqlGenerator
         }
 
         var idField = SoqlExpression.CreateField(keyProperty);
-        static bool IsSimple(SoqlField f) => f is { IsPlainField: true, Alias: null, PolymorphicType: null, Subquery: null };
+        // Record-type-checked parent fields stay with their check in the first query.
+        static bool IsSimple(SoqlField f) => f is { IsPlainField: true, Alias: null, PolymorphicType: null, Subquery: null, RecordTypePath: null };
 
         var movable = soql.Projection.Where(IsSimple)
             .Where(f => !string.Equals(f.Name, idField.Name, StringComparison.OrdinalIgnoreCase))
@@ -288,7 +404,7 @@ public class SalesforceQuerySqlGenerator
         }
 
         // The others: by Id, leaving half the length for the Id list (split further by the IN-list batching).
-        var byId = soql.WithOrderings([]).WithLimit(null).WithOffset(null)
+        var byId = soql.AsSearch(null, default).WithOrderings([]).WithLimit(null).WithOffset(null)
             .ReplacePredicate(new SoqlIn(idField, [new SoqlValue(Expression.Constant("001000000000000AAA"), null)]));
         var rest = new List<SoqlExpression>();
         while (queue.Count > 0)
@@ -421,6 +537,7 @@ public class SalesforceQuerySqlGenerator
                 ? $"{inParameter.Field.Expression} IN :{((QueryParameterExpression)inParameter.Collection.Value).Name}"
                 : GenerateIn(inParameter.Field, FormatCollection(inParameter, parameterValues)),
             SoqlInLiterals literals => GenerateIn(literals.Field, literals.Literals),
+            SoqlIncludes includes => GenerateIncludes(includes, parameterValues),
             SoqlPolymorphicComparison polymorphic => GeneratePredicate(ExpandPolymorphic(polymorphic, parameterValues), parameterValues),
             SoqlSemiJoin semiJoin =>
                 $"{semiJoin.Field.Expression} {(semiJoin.Negated ? "NOT IN" : "IN")} ({Generate(semiJoin.Subquery, parameterValues)})",
@@ -440,8 +557,8 @@ public class SalesforceQuerySqlGenerator
         var nullMatches = node.Comparison.Operator == "=" ? isNull : !isNull;
 
         return nullMatches
-            ? new SoqlBinary("OR", SoqlTranslator.PolymorphicTypeCheck(node.Path, node.Type, equal: false), node.Comparison)
-            : new SoqlBinary("AND", SoqlTranslator.PolymorphicTypeCheck(node.Path, node.Type), node.Comparison);
+            ? new SoqlBinary("OR", SoqlTranslator.TypeCheck(node.Path, node.Type, node.IsRecordType, equal: false), node.Comparison)
+            : new SoqlBinary("AND", SoqlTranslator.TypeCheck(node.Path, node.Type, node.IsRecordType, equal: true), node.Comparison);
     }
 
     private static string GenerateValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
@@ -545,6 +662,42 @@ public class SalesforceQuerySqlGenerator
             : throw new InvalidOperationException($"The collection used in Contains() for field '{inParameter.Field.Name}' is not enumerable.");
     }
 
+    private string GenerateIncludes(SoqlIncludes includes, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        var values = new List<string>();
+        foreach (var value in includes.Values)
+        {
+            if (Placeholder(value.Value, parameterValues) is { } placeholder)
+            {
+                values.Add(placeholder);
+                continue;
+            }
+
+            switch (ResolveValue(value, parameterValues))
+            {
+                // HasFlag(None) is true for every value, as in C#.
+                case Enum flags when SalesforcePicklist.ToStoreValue(flags) == null:
+                    return GeneratePredicate(new SoqlBool(!includes.Excludes), parameterValues);
+
+                case null or "":
+                    throw new InvalidOperationException(
+                        $"The value looked for in the multi-select picklist '{includes.Field.Name}' must not be null or empty.");
+
+                // INCLUDES ('a;b') means both a and b, but no selected value of a collection can contain ';'.
+                case string text when text.Contains(';'):
+                    throw new InvalidOperationException(
+                        $"The value '{text}' looked for in the multi-select picklist '{includes.Field.Name}' contains a semicolon, "
+                        + "which separates values. Look for each value with its own Contains().");
+
+                case var resolved:
+                    values.Add(FormatLiteral(resolved));
+                    break;
+            }
+        }
+
+        return $"{includes.Field.Expression} {(includes.Excludes ? "EXCLUDES" : "INCLUDES")} ({string.Join(", ", values)})";
+    }
+
     private static string GenerateIn(SoqlField field, IReadOnlyList<string> literals)
         // SOQL rejects "IN ()". No record has a null Id, so this is an always-false condition.
         => literals.Count == 0
@@ -618,7 +771,9 @@ public class SalesforceQuerySqlGenerator
             TimeOnly t => FormatTime(t),
             TimeSpan ts => FormatTime(ts),
             Guid g => $"'{g}'",
-            Enum e => $"'{EscapeString(SalesforcePicklist.ToValue(e))}'",
+            Enum e => SalesforcePicklist.ToStoreValue(e) is { } picklist ? $"'{EscapeString(picklist)}'" : "null",
+            // A multi-select picklist's values: 'Golf;Tennis'.
+            IEnumerable<string?> values => SalesforceMultiSelect.Join(values) is { } joined ? $"'{EscapeString(joined)}'" : "null",
             float f => f.ToString("0.##########", CultureInfo.InvariantCulture),
             double d => d.ToString("0.###############", CultureInfo.InvariantCulture),
             IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),

@@ -55,8 +55,10 @@ public static class ServiceCollectionSalesforceClientExtensions
 
             services.AddHybridCache();
             services.TryAddSingleton<SalesforceApiLimits>();
+            services.TryAddSingleton(sp => new SalesforceClientMetrics(
+                sp.GetRequiredService<SalesforceApiLimits>(), sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
 
-            // Handler order (outermost first): limit tracking -> retries/timeouts -> authentication.
+            // Handler order (outermost first): tracing -> limit tracking -> retries/timeouts -> authentication.
             // Retries therefore go through authentication again, and limits are read from the final response.
             // Every handler below supports synchronous Send, so synchronous EF Core calls can use synchronous I/O.
             var client = services.AddHttpClient(nameof(ISalesforceClient), (sp, c) =>
@@ -74,6 +76,7 @@ public static class ServiceCollectionSalesforceClientExtensions
 
             client.AddTypedClient<ISalesforceClient>(http => new SalesforceClient(http) { SupportsSynchronousIO = true });
 
+            client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceTelemetryHandler>(sp));
             client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceLimitInfoHandler>(sp));
 
             client.AddResilienceHandler("salesforce", static (pipeline, context) =>

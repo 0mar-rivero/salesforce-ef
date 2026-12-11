@@ -16,6 +16,7 @@ public static class SalesforceAnnotationNames
     public const string RelationshipName = Prefix + "RelationshipName";
     public const string ExternalId = Prefix + "ExternalId";
     public const string FieldPrefix = Prefix + "FieldPrefix";
+    public const string RecordType = Prefix + "RecordType";
 }
 
 /// <summary>
@@ -38,6 +39,28 @@ public static class SalesforceModelExtensions
     public static EntityTypeBuilder<TEntity> ToSalesforceObject<TEntity>(this EntityTypeBuilder<TEntity> builder, string objectName)
         where TEntity : class
         => (EntityTypeBuilder<TEntity>)ToSalesforceObject((EntityTypeBuilder)builder, objectName);
+
+    /// <summary>
+    /// Maps the entity to the records of one record type of its object, by the record type's developer name (e.g.
+    /// <c>Enterprise</c>): queries return only those records (<c>RecordType.DeveloperName = 'Enterprise'</c>), and
+    /// inserts create records of that type (setting <c>RecordTypeId</c>, looked up once per context, unless the entity
+    /// sets it). Map other entity types to the same object for its other record types, or for all of its records.
+    /// </summary>
+    public static EntityTypeBuilder HasSalesforceRecordType(this EntityTypeBuilder builder, string developerName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(developerName);
+        builder.HasAnnotation(SalesforceAnnotationNames.RecordType, developerName);
+        return builder;
+    }
+
+    /// <inheritdoc cref="HasSalesforceRecordType(EntityTypeBuilder, string)" />
+    public static EntityTypeBuilder<TEntity> HasSalesforceRecordType<TEntity>(this EntityTypeBuilder<TEntity> builder, string developerName)
+        where TEntity : class
+        => (EntityTypeBuilder<TEntity>)HasSalesforceRecordType((EntityTypeBuilder)builder, developerName);
+
+    /// <summary>The developer name of the record type the entity is mapped to with <c>HasSalesforceRecordType</c>, if any.</summary>
+    public static string? GetSalesforceRecordType(this IReadOnlyEntityType entityType)
+        => entityType.FindAnnotation(SalesforceAnnotationNames.RecordType)?.Value as string;
 
     /// <summary>
     /// Maps the property to a Salesforce field API name, e.g. <c>Industry</c> or <c>Amount__c</c>.

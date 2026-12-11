@@ -13,7 +13,7 @@ const string Usage = """
       --output <dir>           Output directory (default: current directory).
       --namespace <name>       Namespace of the generated code (default: SalesforceModels).
       --context <name>         DbContext class name (default: SalesforceContext).
-      --enums                  Generate enums for picklists (default: strings).
+      --enums                  Generate enums for picklists ([Flags] for multi-select).
       --no-concurrency         Don't use LastModifiedDate as a concurrency token.
       --force                  Overwrite existing files.
       --domain <url>           My Domain URL, e.g. https://acme.my.salesforce.com

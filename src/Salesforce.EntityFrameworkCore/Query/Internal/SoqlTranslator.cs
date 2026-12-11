@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Salesforce.EntityFrameworkCore.Query.Expressions;
+using Salesforce.EntityFrameworkCore.Storage.Internal;
 
 namespace Salesforce.EntityFrameworkCore.Query.Internal;
 
@@ -259,6 +260,7 @@ public class SoqlTranslator(
                 return NonConjunctive(() => TranslatePredicate(not.Operand)) switch
                 {
                     SoqlBool b => new SoqlBool(!b.Value),
+                    SoqlIncludes includes => includes with { Excludes = !includes.Excludes },
                     SoqlSemiJoin semiJoin => semiJoin with { Negated = !semiJoin.Negated },
                     { } operand => new SoqlNot(operand),
                     null => null
@@ -404,6 +406,15 @@ public class SoqlTranslator(
             return TranslateSemiJoin(call.Arguments[0], call.Arguments.Count == 2 ? call.Arguments[1] : null);
         }
 
+        // a.Interests.HasFlag(Interest.Golf) on a [Flags] enum multi-select picklist => Interests INCLUDES ('Golf')
+        if (method.Name == nameof(Enum.HasFlag) && method.DeclaringType == typeof(Enum) && call.Object != null
+            && TranslateField(call.Object) is { } flagsField && SalesforceMultiSelect.IsFlagsEnum(flagsField.ProviderClrType))
+        {
+            return TranslateValue(StripConvert(call.Arguments[0]), flagsField) is SoqlValue flag
+                ? Polymorphic(flagsField, new SoqlIncludes(flagsField, [flag], Excludes: false), nullMatches: false)
+                : null;
+        }
+
         // values.Contains(a.Field): Enumerable.Contains, List<T>.Contains or MemoryExtensions.Contains
         if (method.Name == nameof(Enumerable.Contains))
         {
@@ -413,6 +424,16 @@ public class SoqlTranslator(
                 { Object: not null, Arguments.Count: 1 } => (call.Object, call.Arguments[0]),
                 _ => (null, null)
             };
+
+            // a.Interests.Contains("Golf") on a multi-select picklist => Interests INCLUDES ('Golf')
+            if (collection != null && item != null
+                && TranslateField(StripSpanConversion(collection)) is { } multiSelect
+                && SalesforceMultiSelect.IsStringCollection(multiSelect.ProviderClrType))
+            {
+                return TranslateValue(item, null) is SoqlValue value
+                    ? Polymorphic(multiSelect, new SoqlIncludes(multiSelect, [value], Excludes: false), nullMatches: false)
+                    : null;
+            }
 
             if (collection != null && item != null && TranslateField(item) is { IsPlainField: true } inField)
             {
@@ -425,6 +446,15 @@ public class SoqlTranslator(
         return null;
     }
 
+    /// <summary>
+    /// <c>What.Type = 'Account'</c> for a polymorphic relationship, or <c>Account.RecordType.DeveloperName = 'Enterprise'</c>
+    /// for a parent mapped to a record type.
+    /// </summary>
+    public static SoqlNode TypeCheck(string path, string type, bool isRecordType, bool equal)
+        => isRecordType
+            ? new SoqlBinary(equal ? "=" : "!=", new SoqlField(path + ".RecordType.DeveloperName", typeof(string), null), new SoqlValue(Expression.Constant(type), null))
+            : PolymorphicTypeCheck(path, type, equal);
+
     /// <summary><c>What.Type = 'Account'</c>: the polymorphic relationship's parent is of this type.</summary>
     public static SoqlNode PolymorphicTypeCheck(string path, string type, bool equal = true)
         => new SoqlBinary(equal ? "=" : "!=", new SoqlField(path + ".Type", typeof(string), null), new SoqlValue(Expression.Constant(type), null));
@@ -436,6 +466,14 @@ public class SoqlTranslator(
     /// </summary>
     private SoqlNode? Polymorphic(SoqlField field, SoqlNode node, bool nullMatches)
     {
+        // A field of a parent mapped to a record type: the same, with the parent's record type.
+        if (field is { PolymorphicType: null, RecordType: { } recordType, RecordTypePath: { } recordTypePath })
+        {
+            return nullMatches
+                ? new SoqlBinary("OR", TypeCheck(recordTypePath, recordType, isRecordType: true, equal: false), node)
+                : new SoqlBinary("AND", TypeCheck(recordTypePath, recordType, isRecordType: true, equal: true), node);
+        }
+
         if (field.PolymorphicType is not { } type)
         {
             return node;
@@ -459,6 +497,13 @@ public class SoqlTranslator(
     /// </summary>
     private SoqlNode? PolymorphicComparison(SoqlField field, SoqlBinary comparison, SoqlNode value)
     {
+        if (field is { PolymorphicType: null, RecordType: { } recordType, RecordTypePath: { } recordTypePath })
+        {
+            return comparison.Operator is ("=" or "!=") && value is SoqlValue recordTypeValue
+                ? new SoqlPolymorphicComparison(recordTypePath, recordType, comparison, recordTypeValue, IsRecordType: true)
+                : Polymorphic(field, comparison, nullMatches: false);
+        }
+
         if (field.PolymorphicType is not { } type || comparison.Operator is not ("=" or "!=") || value is not SoqlValue soqlValue)
         {
             return Polymorphic(field, comparison, nullMatches: false);

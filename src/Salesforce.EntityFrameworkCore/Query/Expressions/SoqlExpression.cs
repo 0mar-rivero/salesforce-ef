@@ -44,6 +44,16 @@ public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Pro
     /// <summary>The field's name relative to the polymorphic relationship, e.g. <c>Name</c> for <c>What.Name</c>.</summary>
     public string PolymorphicLeaf => PolymorphicPath == null ? Name : Name[(PolymorphicPath.Length + 1)..];
 
+    /// <summary>
+    /// For a field of a parent mapped to a record type (<c>HasSalesforceRecordType</c>): the record type's developer
+    /// name. The field reads as null when the parent at <see cref="RecordTypePath"/> is of another record type, so such a
+    /// parent isn't loaded as this entity.
+    /// </summary>
+    public string? RecordType { get; init; }
+
+    /// <summary>The parent relationship path checked for <see cref="RecordType"/>, e.g. <c>Account</c>.</summary>
+    public string? RecordTypePath { get; init; }
+
     public bool IsPlainField => Function == null && Subquery == null;
 
     /// <summary>Name of the property holding the value in a JSON record.</summary>
@@ -83,6 +93,12 @@ public sealed record SoqlLike(SoqlField Field, SoqlValue Pattern, SoqlLikeKind K
 /// <summary><c>Field IN (...)</c>; <paramref name="Values"/> holds the values (constants or parameters).</summary>
 public sealed record SoqlIn(SoqlField Field, IReadOnlyList<SoqlValue> Values) : SoqlNode;
 
+/// <summary>
+/// <c>Field INCLUDES ('a;b')</c> on a multi-select picklist: the field has all of a value's selections (several values
+/// are ORed). <c>EXCLUDES</c> when <paramref name="Excludes"/>.
+/// </summary>
+public sealed record SoqlIncludes(SoqlField Field, IReadOnlyList<SoqlValue> Values, bool Excludes) : SoqlNode;
+
 /// <summary><c>Field IN :collection</c> where the collection is a query parameter.</summary>
 public sealed record SoqlInParameter(SoqlField Field, SoqlValue Collection) : SoqlNode;
 
@@ -92,7 +108,11 @@ public sealed record SoqlInParameter(SoqlField Field, SoqlValue Collection) : So
 /// <c>Type != T OR filter</c> when a null field satisfies the comparison, which for a parameter is only known when
 /// the query runs.
 /// </summary>
-public sealed record SoqlPolymorphicComparison(string Path, string Type, SoqlBinary Comparison, SoqlValue Value) : SoqlNode;
+/// <remarks>
+/// With <paramref name="IsRecordType"/>, the same for a field of a parent mapped to a record type: <paramref name="Type"/>
+/// is the record type's developer name, checked with <c>Path.RecordType.DeveloperName</c>.
+/// </remarks>
+public sealed record SoqlPolymorphicComparison(string Path, string Type, SoqlBinary Comparison, SoqlValue Value, bool IsRecordType = false) : SoqlNode;
 
 /// <summary><c>Field IN (...)</c> with pre-formatted literals, used when a long IN list is split into batches.</summary>
 public sealed record SoqlInLiterals(SoqlField Field, IReadOnlyList<string> Literals) : SoqlNode;
@@ -214,6 +234,23 @@ public class SoqlExpression : Expression
         var copy = Copy();
         copy.RawSoql = soql;
         copy.RawArguments = arguments;
+        return copy;
+    }
+
+    /// <summary>For <c>Search</c>: the SOSL search terms (a constant or a query parameter).</summary>
+    public Expression? SearchTerms { get; private set; }
+
+    /// <summary>For <c>Search</c>: the fields searched.</summary>
+    public SalesforceSearchScope SearchScope { get; private set; }
+
+    /// <summary>A SOSL search (<c>FIND {...} RETURNING Object(...)</c>) instead of a SOQL query.</summary>
+    public bool IsSearch => SearchTerms != null;
+
+    public SoqlExpression AsSearch(Expression? terms, SalesforceSearchScope scope)
+    {
+        var copy = Copy();
+        copy.SearchTerms = terms;
+        copy.SearchScope = scope;
         return copy;
     }
 
@@ -346,13 +383,35 @@ public class SoqlExpression : Expression
     {
         offset = Projection.Count;
         var copy = Copy();
+
+        // A parent mapped to a record type is null when it's of another type.
+        var recordType = entityType.GetSalesforceRecordType();
+        if (recordType != null && polymorphicType != null)
+        {
+            // TYPEOF branches can't select the parent's record type, so it couldn't be checked.
+            throw new InvalidOperationException(
+                $"'{entityType.DisplayName()}' is mapped to the record type '{recordType}', so it can't be the parent of the "
+                + $"polymorphic relationship '{path}': SOQL can't check a polymorphic parent's record type. Use an entity type "
+                + "without HasSalesforceRecordType in the polymorphic lookup's allowed types.");
+        }
+
+        optional |= recordType != null;
         var fields = CreateEntityProjection(entityType, path, optional);
         if (polymorphicType != null)
         {
             fields = fields.Select(f => f with { PolymorphicType = polymorphicType, PolymorphicPath = path }).ToList();
         }
 
-        copy.Projection = [..Projection, ..fields];
+        if (recordType != null)
+        {
+            fields = fields.Select(f => f with { RecordType = recordType, RecordTypePath = path }).ToList();
+            copy.Projection = [..Projection, ..fields, new SoqlField(path + ".RecordType.DeveloperName", typeof(string), null) { IsOptional = true, RecordTypePath = path }];
+        }
+        else
+        {
+            copy.Projection = [..Projection, ..fields];
+        }
+
         copy.Blocks = [..Blocks, new SoqlEntityBlock(entityType, offset, path, optional, polymorphicType)];
         return copy;
     }

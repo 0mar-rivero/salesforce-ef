@@ -27,6 +27,7 @@ public class SalesforceScaffolderTests
         new("Name", "string", Nillable: false, Label: "Account Name"),
         new("Type", "picklist", PicklistValues: [new("Customer - Direct"), new("Partner"), new("Old", Active: false)]),
         new("AnnualRevenue", "currency"),
+        new("Regions__c", "multipicklist", PicklistValues: [new("EMEA"), new("North America"), new("Old", Active: false)]),
         new("NumberOfEmployees", "int"),
         new("BillingAddress", "address", Createable: false, Updateable: false),
         new("BillingCity", "string", CompoundFieldName: "BillingAddress"),
@@ -203,6 +204,26 @@ public class SalesforceScaffolderTests
                             NotStarted,
                         """.ReplaceLineEndings(), task);
         Assert.Contains("    Completed,", task);
+    }
+
+    [Fact]
+    public async Task Multi_select_picklists_are_string_arrays_or_flags_enums()
+    {
+        var plain = (await ScaffoldAsync()).Single(f => f.FileName == "Account.cs").Content;
+        Assert.Contains("public string[] Regions { get; set; } = [];", plain);
+
+        var account = (await ScaffoldAsync(enums: true)).Single(f => f.FileName == "Account.cs").Content;
+        Assert.Contains("public AccountRegions Regions { get; set; }", account);
+        Assert.Contains("""
+                            [Flags]
+                            public enum AccountRegions : long
+                            {
+                                None = 0,
+                                EMEA = 1L << 0,
+                                [JsonStringEnumMemberName("North America")]
+                                NorthAmerica = 1L << 1,
+                            }
+                            """.ReplaceLineEndings(), account);
     }
 
     [Fact]

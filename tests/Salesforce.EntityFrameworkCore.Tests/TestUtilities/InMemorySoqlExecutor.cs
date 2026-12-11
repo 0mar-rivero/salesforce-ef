@@ -329,7 +329,7 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
         }
 
         /// <summary>Formats a value the way the Salesforce REST API returns it.</summary>
-        public static object Format(object value)
+        public static object? Format(object value)
             => value switch
             {
                 DateTime dt => DateTime.SpecifyKind(dt, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'+0000'", CultureInfo.InvariantCulture),
@@ -337,7 +337,7 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
                 DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 TimeOnly t => SalesforceQuerySqlGenerator.FormatTime(t),
                 TimeSpan ts => SalesforceQuerySqlGenerator.FormatTime(ts),
-                Enum e => SalesforcePicklist.ToValue(e),
+                Enum e => SalesforcePicklist.ToStoreValue(e),
                 char c => c.ToString(),
                 Guid g => g.ToString(),
                 _ => value

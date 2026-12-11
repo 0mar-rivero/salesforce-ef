@@ -64,6 +64,36 @@ public static class SalesforceQueryableExtensions
         return CreateFromSoql(source, soql, []);
     }
 
+    /// <summary>
+    /// Searches the object's records with SOSL, e.g. <c>context.Accounts.Search("acme*")</c> runs
+    /// <c>FIND {acme*} IN ALL FIELDS RETURNING Account(...)</c>. Compose <c>Where</c>, <c>OrderBy</c>, <c>Take</c>,
+    /// <c>Skip</c> and <c>Select</c> onto it; they go into the <c>RETURNING</c> clause.
+    /// </summary>
+    /// <param name="terms">
+    /// A SOSL search expression: words, <c>*</c> and <c>?</c> wildcards, <c>"quoted phrases"</c>, and <c>AND</c>,
+    /// <c>OR</c>, <c>AND NOT</c>. To search for user input as plain text, pass <see cref="SalesforceSearch.Escape"/>(input).
+    /// </param>
+    /// <param name="scope">The fields searched.</param>
+    /// <remarks>
+    /// Salesforce's search index updates shortly after records change, so a record just saved may not be found yet. A
+    /// search returns at most 2,000 records, can't be counted or grouped, and can't read child relationships.
+    /// </remarks>
+    public static IQueryable<TEntity> Search<TEntity>(
+        this DbSet<TEntity> source, string terms, SalesforceSearchScope scope = SalesforceSearchScope.AllFields)
+        where TEntity : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(terms);
+
+        var queryable = (IQueryable)source;
+        var root = (EntityQueryRootExpression)queryable.Expression;
+
+        // A member of a constant holder, like a captured variable, so EF Core extracts it as a parameter.
+        var termsExpression = Expression.Field(Expression.Constant(new FromSoqlArgument(terms)), nameof(FromSoqlArgument.Value));
+
+        return queryable.Provider.CreateQuery<TEntity>(
+            new SoslQueryRootExpression(root.QueryProvider!, root.EntityType, termsExpression, scope));
+    }
+
     private static IQueryable<TEntity> CreateFromSoql<TEntity>(DbSet<TEntity> source, string format, object?[] arguments)
         where TEntity : class
     {
@@ -82,6 +112,52 @@ public static class SalesforceQueryableExtensions
 
         return queryable.Provider.CreateQuery<TEntity>(
             new FromSoqlQueryRootExpression(root.QueryProvider!, root.EntityType, format, argumentExpressions));
+    }
+}
+
+/// <summary>The fields a SOSL search (<c>Search</c>) looks in: its <c>IN ... FIELDS</c> clause.</summary>
+public enum SalesforceSearchScope
+{
+    /// <summary>All searchable fields (<c>IN ALL FIELDS</c>).</summary>
+    AllFields,
+
+    /// <summary>Name fields (<c>IN NAME FIELDS</c>).</summary>
+    NameFields,
+
+    /// <summary>Email fields (<c>IN EMAIL FIELDS</c>).</summary>
+    EmailFields,
+
+    /// <summary>Phone fields (<c>IN PHONE FIELDS</c>).</summary>
+    PhoneFields,
+
+    /// <summary>The fields Salesforce's global search uses (<c>IN SIDEBAR FIELDS</c>).</summary>
+    SidebarFields
+}
+
+/// <summary>Helpers for SOSL searches.</summary>
+public static class SalesforceSearch
+{
+    private const string ReservedCharacters = "?&|!{}[]()^~*:\\\"'+-";
+
+    /// <summary>
+    /// Escapes SOSL's reserved characters (<c>? &amp; | ! { } [ ] ( ) ^ ~ * : \ " ' + -</c>), so that text, such as
+    /// user input, is searched for as written instead of as wildcards and operators.
+    /// </summary>
+    public static string Escape(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var builder = new System.Text.StringBuilder(text.Length + 8);
+        foreach (var c in text)
+        {
+            if (ReservedCharacters.Contains(c))
+            {
+                builder.Append('\\');
+            }
+
+            builder.Append(c);
+        }
+
+        return builder.ToString();
     }
 }
 
