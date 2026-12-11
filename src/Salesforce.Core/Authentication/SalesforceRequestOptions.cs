@@ -8,4 +8,10 @@ public static class SalesforceRequestOptions
 
     /// <summary>The request's content can only be sent once (a stream): it isn't resent after a 401.</summary>
     public static readonly HttpRequestOptionsKey<bool> NotReplayable = new("Salesforce.NotReplayable");
+
+    /// <summary>
+    /// The request has effects although its method is safe (anonymous Apex is a GET): it isn't retried after a timeout or
+    /// a transient error, since Salesforce may have run it already.
+    /// </summary>
+    public static readonly HttpRequestOptionsKey<bool> NoRetry = new("Salesforce.NoRetry");
 }

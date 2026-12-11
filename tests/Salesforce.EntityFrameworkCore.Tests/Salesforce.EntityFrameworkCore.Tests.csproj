@@ -37,6 +37,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Salesforce.Tooling\Salesforce.Tooling.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore.Generators\Salesforce.EntityFrameworkCore.Generators.csproj" OutputItemType="Analyzer" />
     <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore.PubSub\Salesforce.EntityFrameworkCore.PubSub.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore\Salesforce.EntityFrameworkCore.csproj" />

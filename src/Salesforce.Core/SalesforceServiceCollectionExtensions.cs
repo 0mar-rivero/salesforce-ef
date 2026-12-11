@@ -130,8 +130,14 @@ public sealed class SalesforceBuilder(IServiceCollection services)
                     UseJitter = true
                 };
 
-                // POST/PATCH/DELETE may have been applied even if the response was lost; never resend them.
+                // POST/PATCH/DELETE may have been applied even if the response was lost; never resend them, nor requests
+                // marked NoRetry (a GET with effects).
                 retry.DisableForUnsafeHttpMethods();
+                var shouldHandle = retry.ShouldHandle;
+                retry.ShouldHandle = args => args.Context.GetRequestMessage() is { } request
+                                             && request.Options.TryGetValue(SalesforceRequestOptions.NoRetry, out var noRetry) && noRetry
+                    ? PredicateResult.False()
+                    : shouldHandle(args);
                 pipeline.AddRetry(retry);
             }
 
