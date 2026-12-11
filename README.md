@@ -407,12 +407,33 @@ Tests in `tests/Salesforce.EntityFrameworkCore.Tests/Live` run against a real or
 | `SALESFORCE_JWT_USERNAME` | Optional: also test the JWT bearer flow as this user (same consumer key) |
 | `SALESFORCE_JWT_PRIVATE_KEY_FILE` | Optional: PEM private key for the JWT bearer test |
 
-The Run As user needs create/edit/delete permission on Account and Contact.
+The Run As user needs create/edit/delete permission on Account and Contact, and can create files (ContentVersion).
 
 ```powershell
 $env:SALESFORCE_LIVE_TESTS = "1"   # plus the connection variables
 dotnet test salesforce-ef.slnx --filter "Category=Live"
 ```
+
+In GitHub Actions, the **Live tests** workflow runs them on both frameworks every Monday and on demand (Actions → Live tests → Run workflow), one run at a time. It reads the connection settings from repository secrets (Settings → Secrets and variables → Actions):
+
+| Secret | |
+| --- | --- |
+| `SALESFORCE_DOMAIN_URL` | My Domain URL |
+| `SALESFORCE_CLIENT_ID` | Consumer key |
+| `SALESFORCE_CLIENT_SECRET` | Consumer secret |
+| `SALESFORCE_JWT_USERNAME` | Optional, for the JWT bearer test |
+| `SALESFORCE_JWT_PRIVATE_KEY` | Optional: the PEM private key's contents |
+
+Without the first three, the workflow is skipped with a notice.
+
+### Releasing
+
+The **Release** workflow publishes the packages:
+
+1. Push a tag with the version, e.g. `git tag v0.1.0-preview.2 && git push origin v0.1.0-preview.2`. The tag's version (without the `v`) is the packages' version; a version with a suffix (`-preview.2`) is a prerelease.
+2. The workflow builds, runs the unit and specification tests, packs the four packages with that version, and pushes them to NuGet.org. Then it creates a GitHub release with the packages and generated notes.
+
+It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push permission for the `Salesforce.*` package IDs. Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. Tick "Push the packages to NuGet.org" to publish, e.g. after a failed push.
 
 ## Breaking changes
 
