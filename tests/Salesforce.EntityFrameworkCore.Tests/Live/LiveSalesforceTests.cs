@@ -550,8 +550,8 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         await tooling.AssignPermissionSetAsync(LiveSettings.PermissionSet);
     }
 
-    [LiveOrgSetupFact]
-    public async Task Platform_Events_are_published_and_received_as_entities()
+    /// <summary>Deploys the EfLive_Event__e Platform Event the event tests use, if it isn't in the org yet.</summary>
+    private async Task EnsureLiveEventAsync()
     {
         await using (var setup = LiveSettings.CreateServices())
         {
@@ -587,6 +587,12 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
                 Assert.True(deployment.Success, string.Join("; ", deployment.Failures.Select(f => $"{f.FullName}: {f.Problem}")));
             }
         }
+    }
+
+    [LiveOrgSetupFact]
+    public async Task Platform_Events_are_published_and_received_as_entities()
+    {
+        await EnsureLiveEventAsync();
 
         var config = LiveSettings.CreateConfig();
         await using var services = new ServiceCollection()
@@ -658,12 +664,11 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     [LiveOrgSetupFact]
     public async Task Managed_subscriptions_resume_where_they_left_off()
     {
-        // The Platform Event (deployed by the Platform Event test) and a managed subscription on it.
+        // The Platform Event and a managed subscription on it.
+        await EnsureLiveEventAsync();
         await using (var setup = LiveSettings.CreateServices())
         {
             var tooling = setup.GetRequiredService<ISalesforceToolingClient>();
-            Assert.True((await tooling.QueryAsync("SELECT DurableId FROM EntityDefinition WHERE QualifiedApiName = 'EfLive_Event__e'")).Count > 0,
-                "Run Platform_Events_are_published_and_received_as_entities first: it deploys EfLive_Event__e.");
             if (await tooling.FindManagedEventSubscriptionAsync(ManagedSubscription) == null)
             {
                 await tooling.CreateManagedEventSubscriptionAsync(ManagedSubscription, "/event/EfLive_Event__e");
@@ -695,7 +700,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             var seen = new List<string?>();
             try
             {
-                await foreach (var e in context.Events.SubscribeAsync(ManagedSubscription, new SalesforceManagedSubscribeOptions { MaxReconnectAttempts = 8 }, stop.Token))
+                await foreach (var e in context.Events.SubscribeManagedAsync(ManagedSubscription, new SalesforceManagedSubscribeOptions { MaxReconnectAttempts = 8 }, stop.Token))
                 {
                     seen.Add(e.Event.Message);
                     if (e.Event.Message == message)

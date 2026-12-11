@@ -58,7 +58,14 @@ public sealed record SalesforceEvent(
     string ReplayId,
     string SchemaId,
     IReadOnlyDictionary<string, object?> Fields,
-    SalesforceChangeEventHeader? ChangeEventHeader);
+    SalesforceChangeEventHeader? ChangeEventHeader)
+{
+    /// <summary>
+    /// The event type its schema names: the Platform Event (<c>Order_Shipped__e</c>) or change event
+    /// (<c>AccountChangeEvent</c>). Through a managed subscription, this tells which topic it's on.
+    /// </summary>
+    public string? EventName { get; init; }
+}
 
 /// <summary>The header of a Change Data Capture event.</summary>
 /// <param name="EntityName">The object, e.g. <c>Account</c>.</param>

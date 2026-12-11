@@ -222,12 +222,14 @@ public sealed class SalesforcePubSubClient(
         string subscription, SalesforceManagedSubscribeOptions options, bool refreshToken, CancellationToken cancellationToken)
     {
         var headers = await HeadersAsync(refreshToken, cancellationToken).ConfigureAwait(false);
-        var call = Grpc.ManagedSubscribe(headers, cancellationToken: cancellationToken);
+
+        // Not canceled with the consumer's token: stopping still commits what was processed, on this call.
+        var call = Grpc.ManagedSubscribe(headers, cancellationToken: CancellationToken.None);
         try
         {
-            // A ManagedEventSubscription Id (key prefix 18x) or its developer name.
+            // A ManagedEventSubscription Id (key prefix 18x; a developer name starts with a letter) or its developer name.
             var first = new ManagedFetchRequest { NumRequested = options.BatchSize };
-            if (subscription.StartsWith("18x", StringComparison.Ordinal) && subscription.Length is 15 or 18)
+            if (subscription.StartsWith("18x", StringComparison.Ordinal) && subscription.Length is 15 or 18 && subscription.All(char.IsAsciiLetterOrDigit))
             {
                 first.SubscriptionId = subscription;
             }
@@ -236,7 +238,7 @@ public sealed class SalesforcePubSubClient(
                 first.DeveloperName = subscription;
             }
 
-            await call.RequestStream.WriteAsync(first, cancellationToken).ConfigureAwait(false);
+            await call.RequestStream.WriteAsync(first).WaitAsync(cancellationToken).ConfigureAwait(false);
             return new ManagedSubscription(this, call, headers, subscription, options.BatchSize);
         }
         catch
@@ -249,7 +251,8 @@ public sealed class SalesforcePubSubClient(
     /// <summary>
     /// One ManagedSubscribe call. Asking for the next batch first commits the batch before it, since its events were all
     /// delivered (at-least-once: a crash before then redelivers them); an empty batch commits Salesforce's latest replay
-    /// id, so the position keeps up on quiet topics.
+    /// id, so the position keeps up on quiet topics. The consumer's cancellation stops waiting, not the call, so stopping
+    /// can still commit.
     /// </summary>
     private sealed class ManagedSubscription(
         SalesforcePubSubClient client, AsyncDuplexStreamingCall<ManagedFetchRequest, ManagedFetchResponse> call, Metadata headers,
@@ -259,22 +262,31 @@ public sealed class SalesforcePubSubClient(
         private bool _needsRequest;
         private ByteString? _toCommit;
         private ByteString? _processed;
-        private ByteString? _committed;
+        private bool _processedSinceCommit;
+        private Task<bool>? _pendingRead;
 
-        public void Processed(SalesforceEvent e) => _processed = ByteString.FromBase64(e.ReplayId);
+        public void Processed(SalesforceEvent e)
+        {
+            _processed = ByteString.FromBase64(e.ReplayId);
+            _processedSinceCommit = true;
+        }
 
         private async Task CommitAsync(ByteString replayId, CancellationToken cancellationToken)
         {
-            if (replayId.Equals(_committed))
-            {
-                return;
-            }
-
             await call.RequestStream.WriteAsync(new ManagedFetchRequest
             {
                 CommitReplayIdRequest = new CommitReplayRequest { CommitRequestId = Guid.NewGuid().ToString("N"), ReplayId = replayId }
-            }, cancellationToken).ConfigureAwait(false);
-            _committed = replayId;
+            }).WaitAsync(cancellationToken).ConfigureAwait(false);
+            _processedSinceCommit = false;
+        }
+
+        /// <summary>The next response; a cancellation stops waiting for it, and the read stays pending for later.</summary>
+        private async Task<bool> ReadAsync(CancellationToken cancellationToken)
+        {
+            _pendingRead ??= call.ResponseStream.MoveNext(CancellationToken.None);
+            var read = await _pendingRead.WaitAsync(cancellationToken).ConfigureAwait(false);
+            _pendingRead = null;
+            return read;
         }
 
         public async Task<IReadOnlyList<SalesforceEvent>?> NextAsync(CancellationToken cancellationToken)
@@ -287,13 +299,13 @@ public sealed class SalesforcePubSubClient(
 
             if (_needsRequest)
             {
-                await call.RequestStream.WriteAsync(new ManagedFetchRequest { NumRequested = batchSize }, cancellationToken).ConfigureAwait(false);
+                await call.RequestStream.WriteAsync(new ManagedFetchRequest { NumRequested = batchSize }).WaitAsync(cancellationToken).ConfigureAwait(false);
                 _needsRequest = false;
             }
 
             while (true)
             {
-                if (!await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
+                if (!await ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     return null;
                 }
@@ -301,12 +313,13 @@ public sealed class SalesforcePubSubClient(
                 var response = call.ResponseStream.Current;
                 if (response.CommitResponse is { Error: { } error })
                 {
-                    throw new InvalidOperationException(
-                        $"Salesforce couldn't commit the position of managed subscription '{subscription}': {error.Code}: {error.Msg}");
+                    // Reconnects (with backoff) and resumes after the last committed event: those after it come again.
+                    throw new RpcException(new Status(StatusCode.Aborted,
+                        $"Salesforce couldn't commit the position of managed subscription '{subscription}': {error.Code}: {error.Msg}"));
                 }
 
-                // A commit acknowledgment alone: not a batch.
-                if (response.Events.Count == 0 && response.CommitResponse != null && response.LatestReplayId.IsEmpty)
+                // A commit acknowledgment isn't a batch (its latest replay id may be ahead of events still to come).
+                if (response.Events.Count == 0 && response.CommitResponse != null)
                 {
                     continue;
                 }
@@ -324,28 +337,30 @@ public sealed class SalesforcePubSubClient(
         }
 
         /// <summary>
-        /// Stopping (a break, an exception, a cancellation): commits the events the consumer was done with (not the last
-        /// one it got, which it may not have finished: it's delivered again), then closes the stream, so Salesforce frees
-        /// the subscription for the next subscriber right away.
+        /// Stopping (a break, an exception, a cancellation): commits the events the consumer was done with since the last
+        /// commit (not the last one it got, which it may not have finished: it's delivered again), then closes the stream,
+        /// so Salesforce frees the subscription for the next subscriber right away.
         /// </summary>
         public async ValueTask DisposeAsync()
         {
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                if (_processed != null)
+                var committed = false;
+                if (_processedSinceCommit && _processed != null)
                 {
                     await CommitAsync(_processed, timeout.Token).ConfigureAwait(false);
+                    committed = true;
                 }
 
-                await call.RequestStream.CompleteAsync().ConfigureAwait(false);
+                await call.RequestStream.CompleteAsync().WaitAsync(timeout.Token).ConfigureAwait(false);
 
-                // Until the server ends the stream (or acknowledges the commit), briefly.
-                while (await call.ResponseStream.MoveNext(timeout.Token).ConfigureAwait(false) && call.ResponseStream.Current.CommitResponse == null)
+                // Only a commit is waited for: its acknowledgment (or the end of the stream), briefly.
+                while (committed && await ReadAsync(timeout.Token).ConfigureAwait(false) && call.ResponseStream.Current.CommitResponse == null)
                 {
                 }
             }
-            catch (Exception e) when (e is RpcException or OperationCanceledException or InvalidOperationException or IOException)
+            catch (Exception e) when (e is RpcException or OperationCanceledException or InvalidOperationException or IOException or TimeoutException)
             {
                 // Best effort: an uncommitted event is delivered again.
             }
@@ -502,7 +517,10 @@ public sealed class SalesforcePubSubClient(
         var schema = await SchemaAsync(producer.SchemaId, headers, cancellationToken).ConfigureAwait(false);
         var fields = SalesforceAvro.Decode(schema, producer.Payload.ToByteArray());
         return new SalesforceEvent(
-            topicName, producer.Id, consumed.ReplayId.ToBase64(), producer.SchemaId, fields, ChangeEventHeader(schema, fields));
+            topicName, producer.Id, consumed.ReplayId.ToBase64(), producer.SchemaId, fields, ChangeEventHeader(schema, fields))
+        {
+            EventName = schema.Name
+        };
     }
 
     private static SalesforceChangeEventHeader? ChangeEventHeader(RecordSchema schema, IReadOnlyDictionary<string, object?> fields)

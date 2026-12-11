@@ -44,7 +44,7 @@ public static class SalesforcePlatformEventExtensions
     /// developer name or Id): Salesforce stores how far it got, so a restarted app resumes there, without storing replay
     /// ids. An event counts as processed once the next batch is asked for (at-least-once delivery).
     /// </summary>
-    public static IAsyncEnumerable<SalesforceEventMessage<TEntity>> SubscribeAsync<TEntity>(
+    public static IAsyncEnumerable<SalesforceEventMessage<TEntity>> SubscribeManagedAsync<TEntity>(
         this DbSet<TEntity> set,
         string managedSubscription,
         SalesforceManagedSubscribeOptions? options = null,
@@ -53,9 +53,10 @@ public static class SalesforcePlatformEventExtensions
     {
         ArgumentNullException.ThrowIfNull(set);
         ArgumentException.ThrowIfNullOrWhiteSpace(managedSubscription);
-        EventTopic(set.EntityType);
+        var objectName = EventTopic(set.EntityType)["/event/".Length..];
         SalesforceChangeDataCaptureExtensions.CheckConstructible(set.EntityType);
-        return Subscribe(set, (pubSub, ct) => pubSub.SubscribeManagedAsync(managedSubscription, options, ct), cancellationToken);
+        return Subscribe(set, (pubSub, ct) => SalesforceChangeDataCaptureExtensions.OfEvent(
+            pubSub.SubscribeManagedAsync(managedSubscription, options, ct), managedSubscription, objectName, set.EntityType), cancellationToken);
     }
 
     private static IAsyncEnumerable<SalesforceEventMessage<TEntity>> Subscribe<TEntity>(

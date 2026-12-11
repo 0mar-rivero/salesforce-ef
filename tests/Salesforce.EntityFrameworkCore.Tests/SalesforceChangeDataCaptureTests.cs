@@ -113,7 +113,7 @@ public class SalesforceChangeDataCaptureTests
         await using var scope = provider.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
 
-        var change = await context.Accounts.SubscribeChangesAsync("Account_Sync").SingleAsync();
+        var change = await context.Accounts.SubscribeManagedChangesAsync("Account_Sync").SingleAsync();
 
         Assert.Equal(SalesforceChangeType.Delete, change.ChangeType);
         Assert.Equal("001A", change.Entity.Id);

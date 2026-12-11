@@ -561,8 +561,8 @@ With a managed subscription, Salesforce stores how far each consumer got, so a r
 ```csharp
 await tooling.CreateManagedEventSubscriptionAsync("Shipments_Sync", "/event/Order_Shipped__e");
 
-await foreach (var message in context.Shipments.SubscribeAsync("Shipments_Sync", cancellationToken: ct)) { ... }
-await foreach (var change in context.Accounts.SubscribeChangesAsync("Account_Sync", cancellationToken: ct)) { ... }
+await foreach (var message in context.Shipments.SubscribeManagedAsync("Shipments_Sync", cancellationToken: ct)) { ... }
+await foreach (var change in context.Accounts.SubscribeManagedChangesAsync("Account_Sync", cancellationToken: ct)) { ... }
 // or, without EF Core: pubSub.SubscribeManagedAsync("Shipments_Sync")
 ```
 

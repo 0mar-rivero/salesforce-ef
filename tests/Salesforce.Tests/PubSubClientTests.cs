@@ -76,7 +76,8 @@ public class PubSubClientTests
 
     private readonly List<ManagedFetchRequest> _managedRequests = [];
 
-    private AsyncDuplexStreamingCall<ManagedFetchRequest, ManagedFetchResponse> ManagedCall(Func<int, ManagedFetchResponse?> responses)
+    /// <summary>A ManagedSubscribe call: responses step by step (null ends the stream; <paramref name="hangAfter"/> reads never complete).</summary>
+    private AsyncDuplexStreamingCall<ManagedFetchRequest, ManagedFetchResponse> ManagedCall(Func<int, ManagedFetchResponse?> responses, int hangAfter = int.MaxValue)
     {
         var writer = Substitute.For<IClientStreamWriter<ManagedFetchRequest>>();
         writer.WriteAsync(Arg.Any<ManagedFetchRequest>()).Returns(ci =>
@@ -91,6 +92,11 @@ public class PubSubClientTests
         ManagedFetchResponse? current = null;
         reader.MoveNext(Arg.Any<CancellationToken>()).Returns(_ =>
         {
+            if (reads >= hangAfter)
+            {
+                return new TaskCompletionSource<bool>().Task;
+            }
+
             current = responses(reads++);
             return Task.FromResult(current != null);
         });
@@ -106,7 +112,12 @@ public class PubSubClientTests
         var call = ManagedCall(i => i switch
         {
             0 => new ManagedFetchResponse { Events = { Event("a", 1), Event("b", 2) }, PendingNumRequested = 0 },
-            1 => new ManagedFetchResponse { CommitResponse = new CommitReplayResponse { ReplayId = ByteString.CopyFrom(BitConverter.GetBytes(2L)) } },
+            // The commit's acknowledgment, with a latest replay id ahead of events still to come: not a batch, not committed.
+            1 => new ManagedFetchResponse
+            {
+                CommitResponse = new CommitReplayResponse { ReplayId = ByteString.CopyFrom(BitConverter.GetBytes(2L)) },
+                LatestReplayId = ByteString.CopyFrom(BitConverter.GetBytes(500L))
+            },
             // A quiet topic: an empty batch with Salesforce's latest replay id.
             2 => new ManagedFetchResponse { LatestReplayId = latest, PendingNumRequested = 5 },
             3 => new ManagedFetchResponse { Events = { Event("c", 10) }, PendingNumRequested = 4 },
@@ -156,22 +167,63 @@ public class PubSubClientTests
     }
 
     [Fact]
-    public async Task Managed_subscriptions_by_Id_and_failed_commits()
+    public async Task Managed_subscriptions_by_Id_and_rejected_commits_reconnect()
     {
         var call = ManagedCall(i => i == 0
             ? new ManagedFetchResponse { Events = { Event("a", 1) }, PendingNumRequested = 9 }
             : new ManagedFetchResponse { CommitResponse = new CommitReplayResponse { Error = new Error { Code = ErrorCode.Unknown, Msg = "commit rejected" } } });
         _grpc.ManagedSubscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(call);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        // Reconnected rather than ended: with no reconnection allowed, the transient error surfaces.
+        var exception = await Assert.ThrowsAsync<RpcException>(async () =>
         {
-            await foreach (var _ in CreateClient().SubscribeManagedAsync("18xg80000017nEjAAI"))
+            await foreach (var _ in CreateClient().SubscribeManagedAsync("18xg80000017nEjAAI", new SalesforceManagedSubscribeOptions { MaxReconnectAttempts = 0 }))
             {
             }
         });
 
+        Assert.Equal(StatusCode.Aborted, exception.StatusCode);
+        Assert.Contains("commit rejected", exception.Status.Detail);
         Assert.Equal("18xg80000017nEjAAI", _managedRequests[0].SubscriptionId);
-        Assert.Contains("commit rejected", exception.Message);
+
+        // A name that merely starts like an Id is a developer name.
+        _managedRequests.Clear();
+        var other = ManagedCall(_ => null);
+        _grpc.ManagedSubscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(other);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in CreateClient().SubscribeManagedAsync("18xOrders_Sync1", new SalesforceManagedSubscribeOptions { MaxReconnectAttempts = 0 }))
+            {
+            }
+        });
+        Assert.Equal("18xOrders_Sync1", _managedRequests[0].DeveloperName);
+    }
+
+    [Fact]
+    public async Task A_canceled_managed_subscription_still_commits_what_was_processed()
+    {
+        var call = ManagedCall(i => new ManagedFetchResponse { Events = { Event("a", 1), Event("b", 2) }, PendingNumRequested = 8 }, hangAfter: 1);
+        _grpc.ManagedSubscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(call);
+        using var cancel = new CancellationTokenSource();
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var e in CreateClient().SubscribeManagedAsync("Order_Sync", cancellationToken: cancel.Token))
+            {
+                if ((string?)e.Fields["Name"] == "b")
+                {
+                    // Processed: shutting down while waiting for more.
+                    cancel.CancelAfter(50);
+                }
+            }
+        });
+
+        // Both were processed (the consumer asked for more): committed, on the call that wasn't canceled.
+        var commit = Assert.Single(_managedRequests, r => r.CommitReplayIdRequest != null);
+        Assert.Equal(2L, BitConverter.ToInt64(commit.CommitReplayIdRequest.ReplayId.ToByteArray()));
+        await call.RequestStream.Received(1).CompleteAsync();
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), "Stopping without a commit to acknowledge doesn't wait.");
     }
 
     [Fact]
