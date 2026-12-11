@@ -1,7 +1,10 @@
-using System.Text.Json;
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Salesforce.Client;
+using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
+using Salesforce.EntityFrameworkCore.Query.Expressions;
 using Salesforce.EntityFrameworkCore.Query.Internal;
 
 namespace Salesforce.EntityFrameworkCore;
@@ -16,7 +19,8 @@ public static class SalesforceSearchExtensions
     /// materialized (and tracked) as if it had run on its own.
     /// </summary>
     /// <remarks>
-    /// The queries must use the same terms and scope, and different objects (SOSL returns each object once).
+    /// The queries must use the same terms and scope, and different objects (SOSL returns each object once). Nothing is
+    /// sent to Salesforce until all of them are checked.
     /// </remarks>
     public static async Task<SalesforceSearchResults> SearchAsync(
         this DbContext context, IReadOnlyList<IQueryable> queries, CancellationToken cancellationToken = default)
@@ -29,11 +33,13 @@ public static class SalesforceSearchExtensions
         }
 
         var batch = context.GetService<SalesforceSearchBatch>();
+        var generator = new SalesforceQuerySqlGenerator();
 
-        // 1. Each query records its SOSL instead of sending it.
-        var parts = new List<(string Text, string Find, string Returning, string ObjectName)>();
+        // 1. Each query records its SOSL instead of sending anything. Its own errors (translation, cancellation) propagate.
+        var parts = new List<(string Find, string Returning, string LoggedFind, string LoggedReturning, SoqlExpression Query)>();
         foreach (var query in queries)
         {
+            IReadOnlyList<(SoqlBatch Batch, IReadOnlyDictionary<string, object?> Parameters)> captured;
             batch.BeginCapture();
             try
             {
@@ -41,16 +47,19 @@ public static class SalesforceSearchExtensions
             }
             finally
             {
-                var captured = batch.EndCapture();
-                if (captured.Count != 1)
-                {
-                    throw new ArgumentException(
-                        $"Each query must be a Search() over one object, e.g. context.Accounts.Search(\"acme*\"); '{query.ElementType.Name}' "
-                        + (captured.Count == 0 ? "isn't one." : "runs several searches."), nameof(queries));
-                }
-
-                parts.Add(captured[0]);
+                captured = batch.EndCapture();
             }
+
+            if (captured is not [{ Batch.Query.IsSearch: true } search])
+            {
+                throw new ArgumentException(
+                    $"Each query must be a Search() over one object, e.g. context.Accounts.Search(\"acme*\"); the query of "
+                    + $"'{query.ElementType.Name}' isn't.", nameof(queries));
+            }
+
+            var (find, returning) = generator.GenerateSearchParts(search.Batch.Query, search.Parameters);
+            var (loggedFind, loggedReturning) = generator.GenerateSearchParts(search.Batch.Query, null);
+            parts.Add((find, returning, loggedFind, loggedReturning, search.Batch.Query));
         }
 
         if (parts.Select(p => p.Find).Distinct(StringComparer.Ordinal).Count() > 1)
@@ -58,7 +67,7 @@ public static class SalesforceSearchExtensions
             throw new ArgumentException("The searches must use the same terms and scope, since they run as one FIND.", nameof(queries));
         }
 
-        if (parts.GroupBy(p => p.ObjectName, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1) is { } duplicate)
+        if (parts.GroupBy(p => p.Query.ObjectName, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1) is { } duplicate)
         {
             throw new ArgumentException(
                 $"Two searches return '{duplicate.Key}' records; SOSL returns each object once. Combine them into one query.", nameof(queries));
@@ -66,50 +75,61 @@ public static class SalesforceSearchExtensions
 
         // 2. One request for every object.
         var sosl = parts[0].Find + " RETURNING " + string.Join(", ", parts.Select(p => p.Returning));
-        var result = await context.GetService<ISalesforceClient>().SearchAsync(sosl, cancellationToken).ConfigureAwait(false);
+        if (Uri.EscapeDataString(sosl).Length > SalesforceQuerySqlGenerator.MaxEncodedQueryLength)
+        {
+            throw new InvalidOperationException(
+                $"The search over {parts.Count} objects is too long for one Salesforce request. Select fewer fields, or run the searches separately.");
+        }
+
+        var stopwatch = Stopwatch.StartNew();
+        var result = await context.GetService<ISalesforceQueryExecutor>()
+            .ExecuteAsync(new SoqlBatch(sosl, parts[0].Query), new Dictionary<string, object?>(), cancellationToken).ConfigureAwait(false);
+        var logger = context.GetService<IDiagnosticsLogger<DbLoggerCategory.Database.Command>>();
+        logger.ExecutedQuery(
+            logger.ShouldLogSensitiveData() ? sosl : parts[0].LoggedFind + " RETURNING " + string.Join(", ", parts.Select(p => p.LoggedReturning)),
+            stopwatch.Elapsed);
 
         var byObject = result.Records.ToLookup(
             record => record.TryGetProperty("attributes", out var attributes) && attributes.TryGetProperty("type", out var type) ? type.GetString() : null,
             StringComparer.OrdinalIgnoreCase);
 
-        // 3. Each query materializes its object's records.
-        batch.BeginReplay(parts.ToDictionary(
-            p => p.Text,
-            p =>
-            {
-                var records = byObject[p.ObjectName].ToList();
-                return new SalesforceQueryResult(records.Count, true, null, records);
-            },
-            StringComparer.Ordinal));
-        try
+        // 3. Each query materializes its object's records, in order.
+        var lists = new List<IReadOnlyList<object>>();
+        for (var i = 0; i < queries.Count; i++)
         {
-            var lists = new List<IReadOnlyList<object>>();
-            foreach (var query in queries)
+            var records = byObject[parts[i].Query.ObjectName].ToList();
+            batch.BeginReplay(new SalesforceQueryResult(records.Count, true, null, records));
+            try
             {
-                lists.Add(await ToListAsync(query, cancellationToken).ConfigureAwait(false));
+                lists.Add(await ToListAsync(queries[i], cancellationToken).ConfigureAwait(false));
             }
+            finally
+            {
+                batch.EndReplay();
+            }
+        }
 
-            return new SalesforceSearchResults(lists, queries.Select(q => q.ElementType).ToList());
-        }
-        finally
-        {
-            batch.EndReplay();
-        }
+        return new SalesforceSearchResults(lists, queries.Select(q => q.ElementType).ToList());
     }
 
     /// <inheritdoc cref="SearchAsync(DbContext, IReadOnlyList{IQueryable}, CancellationToken)" />
     public static Task<SalesforceSearchResults> SearchAsync(this DbContext context, params IQueryable[] queries)
         => SearchAsync(context, (IReadOnlyList<IQueryable>)queries);
 
+    /// <inheritdoc cref="SearchAsync(DbContext, IReadOnlyList{IQueryable}, CancellationToken)" />
+    public static Task<SalesforceSearchResults> SearchAsync(this DbContext context, CancellationToken cancellationToken, params IQueryable[] queries)
+        => SearchAsync(context, (IReadOnlyList<IQueryable>)queries, cancellationToken);
+
     private static async Task<IReadOnlyList<object>> ToListAsync(IQueryable query, CancellationToken cancellationToken)
     {
-        if (query.ElementType.IsValueType)
+        if (query.ElementType.IsValueType || query is not IAsyncEnumerable<object> enumerable)
         {
-            throw new ArgumentException($"Search results must be entities or other reference types, not '{query.ElementType.Name}'.", nameof(query));
+            throw new ArgumentException(
+                $"Search results must be entities or other reference types from an EF Core query, not '{query.ElementType.Name}'.", nameof(query));
         }
 
         var list = new List<object>();
-        await foreach (var item in ((IAsyncEnumerable<object>)query).WithCancellation(cancellationToken).ConfigureAwait(false))
+        await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             list.Add(item);
         }
@@ -127,17 +147,20 @@ public sealed class SalesforceSearchResults(IReadOnlyList<IReadOnlyList<object>>
     /// <summary>The number of queries.</summary>
     public int Count => results.Count;
 
-    /// <summary>The results of the (first) query whose elements are <typeparamref name="T"/>.</summary>
+    /// <summary>
+    /// The results of the query whose elements are <typeparamref name="T"/> (or, if none, the first whose elements are
+    /// assignable to it, e.g. a base type of a record type hierarchy).
+    /// </summary>
     public IReadOnlyList<T> Of<T>()
     {
-        for (var i = 0; i < results.Count; i++)
+        var index = elementTypes.ToList().IndexOf(typeof(T));
+        if (index < 0)
         {
-            if (elementTypes[i] == typeof(T))
-            {
-                return results[i].Cast<T>().ToList();
-            }
+            index = elementTypes.ToList().FindIndex(t => typeof(T).IsAssignableFrom(t));
         }
 
-        throw new InvalidOperationException($"None of the searches returns '{typeof(T).Name}'.");
+        return index >= 0
+            ? results[index].Cast<T>().ToList()
+            : throw new InvalidOperationException($"None of the searches returns '{typeof(T).Name}'.");
     }
 }

@@ -9,12 +9,12 @@ public class SalesforceQueryContext : QueryContext
         QueryContextDependencies dependencies,
         ISalesforceClient salesforceClient,
         ISalesforceQueryExecutor queryExecutor,
-        SalesforceSearchBatch searchBatch)
+        SalesforceSearchBatch? searchBatch = null)
         : base(dependencies)
     {
         SalesforceClient = salesforceClient;
         QueryExecutor = queryExecutor;
-        SearchBatch = searchBatch;
+        SearchBatch = searchBatch ?? new SalesforceSearchBatch();
     }
 
     /// <summary>Set while <c>context.SearchAsync(...)</c> runs several searches as one request.</summary>

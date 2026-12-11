@@ -14,12 +14,12 @@ public class SalesforceQueryContextFactory : IQueryContextFactory
         QueryContextDependencies dependencies,
         ISalesforceClient salesforceClient,
         ISalesforceQueryExecutor queryExecutor,
-        SalesforceSearchBatch searchBatch)
+        SalesforceSearchBatch? searchBatch = null)
     {
         _dependencies = dependencies;
         _salesforceClient = salesforceClient;
         _queryExecutor = queryExecutor;
-        _searchBatch = searchBatch;
+        _searchBatch = searchBatch ?? new SalesforceSearchBatch();
     }
 
     public QueryContext Create() => new SalesforceQueryContext(_dependencies, _salesforceClient, _queryExecutor, _searchBatch);

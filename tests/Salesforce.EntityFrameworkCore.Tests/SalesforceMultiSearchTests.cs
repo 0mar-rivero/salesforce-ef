@@ -67,25 +67,68 @@ public class SalesforceMultiSearchTests
         Assert.Contains("Two searches return 'Account' records", objects.Message);
         Assert.Contains("must be a Search()", notSearch.Message);
         Assert.Empty(_searches);
+
+        // Nothing was sent, not even the query that isn't a search.
+        _ = _client.DidNotReceiveWithAnyArgs().ExecuteSoqlAsync(default!);
+        Assert.Empty(context.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public async Task A_querys_own_error_is_reported()
+    {
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            context.SearchAsync(context.Accounts.Search("acme").Where(a => a.Contacts.Any()), context.Contacts.Search("acme")));
+
+        Assert.Contains("filtered by child records", exception.Message);
+    }
+
+    [Fact]
+    public async Task Values_evaluated_again_when_replayed_still_get_their_records()
+    {
+        await using var context = CreateContext();
+        using var cancellation = new CancellationTokenSource();
+        var changing = new ChangingValue();
+
+        // The parameter's value (so the SOSL text) differs between the capture and the replay.
+        var results = await context.SearchAsync(cancellation.Token,
+            context.Accounts.Search("acme").Where(a => a.Name != changing.Next),
+            context.Contacts.Search("acme"));
+
+        Assert.Equal(2, results.Of<Account>().Count);
+        Assert.Single(results.Of<Contact>());
     }
 
     private sealed record ContactName(string Id, string? LastName);
+
+    private sealed class ChangingValue
+    {
+        private int _calls;
+
+        public string Next => "value-" + _calls++;
+    }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<Contact> Contacts => Set<Contact>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Account>().HasMany(a => a.Contacts).WithOne().HasForeignKey(c => c.AccountId);
     }
 
     private class Account
     {
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
+        public List<Contact> Contacts { get; set; } = [];
     }
 
     private class Contact
     {
         public string Id { get; set; } = null!;
         public string? LastName { get; set; }
+        public string? AccountId { get; set; }
     }
 }

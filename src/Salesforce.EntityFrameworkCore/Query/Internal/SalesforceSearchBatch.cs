@@ -4,36 +4,32 @@ namespace Salesforce.EntityFrameworkCore.Query.Internal;
 
 /// <summary>
 /// Runs several <c>Search</c> queries as one SOSL request (<c>context.SearchAsync(...)</c>): each query first runs in
-/// capture mode, which records its SOSL instead of sending it, then in replay mode, which hands it its part of the
-/// combined result. Scoped to the context.
+/// capture mode, which records its SOSL instead of sending anything, then in replay mode, which hands it its part of
+/// the combined result. Scoped to the context.
 /// </summary>
 public sealed class SalesforceSearchBatch
 {
     private static readonly SalesforceQueryResult Empty = new(0, true, null, []);
 
-    private List<(string Text, string Find, string Returning, string ObjectName)>? _captured;
-    private Dictionary<string, SalesforceQueryResult>? _results;
+    private List<(SoqlBatch Batch, IReadOnlyDictionary<string, object?> Parameters)>? _captured;
+    private SalesforceQueryResult? _replay;
 
-    /// <summary>Captures or replays a search batch of a running query; false when no batch search is in progress.</summary>
-    internal bool TryIntercept(SoqlBatch batch, IReadOnlyDictionary<string, object?> parameterValues, out SalesforceQueryResult result)
+    /// <summary>
+    /// Captures or replays a batch of a running query; false when no search over several objects is in progress.
+    /// While capturing, nothing reaches Salesforce, whatever the query is.
+    /// </summary>
+    internal bool TryIntercept(SoqlBatch batch, IReadOnlyDictionary<string, object?> parameters, out SalesforceQueryResult result)
     {
-        if (!batch.Query.IsSearch)
-        {
-            result = null!;
-            return false;
-        }
-
         if (_captured != null)
         {
-            var (find, returning) = new SalesforceQuerySqlGenerator().GenerateSearchParts(batch.Query, parameterValues);
-            _captured.Add((batch.Text, find, returning, batch.Query.ObjectName));
+            _captured.Add((batch, parameters));
             result = Empty;
             return true;
         }
 
-        if (_results != null)
+        if (_replay != null && batch.Query.IsSearch)
         {
-            result = _results.GetValueOrDefault(batch.Text, Empty);
+            result = _replay;
             return true;
         }
 
@@ -43,7 +39,7 @@ public sealed class SalesforceSearchBatch
 
     internal void BeginCapture()
     {
-        if (_captured != null || _results != null)
+        if (_captured != null || _replay != null)
         {
             throw new InvalidOperationException("A search over several objects is already running on this context.");
         }
@@ -51,14 +47,15 @@ public sealed class SalesforceSearchBatch
         _captured = [];
     }
 
-    internal IReadOnlyList<(string Text, string Find, string Returning, string ObjectName)> EndCapture()
+    internal IReadOnlyList<(SoqlBatch Batch, IReadOnlyDictionary<string, object?> Parameters)> EndCapture()
     {
         var captured = _captured ?? [];
         _captured = null;
         return captured;
     }
 
-    internal void BeginReplay(Dictionary<string, SalesforceQueryResult> results) => _results = results;
+    /// <summary>The next query's search returns <paramref name="result"/>.</summary>
+    internal void BeginReplay(SalesforceQueryResult result) => _replay = result;
 
-    internal void EndReplay() => _results = null;
+    internal void EndReplay() => _replay = null;
 }
