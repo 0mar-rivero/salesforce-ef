@@ -321,6 +321,45 @@ public class BulkApiTests
         Assert.Equal(["003A", "003B", "003C"], rows);
     }
 
+    /// <summary>Returns one character per read: every quote, doubled quote and line break falls on a read boundary.</summary>
+    private sealed class OneCharReader(string text) : TextReader
+    {
+        private int _position;
+
+        public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_position >= text.Length || buffer.Length == 0)
+            {
+                return ValueTask.FromResult(0);
+            }
+
+            buffer.Span[0] = text[_position++];
+            return ValueTask.FromResult(1);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CSV_is_parsed_the_same_however_it_arrives(bool oneCharacterAtATime)
+    {
+        const string text = "\"Id\",\"Name\",\"Notes\"\r\n"
+                            + "\"003A\",\"Ada, \"\"the first\"\"\",\"line one\nline two\"\r\n"
+                            + "\"003B\",,\"\"\"\"\n"
+                            + "\"003C\",Grace,\",\"";
+        var rows = new List<List<string>>();
+        await foreach (var row in SalesforceBulkClient.Csv.ReadAsync(oneCharacterAtATime ? new OneCharReader(text) : new StringReader(text), CancellationToken.None))
+        {
+            rows.Add(row);
+        }
+
+        Assert.Equal(4, rows.Count);
+        Assert.Equal(["003A", "Ada, \"the first\"", "line one\nline two"], rows[1]);
+        Assert.Equal(["003B", "", "\""], rows[2]);
+        Assert.Equal(["003C", "Grace", ","], rows[3]);
+        Assert.Equal(rows, SalesforceBulkClient.Csv.Parse(text));
+    }
+
     [Fact]
     public async Task A_failed_query_job_reports_why()
     {

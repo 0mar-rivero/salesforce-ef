@@ -340,30 +340,45 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
         {
             var path = $"jobs/query/{EscapeSegment(jobId)}/results?maxRecords={options.PageSize}"
                        + (locator == null ? "" : "&locator=" + Uri.EscapeDataString(locator));
-            List<List<string>> rows;
-            using (var request = new HttpRequestMessage(HttpMethod.Get, path))
+
+            // Each page is parsed as it arrives: records are yielded without holding the page in memory.
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            using var response = await SalesforceHttp.SendAsync(
+                    httpClient, request, UserContext, sync: false, cancellationToken, HttpCompletionOption.ResponseHeadersRead)
+                .ConfigureAwait(false);
+            locator = response.Headers.TryGetValues("Sforce-Locator", out var values) ? values.FirstOrDefault() : null;
+            if (locator is "null" or "")
             {
-                using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
-                locator = response.Headers.TryGetValues("Sforce-Locator", out var values) ? values.FirstOrDefault() : null;
-                if (locator is "null" or "")
+                locator = null;
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            List<string>? header = null;
+            await foreach (var row in Csv.ReadAsync(reader, cancellationToken).ConfigureAwait(false))
+            {
+                if (header == null)
                 {
-                    locator = null;
+                    header = row;
+                    continue;
                 }
 
-                rows = Csv.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
-            }
-
-            if (rows.Count == 0)
-            {
-                continue;
-            }
-
-            foreach (var record in Records(rows))
-            {
-                yield return record;
+                yield return Record(header, row);
             }
         }
         while (locator != null);
+    }
+
+    private static Dictionary<string, string?> Record(List<string> header, List<string> row)
+    {
+        var record = new Dictionary<string, string?>(header.Count, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < header.Count; i++)
+        {
+            // Bulk query results don't distinguish an empty text from no value; Salesforce stores neither.
+            record[header[i]] = i < row.Count && row[i].Length > 0 ? row[i] : null;
+        }
+
+        return record;
     }
 
     private static IEnumerable<IReadOnlyDictionary<string, string?>> Records(List<List<string>> rows)
@@ -376,14 +391,7 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
         var header = rows[0];
         foreach (var row in rows.Skip(1))
         {
-            var record = new Dictionary<string, string?>(header.Count, StringComparer.OrdinalIgnoreCase);
-            for (var i = 0; i < header.Count; i++)
-            {
-                // Bulk query results don't distinguish an empty text from no value; Salesforce stores neither.
-                record[header[i]] = i < row.Count && row[i].Length > 0 ? row[i] : null;
-            }
-
-            yield return record;
+            yield return Record(header, row);
         }
     }
 
@@ -469,7 +477,15 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, Relative(url));
             using var response = await SendAsync(request, sync: false, downloads.Token).ConfigureAwait(false);
-            return Csv.Parse(await response.Content.ReadAsStringAsync(downloads.Token).ConfigureAwait(false));
+            await using var stream = await response.Content.ReadAsStreamAsync(downloads.Token).ConfigureAwait(false);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            var rows = new List<List<string>>();
+            await foreach (var row in Csv.ReadAsync(reader, downloads.Token).ConfigureAwait(false))
+            {
+                rows.Add(row);
+            }
+
+            return rows;
         }
 
         try
@@ -751,71 +767,107 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
 
         public static List<List<string>> Parse(string text)
         {
+            // StringReader completes synchronously.
             var rows = new List<List<string>>();
+            var enumerator = ReadAsync(new StringReader(text), CancellationToken.None).GetAsyncEnumerator();
+            while (enumerator.MoveNextAsync().AsTask().GetAwaiter().GetResult())
+            {
+                rows.Add(enumerator.Current);
+            }
+
+            return rows;
+        }
+
+        /// <summary>
+        /// The rows of CSV text as it's read: a row is yielded once complete, so a large result never needs to be held
+        /// in memory whole. Quoted fields may contain commas, line breaks and doubled quotes (<c>""</c>), split across
+        /// reads or not.
+        /// </summary>
+        public static async IAsyncEnumerable<List<string>> ReadAsync(TextReader reader, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            var buffer = new char[16 * 1024];
+            var completed = new List<List<string>>();
             var row = new List<string>();
             var field = new StringBuilder();
             var quoted = false;
+            var quotePending = false; // inside quotes, a quote that may be the first of a doubled one
             var any = false;
-            for (var i = 0; i < text.Length; i++)
+            int read;
+            while ((read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
             {
-                var c = text[i];
-                if (quoted)
+                for (var i = 0; i < read; i++)
                 {
-                    if (c == '"' && i + 1 < text.Length && text[i + 1] == '"')
+                    var c = buffer[i];
+                    if (quotePending)
                     {
-                        field.Append('"');
-                        i++;
-                    }
-                    else if (c == '"')
-                    {
-                        quoted = false;
-                    }
-                    else
-                    {
-                        field.Append(c);
-                    }
-
-                    continue;
-                }
-
-                switch (c)
-                {
-                    case '"':
-                        quoted = true;
-                        any = true;
-                        break;
-                    case ',':
-                        row.Add(field.ToString());
-                        field.Clear();
-                        any = true;
-                        break;
-                    case '\r':
-                        break;
-                    case '\n':
-                        if (any || field.Length > 0)
+                        quotePending = false;
+                        if (c == '"')
                         {
-                            row.Add(field.ToString());
-                            rows.Add(row);
+                            field.Append('"');
+                            continue;
                         }
 
-                        row = [];
-                        field.Clear();
-                        any = false;
-                        break;
-                    default:
-                        field.Append(c);
-                        any = true;
-                        break;
+                        // The quotes closed; this character is outside them.
+                        quoted = false;
+                    }
+                    else if (quoted)
+                    {
+                        if (c == '"')
+                        {
+                            quotePending = true;
+                        }
+                        else
+                        {
+                            field.Append(c);
+                        }
+
+                        continue;
+                    }
+
+                    switch (c)
+                    {
+                        case '"':
+                            quoted = true;
+                            any = true;
+                            break;
+                        case ',':
+                            row.Add(field.ToString());
+                            field.Clear();
+                            any = true;
+                            break;
+                        case '\r':
+                            break;
+                        case '\n':
+                            if (any || field.Length > 0)
+                            {
+                                row.Add(field.ToString());
+                                completed.Add(row);
+                            }
+
+                            row = [];
+                            field.Clear();
+                            any = false;
+                            break;
+                        default:
+                            field.Append(c);
+                            any = true;
+                            break;
+                    }
                 }
+
+                foreach (var done in completed)
+                {
+                    yield return done;
+                }
+
+                completed.Clear();
             }
 
             if (any || field.Length > 0)
             {
                 row.Add(field.ToString());
-                rows.Add(row);
+                yield return row;
             }
-
-            return rows;
         }
     }
 }
