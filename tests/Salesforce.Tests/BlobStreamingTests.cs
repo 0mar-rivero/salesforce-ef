@@ -117,7 +117,10 @@ public class BlobStreamingTests
     private static HttpResponseMessage Json(HttpStatusCode status, string json)
         => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
-    /// <summary>Answers after 300 ms (slower than the attempt timeout, within the upload timeout), honoring cancellation.</summary>
+    /// <summary>
+    /// Answers uploads after 300 ms (slower than the attempt timeout, within the upload timeout) and other requests after
+    /// 5 s (far beyond the timeouts, so a busy machine's late timer can't let them through), honoring cancellation.
+    /// </summary>
     private sealed class SlowHandler : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -127,7 +130,7 @@ public class BlobStreamingTests
                 return Json(HttpStatusCode.OK, """{"access_token":"t","instance_url":"https://acme.my.salesforce.com"}""");
             }
 
-            await Task.Delay(300, cancellationToken);
+            await Task.Delay(request.Method == HttpMethod.Post ? 300 : 5_000, cancellationToken);
             return request.Method == HttpMethod.Post
                 ? Json(HttpStatusCode.Created, """{"id":"068NEW","success":true,"errors":[]}""")
                 : Json(HttpStatusCode.OK, """{"totalSize":0,"done":true,"records":[]}""");
