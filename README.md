@@ -556,6 +556,18 @@ await foreach (var message in context.Shipments.SubscribeAsync(new SalesforceSub
 var results = await context.Shipments.PublishAsync(shipments);
 ```
 
+With a managed subscription, Salesforce stores how far each consumer got, so a restarted app (or another server) resumes there, without storing replay ids. Create one once (a `ManagedEventSubscription`, e.g. with `CreateManagedEventSubscriptionAsync` from `Sussman.Salesforce.Tooling`), then subscribe by its name:
+
+```csharp
+await tooling.CreateManagedEventSubscriptionAsync("Shipments_Sync", "/event/Order_Shipped__e");
+
+await foreach (var message in context.Shipments.SubscribeAsync("Shipments_Sync", cancellationToken: ct)) { ... }
+await foreach (var change in context.Accounts.SubscribeChangesAsync("Account_Sync", cancellationToken: ct)) { ... }
+// or, without EF Core: pubSub.SubscribeManagedAsync("Shipments_Sync")
+```
+
+An event is committed once the next one is asked for: delivery is at-least-once, and stopping right after receiving an event (a `break`) leaves it to be delivered again. A subscription that never committed starts at its default replay (the latest event, unless created `fromEarliest`). A managed subscription has one consumer at a time: while another one is connected, or one that just stopped hasn't been released yet (about 10 seconds), connecting is retried with backoff. Managed subscriptions are a beta feature of the Pub/Sub API.
+
 Change Data Capture must be enabled for the object (Setup → Change Data Capture, or `EnableChangeDataCaptureAsync` from `Sussman.Salesforce.Tooling`), and the context registered with `AddDbContext` (or `AddDbContextPool`) in an app that calls `AddPubSubClient()`. Publishing a Platform Event also works by mapping an entity to `My_Event__e` and saving it.
 
 ## Apex REST, Flows and invocable actions
@@ -713,7 +725,7 @@ Tests in `tests/Salesforce.EntityFrameworkCore.Tests/Live` run against a real or
 | `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` | Optional: the Account External ID field for the upsert test (default `EfLiveExternalId__c`) |
 | `SALESFORCE_LIVE_ORG_SETUP` | Optional: `0` skips the tests that change the org's setup |
 
-The Run As user needs create/edit/delete permission on Account and Contact, can create files (ContentVersion), and needs the permissions to change setup (Customize Application, Author Apex): the tests set up what they need through the Tooling API. They create the Account field `EfLiveExternalId__c` (External ID) and the permission set `EfCore_Live_Tests` that grants access to it, enable Change Data Capture for Account, turn it on and back off for Contact, deploy and remove an Apex REST class (`EfCoreLiveEcho`), and deploy the Platform Event `EfLive_Event__e`. The field, the permission set, the Platform Event and Account's Change Data Capture stay, and are reused by later runs; `SALESFORCE_LIVE_ORG_SETUP=0` skips the tests that change setup (the Change Data Capture test then needs it enabled already).
+The Run As user needs create/edit/delete permission on Account and Contact, can create files (ContentVersion), and needs the permissions to change setup (Customize Application, Author Apex): the tests set up what they need through the Tooling API. They create the Account field `EfLiveExternalId__c` (External ID) and the permission set `EfCore_Live_Tests` that grants access to it, enable Change Data Capture for Account, turn it on and back off for Contact, deploy and remove an Apex REST class (`EfCoreLiveEcho`), deploy the Platform Event `EfLive_Event__e`, and create the managed subscriptions `EfLive_Managed_10` and `EfLive_Managed_11` on it. The field, the permission set, the Platform Event and Account's Change Data Capture stay, and are reused by later runs; `SALESFORCE_LIVE_ORG_SETUP=0` skips the tests that change setup (the Change Data Capture test then needs it enabled already).
 
 ```powershell
 $env:SALESFORCE_LIVE_TESTS = "1"   # plus the connection variables

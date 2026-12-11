@@ -78,6 +78,21 @@ public class SalesforcePlatformEventTests
     }
 
     [Fact]
+    public async Task Managed_subscriptions_deliver_typed_events()
+    {
+        _pubSub.SubscribeManagedAsync("Shipments_Sync", Arg.Any<SalesforceManagedSubscribeOptions?>(), Arg.Any<CancellationToken>()).Returns(Events(
+            new SalesforceEvent("managed:Shipments_Sync", "u1", "AAAD", "s", new Dictionary<string, object?> { ["Order_Number__c"] = "7" }, null)));
+        var (services, context) = Create();
+        await using var disposable = services;
+
+        var message = await context.Shipments.SubscribeAsync("Shipments_Sync").SingleAsync();
+
+        Assert.Equal("7", message.Event.OrderNumber);
+        Assert.Equal("AAAD", message.ReplayId);
+        _ = _pubSub.DidNotReceiveWithAnyArgs().SubscribeAsync(default!);
+    }
+
+    [Fact]
     public async Task Mistakes_fail_when_called()
     {
         var (services, context) = Create();

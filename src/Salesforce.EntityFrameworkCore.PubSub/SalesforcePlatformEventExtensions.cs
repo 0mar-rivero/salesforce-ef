@@ -39,14 +39,40 @@ public static class SalesforcePlatformEventExtensions
         return Subscribe(set, topic, options, cancellationToken);
     }
 
+    /// <summary>
+    /// Subscribes to the Platform Event through a managed subscription (a <c>ManagedEventSubscription</c> on its topic, by
+    /// developer name or Id): Salesforce stores how far it got, so a restarted app resumes there, without storing replay
+    /// ids. An event counts as processed once the next batch is asked for (at-least-once delivery).
+    /// </summary>
+    public static IAsyncEnumerable<SalesforceEventMessage<TEntity>> SubscribeAsync<TEntity>(
+        this DbSet<TEntity> set,
+        string managedSubscription,
+        SalesforceManagedSubscribeOptions? options = null,
+        CancellationToken cancellationToken = default)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(set);
+        ArgumentException.ThrowIfNullOrWhiteSpace(managedSubscription);
+        EventTopic(set.EntityType);
+        SalesforceChangeDataCaptureExtensions.CheckConstructible(set.EntityType);
+        return Subscribe(set, (pubSub, ct) => pubSub.SubscribeManagedAsync(managedSubscription, options, ct), cancellationToken);
+    }
+
+    private static IAsyncEnumerable<SalesforceEventMessage<TEntity>> Subscribe<TEntity>(
+        DbSet<TEntity> set, string topic, SalesforceSubscribeOptions? options, CancellationToken cancellationToken)
+        where TEntity : class
+        => Subscribe(set, (pubSub, ct) => pubSub.SubscribeAsync(topic, options, ct), cancellationToken);
+
     private static async IAsyncEnumerable<SalesforceEventMessage<TEntity>> Subscribe<TEntity>(
-        DbSet<TEntity> set, string topic, SalesforceSubscribeOptions? options, [EnumeratorCancellation] CancellationToken cancellationToken)
+        DbSet<TEntity> set,
+        Func<ISalesforcePubSubClient, CancellationToken, IAsyncEnumerable<SalesforceEvent>> subscribe,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
         where TEntity : class
     {
         var entityType = set.EntityType;
         await using var scope = SalesforceChangeDataCaptureExtensions.PubSubScope(set);
         var pubSub = scope.ServiceProvider.GetRequiredService<ISalesforcePubSubClient>();
-        await foreach (var e in pubSub.SubscribeAsync(topic, options, cancellationToken).ConfigureAwait(false))
+        await foreach (var e in subscribe(pubSub, cancellationToken).ConfigureAwait(false))
         {
             yield return new SalesforceEventMessage<TEntity>(SalesforceChangeDataCaptureExtensions.ReadEntity<TEntity>(entityType, e.Fields), e);
         }

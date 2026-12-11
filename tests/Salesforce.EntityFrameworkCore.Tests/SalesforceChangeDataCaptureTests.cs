@@ -101,6 +101,25 @@ public class SalesforceChangeDataCaptureTests
     }
 
     [Fact]
+    public async Task Changes_can_come_through_a_managed_subscription()
+    {
+        var pubSub = Substitute.For<ISalesforcePubSubClient>();
+        pubSub.SubscribeManagedAsync("Account_Sync", Arg.Any<SalesforceManagedSubscribeOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(Events(Event("DELETE", [], [])));
+        await using var provider = new ServiceCollection()
+            .AddScoped(_ => pubSub)
+            .AddDbContext<CrmContext>(o => o.UseSalesforce(Substitute.For<ISalesforceClient>()))
+            .BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+
+        var change = await context.Accounts.SubscribeChangesAsync("Account_Sync").SingleAsync();
+
+        Assert.Equal(SalesforceChangeType.Delete, change.ChangeType);
+        Assert.Equal("001A", change.Entity.Id);
+    }
+
+    [Fact]
     public async Task Pooled_contexts_resolve_the_client_in_a_scope()
     {
         var pubSub = Substitute.For<ISalesforcePubSubClient>();

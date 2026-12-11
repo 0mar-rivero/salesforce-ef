@@ -652,6 +652,87 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal(3m, Assert.Single(mine, e => e.Message == _runName + "-rest").Amount);
     }
 
+    /// <summary>A managed subscription per framework: the frameworks' test runs go in parallel, and it has one subscriber at a time.</summary>
+    private static readonly string ManagedSubscription = "EfLive_Managed_" + Environment.Version.Major;
+
+    [LiveOrgSetupFact]
+    public async Task Managed_subscriptions_resume_where_they_left_off()
+    {
+        // The Platform Event (deployed by the Platform Event test) and a managed subscription on it.
+        await using (var setup = LiveSettings.CreateServices())
+        {
+            var tooling = setup.GetRequiredService<ISalesforceToolingClient>();
+            Assert.True((await tooling.QueryAsync("SELECT DurableId FROM EntityDefinition WHERE QualifiedApiName = 'EfLive_Event__e'")).Count > 0,
+                "Run Platform_Events_are_published_and_received_as_entities first: it deploys EfLive_Event__e.");
+            if (await tooling.FindManagedEventSubscriptionAsync(ManagedSubscription) == null)
+            {
+                await tooling.CreateManagedEventSubscriptionAsync(ManagedSubscription, "/event/EfLive_Event__e");
+
+                // A new subscription takes a moment to become available to the Pub/Sub API.
+                await Task.Delay(TimeSpan.FromSeconds(60));
+            }
+        }
+
+        var config = LiveSettings.CreateConfig();
+        await using var services = new ServiceCollection()
+            .AddSalesforce(c =>
+            {
+                c.DomainUrl = config.DomainUrl;
+                c.ApiVersion = config.ApiVersion;
+                c.Authentication = config.Authentication;
+            })
+            .AddPubSubClient().Services
+            .AddDbContext<EventContext>(o => o.UseSalesforce(LiveSettings.CreateConfig()))
+            .BuildServiceProvider();
+
+        // Reads until an event with the message arrives (other runs' events may come first), then asks for the next one
+        // for a moment, as a consumer that processed it would (that commits it), and stops.
+        async Task<List<string?>> ReadUntilAsync(string message)
+        {
+            await using var scope = services.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<EventContext>();
+            using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            var seen = new List<string?>();
+            try
+            {
+                await foreach (var e in context.Events.SubscribeAsync(ManagedSubscription, new SalesforceManagedSubscribeOptions { MaxReconnectAttempts = 8 }, stop.Token))
+                {
+                    seen.Add(e.Event.Message);
+                    if (e.Event.Message == message)
+                    {
+                        stop.CancelAfter(TimeSpan.FromSeconds(3));
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (seen.Contains(message))
+            {
+            }
+
+            return seen;
+        }
+
+        async Task PublishAsync(string message)
+        {
+            await using var scope = services.CreateAsyncScope();
+            var results = await scope.ServiceProvider.GetRequiredService<EventContext>().Events.PublishAsync([new LiveEvent { Message = message }]);
+            Assert.True(results.Single().Success, results.Single().Error);
+        }
+
+        // Catch up first, so earlier runs' events don't matter; then receive one event live.
+        var first = _runName + "-managed-1";
+        var reading = Task.Run(() => ReadUntilAsync(first));
+        await Task.Delay(TimeSpan.FromSeconds(5));
+        await PublishAsync(first);
+        Assert.Contains(first, await reading);
+
+        // Published while nobody listens: the next subscription resumes after the committed position and gets it.
+        var second = _runName + "-managed-2";
+        await PublishAsync(second);
+        var resumed = await ReadUntilAsync(second);
+        output.WriteLine($"Resumed with: {string.Join(", ", resumed)}");
+        Assert.Contains(second, resumed);
+    }
+
     private class EventContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LiveEvent> Events => Set<LiveEvent>();
