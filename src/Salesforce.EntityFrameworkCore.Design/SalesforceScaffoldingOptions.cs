@@ -52,6 +52,23 @@ public sealed class SalesforceScaffoldingOptions
     /// </summary>
     public bool RecordTypes { get; init; }
 
+    /// <summary>
+    /// Map names and generated values with attributes on the classes (<c>[SalesforceObject]</c>, <c>[SalesforceField]</c>,
+    /// <c>[SalesforceExternalId]</c>, <c>[ConcurrencyCheck]</c>, <c>[DatabaseGenerated]</c>) instead of fluent configuration;
+    /// what has no attribute (relationships, insert/update behaviors, address members) stays in the context.
+    /// </summary>
+    public bool UseDataAnnotations { get; init; }
+
+    /// <summary>
+    /// Name classes, properties and navigations after the API names (<c>Invoice__c</c>, <c>Due_Date__c</c>,
+    /// <c>Parent__r</c>) instead of C#-style names (<c>Invoice</c>, <c>DueDate</c>, <c>Parent</c>). Names that clash with
+    /// <c>System</c> types (<c>Task</c>) are still prefixed.
+    /// </summary>
+    public bool UseApiNames { get; init; }
+
+    /// <summary>Name the context's sets in the plural (<c>Accounts</c>); otherwise after their classes (<c>Account</c>).</summary>
+    public bool PluralizeSets { get; init; } = true;
+
     /// <summary>Include fields Salesforce marks as deprecated and hidden.</summary>
     public bool IncludeDeprecatedFields { get; init; }
 }

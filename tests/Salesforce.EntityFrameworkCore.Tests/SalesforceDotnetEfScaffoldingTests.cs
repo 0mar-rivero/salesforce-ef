@@ -45,9 +45,9 @@ public class SalesforceDotnetEfScaffoldingTests
 
     private static ScaffoldedModel Scaffold(
         SalesforceReverseEngineerScaffolder scaffolder, string connection = Connection, string[]? tables = null, string[]? schemas = null,
-        string? contextDir = null, string? contextNamespace = null, bool dataAnnotations = false, bool noPluralize = false)
+        string? contextDir = null, string? contextNamespace = null, bool dataAnnotations = false, bool noPluralize = false, bool databaseNames = false)
         => scaffolder.ScaffoldModel(connection, new DatabaseModelFactoryOptions(tables ?? ["Account"], schemas ?? []),
-            new ModelReverseEngineerOptions { NoPluralize = noPluralize },
+            new ModelReverseEngineerOptions { NoPluralize = noPluralize, UseDatabaseNames = databaseNames },
             new ModelCodeGenerationOptions
             {
                 ContextName = "CrmContext", ModelNamespace = "Crm.Models", ContextDir = contextDir, ContextNamespace = contextNamespace,
@@ -69,6 +69,15 @@ public class SalesforceDotnetEfScaffoldingTests
         Assert.Equal("62.0", _config.ApiVersion);
         Assert.Equal(AuthenticationFlowType.JwtBearer, _config.Authentication!.Flow);
         _owner.Received(1).Dispose();
+    }
+
+    [Fact]
+    public void The_tools_options_choose_attributes_API_names_and_singular_sets()
+    {
+        var model = Scaffold(Scaffolder(), dataAnnotations: true, noPluralize: true, databaseNames: true);
+
+        Assert.Contains("public DbSet<Account> Account => Set<Account>();", model.ContextFile!.Code);
+        Assert.Contains("using System.ComponentModel.DataAnnotations;", model.AdditionalFiles.Single(f => f.Path == "Account.cs").Code);
     }
 
     [Fact]
@@ -97,8 +106,6 @@ public class SalesforceDotnetEfScaffoldingTests
     {
         Assert.Contains("--table", Assert.Throws<OperationException>(() => Scaffold(Scaffolder(), tables: [])).Message);
         Assert.Contains("no schemas", Assert.Throws<OperationException>(() => Scaffold(Scaffolder(), schemas: ["dbo"])).Message);
-        Assert.Contains("--data-annotations", Assert.Throws<OperationException>(() => Scaffold(Scaffolder(), dataAnnotations: true)).Message);
-        Assert.Contains("--no-pluralize", Assert.Throws<OperationException>(() => Scaffold(Scaffolder(), noPluralize: true)).Message);
 
         // A failure in Salesforce: its message, without a stack trace, and the client still disposed.
         var failure = Assert.Throws<OperationException>(() => Scaffold(Scaffolder(), tables: ["Nope"]));

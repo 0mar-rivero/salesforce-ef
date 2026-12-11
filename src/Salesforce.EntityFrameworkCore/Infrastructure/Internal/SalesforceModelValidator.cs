@@ -28,6 +28,42 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
         foreach (var entityType in model.GetEntityTypes())
         {
             ValidateEntityType(entityType);
+            ValidateMappingAttributes(entityType);
+        }
+    }
+
+    /// <summary>Mapping attributes where they'd have no effect: said, not ignored.</summary>
+    protected virtual void ValidateMappingAttributes(IEntityType entityType)
+    {
+        var type = entityType.ClrType;
+        if (entityType.BaseType != null && Attribute.IsDefined(type, typeof(SalesforceObjectAttribute), inherit: false))
+        {
+            throw new InvalidOperationException(
+                $"[SalesforceObject] on '{entityType.DisplayName()}' has no effect: a derived type (a record type) maps to its root's object. "
+                + $"Put it on '{entityType.GetRootType().DisplayName()}'.");
+        }
+
+        foreach (var member in type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly))
+        {
+            var field = Attribute.IsDefined(member, typeof(SalesforceFieldAttribute));
+            var externalId = Attribute.IsDefined(member, typeof(SalesforceExternalIdAttribute));
+            if ((field || externalId) && entityType.FindProperty(member.Name) == null && entityType.FindComplexProperty(member.Name) == null)
+            {
+                var what = entityType.FindNavigation(member.Name) != null
+                    ? "a navigation: name its relationship with HasSalesforceRelationshipName"
+                    : "not mapped as a property";
+                throw new InvalidOperationException(
+                    $"[{(field ? "SalesforceField" : "SalesforceExternalId")}] on '{entityType.DisplayName()}.{member.Name}' has no effect: it's {what}.");
+            }
+        }
+
+        foreach (var complex in entityType.GetComplexProperties())
+        {
+            if (Attribute.IsDefined(complex.ClrType, typeof(SalesforceObjectAttribute), inherit: false))
+            {
+                throw new InvalidOperationException(
+                    $"[SalesforceObject] on '{complex.ClrType.Name}' has no effect: it's a complex type, whose members are fields of '{entityType.DisplayName()}'.");
+            }
         }
     }
 
