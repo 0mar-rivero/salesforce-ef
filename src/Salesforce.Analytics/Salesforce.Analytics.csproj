@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Sussman.Salesforce.Analytics</PackageId>
+    <Description>A Salesforce Reports and Dashboards API client: list, describe, create and run reports (with filters, synchronously or asynchronously), read their rows, groupings and aggregates, and map rows onto your own classes.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Salesforce.Core\Salesforce.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Salesforce.Tests" />
+  </ItemGroup>
+
+</Project>

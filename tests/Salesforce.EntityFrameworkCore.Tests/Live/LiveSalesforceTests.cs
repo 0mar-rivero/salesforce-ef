@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Salesforce.Bulk;
 using Salesforce.PubSub;
+using Salesforce.Analytics;
 using Salesforce.Tooling;
 using Salesforce.Rest;
 using Salesforce.Configuration;
@@ -43,7 +44,7 @@ public static class LiveSettings
     /// <summary>The permission set through which the live tests grant the API user access to the fields they create.</summary>
     public const string PermissionSet = "EfCore_Live_Tests";
 
-    /// <summary>A service provider with the REST and Tooling clients for the live org.</summary>
+    /// <summary>A service provider with the REST, Tooling and Reports clients for the live org.</summary>
     public static Microsoft.Extensions.DependencyInjection.ServiceProvider CreateServices()
     {
         var config = CreateConfig();
@@ -55,7 +56,8 @@ public static class LiveSettings
                 c.Authentication = config.Authentication;
             })
             .AddRestClient()
-            .AddToolingClient().Services
+            .AddToolingClient()
+            .AddReportsClient().Services
             .BuildServiceProvider();
     }
 
@@ -895,6 +897,57 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Contains("Description", changes[1].ChangedProperties);
         Assert.Null(changes[1].Entity.Description);
         Assert.All(changes, c => Assert.Equal(account.Id, c.Entity.Id));
+    }
+
+    private sealed class ReportRow
+    {
+        public string? AccountName { get; set; }
+
+        [SalesforceReportColumn("Employees")]
+        public int? Staff { get; set; }
+    }
+
+    [LiveFact]
+    public async Task Reports_are_created_run_with_filters_and_read_as_rows()
+    {
+        await using var context = CreateContext();
+        var accounts = Enumerable.Range(1, 3).Select(i => new LiveAccount { Name = $"{_runName}-report-{i}" }).ToList();
+        context.Accounts.AddRange(accounts);
+        await context.SaveChangesAsync();
+        _createdIds.AddRange(accounts.Select(a => a.Id));
+
+        // A number field the entity doesn't map, for the rows' conversion.
+        await using var services = LiveSettings.CreateServices();
+        await services.GetRequiredService<ISalesforceClient>().UpdateRecordsAsync(
+            accounts.Select((a, i) => new SalesforceRecord("Account", a.Id, new Dictionary<string, object?> { ["NumberOfEmployees"] = (i + 1) * 10 })).ToList(),
+            true);
+        var reports = services.GetRequiredService<ISalesforceReportsClient>();
+        var reportId = await reports.CreateReportAsync(new
+        {
+            name = _runName,
+            reportFormat = "TABULAR",
+            reportType = new { type = "AccountList" },
+            detailColumns = new[] { "ACCOUNT.NAME", "EMPLOYEES" },
+            reportFilters = new[] { new { column = "ACCOUNT.NAME", @operator = "startsWith", value = LiveSettings.RecordPrefix } }
+        });
+        try
+        {
+            // Narrowed to this run's records, synchronously and as an asynchronous instance.
+            var filter = new SalesforceReportFilter("ACCOUNT.NAME", "startsWith", _runName + "-report-");
+            var result = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions { Filters = [filter] });
+            var rows = result.RowsAs<ReportRow>().OrderBy(r => r.AccountName).ToList();
+            Assert.Equal(accounts.Select(a => a.Name), rows.Select(r => r.AccountName));
+            Assert.Equal([10, 20, 30], rows.Select(r => r.Staff));
+            Assert.Equal(3, result.Aggregates[result.AggregateNames.ToList().IndexOf("RowCount")].As<int>());
+
+            var later = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions { Filters = [filter], Asynchronous = true });
+            Assert.Equal(3, later.Rows.Count);
+            Assert.Contains(await reports.ListReportsAsync(), r => r.Id[..15] == reportId[..15]);
+        }
+        finally
+        {
+            await reports.DeleteReportAsync(reportId);
+        }
     }
 
     [LiveFact]

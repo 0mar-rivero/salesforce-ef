@@ -11,6 +11,7 @@ This is a pet project for building an Entity Framework Core provider for Salesfo
 | `Sussman.Salesforce.Rest` | `Salesforce.Rest` | The REST API client: SOQL and SOSL, records, Composite and Collections APIs, describe, limits, files; and a health check. |
 | `Sussman.Salesforce.Bulk` | `Salesforce.Bulk` | The Bulk API 2.0 client: ingest jobs for millions of records. |
 | `Sussman.Salesforce.Tooling` | `Salesforce.Tooling` | The Tooling API client: tooling queries and records (custom fields, Apex classes), enabling Change Data Capture, field access through permission sets, anonymous Apex. |
+| `Sussman.Salesforce.Analytics` | `Salesforce.Analytics` | The Reports and Dashboards API client: list, create and run reports (with filters, synchronously or asynchronously), and read their rows, groups and totals, or map rows onto your own classes. |
 | `Sussman.Salesforce.PubSub` | `Salesforce.PubSub` | The Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events, publish Platform Events. |
 | `Sussman.EntityFrameworkCore.Salesforce.PubSub` | `Salesforce.EntityFrameworkCore` | Change Data Capture as typed entity changes: `context.Accounts.SubscribeChangesAsync()`. |
 
@@ -21,7 +22,8 @@ builder.Services.AddSalesforce()      // the "Salesforce" configuration section:
     .AddRestClient()                  // ISalesforceClient
     .AddBulkClient()                  // ISalesforceBulkClient
     .AddPubSubClient()                // ISalesforcePubSubClient
-    .AddToolingClient();              // ISalesforceToolingClient
+    .AddToolingClient()               // ISalesforceToolingClient
+    .AddReportsClient();              // ISalesforceReportsClient
 ```
 
 ```powershell
@@ -649,6 +651,37 @@ if (!deployment.Success) { /* deployment.Failures: component, problem */ }
 ```
 
 Metadata changes need the API user's permissions (Customize Application, Modify All Data, Author Apex). Apex classes can be created this way in sandboxes and developer orgs, not in production.
+
+## Running reports (Reports API)
+
+`Sussman.Salesforce.Analytics` runs the org's reports, so numbers match what users see in Salesforce:
+
+```csharp
+var reports = services.GetRequiredService<ISalesforceReportsClient>();
+
+// Run with filters added to the report's own (for this run only).
+var result = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions
+{
+    Filters = [new("ACCOUNT.NAME", "startsWith", "Acme")],
+    Asynchronous = true            // for slow reports: an instance, polled until it's done
+});
+
+// Rows as your own class: by column API name, field, or label ("AccountName" for "Account Name").
+var rows = result.RowsAs<PipelineRow>();
+
+// Or the cells, groups (summary and matrix reports) and totals.
+var total = result.Aggregates[result.AggregateNames.ToList().IndexOf("s!AMOUNT")].As<decimal>();
+foreach (var group in result.Groupings) { /* group.Label, group.Aggregates, group.Rows, group.Groupings */ }
+
+class PipelineRow
+{
+    public string? AccountName { get; set; }                  // a lookup column: the name shown
+    [SalesforceReportColumn("AMOUNT")] public decimal Value { get; set; }   // currency: the amount
+    public DateOnly CloseDate { get; set; }
+}
+```
+
+`CreateReportAsync` takes a report's metadata (`reportFormat`, `reportType`, `detailColumns`, `reportFilters`, ...) and `DeleteReportAsync` removes it. A run returns up to 2,000 detail rows (`HasExceededRowLimit` says when there were more); query the records with SOQL or the Bulk API for all of them.
 
 ## Checking the model against the org
 

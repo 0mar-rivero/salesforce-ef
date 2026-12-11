@@ -1,0 +1,210 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Salesforce.Analytics;
+
+namespace Salesforce.Tests;
+
+/// <summary>The Reports API client, over a stub handler.</summary>
+public class ReportsTests
+{
+    private const string BaseAddress = "https://example.my.salesforce.com/services/data/v67.0/";
+
+    private readonly List<(HttpMethod Method, string Url, string? Body)> _requests = [];
+    private Func<HttpRequestMessage, HttpResponseMessage> _respond = _ => Json("{}");
+
+    private SalesforceReportsClient CreateClient()
+        => new(new HttpClient(new StubHandler(async request =>
+        {
+            _requests.Add((request.Method, request.RequestUri!.PathAndQuery, request.Content == null ? null : await request.Content.ReadAsStringAsync()));
+            return _respond(request);
+        })) { BaseAddress = new Uri(BaseAddress) });
+
+    private static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK)
+        => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private const string TabularRun = """
+        {"attributes":{"reportId":"00O1","type":"Report"},"allData":true,"hasExceededTabularRowLimit":false,
+         "reportMetadata":{"id":"00O1","name":"Accounts","detailColumns":["ACCOUNT.NAME","TYPE","SALES","CREATED_DATE","EMPLOYEES"],"aggregates":["RowCount","s!SALES"]},
+         "reportExtendedMetadata":{"detailColumnInfo":{
+           "ACCOUNT.NAME":{"label":"Account Name","dataType":"string","entityColumnName":"Account.Name","isLookup":true},
+           "TYPE":{"label":"Type","dataType":"picklist","entityColumnName":"Account.Type"},
+           "SALES":{"label":"Annual Revenue","dataType":"currency","entityColumnName":"Account.AnnualRevenue"},
+           "CREATED_DATE":{"label":"Created Date","dataType":"date","entityColumnName":"Account.CreatedDate"},
+           "EMPLOYEES":{"label":"Employees","dataType":"int","entityColumnName":"Account.NumberOfEmployees"}}},
+         "factMap":{"T!T":{"aggregates":[{"label":"2","value":2},{"label":"$1,500.50","value":{"amount":1500.5,"currency":"USD"}}],
+           "rows":[
+             {"dataCells":[{"label":"Acme","value":"001A"},{"label":"Customer - Direct","value":"Customer - Direct"},{"label":"$1,000.00","value":{"amount":1000,"currency":"USD"}},{"label":"12/1/2026","value":"2026-12-01"},{"label":"10","value":10}]},
+             {"dataCells":[{"label":"Globex","value":"001B"},{"label":"-","value":null},{"label":"$500.50","value":{"amount":500.5,"currency":"USD"}},{"label":"12/2/2026","value":"2026-12-02"},{"label":"-","value":null}]}]}},
+         "groupingsDown":{"groupings":[]}}
+        """;
+
+    private sealed class AccountRow
+    {
+        public string? AccountName { get; set; }
+
+        [SalesforceReportColumn("TYPE")]
+        public AccountType? Kind { get; set; }
+
+        [SalesforceReportColumn("Annual Revenue")]
+        public decimal Revenue { get; set; }
+
+        public DateOnly CreatedDate { get; set; }
+
+        public int? Employees { get; set; }
+
+        public string? Unmapped { get; set; }
+    }
+
+    private enum AccountType
+    {
+        Prospect,
+        CustomerDirect
+    }
+
+    [Fact]
+    public async Task Runs_read_columns_rows_and_aggregates_and_map_rows_onto_classes()
+    {
+        _respond = _ => Json(TabularRun);
+
+        var result = await CreateClient().RunReportAsync("00O1");
+
+        Assert.Equal("/services/data/v67.0/analytics/reports/00O1?includeDetails=true", _requests.Single().Url);
+        Assert.Equal(HttpMethod.Get, _requests.Single().Method);
+        Assert.Equal("Accounts", result.Name);
+        Assert.Equal(["ACCOUNT.NAME", "TYPE", "SALES", "CREATED_DATE", "EMPLOYEES"], result.Columns.Select(c => c.Name));
+        Assert.Equal("Account.AnnualRevenue", result.Columns[2].Field);
+        Assert.Equal(2, result.Aggregates[0].As<int>());
+        Assert.Equal(1500.5m, result.Aggregates[result.AggregateNames.ToList().IndexOf("s!SALES")].As<decimal>());
+        Assert.Equal("Acme", result.Rows[0].Cells[result.ColumnIndex("Account Name")].Label);
+        Assert.True(result.AllRows);
+
+        var rows = result.RowsAs<AccountRow>();
+        Assert.Equal("Acme", rows[0].AccountName);
+        Assert.Equal(AccountType.CustomerDirect, rows[0].Kind);
+        Assert.Equal(1000m, rows[0].Revenue);
+        Assert.Equal(new DateOnly(2026, 12, 1), rows[0].CreatedDate);
+        Assert.Equal(10, rows[0].Employees);
+        Assert.Null(rows[1].Kind);
+        Assert.Null(rows[1].Employees);
+        Assert.Null(rows[0].Unmapped);
+        Assert.Throws<KeyNotFoundException>(() => result.ColumnIndex("Nope"));
+    }
+
+    [Fact]
+    public async Task Summary_reports_read_their_groups()
+    {
+        _respond = _ => Json("""
+            {"reportMetadata":{"id":"00O2","detailColumns":["ACCOUNT.NAME"],"aggregates":["RowCount"]},"reportExtendedMetadata":{},
+             "factMap":{"T!T":{"aggregates":[{"label":"3","value":3}]},
+               "0!T":{"aggregates":[{"label":"2","value":2}],"rows":[{"dataCells":[{"label":"A","value":"001A"}]},{"dataCells":[{"label":"B","value":"001B"}]}]},
+               "0_0!T":{"aggregates":[{"label":"1","value":1}],"rows":[{"dataCells":[{"label":"A","value":"001A"}]}]},
+               "1!T":{"aggregates":[{"label":"1","value":1}],"rows":[{"dataCells":[{"label":"C","value":"001C"}]}]}},
+             "groupingsDown":{"groupings":[
+               {"key":"0","label":"Energy","value":"Energy","groupings":[{"key":"0_0","label":"Hot","value":"Hot","groupings":[]}]},
+               {"key":"1","label":"Media","value":"Media","groupings":[]}]}}
+            """);
+
+        var result = await CreateClient().RunReportAsync("00O2");
+
+        Assert.Equal(["Energy", "Media"], result.Groupings.Select(g => g.Label));
+        Assert.Equal(2, result.Groupings[0].Aggregates[0].As<int>());
+        Assert.Equal(2, result.Groupings[0].Rows.Count);
+        Assert.Equal("Hot", result.Groupings[0].Groupings.Single().Label);
+        Assert.Equal(1, result.Groupings[0].Groupings.Single().Aggregates[0].As<int>());
+        Assert.Equal(3, result.Aggregates[0].As<int>());
+    }
+
+    [Fact]
+    public async Task Filters_are_added_to_the_report_s_own_and_posted()
+    {
+        _respond = request => request.Method == HttpMethod.Get
+            ? Json("""{"reportMetadata":{"id":"00O1","name":"Accounts","reportFilters":[{"column":"TYPE","operator":"equals","value":"Customer"}]}}""")
+            : Json(TabularRun);
+
+        await CreateClient().RunReportAsync("00O1", new SalesforceReportRunOptions
+        {
+            IncludeDetails = false,
+            Filters = [new("ACCOUNT.NAME", "startsWith", "Ac")],
+            BooleanFilter = "1 AND 2"
+        });
+
+        Assert.Equal("/services/data/v67.0/analytics/reports/00O1/describe", _requests[0].Url);
+        Assert.Equal((HttpMethod.Post, "/services/data/v67.0/analytics/reports/00O1?includeDetails=false"), (_requests[1].Method, _requests[1].Url));
+        var metadata = JsonDocument.Parse(_requests[1].Body!).RootElement.GetProperty("reportMetadata");
+        Assert.Equal(["TYPE", "ACCOUNT.NAME"], metadata.GetProperty("reportFilters").EnumerateArray().Select(f => f.GetProperty("column").GetString()));
+        Assert.Equal("startsWith", metadata.GetProperty("reportFilters")[1].GetProperty("operator").GetString());
+        Assert.Equal("1 AND 2", metadata.GetProperty("reportBooleanFilter").GetString());
+        Assert.Equal("Accounts", metadata.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Asynchronous_runs_wait_for_the_instance()
+    {
+        var checks = 0;
+        _respond = request => request.Method == HttpMethod.Post
+            ? Json("""{"id":"0LG1","status":"New"}""")
+            : ++checks < 3
+                ? Json("""{"attributes":{"id":"0LG1","status":"Running"}}""")
+                : Json(TabularRun.Replace("\"type\":\"Report\"", "\"type\":\"Report\",\"status\":\"Success\""));
+
+        var result = await CreateClient().RunReportAsync("00O1", new SalesforceReportRunOptions { Asynchronous = true, PollInterval = TimeSpan.FromMilliseconds(1) });
+
+        Assert.Equal(2, result.Rows.Count);
+        Assert.Equal("/services/data/v67.0/analytics/reports/00O1/instances?includeDetails=true", _requests[0].Url);
+        Assert.All(_requests.Skip(1), r => Assert.Equal("/services/data/v67.0/analytics/reports/00O1/instances/0LG1", r.Url));
+        Assert.Equal(4, _requests.Count);
+    }
+
+    [Fact]
+    public async Task Failed_asynchronous_runs_say_why()
+    {
+        _respond = request => request.Method == HttpMethod.Post
+            ? Json("""{"id":"0LG1"}""")
+            : Json("""{"attributes":{"id":"0LG1","status":"Error","errorMessage":"Too many rows"}}""");
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            CreateClient().RunReportAsync("00O1", new SalesforceReportRunOptions { Asynchronous = true, PollInterval = TimeSpan.FromMilliseconds(1) }));
+
+        Assert.Contains("Too many rows", exception.Message);
+    }
+
+    [Fact]
+    public async Task Reports_are_listed_created_and_deleted()
+    {
+        _respond = request => request.Method == HttpMethod.Delete ? new HttpResponseMessage(HttpStatusCode.NoContent)
+            : request.Method == HttpMethod.Post ? Json("""{"reportMetadata":{"id":"00O9","name":"New"}}""")
+            : Json("""[{"id":"00O1","name":"Accounts","url":"/services/data/v67.0/analytics/reports/00O1"}]""");
+        var reports = CreateClient();
+
+        var list = await reports.ListReportsAsync();
+        var id = await reports.CreateReportAsync(new { name = "New", reportFormat = "TABULAR", reportType = new { type = "AccountList" }, detailColumns = new[] { "ACCOUNT.NAME" } });
+        await reports.DeleteReportAsync(id);
+
+        Assert.Equal("Accounts", list.Single().Name);
+        Assert.Equal("00O9", id);
+        Assert.Equal("""{"reportMetadata":{"name":"New","reportFormat":"TABULAR","reportType":{"type":"AccountList"},"detailColumns":["ACCOUNT.NAME"]}}""", _requests[1].Body);
+        Assert.Equal((HttpMethod.Delete, "/services/data/v67.0/analytics/reports/00O9"), (_requests[2].Method, _requests[2].Url));
+    }
+
+    [Fact]
+    public void The_client_registers_on_the_Salesforce_connection()
+    {
+        var services = new ServiceCollection();
+        services.AddSalesforce(c => c.DomainUrl = "https://example.my.salesforce.com").AddReportsClient().AddReportsClient();
+
+        using var provider = services.BuildServiceProvider();
+        Assert.IsType<SalesforceReportsClient>(provider.GetRequiredService<ISalesforceReportsClient>());
+    }
+
+    private sealed class StubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await respond(request);
+            response.RequestMessage = request;
+            return response;
+        }
+    }
+}
