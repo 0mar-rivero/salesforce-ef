@@ -229,7 +229,9 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
     {
         using var response = await SendApexAsync(method, path, body, cancellationToken).ConfigureAwait(false);
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        return string.IsNullOrWhiteSpace(text) ? default : JsonSerializer.Deserialize<TResult>(text);
+
+        // As the body was written (web defaults): camelCase JSON binds to the same DTO.
+        return string.IsNullOrWhiteSpace(text) ? default : JsonSerializer.Deserialize<TResult>(text, WebJson);
     }
 
     public async Task CallApexAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
@@ -241,15 +243,21 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        // Stays under /services/apexrest/: no absolute URL, and no ".." segment in the path (the query string may have dots).
+        // Stays under /services/apexrest/: no absolute URL, no dot segments, backslashes or encoded dots in the path
+        // (Uri normalizes all of them), and checked once more on the URL the request will use.
         var pathOnly = path.Split('?', 2)[0];
-        if (path.Contains("://", StringComparison.Ordinal) || pathOnly.Split('/').Any(segment => segment is ".." or "."))
+        var target = new Uri(
+            httpClient.BaseAddress ?? throw new InvalidOperationException("The HttpClient used by SalesforceClient must have a BaseAddress."),
+            "/services/apexrest/" + path.TrimStart('/'));
+        if (path.Contains("://", StringComparison.Ordinal) || pathOnly.Contains('\\')
+            || pathOnly.Contains("%2e", StringComparison.OrdinalIgnoreCase) || pathOnly.Split('/').Any(segment => segment is ".." or ".")
+            || !target.AbsolutePath.StartsWith("/services/apexrest/", StringComparison.Ordinal))
         {
             throw new ArgumentException("The path is relative to /services/apexrest/, e.g. \"orders/42\".", nameof(path));
         }
 
         // Apex REST lives beside the versioned data API: /services/apexrest/...
-        using var request = new HttpRequestMessage(method, "/services/apexrest/" + path.TrimStart('/'));
+        using var request = new HttpRequestMessage(method, target);
         if (body != null)
         {
             request.Content = JsonContent.Create(body, body.GetType());
@@ -271,7 +279,8 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         }
 
         var segments = action.Trim('/').Split('/');
-        if (segments.Length is < 2 or > 3 || segments.Any(string.IsNullOrWhiteSpace))
+        if (segments.Length is < 2 or > 3
+            || segments.Any(s => string.IsNullOrWhiteSpace(s) || s is "." or ".." || s.Contains('\\') || s.Contains('%')))
         {
             throw new ArgumentException(
                 "The action is its type and name, e.g. \"custom/flow/My_Flow\", \"custom/apex/MyClass\" or \"standard/chatterPost\".", nameof(action));
@@ -281,9 +290,41 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         {
             Content = JsonContent.Create(new Dictionary<string, object> { ["inputs"] = inputs })
         };
-        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
-        return await ReadJsonAsync<List<SalesforceActionResult>>(response, sync: false, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException("Received an empty invocable action response from Salesforce.");
+        try
+        {
+            using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+            return await ReadJsonAsync<List<SalesforceActionResult>>(response, sync: false, cancellationToken).ConfigureAwait(false)
+                   ?? throw new InvalidOperationException("Received an empty invocable action response from Salesforce.");
+        }
+        catch (SalesforceApiException e) when (e.StatusCode == System.Net.HttpStatusCode.BadRequest && ActionResults(e.RawBody) is { } results)
+        {
+            // Inputs that failed come back as a 400 with each input's result: report them as results, like partial failures.
+            return results;
+        }
+    }
+
+    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+
+    /// <summary>A body of per-input action results (each with <c>isSuccess</c>), or null.</summary>
+    private static List<SalesforceActionResult>? ActionResults(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Array && document.RootElement.GetArrayLength() > 0
+                   && document.RootElement.EnumerateArray().All(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("isSuccess", out _))
+                ? document.RootElement.Deserialize<List<SalesforceActionResult>>(WebJson)
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     public async Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)

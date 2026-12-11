@@ -256,6 +256,12 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal("Finished", result.GetOutput<string>("Flow__InterviewStatus"));
         Assert.Null(result.GetOutput<System.Text.Json.JsonElement?>("caseRecord"));
 
+        // An input the Flow rejects is a failed result, not an exception (Salesforce answers 400 when every input failed).
+        var failed = Assert.Single(await client.InvokeFlowAsync("SvcCopilotTmpl__GetCaseByCaseNumber",
+            [new Dictionary<string, object?> { ["noSuchInput"] = "x" }]));
+        Assert.False(failed.IsSuccess);
+        Assert.Equal("INVALID_INPUT", failed.Errors!.Single().StatusCode);
+
         // Apex REST: an unmapped URL is Salesforce's NOT_FOUND, not a 404 page of another path.
         var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => client.CallApexAsync(HttpMethod.Get, "efcore-live/" + _runName));
         Assert.Equal(System.Net.HttpStatusCode.NotFound, exception.StatusCode);

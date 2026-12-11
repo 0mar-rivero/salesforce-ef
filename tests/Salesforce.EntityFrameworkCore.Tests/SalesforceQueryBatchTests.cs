@@ -135,6 +135,11 @@ public class SalesforceQueryBatchTests
         await using var context = CreateContext();
 
         Assert.Same(_client, context.Database.GetSalesforceClient());
+
+        // Another provider: a clear error.
+        await using var other = new DbContext(new DbContextOptionsBuilder().UseInMemoryDatabase("x").Options);
+        var exception = Assert.Throws<InvalidOperationException>(() => other.Database.GetSalesforceClient());
+        Assert.Contains("UseSalesforce", exception.Message);
     }
 
     private sealed class Counter

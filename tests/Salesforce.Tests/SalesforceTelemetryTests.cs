@@ -108,6 +108,7 @@ public class SalesforceTelemetryTests
     [InlineData("/services/data/v67.0/composite/graph", "composite.graph", null)]
     [InlineData("/services/data/v67.0/composite/sobjects", "composite.sobjects", null)]
     [InlineData("/services/data/v67.0/composite/sobjects/Contact", "composite.sobjects", "Contact")]
+    [InlineData("/services/apexrest/orders/42", "apexrest", null)]
     public void Operations_are_named_from_the_URL(string path, string operation, string? objectName)
         => Assert.Equal((operation, objectName), SalesforceTelemetry.Describe(new Uri("https://x.my.salesforce.com" + path)));
 

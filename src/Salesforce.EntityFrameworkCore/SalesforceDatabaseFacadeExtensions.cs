@@ -14,6 +14,8 @@ public static partial class SalesforceDatabaseFacadeExtensions
     public static ISalesforceClient GetSalesforceClient(this DatabaseFacade database)
     {
         ArgumentNullException.ThrowIfNull(database);
-        return ((IInfrastructure<IServiceProvider>)database).Instance.GetRequiredService<ISalesforceClient>();
+        return ((IInfrastructure<IServiceProvider>)database).Instance.GetService<ISalesforceClient>()
+               ?? throw new InvalidOperationException(
+                   "This context doesn't use the Salesforce provider: configure it with UseSalesforce(...) to get its Salesforce client.");
     }
 }
