@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Salesforce.Bulk;
 using Salesforce.PubSub;
+using Salesforce.Tooling;
 using Salesforce.Rest;
 using Salesforce.Configuration;
 #if !NET11_0_OR_GREATER
@@ -26,8 +27,30 @@ public static class LiveSettings
     public const string JwtPrivateKeyFileVariable = "SALESFORCE_JWT_PRIVATE_KEY_FILE";
     public const string ExternalIdFieldVariable = "SALESFORCE_LIVE_EXTERNAL_ID_FIELD";
 
-    /// <summary>An Account text field marked External ID (e.g. <c>EfLiveExternalId__c</c>), for the upsert tests.</summary>
-    public static string? ExternalIdField => Environment.GetEnvironmentVariable(ExternalIdFieldVariable) is { Length: > 0 } name ? name : null;
+    /// <summary>
+    /// The Account text field marked External ID for the upsert tests: <c>EfLiveExternalId__c</c>, which the tests create
+    /// (with access through the <c>EfCore_Live_Tests</c> permission set) if it doesn't exist, or another one.
+    /// </summary>
+    public static string ExternalIdField => Environment.GetEnvironmentVariable(ExternalIdFieldVariable) is { Length: > 0 } name ? name : "EfLiveExternalId__c";
+
+    /// <summary>The permission set through which the live tests grant the API user access to the fields they create.</summary>
+    public const string PermissionSet = "EfCore_Live_Tests";
+
+    /// <summary>A service provider with the REST and Tooling clients for the live org.</summary>
+    public static Microsoft.Extensions.DependencyInjection.ServiceProvider CreateServices()
+    {
+        var config = CreateConfig();
+        return new Microsoft.Extensions.DependencyInjection.ServiceCollection()
+            .AddSalesforce(c =>
+            {
+                c.DomainUrl = config.DomainUrl;
+                c.ApiVersion = config.ApiVersion;
+                c.Authentication = config.Authentication;
+            })
+            .AddRestClient()
+            .AddToolingClient().Services
+            .BuildServiceProvider();
+    }
 
     /// <summary>Records created by live tests are named with this prefix, so leftovers are easy to find.</summary>
     public const string RecordPrefix = "efcore-live-";
@@ -100,18 +123,6 @@ public sealed class LiveJwtFactAttribute : FactAttribute
         if (!LiveSettings.JwtEnabled)
         {
             Skip = $"Live JWT test. Set {LiveSettings.EnabledVariable}=1, {LiveSettings.JwtUsernameVariable} and {LiveSettings.JwtPrivateKeyFileVariable} to run it.";
-        }
-    }
-}
-
-/// <summary>A live test that also needs an Account external Id field.</summary>
-public sealed class LiveExternalIdFactAttribute : FactAttribute
-{
-    public LiveExternalIdFactAttribute()
-    {
-        if (!LiveSettings.Enabled || LiveSettings.ExternalIdField == null)
-        {
-            Skip = $"Live upsert test. Set {LiveSettings.EnabledVariable}=1 and {LiveSettings.ExternalIdFieldVariable} (an Account External ID text field) to run it.";
         }
     }
 }
@@ -443,9 +454,10 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         result.ThrowIfInvalid();
     }
 
-    [LiveExternalIdFact]
+    [LiveFact]
     public async Task Bulk_API_upserts_by_external_Id()
     {
+        await EnsureExternalIdFieldAsync();
         await using var context = new UpsertContext(new DbContextOptionsBuilder<UpsertContext>()
             .UseSalesforce(LiveSettings.CreateConfig()).LogTo(output.WriteLine, LogLevel.Information).Options);
         var key = Guid.NewGuid().ToString("N")[..12];
@@ -498,7 +510,77 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         public string? Code { get; set; }
     }
 
-    /// <remarks>Needs Change Data Capture enabled for Account (Setup, Change Data Capture).</remarks>
+    /// <summary>Creates the external Id field the upsert tests use, if needed, and makes it visible to the API user.</summary>
+    private async Task EnsureExternalIdFieldAsync()
+    {
+        await using var services = LiveSettings.CreateServices();
+        var tooling = services.GetRequiredService<Salesforce.Tooling.ISalesforceToolingClient>();
+        var field = LiveSettings.ExternalIdField;
+        if (await tooling.FindCustomFieldAsync("Account", field) == null)
+        {
+            output.WriteLine($"Creating Account.{field} (External ID) for the upsert tests.");
+            await tooling.CreateCustomFieldAsync(new Salesforce.Tooling.SalesforceCustomField("Account", field, "EF Live External Id")
+            {
+                Length = 40, ExternalId = true, Unique = true, Description = "Used by the Salesforce EF Core provider's live tests."
+            });
+        }
+
+        await tooling.GrantFieldAccessAsync(LiveSettings.PermissionSet, "Account", field);
+        await tooling.AssignPermissionSetAsync(LiveSettings.PermissionSet);
+    }
+
+    [LiveFact]
+    public async Task Tooling_API_sets_up_the_org()
+    {
+        await using var services = LiveSettings.CreateServices();
+        var tooling = services.GetRequiredService<Salesforce.Tooling.ISalesforceToolingClient>();
+        var client = services.GetRequiredService<ISalesforceClient>();
+
+        // Anonymous Apex reports compile problems instead of throwing.
+        Assert.True((await tooling.ExecuteAnonymousAsync("Integer i = 1 + 1;")).Success);
+        Assert.Contains("Illegal assignment", (await tooling.ExecuteAnonymousAsync("Integer i = 'x';")).CompileProblem);
+
+        // Change Data Capture, turned on and back off (Contact, left as it was found).
+        var wasEnabled = await tooling.IsChangeDataCaptureEnabledAsync("Contact");
+        try
+        {
+            await tooling.EnableChangeDataCaptureAsync("Contact");
+            Assert.True(await tooling.IsChangeDataCaptureEnabledAsync("Contact"));
+        }
+        finally
+        {
+            if (!wasEnabled)
+            {
+                await tooling.DisableChangeDataCaptureAsync("Contact");
+            }
+        }
+
+        Assert.Equal(wasEnabled, await tooling.IsChangeDataCaptureEnabledAsync("Contact"));
+
+        // An Apex REST class, deployed, called and removed.
+        const string className = "EfCoreLiveEcho";
+        foreach (var leftover in await tooling.QueryAsync($"SELECT Id FROM ApexClass WHERE Name = '{className}'"))
+        {
+            await tooling.DeleteAsync("ApexClass", leftover.GetProperty("Id").GetString()!);
+        }
+
+        var classId = await tooling.CreateAsync("ApexClass", new Dictionary<string, object>
+        {
+            ["Name"] = className,
+            ["Body"] = "@RestResource(urlMapping='/efcorelive/*') global with sharing class EfCoreLiveEcho { "
+                       + "@HttpPost global static String echo(String name) { return 'Hello ' + name; } }"
+        });
+        try
+        {
+            Assert.Equal("Hello EF", await client.CallApexAsync<string>(HttpMethod.Post, "efcorelive/echo", new { name = "EF" }));
+        }
+        finally
+        {
+            await tooling.DeleteAsync("ApexClass", classId);
+        }
+    }
+
+    /// <remarks>Enables Change Data Capture for Account if it isn't (through the Tooling API).</remarks>
     [LiveFact]
     public async Task Change_Data_Capture_streams_typed_changes()
     {
@@ -516,6 +598,10 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             .BuildServiceProvider();
         await using var scope = services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<LiveContext>();
+        await using (var setup = LiveSettings.CreateServices())
+        {
+            await setup.GetRequiredService<Salesforce.Tooling.ISalesforceToolingClient>().EnableChangeDataCaptureAsync("Account");
+        }
 
         // Every change is buffered (other activity in the org may show up too) and filtered once the Id is known.
         using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(2));

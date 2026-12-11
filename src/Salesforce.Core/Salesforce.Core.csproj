@@ -19,6 +19,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Salesforce.Rest" />
     <InternalsVisibleTo Include="Salesforce.Bulk" />
+    <InternalsVisibleTo Include="Salesforce.Tooling" />
     <InternalsVisibleTo Include="Salesforce.Tests" />
   </ItemGroup>
 

@@ -10,6 +10,7 @@ This is a pet project for building an Entity Framework Core provider for Salesfo
 | `Sussman.Salesforce.Core` | `Salesforce`, `Salesforce.Authentication`, `Salesforce.Configuration` | What every API client shares: configuration, authentication (client credentials, JWT bearer, the signed-in user), the HTTP pipeline (retries, timeouts, API limits, tracing and metrics) and errors. |
 | `Sussman.Salesforce.Rest` | `Salesforce.Rest` | The REST API client: SOQL and SOSL, records, Composite and Collections APIs, describe, limits, files; and a health check. |
 | `Sussman.Salesforce.Bulk` | `Salesforce.Bulk` | The Bulk API 2.0 client: ingest jobs for millions of records. |
+| `Sussman.Salesforce.Tooling` | `Salesforce.Tooling` | The Tooling API client: tooling queries and records (custom fields, Apex classes), enabling Change Data Capture, field access through permission sets, anonymous Apex. |
 | `Sussman.Salesforce.PubSub` | `Salesforce.PubSub` | The Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events, publish Platform Events. |
 | `Sussman.EntityFrameworkCore.Salesforce.PubSub` | `Salesforce.EntityFrameworkCore` | Change Data Capture as typed entity changes: `context.Accounts.SubscribeChangesAsync()`. |
 
@@ -19,7 +20,8 @@ None of the API clients depends on EF Core; use them on their own, or alongside 
 builder.Services.AddSalesforce()      // the "Salesforce" configuration section: domain, authentication, resilience
     .AddRestClient()                  // ISalesforceClient
     .AddBulkClient()                  // ISalesforceBulkClient
-    .AddPubSubClient();               // ISalesforcePubSubClient
+    .AddPubSubClient()                // ISalesforcePubSubClient
+    .AddToolingClient();              // ISalesforceToolingClient
 ```
 
 ```powershell
@@ -564,6 +566,33 @@ await client.InvokeActionAsync("standard/chatterPost", inputs);
 
 Apex REST errors throw `SalesforceApiException`; invocable actions report each input's success or errors in its result, so one bad input doesn't fail the others.
 
+## Setting up the org (Tooling API)
+
+`Sussman.Salesforce.Tooling` changes the org's setup from code, e.g. in a deployment step or test fixture:
+
+```csharp
+var tooling = services.GetRequiredService<ISalesforceToolingClient>();
+
+// Change Data Capture for an object (idempotent), and back off.
+await tooling.EnableChangeDataCaptureAsync("Invoice__c");
+
+// A custom field, made visible to the API user through a permission set.
+if (await tooling.FindCustomFieldAsync("Account", "Erp_Key__c") == null)
+{
+    await tooling.CreateCustomFieldAsync(new SalesforceCustomField("Account", "Erp_Key__c", "ERP Key") { Length = 40, ExternalId = true, Unique = true });
+}
+await tooling.GrantFieldAccessAsync("Integration_Access", "Account", "Erp_Key__c");
+await tooling.AssignPermissionSetAsync("Integration_Access");    // the API user by default
+
+// Anonymous Apex: compile problems and exceptions are in the result.
+var result = await tooling.ExecuteAnonymousAsync("Database.executeBatch(new RecalculateScores());");
+
+// Any tooling object: queries and records (ApexClass, CustomField, ...).
+var classes = await tooling.QueryAsync("SELECT Id, Name FROM ApexClass WHERE NamespacePrefix = null");
+```
+
+Metadata changes need the API user's permissions (Customize Application, Modify All Data, Author Apex). Apex classes can be created this way in sandboxes and developer orgs, not in production.
+
 ## Checking the model against the org
 
 Mapping mistakes otherwise only surface when a query or save first uses them. Compare the model with the org's metadata at startup, or in a test against a sandbox:
@@ -658,9 +687,9 @@ Tests in `tests/Salesforce.EntityFrameworkCore.Tests/Live` run against a real or
 | `SALESFORCE_API_VERSION` | Optional, defaults to `67.0` |
 | `SALESFORCE_JWT_USERNAME` | Optional: also test the JWT bearer flow as this user (same consumer key) |
 | `SALESFORCE_JWT_PRIVATE_KEY_FILE` | Optional: PEM private key for the JWT bearer test |
-| `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` | Optional: an Account text field marked External ID (e.g. `EfLiveExternalId__c`), for the bulk upsert test |
+| `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` | Optional: the Account External ID field for the upsert test (default `EfLiveExternalId__c`) |
 
-The Run As user needs create/edit/delete permission on Account and Contact, and can create files (ContentVersion). The Change Data Capture test needs Change Data Capture enabled for Account.
+The Run As user needs create/edit/delete permission on Account and Contact, can create files (ContentVersion), and needs the permissions to change setup (Customize Application, Author Apex): the tests set up what they need through the Tooling API. They create the Account field `EfLiveExternalId__c` (External ID) and the permission set `EfCore_Live_Tests` that grants access to it, enable Change Data Capture for Account, turn it on and back off for Contact, and deploy and remove an Apex REST class (`EfCoreLiveEcho`).
 
 ```powershell
 $env:SALESFORCE_LIVE_TESTS = "1"   # plus the connection variables
@@ -677,7 +706,7 @@ In GitHub Actions, the **Live tests** workflow runs them on both frameworks ever
 | `SALESFORCE_JWT_USERNAME` | Optional, for the JWT bearer test |
 | `SALESFORCE_JWT_PRIVATE_KEY` | Optional: the PEM private key's contents |
 
-Without the first three, the workflow is skipped with a notice. The bulk upsert test reads its field from the repository variable `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` (Settings → Secrets and variables → Actions → Variables).
+Without the first three, the workflow is skipped with a notice. The upsert test's field can be changed with the repository variable `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` (Settings → Secrets and variables → Actions → Variables).
 
 ### Releasing
 
