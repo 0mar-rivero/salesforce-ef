@@ -31,6 +31,21 @@ public sealed record SalesforceBulkOptions
     public TimeSpan Timeout { get; init; } = TimeSpan.FromHours(1);
 }
 
+/// <summary>How bulk jobs write values in their CSV (and how results echo them).</summary>
+public static class SalesforceBulkFormat
+{
+    /// <summary>A value as written in a bulk job's CSV, unquoted: null is empty.</summary>
+    public static string Format(object? value)
+        => value switch
+        {
+            null => "",
+            string s => s,
+            bool b => b ? "true" : "false",
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => value.ToString() ?? ""
+        };
+}
+
 /// <summary>A record processed by a bulk job.</summary>
 /// <param name="Id">The record's Id (<c>sf__Id</c>), if it has one.</param>
 /// <param name="Created">Whether an upsert created the record (<c>sf__Created</c>).</param>
@@ -280,10 +295,8 @@ public partial class SalesforceClient
                 builder.Append(value switch
                 {
                     null => clearNulls ? Null : "",
-                    string s => Quote(s),
                     bool b => b ? "true" : "false",
-                    IFormattable formattable => Quote(formattable.ToString(null, CultureInfo.InvariantCulture)),
-                    _ => Quote(value.ToString() ?? "")
+                    _ => Quote(SalesforceBulkFormat.Format(value))
                 });
             }
 
