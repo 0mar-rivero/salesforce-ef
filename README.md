@@ -328,6 +328,20 @@ var found = await context.Accounts
 
 The terms are a SOSL search expression (`*` and `?` wildcards, `"phrases"`, `AND`, `OR`, `AND NOT`), sent as a query parameter. To search for user input as plain text, pass `SalesforceSearch.Escape(input)`, which escapes the reserved characters. Braces are always escaped, so terms can't end the `FIND` clause. `Where`, `OrderBy`, `Skip`, `Take`, `Select`, parent fields and `First` work; counting, grouping, child relationships (`Include` of a collection), polymorphic parents and filters on child records fail with an explanation, as do `WithUserMode()` and `IncludeDeleted()`. A search returns at most 2,000 records, and Salesforce's search index updates shortly after a change, so a record just saved may not be found yet.
 
+To search several objects with one request, pass their searches (same terms and scope, different objects) to `SearchAsync`:
+
+```csharp
+var results = await context.SearchAsync(
+    context.Accounts.Search("acme*").OrderBy(a => a.Name).Take(10),
+    context.Contacts.Search("acme*").Where(c => c.Email != null));
+// FIND {acme*} IN ALL FIELDS RETURNING Account(... ORDER BY Name ASC LIMIT 10), Contact(... WHERE ...)
+
+var accounts = results.Of<Account>();   // or results[0]
+var contacts = results.Of<Contact>();
+```
+
+Each query's results are materialized and tracked as if it had run on its own.
+
 ## Raw SOQL
 
 For queries LINQ can't express, write SOQL and get tracked entities back:
