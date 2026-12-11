@@ -19,6 +19,13 @@ public sealed class SalesforceScaffoldingOptions
     /// </summary>
     public bool FlattenAddresses { get; init; }
 
+    /// <summary>
+    /// Name of the generated address complex type (<c>Address</c> by default; numbered if an object's class takes it).
+    /// Its members are strings (picklists such as <c>CountryCode</c> too, since every address shares the type) and
+    /// decimals for coordinates.
+    /// </summary>
+    public string AddressTypeName { get; init; } = "Address";
+
     /// <summary>Namespace of the generated classes.</summary>
     public string Namespace { get; init; } = "SalesforceModels";
 

@@ -520,6 +520,25 @@ public class SalesforceClientTests
 
     private sealed record Order(string Id, decimal Amount);
 
+    [Fact]
+    public async Task The_global_describe_lists_the_orgs_objects()
+    {
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK, """
+            {"encoding":"UTF-8","maxBatchSize":200,"sobjects":[
+              {"name":"Account","label":"Account","custom":false,"customSetting":false,"queryable":true,"deprecatedAndHidden":false},
+              {"name":"Settings__c","label":"Settings","custom":true,"customSetting":true,"queryable":true,"deprecatedAndHidden":false},
+              {"name":"Old__c","custom":true,"queryable":false,"deprecatedAndHidden":true}]}
+            """));
+
+        var objects = await client.DescribeGlobalAsync();
+
+        Assert.Equal(BaseAddress + "sobjects", handler.Requests.Single().RequestUri!.AbsoluteUri);
+        Assert.Equal(HttpMethod.Get, handler.Requests.Single().Method);
+        Assert.Equal(new SalesforceObjectSummary("Account", "Account"), objects[0]);
+        Assert.True(objects[1] is { Custom: true, CustomSetting: true, Queryable: true });
+        Assert.True(objects[2] is { Queryable: false, DeprecatedAndHidden: true });
+    }
+
     private sealed record OrderResult(string OrderId, string Status);
 
     [Fact]

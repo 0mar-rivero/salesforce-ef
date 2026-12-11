@@ -96,12 +96,20 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             }
         }
 
-        var exclusions = entries.Select(e => e.Trim()).Where(e => e.StartsWith('!') && e.Length > 1).Select(e => Glob(e[1..])).ToList();
-        selected.RemoveAll(name => exclusions.Any(x => x.IsMatch(name)));
-        return selected.Count > 0
-            ? selected
-            : throw new InvalidOperationException(
-                $"No objects to scaffold: {(entries.Count == 0 && !allCustomObjects ? "name some" : "nothing matches " + string.Join(", ", entries))}.");
+        var exclusions = entries.Select(e => e.Trim()).Where(e => e.StartsWith('!') && e.Length > 1).ToList();
+        var before = selected.Count;
+        selected.RemoveAll(name => exclusions.Any(x => Glob(x[1..]).IsMatch(name)));
+        if (selected.Count > 0)
+        {
+            return selected;
+        }
+
+        var included = entries.Where(e => !e.Trim().StartsWith('!') && e.Trim().Length > 0).ToList();
+        throw new InvalidOperationException("No objects to scaffold: " + (
+            before > 0 ? $"the exclusions ({string.Join(", ", exclusions)}) removed every object."
+            : included.Count > 0 ? $"nothing in the org matches {string.Join(", ", included)}{(allCustomObjects ? ", and it has no queryable custom objects" : "")}."
+            : allCustomObjects ? "the org has no queryable custom objects (other than custom settings)."
+            : "name some objects, or use allCustomObjects."));
     }
 
     private static bool IsPattern(string entry) => entry.IndexOfAny(['*', '?']) >= 0 && !entry.StartsWith('!');
@@ -133,7 +141,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         public List<EntityPlan> Entities { get; } = [];
 
         /// <summary>The complex type of compound address fields, shared by every entity; null when there are none.</summary>
-        public AddressPlan? Address { get; }
+        public AddressPlan? Address { get; private set; }
 
         public ModelPlan(IReadOnlyList<SalesforceObjectDescription> descriptions, SalesforceScaffoldingOptions options)
         {
@@ -167,13 +175,20 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             // One complex type for every compound address field, named after the classes.
             if (!options.FlattenAddresses && descriptions.Any(d => d.Fields.Any(f => f.Type == "address")))
             {
-                Address = new AddressPlan(CSharpNames.Unique("Address", classNames));
+                Address = new AddressPlan(CSharpNames.Unique(options.AddressTypeName, classNames));
             }
 
             // After all class names are taken, so an enum never takes a class's name.
             foreach (var entity in Entities)
             {
                 entity.PlanProperties(options, Address);
+            }
+
+            // No address with components after all (e.g. only deprecated ones): no Address type.
+            if (Address != null && Entities.All(e => e.Compounds.Count == 0))
+            {
+                classNames.Remove(Address.ClassName);
+                Address = null;
             }
 
             foreach (var entity in Entities)
@@ -569,6 +584,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             .AppendLine("//   Scaffolded from Salesforce metadata by Salesforce.EntityFrameworkCore.Design.")
             .AppendLine("//   Regenerating overwrites this file only while it's unedited: customize the model in partial classes")
             .AppendLine("//   and OnModelCreatingPartial instead.")
+            .AppendLine($"//   Context: {options.Namespace}.{options.ContextName}")
             .AppendLine("// </auto-generated>")
             .AppendLine("#nullable enable")
             .AppendLine();
