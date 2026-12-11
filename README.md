@@ -2,10 +2,20 @@
 
 This is a pet project for building an Entity Framework Core provider for Salesforce.
 
-- `Salesforce.Client`: Salesforce REST API client (authentication, SOQL queries with pagination, record create/update/delete, error mapping). No EF Core dependency.
-- `Salesforce.EntityFrameworkCore`: the EF Core provider. It translates LINQ to SOQL and saves changes through the sObject REST API.
+| Package | Contents |
+| --- | --- |
+| `Sussman.EntityFrameworkCore.Salesforce` | The EF Core provider: translates LINQ to SOQL and saves changes through the sObject REST API. |
+| `Sussman.Salesforce.Client` | Salesforce REST API client (authentication, SOQL and SOSL, record create/update/delete, error mapping, telemetry). No EF Core dependency. |
+| `Sussman.EntityFrameworkCore.Salesforce.Design` | Scaffolding entities and a `DbContext` from the org's metadata. |
+| `Sussman.EntityFrameworkCore.Salesforce.Tool` | The `salesforce-ef` command-line tool for scaffolding. |
 
-The packages target .NET 10 (with EF Core 10) and .NET 11 (with EF Core 11); NuGet picks the build matching your app.
+```powershell
+dotnet add package Sussman.EntityFrameworkCore.Salesforce --prerelease
+```
+
+The code's namespaces are `Salesforce.Client` and `Salesforce.EntityFrameworkCore`. The packages target .NET 10 (with EF Core 10) and .NET 11 (with EF Core 11); NuGet picks the build matching your app.
+
+This is a community project, not affiliated with or endorsed by Salesforce. Salesforce is a trademark of Salesforce, Inc.
 
 ## Getting started
 
@@ -57,10 +67,10 @@ Option C: pass your own `ISalesforceClient`, e.g. one using a different authenti
 
 ### 3. Map entities
 
-To start from the org's metadata, scaffold the classes with the `salesforce-ef` tool (or call `SalesforceScaffolder` from the `Salesforce.EntityFrameworkCore.Design` package):
+To start from the org's metadata, scaffold the classes with the `salesforce-ef` tool (or call `SalesforceScaffolder` from the `Sussman.EntityFrameworkCore.Salesforce.Design` package):
 
 ```powershell
-dotnet tool install --global Salesforce.EntityFrameworkCore.Tool --prerelease
+dotnet tool install --global Sussman.EntityFrameworkCore.Salesforce.Tool --prerelease
 $env:SALESFORCE_DOMAIN_URL = "https://acme.my.salesforce.com"
 $env:SALESFORCE_CLIENT_ID = "..."
 $env:SALESFORCE_CLIENT_SECRET = "..."   # or --username and --private-key-file for the JWT bearer flow
@@ -469,11 +479,13 @@ The **Release** workflow publishes the packages:
 1. Push a tag with the version, e.g. `git tag v0.1.0-preview.2 && git push origin v0.1.0-preview.2`. The tag's version (without the `v`) is the packages' version; a version with a suffix (`-preview.2`) is a prerelease.
 2. The workflow builds, runs the unit and specification tests, packs the four packages with that version, and pushes them to NuGet.org. Then it creates a GitHub release with the packages and generated notes. Only tags on commits that are on `master` are published.
 
-It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push permission for the `Salesforce.*` package IDs. Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. To publish by hand (e.g. after a failed push), run it on the release's tag with "Publish" ticked; re-runs skip packages already on NuGet.org and update the existing GitHub release.
+It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push permission for the `Sussman.*` package IDs. Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. To publish by hand (e.g. after a failed push), run it on the release's tag with "Publish" ticked; re-runs skip packages already on NuGet.org and update the existing GitHub release.
 
 ## Breaking changes
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
+
+- The packages are published as `Sussman.*` (`Sussman.EntityFrameworkCore.Salesforce`, `Sussman.Salesforce.Client`, ...); the namespaces are unchanged.
 
 - `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync` and `SearchAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them.
 - `[Flags]` enums map to multi-select picklists (values separated by `;`, blank as `0`; only single-bit members are values). A `[Flags]` enum used for a single-select picklist must drop `[Flags]`: values such as `None = 0` no longer read. `ValidateSalesforceModelAsync` reports a multi-select picklist mapped to an enum without `[Flags]`, and a `[Flags]` enum or string collection mapped to another type of field. The scaffolder generates `string[]` for multi-select picklists instead of `string`.

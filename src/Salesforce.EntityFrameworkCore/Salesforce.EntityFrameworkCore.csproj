@@ -12,7 +12,7 @@
         <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <PackageId>Salesforce.EntityFrameworkCore</PackageId>
+        <PackageId>Sussman.EntityFrameworkCore.Salesforce</PackageId>
         <Description>An Entity Framework Core provider for Salesforce: LINQ to SOQL (relationships, aggregates, raw SOQL), change tracking, atomic saves through the Composite API, upserts and bulk operations.</Description>
     </PropertyGroup>
 

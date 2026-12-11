@@ -4,7 +4,7 @@
     <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <PackageId>Salesforce.EntityFrameworkCore.Design</PackageId>
+    <PackageId>Sussman.EntityFrameworkCore.Salesforce.Design</PackageId>
     <Description>Scaffolds Entity Framework Core entity classes and a DbContext from a Salesforce org's metadata, for the Salesforce.EntityFrameworkCore provider.</Description>
   </PropertyGroup>
 

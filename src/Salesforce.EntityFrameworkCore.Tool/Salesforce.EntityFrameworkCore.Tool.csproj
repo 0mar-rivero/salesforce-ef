@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>salesforce-ef</ToolCommandName>
-    <PackageId>Salesforce.EntityFrameworkCore.Tool</PackageId>
+    <PackageId>Sussman.EntityFrameworkCore.Salesforce.Tool</PackageId>
     <AssemblyName>salesforce-ef</AssemblyName>
     <Description>The salesforce-ef command: scaffolds Entity Framework Core entity classes and a DbContext from a Salesforce org, for the Salesforce.EntityFrameworkCore provider.</Description>
   </PropertyGroup>
