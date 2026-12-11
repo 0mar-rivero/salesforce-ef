@@ -58,9 +58,24 @@ public sealed class SalesforcePolymorphicProperty
             .OfType<SalesforcePolymorphicProperty>()
             .ToList());
 
-    /// <summary>The polymorphic lookup properties mapped on an entity type (set by the model convention).</summary>
+    /// <summary>
+    /// The polymorphic lookup properties mapped on an entity type or inherited from its base types (named by the model
+    /// convention). Cached per entity type of a finalized model.
+    /// </summary>
     public static IReadOnlyList<SalesforcePolymorphicProperty> For(IReadOnlyEntityType entityType)
-        => entityType.FindAnnotation(AnnotationName)?.Value as IReadOnlyList<SalesforcePolymorphicProperty> ?? [];
+        => entityType is IEntityType runtime
+            ? runtime.GetOrAddRuntimeAnnotationValue(RuntimeAnnotationName, static type => Resolve(type!), runtime)
+            : Resolve(entityType);
+
+    private const string RuntimeAnnotationName = "Salesforce:PolymorphicPropertiesResolved";
+
+    private static IReadOnlyList<SalesforcePolymorphicProperty> Resolve(IReadOnlyEntityType entityType)
+    {
+        var names = entityType.GetAllBaseTypesInclusive()
+            .SelectMany(t => t.FindAnnotation(AnnotationName)?.Value as IEnumerable<string> ?? [])
+            .ToHashSet(StringComparer.Ordinal);
+        return names.Count == 0 ? [] : FindAll(entityType.ClrType).Where(p => names.Contains(p.Property.Name)).ToList();
+    }
 
     /// <summary>Whether a type is a polymorphic lookup union: [SalesforcePolymorphic], or a C# 15 union.</summary>
     public static bool IsUnionType(Type type)
