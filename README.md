@@ -65,6 +65,26 @@ For JWT bearer:
 
 Option C: pass your own `ISalesforceClient`, e.g. one using a different authentication flow: `options.UseSalesforce(client)`. Or register your own `ISalesforceAuthenticator` and leave `Authentication` unset.
 
+#### Acting as the signed-in user
+
+By default every call runs as the integration user. In a web app, calls can instead run as the user making the request, so Salesforce applies their permissions and sharing and records show them as the creator. Register an `ISalesforceUserContext` as a scoped service (with Option A); clients and `AddDbContext` contexts resolved in a request's scope then use it:
+
+```csharp
+builder.Services.AddScoped<ISalesforceUserContext, SignedInSalesforceUser>();
+
+public sealed class SignedInSalesforceUser(IHttpContextAccessor http) : ISalesforceUserContext
+{
+    // JWT bearer flow: act as this user (pre-authorized for the connected app). Tokens are cached per user, in memory.
+    public string? Username => http.HttpContext?.User.FindFirst("salesforce_username")?.Value;
+
+    // Or: the user's own token from signing in with Salesforce (OpenID Connect). It isn't refreshed by the provider.
+    public async ValueTask<SalesforceToken?> GetAccessTokenAsync(CancellationToken cancellationToken)
+        => await http.HttpContext!.GetTokenAsync("access_token") is { } token ? new SalesforceToken(token, instanceUrl) : null;
+}
+```
+
+Return `null` from both to use the integration user (e.g. outside a request). `Username` requires the JWT bearer flow; a user-supplied token is used as-is, so an expired one fails with `401` instead of being refreshed.
+
 ### 3. Map entities
 
 To start from the org's metadata, scaffold the classes with the `salesforce-ef` tool (or call `SalesforceScaffolder` from the `Sussman.EntityFrameworkCore.Salesforce.Design` package):
@@ -409,7 +429,15 @@ builder.Services.AddOpenTelemetry()
 
 - **Retries:** queries (GET) are retried on transient failures (5xx, 408, 429, network errors) with exponential backoff, 3 attempts by default. Writes are **never** retried, because a lost response doesn't mean the write didn't happen.
 - **Timeouts:** 2 minutes per attempt and 5 minutes overall by default.
-- **API limits:** the org's daily API usage from the `Sforce-Limit-Info` header is available from the `SalesforceApiLimits` service (`context.GetService<SalesforceApiLimits>()` when using `UseSalesforce(config)`). A warning is logged when usage crosses `ApiUsageWarningThreshold` (90% by default).
+- **API limits:** the org's daily API usage from the `Sforce-Limit-Info` header is available from the `SalesforceApiLimits` service (`context.GetService<SalesforceApiLimits>()` when using `UseSalesforce(config)`). A warning is logged when usage crosses `ApiUsageWarningThreshold` (90% by default). `ISalesforceClient.GetLimitsAsync()` reads all of the org's limits.
+
+### Health checks
+
+`AddSalesforce()` adds an ASP.NET Core health check for the client registered with `AddSalesforceClient()`. It reads the org's limits (which doesn't count against the API request limit): unhealthy (or the `failureStatus` you pass) when Salesforce is unreachable or rejects the credentials, degraded when daily API usage has reached `ApiUsageWarningThreshold`, healthy otherwise, with the usage in the result's data.
+
+```csharp
+builder.Services.AddHealthChecks().AddSalesforce(tags: ["ready"]);
+```
 
 ## Development
 
@@ -486,7 +514,7 @@ It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push perm
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
 - The packages are published as `Sussman.*` (`Sussman.EntityFrameworkCore.Salesforce`, `Sussman.Salesforce.Client`, ...). Nothing was published under the earlier `Salesforce.*` IDs; code needs no changes, since the namespaces are unchanged.
-- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync` and `SearchAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them.
+- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync`, `SearchAsync` and `GetLimitsAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them.
 - `[Flags]` enums map to multi-select picklists (values separated by `;`, blank as `0`; only single-bit members are values). A `[Flags]` enum used for a single-select picklist must drop `[Flags]`: values such as `None = 0` no longer read. `ValidateSalesforceModelAsync` reports a multi-select picklist mapped to an enum without `[Flags]`, and a `[Flags]` enum or string collection mapped to another type of field. The scaffolder generates `string[]` for multi-select picklists instead of `string`.
 - Saves that don't fit one composite request now use sObject Collections by default. Store-generated values of those records are read back in a separate request after the write commits: if that read fails, the save still succeeds but the values (such as a `LastModifiedDate` concurrency token) aren't refreshed. Opt out with `UseSObjectCollectionsForLargeSaves(false)`.
 - Polymorphic lookups are union properties (`[SalesforcePolymorphic]`), replacing one navigation per parent type (`WhatAccount`, `WhatOpportunity`) and `IsSalesforcePolymorphic()`, which was removed. Re-scaffold, or replace the navigations with a union property.

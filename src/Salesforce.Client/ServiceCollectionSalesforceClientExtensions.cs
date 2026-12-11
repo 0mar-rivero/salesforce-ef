@@ -74,7 +74,12 @@ public static class ServiceCollectionSalesforceClientExtensions
                     c.Timeout = Timeout.InfiniteTimeSpan;
                 });
 
-            client.AddTypedClient<ISalesforceClient>(http => new SalesforceClient(http) { SupportsSynchronousIO = true });
+            // Resolved in the caller's scope, so a scoped ISalesforceUserContext (e.g. the web request's user) applies.
+            client.AddTypedClient<ISalesforceClient>((http, sp) => new SalesforceClient(http)
+            {
+                SupportsSynchronousIO = true,
+                UserContext = sp.GetService<ISalesforceUserContext>()
+            });
 
             client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceTelemetryHandler>(sp));
             client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceLimitInfoHandler>(sp));
