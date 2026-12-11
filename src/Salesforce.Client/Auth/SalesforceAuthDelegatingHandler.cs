@@ -42,9 +42,16 @@ public class SalesforceAuthDelegatingHandler(
 
         var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
-        // A token the user supplied can't be refreshed here, and a streamed upload can't be sent again.
-        if (response.StatusCode is not HttpStatusCode.Unauthorized || source.Fetch == null || IsNotReplayable(request))
+        // A token the user supplied can't be refreshed here.
+        if (response.StatusCode is not HttpStatusCode.Unauthorized || source.Fetch == null)
         {
+            return response;
+        }
+
+        // A streamed upload can't be sent again; drop the rejected token so the next request gets a new one.
+        if (IsNotReplayable(request))
+        {
+            await cache.RemoveAsync(source.CacheKey!, cancellationToken).ConfigureAwait(false);
             return response;
         }
 
@@ -83,8 +90,14 @@ public class SalesforceAuthDelegatingHandler(
         Authorize(request, token);
 
         var response = base.Send(request, cancellationToken);
-        if (response.StatusCode is not HttpStatusCode.Unauthorized || source.Fetch == null || IsNotReplayable(request))
+        if (response.StatusCode is not HttpStatusCode.Unauthorized || source.Fetch == null)
         {
+            return response;
+        }
+
+        if (IsNotReplayable(request))
+        {
+            Wait(() => cache.RemoveAsync(source.CacheKey!, cancellationToken).AsTask(), cancellationToken);
             return response;
         }
 

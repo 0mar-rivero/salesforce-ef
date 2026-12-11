@@ -47,6 +47,7 @@ public class BlobStreamingTests
         Assert.Equal(content, copy.ToArray());
         Assert.Equal("/services/data/v67.0/sobjects/ContentVersion/068A/VersionData", _requests.Single().Path);
         Assert.False(stream.CanSeek);
+        Assert.Equal(content.Length, stream.Length);
     }
 
     [Fact]
@@ -55,11 +56,15 @@ public class BlobStreamingTests
         _respond = _ => Json(HttpStatusCode.Created, """{"id":"068NEW","success":true,"errors":[]}""");
         await using var services = BuildServices();
 
+        var upload = new MemoryStream(Encoding.UTF8.GetBytes("file body"));
         var id = await services.GetRequiredService<ISalesforceClient>().CreateWithBlobAsync(
             "ContentVersion", new Dictionary<string, object?> { ["Title"] = "Q3", ["PathOnClient"] = "q3.txt" },
-            "VersionData", new MemoryStream(Encoding.UTF8.GetBytes("file body")), "q3.txt");
+            "VersionData", upload, "q3.txt");
 
         Assert.Equal("068NEW", id);
+        Assert.True(upload.CanRead); // still the caller's
+        await Assert.ThrowsAsync<ArgumentNullException>(() => services.GetRequiredService<ISalesforceClient>()
+            .CreateWithBlobAsync(null!, new Dictionary<string, object?>(), "VersionData", upload, "q3.txt"));
         var request = _requests.Single();
         Assert.Equal("/services/data/v67.0/sobjects/ContentVersion/", request.Path);
         Assert.Equal("multipart/form-data", request.ContentType);
@@ -81,10 +86,51 @@ public class BlobStreamingTests
         Assert.Equal("INVALID_SESSION_ID", exception.ErrorCode);
         Assert.Single(_requests);
         Assert.Equal(1, _tokens);
+
+        // The rejected token isn't reused: the next request gets a new one.
+        _respond = _ => Json(HttpStatusCode.OK, """{"totalSize":0,"done":true,"records":[]}""");
+        await services.GetRequiredService<ISalesforceClient>().ExecuteSoqlAsync("SELECT Id FROM Account");
+        Assert.Equal(2, _tokens);
+    }
+
+    [Fact]
+    public async Task Streamed_uploads_have_their_own_timeout()
+    {
+        await using var services = new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://acme.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "key", ClientSecret = "secret" };
+                c.Resilience.AttemptTimeout = TimeSpan.FromMilliseconds(100);
+                c.Resilience.TotalTimeout = TimeSpan.FromMilliseconds(150);
+            })
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new SlowHandler()))
+            .BuildServiceProvider();
+        var client = services.GetRequiredService<ISalesforceClient>();
+
+        Assert.Equal("068NEW", await client.CreateWithBlobAsync("ContentVersion", new Dictionary<string, object?>(), "VersionData", new MemoryStream([1]), "a.bin"));
+        await Assert.ThrowsAnyAsync<Exception>(() => client.ExecuteSoqlAsync("SELECT Id FROM Account"));
     }
 
     private static HttpResponseMessage Json(HttpStatusCode status, string json)
         => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    /// <summary>Answers after 300 ms (slower than the attempt timeout, within the upload timeout), honoring cancellation.</summary>
+    private sealed class SlowHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.AbsolutePath == "/services/oauth2/token")
+            {
+                return Json(HttpStatusCode.OK, """{"access_token":"t","instance_url":"https://acme.my.salesforce.com"}""");
+            }
+
+            await Task.Delay(300, cancellationToken);
+            return request.Method == HttpMethod.Post
+                ? Json(HttpStatusCode.Created, """{"id":"068NEW","success":true,"errors":[]}""")
+                : Json(HttpStatusCode.OK, """{"totalSize":0,"done":true,"records":[]}""");
+        }
+    }
 
     private sealed class StubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {

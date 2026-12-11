@@ -514,11 +514,8 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             Assert.Equal(EntityState.Unchanged, entry.State);
         }
 
-        string? documentId = null;
         try
         {
-            documentId = await context.ContentVersions.Where(v => v.Id == version.Id).Select(v => v.ContentDocumentId).SingleAsync();
-
             await using var download = await context.ContentVersions.OpenBinaryAsync(version.Id, v => v.VersionData);
             using var copy = new MemoryStream();
             await download.CopyToAsync(copy);
@@ -526,9 +523,11 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
         finally
         {
-            if (documentId != null)
+            // Deleting the document deletes its versions.
+            await using var cleanup = CreateContext();
+            if (await cleanup.ContentVersions.Where(v => v.Id == version.Id).Select(v => v.ContentDocumentId).SingleOrDefaultAsync() is { } documentId)
             {
-                await context.GetInfrastructure().GetRequiredService<ISalesforceClient>().DeleteAsync("ContentDocument", documentId);
+                await cleanup.GetInfrastructure().GetRequiredService<ISalesforceClient>().DeleteAsync("ContentDocument", documentId);
             }
         }
     }

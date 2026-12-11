@@ -41,6 +41,44 @@ public class SalesforceBinaryStreamingTests
     }
 
     [Fact]
+    public async Task Foreign_keys_come_from_tracked_parents_and_unsaved_parents_are_rejected()
+    {
+        IReadOnlyDictionary<string, object?>? sent = null;
+        _client.CreateWithBlobAsync("Attachment", Arg.Do<IReadOnlyDictionary<string, object?>>(f => sent = f), "Body",
+                Arg.Any<Stream>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns("00PNEW");
+        await using var context = CreateContext();
+        var account = new Account { Id = "001A" };
+        context.Attach(account);
+
+        var entry = await context.Attachments.AddWithBinaryAsync(new Attachment { Name = "a.txt", Parent = account }, a => a.Body, new MemoryStream([1]), "a.txt");
+
+        Assert.Equal("001A", sent!["ParentId"]);
+        Assert.Equal(EntityState.Unchanged, entry.State);
+
+        var unsaved = new Attachment { Name = "b.txt", Parent = new Account() };
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            context.Attachments.AddWithBinaryAsync(unsaved, a => a.Body, new MemoryStream([1]), "b.txt"));
+        Assert.Contains("isn't saved yet", exception.Message);
+        Assert.Equal(EntityState.Detached, context.Entry(unsaved).State);
+        await _client.Received(1).CreateWithBlobAsync(Arg.Any<string>(), Arg.Any<IReadOnlyDictionary<string, object?>>(), Arg.Any<string>(),
+            Arg.Any<Stream>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Tracked_entities_or_entities_with_an_Id_are_rejected_before_anything_is_created()
+    {
+        await using var context = CreateContext();
+        var tracked = new File { Title = "x" };
+        context.Add(tracked);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => context.Files.AddWithBinaryAsync(tracked, f => f.Content, new MemoryStream([1]), "x"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            context.Files.AddWithBinaryAsync(new File { Id = "068OLD" }, f => f.Content, new MemoryStream([1]), "x"));
+        await _client.DidNotReceiveWithAnyArgs().CreateWithBlobAsync(default!, default!, default!, default!, default!, default);
+    }
+
+    [Fact]
     public async Task The_property_must_be_binary()
     {
         await using var context = CreateContext();
@@ -51,6 +89,7 @@ public class SalesforceBinaryStreamingTests
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<File> Files => Set<File>();
+        public DbSet<Attachment> Attachments => Set<Attachment>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
             => modelBuilder.Entity<File>(b =>
@@ -59,6 +98,20 @@ public class SalesforceBinaryStreamingTests
                 b.Property(f => f.Content).HasSalesforceFieldName("VersionData");
                 b.Property(f => f.ContentDocumentId).ValueGeneratedOnAddOrUpdate();
             });
+    }
+
+    private class Account
+    {
+        public string Id { get; set; } = null!;
+    }
+
+    private class Attachment
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public byte[]? Body { get; set; }
+        public string? ParentId { get; set; }
+        public Account? Parent { get; set; }
     }
 
     private class File

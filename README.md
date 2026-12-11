@@ -310,7 +310,7 @@ await using var content = await context.ContentVersions.OpenBinaryAsync(version.
 await content.CopyToAsync(destination);
 ```
 
-`AddWithBinaryAsync` creates the record immediately, not in `SaveChanges`; the binary property stays null, and store-generated fields (such as `ContentDocumentId`) aren't read back, so query them if needed. A streamed upload is sent once: it isn't retried, even after an expired session.
+`AddWithBinaryAsync` creates the record immediately, not in `SaveChanges`; the binary property stays null, and store-generated fields (such as `ContentDocumentId`) aren't read back, so query them if needed. A streamed upload is sent once: it isn't retried, even after an expired session (the next request gets a new token). The stream stays open (it's the caller's), the entity must be new and untracked, and parents must already be saved. Uploads use `Resilience.UploadTimeout` (1 hour) instead of the per-request timeouts.
 
 ### Search (SOSL)
 

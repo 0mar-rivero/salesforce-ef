@@ -275,6 +275,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         string fileName,
         CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
         ArgumentNullException.ThrowIfNull(content);
         ArgumentException.ThrowIfNullOrWhiteSpace(blobFieldName);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
@@ -287,7 +288,8 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         {
             { JsonContent.Create(fields, options: SerializerOptions), entityPart },
         };
-        var file = new StreamContent(content);
+        // The caller owns the stream: disposing the request mustn't dispose it.
+        var file = new StreamContent(new NonDisposingStream(content));
         file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
         multipart.Add(file, blobFieldName, fileName);
 
@@ -305,13 +307,36 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
             : throw new SalesforceApiException(response.StatusCode, result.Errors ?? [], null);
     }
 
+    /// <summary>A caller's stream, read by a request without being disposed with it.</summary>
+    private sealed class NonDisposingStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => inner.ReadAsync(buffer, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     /// <summary>A response's content stream that disposes the response with it.</summary>
     private sealed class ResponseStream(Stream inner, HttpResponseMessage response) : Stream
     {
         public override bool CanRead => inner.CanRead;
         public override bool CanSeek => false;
         public override bool CanWrite => false;
-        public override long Length => inner.Length;
+
+        // The content's size, from Content-Length (the network stream itself has no length).
+        public override long Length => response.Content.Headers.ContentLength
+                                       ?? throw new NotSupportedException("Salesforce didn't send the content's length.");
         public override long Position { get => inner.Position; set => throw new NotSupportedException(); }
         public override void Flush() { }
         public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);

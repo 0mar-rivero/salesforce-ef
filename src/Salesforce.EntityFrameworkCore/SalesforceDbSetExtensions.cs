@@ -96,37 +96,84 @@ public static class SalesforceDbSetExtensions
 
         var entityType = set.EntityType.Model.FindRuntimeEntityType(entity.GetType()) ?? set.EntityType;
         var binary = FindBinaryProperty(entityType, property);
-        var key = entityType.FindPrimaryKey()?.Properties is [var keyProperty] && keyProperty.PropertyInfo is { } keyInfo
-            ? (keyProperty, keyInfo)
+        var keyProperty = entityType.FindPrimaryKey()?.Properties is [var key]
+            ? key
             : throw new InvalidOperationException($"'{entityType.DisplayName()}' needs a single Id property to be inserted with binary content.");
 
-        // The fields an insert would send: writable, set, and not the binary content itself.
-        var fields = new Dictionary<string, object?>();
-        foreach (var field in entityType.GetFlattenedProperties())
+        // Checked before anything is created, so a failure can't leave a record behind.
+        var entry = set.Entry(entity);
+        if (entry.State != EntityState.Detached)
         {
-            if (field == key.keyProperty || field == binary || field.IsShadowProperty()
-                || field.GetSalesforceFieldName().Contains('.')
-                || field.GetBeforeSaveBehavior() != Microsoft.EntityFrameworkCore.Metadata.PropertySaveBehavior.Save
-                || field.GetGetter().GetClrValueUsingContainingEntity(entity) is not { } value)
+            throw new InvalidOperationException(
+                $"The '{entityType.DisplayName()}' passed to AddWithBinaryAsync is already tracked ({entry.State}). Pass a new, untracked entity.");
+        }
+
+        if (entry.Property(keyProperty.Name).CurrentValue is string { Length: > 0 })
+        {
+            throw new InvalidOperationException(
+                $"The '{entityType.DisplayName()}' passed to AddWithBinaryAsync already has an Id. Pass a new entity.");
+        }
+
+        // Tracked as added (this entity only), so foreign keys of tracked parents are fixed up from navigations.
+        entry.State = EntityState.Added;
+        try
+        {
+            foreach (var reference in entityType.GetNavigations().Where(n => !n.IsCollection && n.IsOnDependent))
             {
-                continue;
+                if (entry.Reference(reference.Name).CurrentValue != null
+                    && reference.ForeignKey.Properties.Any(p => entry.Property(p.Name).CurrentValue == null || entry.Property(p.Name).IsTemporary))
+                {
+                    throw new InvalidOperationException(
+                        $"'{entityType.DisplayName()}.{reference.Name}' is a parent that isn't saved yet. Save it first: AddWithBinaryAsync "
+                        + "creates the record right away, outside SaveChanges.");
+                }
             }
 
-            fields[field.GetSalesforceFieldName()] = SalesforceDatabase.ToSalesforceValue(field, value);
-        }
+            // The fields an insert would send: writable, set, and not the binary content itself.
+            var fields = new Dictionary<string, object?>();
+            foreach (var field in entityType.GetFlattenedProperties())
+            {
+                if (field == keyProperty || field == binary
+                    || field.GetSalesforceFieldName().Contains('.')
+                    || field.GetBeforeSaveBehavior() != PropertySaveBehavior.Save)
+                {
+                    continue;
+                }
 
-        if (!fields.Keys.Any(f => string.Equals(f, "RecordTypeId", StringComparison.OrdinalIgnoreCase))
-            && await set.GetService<SalesforceRecordTypeResolver>().FindIdAsync(entityType, async: true, cancellationToken).ConfigureAwait(false)
-                is { } recordTypeId)
+                // Members of complex types are read from the entity; the entity's own properties (shadow foreign keys
+                // included) from the entry.
+                var value = field.DeclaringType is IEntityType
+                    ? entry.Property(field.Name).CurrentValue
+                    : field.GetGetter().GetClrValueUsingContainingEntity(entity);
+                if (value != null)
+                {
+                    fields[field.GetSalesforceFieldName()] = SalesforceDatabase.ToSalesforceValue(field, value);
+                }
+            }
+
+            if (!fields.Keys.Any(f => string.Equals(f, "RecordTypeId", StringComparison.OrdinalIgnoreCase))
+                && await set.GetService<SalesforceRecordTypeResolver>().FindIdAsync(entityType, async: true, cancellationToken).ConfigureAwait(false)
+                    is { } recordTypeId)
+            {
+                fields["RecordTypeId"] = recordTypeId;
+            }
+
+            var id = await set.GetService<ISalesforceClient>().CreateWithBlobAsync(
+                entityType.GetSalesforceObjectName(), fields, binary.GetSalesforceFieldName(), content, fileName, cancellationToken).ConfigureAwait(false);
+
+            entry.Property(keyProperty.Name).CurrentValue = id;
+            entry.State = EntityState.Unchanged;
+            return entry;
+        }
+        catch
         {
-            fields["RecordTypeId"] = recordTypeId;
+            if (entry.State == EntityState.Added)
+            {
+                entry.State = EntityState.Detached;
+            }
+
+            throw;
         }
-
-        var id = await set.GetService<ISalesforceClient>().CreateWithBlobAsync(
-            entityType.GetSalesforceObjectName(), fields, binary.GetSalesforceFieldName(), content, fileName, cancellationToken).ConfigureAwait(false);
-
-        key.keyInfo.SetValue(entity, id);
-        return set.Attach(entity);
     }
 
     private static IProperty FindBinaryProperty<TEntity>(IEntityType entityType, Expression<Func<TEntity, byte[]?>> property)
