@@ -1,5 +1,5 @@
 using System.Text;
-using Salesforce.Client;
+using Salesforce.Rest;
 
 namespace Salesforce.EntityFrameworkCore.Design;
 

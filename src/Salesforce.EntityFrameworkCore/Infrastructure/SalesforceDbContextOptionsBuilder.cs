@@ -51,7 +51,7 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     /// Bulk jobs take seconds to minutes (Salesforce queues them), and aren't atomic: each record succeeds or fails on its
     /// own. A failure throws <see cref="DbUpdateException"/> after the job, reporting what was changed.
     /// </remarks>
-    public virtual SalesforceDbContextOptionsBuilder UseBulkApi(int minimumRecords = 10_000, Salesforce.Client.SalesforceBulkOptions? options = null)
+    public virtual SalesforceDbContextOptionsBuilder UseBulkApi(int minimumRecords = 10_000, Salesforce.Bulk.SalesforceBulkOptions? options = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minimumRecords);
         var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();

@@ -2,7 +2,8 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 
 namespace Salesforce.EntityFrameworkCore.Tests;
 

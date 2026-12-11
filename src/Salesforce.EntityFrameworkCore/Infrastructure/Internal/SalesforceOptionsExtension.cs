@@ -6,8 +6,9 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.ValueGeneration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Salesforce.Client;
-using Salesforce.Client.Configuration;
+using Salesforce.Bulk;
+using Salesforce.Rest;
+using Salesforce.Configuration;
 using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
 using Salesforce.EntityFrameworkCore.Metadata.Conventions;
 using Salesforce.EntityFrameworkCore.Query.Internal;
@@ -93,25 +94,28 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         services.TryAddScoped<SalesforceUpsertTracker>();
         services.TryAddScoped<SalesforceRecordTypeResolver>();
         services.TryAddScoped<SalesforceSearchBatch>();
+        services.TryAddScoped<SalesforceBulkClientAccessor>();
         services.TryAddScoped<ISalesforceQueryExecutor, SalesforceQueryExecutor>();
 
         if (Config != null)
         {
             var config = Config;
-            services.AddSalesforceClient(options =>
-            {
-                var copy = CopyConfig(config);
-                options.DomainUrl = copy.DomainUrl;
-                options.ApiVersion = copy.ApiVersion;
-                options.Authentication = copy.Authentication;
-                options.Resilience = copy.Resilience;
-                options.Telemetry = copy.Telemetry;
-            });
+            services.AddSalesforce(options =>
+                {
+                    var copy = CopyConfig(config);
+                    options.DomainUrl = copy.DomainUrl;
+                    options.ApiVersion = copy.ApiVersion;
+                    options.Authentication = copy.Authentication;
+                    options.Resilience = copy.Resilience;
+                    options.Telemetry = copy.Telemetry;
+                })
+                .AddRestClient()
+                .AddBulkClient();
 
             // The client lives in EF Core's service provider: forward the application's user context, if any, so calls
             // still act as the signed-in user.
             services.TryAddScoped(sp => sp.GetRequiredService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()
-                ?.ApplicationServiceProvider?.GetService<Salesforce.Client.Auth.ISalesforceUserContext>()!);
+                ?.ApplicationServiceProvider?.GetService<Salesforce.Authentication.ISalesforceUserContext>()!);
         }
         else
         {
@@ -135,7 +139,8 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
                ?? throw new InvalidOperationException(
                    "No ISalesforceClient is configured for the Salesforce provider. Either pass the connection details "
                    + "with UseSalesforce(config => ...), pass a client with UseSalesforce(client), or register one with "
-                   + "services.AddSalesforceClient() and register the context with AddDbContext so EF Core can resolve it.");
+                   + "services.AddSalesforce().AddRestClient() (with .AddBulkClient() for the Bulk API) and register the context with "
+                   + "AddDbContext so EF Core can resolve it.");
     }
 
     public void Validate(IDbContextOptions options)

@@ -2,8 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Salesforce.Client;
-using Salesforce.Client.Configuration;
+using Salesforce.Bulk;
+using Salesforce.Rest;
+using Salesforce.Configuration;
 #if !NET11_0_OR_GREATER
 using Xunit.Abstractions; // xunit v3 (EF Core 11) has ITestOutputHelper in Xunit
 #endif
@@ -214,7 +215,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
                 c.DomainUrl = config.DomainUrl;
                 c.ApiVersion = config.ApiVersion;
                 c.Authentication = config.Authentication;
-            })
+            }).Services
             .AddHealthChecks().AddSalesforce().Services
             .BuildServiceProvider();
 

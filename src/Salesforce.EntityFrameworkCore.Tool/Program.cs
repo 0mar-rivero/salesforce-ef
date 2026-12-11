@@ -1,6 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
-using Salesforce.Client;
-using Salesforce.Client.Configuration;
+using Salesforce.Rest;
+using Salesforce.Configuration;
 using Salesforce.EntityFrameworkCore.Design;
 
 const string Usage = """

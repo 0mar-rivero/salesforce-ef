@@ -2,9 +2,10 @@ using System.Net;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Salesforce.Client;
-using Salesforce.Client.Auth;
-using Salesforce.Client.Configuration;
+using Salesforce.Bulk;
+using Salesforce.Rest;
+using Salesforce.Authentication;
+using Salesforce.Configuration;
 
 namespace Salesforce.EntityFrameworkCore.Tests;
 
@@ -39,7 +40,7 @@ public class SalesforceUserContextTests
             {
                 c.DomainUrl = "https://acme.my.salesforce.com";
                 c.Authentication = new SalesforceAuthenticationConfig { ClientId = "key", ClientSecret = "secret" };
-            })
+            }).Services
             .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(Handler))
             .AddSingleton<ISalesforceUserContext>(user);
         if (pooled)

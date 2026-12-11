@@ -1,3 +1,5 @@
+using Salesforce;
+using Salesforce.Rest;
 namespace Salesforce.Client.Sample;
 
 public class Worker(ILogger<Worker> logger, ISalesforceClient salesforceClient) : BackgroundService

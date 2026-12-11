@@ -3,7 +3,8 @@ using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
 using Salesforce.EntityFrameworkCore.Query.Expressions;
 using Salesforce.EntityFrameworkCore.Storage.Internal;
@@ -100,11 +101,7 @@ public static class SalesforceBulkOperations
         bool async,
         CancellationToken cancellationToken)
     {
-        if (queryContext.SalesforceClient is not ISalesforceBulkClient bulk)
-        {
-            throw new NotSupportedException(
-                $"The Salesforce client ({queryContext.SalesforceClient.GetType().Name}) doesn't implement ISalesforceBulkClient, which the Bulk API needs.");
-        }
+        var bulk = queryContext.Context.GetService<SalesforceBulkClientAccessor>().Client;
 
         var isDelete = operation.Kind == SoqlBulkOperationKind.Delete;
         var records = ids

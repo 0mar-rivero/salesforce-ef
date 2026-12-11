@@ -12,7 +12,8 @@ using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Scaffolding;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 using Salesforce.EntityFrameworkCore.Design.Internal;
 using Salesforce.EntityFrameworkCore.Tests.CompiledModel;
 

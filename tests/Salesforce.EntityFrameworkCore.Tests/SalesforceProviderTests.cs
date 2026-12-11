@@ -3,7 +3,8 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 
 namespace Salesforce.EntityFrameworkCore.Tests;
 
@@ -433,7 +434,7 @@ public class SalesforceProviderTests
         using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>().UseSalesforce().Options);
 
         var exception = Assert.Throws<InvalidOperationException>(() => context.Accounts.ToList());
-        Assert.Contains("AddSalesforceClient", exception.Message);
+        Assert.Contains("AddSalesforce()", exception.Message);
     }
 
     [Fact]
@@ -448,7 +449,7 @@ public class SalesforceProviderTests
             .Options);
 
         var options = ((Microsoft.EntityFrameworkCore.Infrastructure.IInfrastructure<IServiceProvider>)context)
-            .Instance.GetRequiredService<Microsoft.Extensions.Options.IOptions<Salesforce.Client.Configuration.SalesforceConfig>>().Value;
+            .Instance.GetRequiredService<Microsoft.Extensions.Options.IOptions<Salesforce.Configuration.SalesforceConfig>>().Value;
 
         Assert.Equal(0, options.Resilience.MaxRetryAttempts);
         Assert.Equal(TimeSpan.FromMinutes(10), options.Resilience.AttemptTimeout);

@@ -2,18 +2,28 @@
 
 This is a pet project for building an Entity Framework Core provider for Salesforce.
 
-| Package | Contents |
-| --- | --- |
-| `Sussman.EntityFrameworkCore.Salesforce` | The EF Core provider: translates LINQ to SOQL and saves changes through the sObject REST API. |
-| `Sussman.Salesforce.Client` | Salesforce REST API client (authentication, SOQL and SOSL, record create/update/delete, error mapping, telemetry). No EF Core dependency. |
-| `Sussman.EntityFrameworkCore.Salesforce.Design` | Scaffolding entities and a `DbContext` from the org's metadata. |
-| `Sussman.EntityFrameworkCore.Salesforce.Tool` | The `salesforce-ef` command-line tool for scaffolding. |
+| Package | Namespace | Contents |
+| --- | --- | --- |
+| `Sussman.EntityFrameworkCore.Salesforce` | `Salesforce.EntityFrameworkCore` | The EF Core provider: translates LINQ to SOQL and saves changes through the sObject REST API (and the Bulk API). |
+| `Sussman.EntityFrameworkCore.Salesforce.Design` | `Salesforce.EntityFrameworkCore.Design` | Scaffolding entities and a `DbContext` from the org's metadata. |
+| `Sussman.EntityFrameworkCore.Salesforce.Tool` | | The `salesforce-ef` command-line tool for scaffolding. |
+| `Sussman.Salesforce.Core` | `Salesforce`, `Salesforce.Authentication`, `Salesforce.Configuration` | What every API client shares: configuration, authentication (client credentials, JWT bearer, the signed-in user), the HTTP pipeline (retries, timeouts, API limits, tracing and metrics) and errors. |
+| `Sussman.Salesforce.Rest` | `Salesforce.Rest` | The REST API client: SOQL and SOSL, records, Composite and Collections APIs, describe, limits, files; and a health check. |
+| `Sussman.Salesforce.Bulk` | `Salesforce.Bulk` | The Bulk API 2.0 client: ingest jobs for millions of records. |
+
+None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection:
+
+```csharp
+builder.Services.AddSalesforce()      // the "Salesforce" configuration section: domain, authentication, resilience
+    .AddRestClient()                  // ISalesforceClient
+    .AddBulkClient();                 // ISalesforceBulkClient
+```
 
 ```powershell
 dotnet add package Sussman.EntityFrameworkCore.Salesforce --prerelease
 ```
 
-The code's namespaces are `Salesforce.Client` and `Salesforce.EntityFrameworkCore`. The packages target .NET 10 (with EF Core 10) and .NET 11 (with EF Core 11); NuGet picks the build matching your app.
+The packages target .NET 10 (with EF Core 10) and .NET 11 (with EF Core 11); NuGet picks the build matching your app.
 
 This is a community project, not affiliated with or endorsed by Salesforce. Salesforce is a trademark of Salesforce, Inc.
 
@@ -33,7 +43,9 @@ Keep secrets and keys out of source control, e.g. with `dotnet user-secrets` or 
 Option A: register the client from configuration and let EF Core resolve it (recommended for ASP.NET Core and the generic host):
 
 ```csharp
-builder.Services.AddSalesforceClient(); // binds the "Salesforce" configuration section
+builder.Services.AddSalesforce()       // binds the "Salesforce" configuration section
+    .AddRestClient()
+    .AddBulkClient();                  // for the Bulk API features (optional)
 builder.Services.AddDbContext<CrmContext>(options => options.UseSalesforce());
 ```
 
@@ -482,7 +494,7 @@ Failed queries are logged with EF Core's standard `CoreEventId.QueryIterationFai
 
 ### Tracing and metrics
 
-The client (`AddSalesforceClient()` or `UseSalesforce(config)`) traces every API call and records metrics, for OpenTelemetry or any `ActivityListener`/`MeterListener`:
+The clients (`AddSalesforce()` or `UseSalesforce(config)`) trace every API call and records metrics, for OpenTelemetry or any `ActivityListener`/`MeterListener`:
 
 ```csharp
 builder.Services.AddOpenTelemetry()
@@ -503,7 +515,7 @@ builder.Services.AddOpenTelemetry()
 
 ### Health checks
 
-`AddSalesforce()` adds an ASP.NET Core health check for the client registered with `AddSalesforceClient()`. It reads the org's limits (which doesn't count against the API request limit): unhealthy (or the `failureStatus` you pass) when Salesforce is unreachable or rejects the credentials, degraded when daily API usage has reached `ApiUsageWarningThreshold`, healthy otherwise, with the usage in the result's data.
+`AddSalesforce()` adds an ASP.NET Core health check for the connection registered with `AddSalesforce().AddRestClient()`. It reads the org's limits (which doesn't count against the API request limit): unhealthy (or the `failureStatus` you pass) when Salesforce is unreachable or rejects the credentials, degraded when daily API usage has reached `ApiUsageWarningThreshold`, healthy otherwise, with the usage in the result's data.
 
 ```csharp
 builder.Services.AddHealthChecks().AddSalesforce(tags: ["ready"]);
@@ -583,7 +595,9 @@ It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push perm
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
-- The packages are published as `Sussman.*` (`Sussman.EntityFrameworkCore.Salesforce`, `Sussman.Salesforce.Client`, ...). Nothing was published under the earlier `Salesforce.*` IDs; code needs no changes, since the namespaces are unchanged.
+- The client is split into `Sussman.Salesforce.Core`, `.Rest` and `.Bulk`, with the namespaces `Salesforce` (configuration types are in `Salesforce.Configuration`, authentication in `Salesforce.Authentication`), `Salesforce.Rest` and `Salesforce.Bulk` instead of `Salesforce.Client`. Register clients with `services.AddSalesforce().AddRestClient()` (`AddSalesforceClient()` still works, and now returns the builder: chain `.Services` to keep configuring the service collection). The bulk client is `SalesforceBulkClient`, registered with `.AddBulkClient()`; `SalesforceClient` no longer implements `ISalesforceBulkClient`. The telemetry source and meter are named `Salesforce`.
+
+- The packages are published as `Sussman.*` (`Sussman.EntityFrameworkCore.Salesforce`, `Sussman.Salesforce.Core`, ...). Nothing was published under the earlier `Salesforce.*` IDs; code needs no changes, since the namespaces are unchanged.
 - `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync`, `SearchAsync`, `GetLimitsAsync`, `OpenBlobAsync` and `CreateWithBlobAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them. (They're plain interface members rather than default implementations, so that mocking libraries can substitute them.)
 - `[Flags]` enums map to multi-select picklists (values separated by `;`, blank as `0`; only single-bit members are values). A `[Flags]` enum used for a single-select picklist must drop `[Flags]`: values such as `None = 0` no longer read. `ValidateSalesforceModelAsync` reports a multi-select picklist mapped to an enum without `[Flags]`, and a `[Flags]` enum or string collection mapped to another type of field. The scaffolder generates `string[]` for multi-select picklists instead of `string`.
 - Saves that don't fit one composite request now use sObject Collections by default. Store-generated values of those records are read back in a separate request after the write commits: if that read fails, the save still succeeds but the values (such as a `LastModifiedDate` concurrency token) aren't refreshed. Opt out with `UseSObjectCollectionsForLargeSaves(false)`.
