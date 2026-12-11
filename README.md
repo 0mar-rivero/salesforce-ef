@@ -313,7 +313,7 @@ Saving a parent and its new children in one `SaveChanges` works: the children re
 
 ### 5. Samples
 
-`samples/Salesforce.EntityFrameworkCore.Sample` is a runnable console app over Account, Contact and Opportunity: configuration from user secrets, the org check, includes, aggregates and filtering through relationships. With `--write` it also creates, updates and bulk-deletes its own records (use a sandbox). `samples/Salesforce.Client.Sample` uses the REST client on its own.
+`samples/Salesforce.EntityFrameworkCore.Sample` is a runnable console app over Account, Contact and Opportunity: configuration from user secrets, the org check, includes, aggregates and filtering through relationships. With `--write` it also creates, updates and bulk-deletes its own records (use a sandbox). `samples/Salesforce.Client.Sample` uses the REST client on its own. `samples/Salesforce.EntityFrameworkCore.Events.Sample` is a hosted app that prints Account changes (Change Data Capture, optionally through a managed subscription) and receives and publishes a Platform Event; `--setup` enables Change Data Capture and deploys the event.
 
 ## Querying
 
@@ -605,7 +605,7 @@ await foreach (var change in context.Accounts.SubscribeManagedChangesAsync("Acco
 // or, without EF Core: pubSub.SubscribeManagedAsync("Shipments_Sync")
 ```
 
-An event is committed once the next one is asked for: delivery is at-least-once, and stopping right after receiving an event (a `break`) leaves it to be delivered again. A subscription that never committed starts at its default replay (the latest event, unless created `fromEarliest`). A managed subscription has one consumer at a time: while another one is connected, or one that just stopped hasn't been released yet (about 10 seconds), connecting is retried with backoff. Managed subscriptions are a beta feature of the Pub/Sub API.
+An event is committed once the next one is asked for: delivery is at-least-once, and stopping right after receiving an event (a `break`) leaves it to be delivered again. A subscription that never committed starts at its default replay (the latest event, unless created `fromEarliest`). A managed subscription has one consumer at a time: while another one is connected, or one that just stopped hasn't been released yet (about 10 seconds), connecting is retried with backoff. A newly created managed subscription takes about a minute to reach the Pub/Sub API; until then, subscribing fails with `NotFound`. Managed subscriptions are a beta feature of the Pub/Sub API.
 
 Change Data Capture must be enabled for the object (Setup → Change Data Capture, or `EnableChangeDataCaptureAsync` from `Sussman.Salesforce.Tooling`), and the context registered with `AddDbContext` (or `AddDbContextPool`) in an app that calls `AddPubSubClient()`. Publishing a Platform Event also works by mapping an entity to `My_Event__e` and saving it.
 

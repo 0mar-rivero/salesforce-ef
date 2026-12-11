@@ -270,6 +270,27 @@ public class PubSubClientTests
     }
 
     [Fact]
+    public async Task A_canceled_publish_is_an_OperationCanceledException()
+    {
+        using var cancellation = new CancellationTokenSource();
+        _grpc.GetTopicAsync(Arg.Any<TopicRequest>(), Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                // Canceled while the call runs: gRPC reports it as a Cancelled status.
+                cancellation.Cancel();
+                return new AsyncUnaryCall<TopicInfo>(
+                    Task.FromException<TopicInfo>(new RpcException(new Status(StatusCode.Cancelled, "Call canceled by the client."))),
+                    Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => [], () => { });
+            });
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            CreateClient().PublishAsync("/event/E__e", [new Dictionary<string, object?> { ["Name"] = "a" }], cancellation.Token));
+
+        Assert.Equal(cancellation.Token, exception.CancellationToken);
+        Assert.IsType<RpcException>(exception.InnerException);
+    }
+
+    [Fact]
     public void Published_events_get_their_creator_or_an_actionable_error()
     {
         var platformEvent = (RecordSchema)Avro.Schema.Parse("""

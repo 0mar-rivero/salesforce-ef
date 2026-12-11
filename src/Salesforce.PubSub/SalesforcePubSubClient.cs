@@ -444,7 +444,23 @@ public sealed class SalesforcePubSubClient(
         }
     }
 
-    public async Task<SalesforceTopicInfo> GetTopicAsync(string topicName, CancellationToken cancellationToken = default)
+    /// <summary>A gRPC call canceled by the caller's token: an <see cref="OperationCanceledException"/>, like other APIs.</summary>
+    private static async Task<T> CancellableAsync<T>(Func<Task<T>> call, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await call().ConfigureAwait(false);
+        }
+        catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("The call was canceled.", e, cancellationToken);
+        }
+    }
+
+    public Task<SalesforceTopicInfo> GetTopicAsync(string topicName, CancellationToken cancellationToken = default)
+        => CancellableAsync(() => GetTopicCoreAsync(topicName, cancellationToken), cancellationToken);
+
+    private async Task<SalesforceTopicInfo> GetTopicCoreAsync(string topicName, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(topicName);
         var topic = await Grpc.GetTopicAsync(
@@ -453,8 +469,12 @@ public sealed class SalesforcePubSubClient(
         return new SalesforceTopicInfo(topic.TopicName, topic.SchemaId, topic.CanPublish, topic.CanSubscribe);
     }
 
-    public async Task<IReadOnlyList<SalesforcePublishResult>> PublishAsync(
+    public Task<IReadOnlyList<SalesforcePublishResult>> PublishAsync(
         string topicName, IReadOnlyList<IReadOnlyDictionary<string, object?>> events, CancellationToken cancellationToken = default)
+        => CancellableAsync(() => PublishCoreAsync(topicName, events, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<SalesforcePublishResult>> PublishCoreAsync(
+        string topicName, IReadOnlyList<IReadOnlyDictionary<string, object?>> events, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(topicName);
         ArgumentNullException.ThrowIfNull(events);
