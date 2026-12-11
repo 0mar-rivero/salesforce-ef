@@ -178,10 +178,10 @@ public static class SalesforceSearch
 public static partial class SalesforceDbFunctionsExtensions
 {
     /// <summary>
-    /// In a <c>Search()</c> query's <c>Select</c>, a field's value with the search terms marked:
-    /// <c>Select(a =&gt; EF.Functions.Highlight(a.Name))</c> reads <c>"&lt;mark&gt;Acme&lt;/mark&gt; Corp"</c>
-    /// (SOSL's <c>WITH HIGHLIGHT</c>). Salesforce highlights name fields (<c>Name</c>); a value without a highlight
-    /// is read as it is.
+    /// In a <c>Search()</c> query's <c>Select</c>, a field's value as HTML with the search terms marked:
+    /// <c>Select(a =&gt; EF.Functions.Highlight(a.Name))</c> reads <c>"&lt;mark&gt;Acme&lt;/mark&gt; R&amp;amp;D"</c>
+    /// (SOSL's <c>WITH HIGHLIGHT</c>). The text is HTML-encoded, as Salesforce returns it, also for values without a
+    /// highlight; Salesforce highlights name fields (<c>Name</c>). Filter and order by the field itself.
     /// </summary>
     public static string? Highlight(this DbFunctions _, string? value)
         => throw new InvalidOperationException(

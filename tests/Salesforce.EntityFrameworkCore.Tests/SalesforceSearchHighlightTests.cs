@@ -24,7 +24,7 @@ public class SalesforceSearchHighlightTests
                 if (sosl.Contains("Account(", StringComparison.Ordinal))
                 {
                     records.Add("""{"attributes":{"type":"Account"},"Id":"001A","Name":"Acme Corp","highlight.Name":"<mark>Acme</mark> Corp","Industry":"Energy"}""");
-                    records.Add("""{"attributes":{"type":"Account"},"Id":"001B","Name":"Globex","Industry":"Acme supplies"}""");
+                    records.Add("""{"attributes":{"type":"Account"},"Id":"001B","Name":"Globex R&D","Industry":"Acme supplies"}""");
                 }
 
                 if (sosl.Contains("Contact(", StringComparison.Ordinal))
@@ -49,7 +49,8 @@ public class SalesforceSearchHighlightTests
             .ToListAsync();
 
         Assert.Equal("FIND {acme} IN ALL FIELDS RETURNING Account(Id, Industry, Name) WITH HIGHLIGHT", _searches.Single());
-        Assert.Equal(["<mark>Acme</mark> Corp", "Globex"], results.Select(r => r.Name));
+        // HTML: values without a highlight are encoded like Salesforce's.
+        Assert.Equal(["<mark>Acme</mark> Corp", "Globex R&amp;D"], results.Select(r => r.Name));
         Assert.Equal("Acme supplies", results[1].Industry);
     }
 
@@ -80,6 +81,38 @@ public class SalesforceSearchHighlightTests
             context.Accounts.Search("acme").Select(a => EF.Functions.Highlight(a.Name + "!")).ToList());
         Assert.Contains("needs a text field", notText.ToString());
         Assert.Empty(_searches);
+    }
+
+    [Fact]
+    public async Task Highlights_can_t_be_filtered_or_ordered_and_match_names_in_any_case()
+    {
+        await using var context = CreateContext();
+
+        var filtered = Assert.Throws<InvalidOperationException>(() => context.Accounts.Search("acme")
+            .Select(a => new { H = EF.Functions.Highlight(a.Name) }).Where(x => x.H != null).ToList());
+        Assert.Contains("filter and order by the field itself", filtered.ToString());
+
+        var ordered = Assert.Throws<InvalidOperationException>(() => context.Accounts.Search("acme")
+            .Select(a => new { H = EF.Functions.Highlight(a.Name) }).OrderBy(x => x.H).ToList());
+        Assert.Contains("filter and order by the field itself", ordered.ToString());
+
+        var direct = Assert.Throws<InvalidOperationException>(() => context.Accounts.Search("acme")
+            .Where(a => EF.Functions.Highlight(a.Name) != null).ToList());
+        Assert.Contains("filter and order by the field itself", direct.ToString());
+        Assert.Empty(_searches);
+
+        // A field mapped as "name": Salesforce answers highlight.Name.
+        await using var lower = new LowerCaseContext(new DbContextOptionsBuilder<LowerCaseContext>().UseSalesforce(_client).Options);
+        var names = await lower.Accounts.Search("acme").Select(a => EF.Functions.Highlight(a.Name)).ToListAsync();
+        Assert.Equal("<mark>Acme</mark> Corp", names[0]);
+    }
+
+    private class LowerCaseContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Account> Accounts => Set<Account>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Account>().Property(a => a.Name).HasSalesforceFieldName("name");
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

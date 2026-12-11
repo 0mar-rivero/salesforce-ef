@@ -263,7 +263,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             .Select(u => new { u.Name, Highlighted = EF.Functions.Highlight(u.Name) })
             .SingleAsync();
         Assert.Contains("<mark>", highlighted.Highlighted);
-        Assert.Equal(highlighted.Name, highlighted.Highlighted!.Replace("<mark>", "").Replace("</mark>", ""));
+        Assert.Equal(highlighted.Name, System.Net.WebUtility.HtmlDecode(highlighted.Highlighted!.Replace("<mark>", "").Replace("</mark>", "")));
     }
 
     private class HighlightContext(DbContextOptions options) : DbContext(options)
