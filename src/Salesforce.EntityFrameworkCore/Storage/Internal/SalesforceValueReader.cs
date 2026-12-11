@@ -34,6 +34,13 @@ public static partial class SalesforceValueReader
                     : null);
         }
 
+        // WITH HIGHLIGHT: the value with the terms marked, when the field matched.
+        if (field.Function == "highlight" && record.ValueKind == JsonValueKind.Object
+            && record.TryGetProperty("highlight." + field.Name, out var highlighted) && highlighted.ValueKind == JsonValueKind.String)
+        {
+            return highlighted.GetString();
+        }
+
         JsonElement current;
         if (field is { PolymorphicType: { } type, PolymorphicPath: { } path })
         {
