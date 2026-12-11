@@ -4,7 +4,7 @@
     <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <PackageId>Salesforce.Client</PackageId>
+    <PackageId>Sussman.Salesforce.Client</PackageId>
     <Description>A Salesforce REST API client: OAuth (client credentials, JWT bearer), SOQL queries with paging, sObject, Composite and Collections APIs, retries and API-limit tracking.</Description>
   </PropertyGroup>
 
