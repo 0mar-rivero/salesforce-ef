@@ -225,6 +225,70 @@ public class BulkApiTests
         Assert.Contains("SELECT Id, Name, Account.Name FROM Contact", create.Body);
     }
 
+    private Func<HttpRequestMessage, HttpResponseMessage?> ParallelQueryJob(bool resultPagesExist = true)
+    {
+        var serial = QueryJob();
+        return request => (request.Method.Method, request.RequestUri!.PathAndQuery.Replace("/services/data/v67.0/", "")) switch
+        {
+            ("GET", "jobs/query/750Q/resultPages") => resultPagesExist
+                ? Text(HttpStatusCode.OK, """
+                    {"done":false,"nextRecordsUrl":"/services/data/v67.0/jobs/query/750Q/resultPages?locator=G2","resultPages":[
+                      {"resultUrl":"/services/data/v67.0/jobs/query/750Q/results?locator=P1"},{"resultUrl":"/services/data/v67.0/jobs/query/750Q/results?locator=P2"}]}
+                    """, "application/json")
+                : Text(HttpStatusCode.NotFound, """[{"errorCode":"NOT_FOUND","message":"The requested resource does not exist"}]""", "application/json"),
+            ("GET", "jobs/query/750Q/resultPages?locator=G2") => Text(HttpStatusCode.OK, """
+                {"done":true,"nextRecordsUrl":null,"resultPages":[{"resultUrl":"/services/data/v67.0/jobs/query/750Q/results?locator=P3"}]}
+                """, "application/json"),
+            ("GET", var path) when path.StartsWith("jobs/query/750Q/results?locator=P", StringComparison.Ordinal) => WithLocator(
+                Text(HttpStatusCode.OK, $"\"Id\"\n\"003{path[^1]}a\"\n\"003{path[^1]}b\"\n", "text/csv"), "null"),
+            _ => serial(request)
+        };
+    }
+
+    [Fact]
+    public async Task Query_results_download_in_parallel_and_read_in_order()
+    {
+        _override = ParallelQueryJob();
+        await using var services = BuildServices();
+        var bulk = services.GetRequiredService<ISalesforceBulkClient>();
+        var options = new SalesforceBulkQueryOptions { PollInterval = TimeSpan.FromMilliseconds(1), MaxParallelDownloads = 2 };
+
+        var rows = new List<string?>();
+        await foreach (var row in bulk.QueryAsync("SELECT Id FROM Contact", options))
+        {
+            rows.Add(row["Id"]);
+        }
+
+        Assert.Equal(["0031a", "0031b", "0032a", "0032b", "0033a", "0033b"], rows);
+        Assert.DoesNotContain(_requests, r => r.Path.Contains("maxRecords", StringComparison.Ordinal));
+
+        // A reader that stops early leaves the pages beyond those downloading alone.
+        _requests.Clear();
+        await foreach (var _ in bulk.QueryAsync("SELECT Id FROM Contact", options))
+        {
+            break;
+        }
+
+        Assert.DoesNotContain(_requests, r => r.Path.Contains("results", StringComparison.Ordinal) && r.Path.EndsWith("P3", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Without_result_pages_query_results_are_read_one_page_after_another()
+    {
+        _override = ParallelQueryJob(resultPagesExist: false);
+        await using var services = BuildServices();
+        var bulk = services.GetRequiredService<ISalesforceBulkClient>();
+
+        var rows = new List<string?>();
+        await foreach (var row in bulk.QueryAsync("SELECT Id FROM Contact",
+                           new SalesforceBulkQueryOptions { PageSize = 2, PollInterval = TimeSpan.FromMilliseconds(1), MaxParallelDownloads = 4 }))
+        {
+            rows.Add(row["Id"]);
+        }
+
+        Assert.Equal(["003A", "003B", "003C"], rows);
+    }
+
     [Fact]
     public async Task A_failed_query_job_reports_why()
     {
