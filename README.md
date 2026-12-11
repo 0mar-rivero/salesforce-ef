@@ -122,6 +122,15 @@ salesforce-ef scaffold --objects Account,Contact,Opportunity,Task,Invoice__c --o
 salesforce-ef scaffold --objects "Account,Billing_*__c,!*__Share" --all-custom --output Models
 ```
 
+Or with the EF Core tools, in a project that references `Sussman.EntityFrameworkCore.Salesforce.Design` and `Microsoft.EntityFrameworkCore.Design`: the provider is the assembly `Salesforce.EntityFrameworkCore`, the objects are the `--table` values (patterns too), and the connection string names the org (the secret is still read from `SALESFORCE_CLIENT_SECRET`):
+
+```powershell
+dotnet ef dbcontext scaffold "DomainUrl=https://acme.my.salesforce.com;ClientId=..." Salesforce.EntityFrameworkCore `
+    --table Account --table Contact --table "Invoice*__c" -o Models -c CrmContext --namespace Crm.Models
+```
+
+The connection string also takes `Username` and `PrivateKeyFile` (JWT bearer flow), `ApiVersion`, and `AllCustom`, `Enums`, `RecordTypes`, `FlatAddresses`, `ConcurrencyTokens` (`true`/`false`). `--context-dir` puts the context in its own folder; `--force` overwrites edited files, as with the tool.
+
 It writes one class per object and a `DbContext` with the mappings: field types and nullability, `__c` names, read-only fields as store-generated, `LastModifiedDate` as a concurrency token, the external Id (when there's only one), and relationships between the scaffolded objects, polymorphic lookups included, with `OnDelete(DeleteBehavior.Cascade)` where Salesforce cascades deletes (multi-select picklists are `string[]`; `--enums` makes picklists enums and multi-select picklists `[Flags]` enums; `--record-types` adds a derived class per record type). Fields that can be updated but not set on insert aren't sent on inserts. Compound address fields become properties of a generated `Address` complex type (`account.BillingAddress.City`, mapped to `BillingCity`; custom addresses' `__s` components too; its members are strings, picklists such as `CountryCode` included, and decimals for coordinates; `--address-type` names it); `--flat-addresses` keeps them as their component fields. Unsupported fields (`base64`) are listed in a comment. The secret is only read from the environment, never from arguments.
 
 Regenerate whenever the org changes: each generated file records a hash of its content, so the tool replaces the files that are still as generated and leaves unchanged ones alone. If a file it would replace was edited, or wasn't generated, it lists it and writes nothing, since regenerating only part of the model may not compile: `--force` overwrites such files, `--keep-edited` writes the others. It also lists generated files of the same context whose objects it no longer scaffolds, without deleting them. Files from earlier versions of the tool (without a hash) are replaced. Customize the model in partial classes and the context's `OnModelCreatingPartial`, which regenerating never touches.

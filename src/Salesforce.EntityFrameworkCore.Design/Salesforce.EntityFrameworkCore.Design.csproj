@@ -12,4 +12,18 @@
     <ProjectReference Include="..\Salesforce.Rest\Salesforce.Rest.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- dotnet ef dbcontext scaffold: the app references it anyway to run the EF Core tools. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="$(EfCoreVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Salesforce.EntityFrameworkCore.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Registers the dotnet ef scaffolding services in the referencing project (and in projects referencing that one). -->
+    <None Include="build/Sussman.EntityFrameworkCore.Salesforce.Design.targets" Pack="true" PackagePath="build/;buildTransitive/" />
+  </ItemGroup>
+
 </Project>
