@@ -11,51 +11,89 @@ namespace Salesforce.EntityFrameworkCore.Tests;
 /// <summary>Contexts registered with AddDbContext call Salesforce as the scope's user (ISalesforceUserContext).</summary>
 public class SalesforceUserContextTests
 {
-    [Fact]
-    public async Task Each_request_scope_queries_as_its_user()
+    private readonly List<string?> _authorizations = [];
+
+    private StubHandler Handler() => new(request =>
     {
-        var authorizations = new List<string?>();
-        await using var services = new ServiceCollection()
+        lock (_authorizations)
+        {
+            _authorizations.Add(request.Headers.Authorization?.Parameter);
+        }
+
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(request.RequestUri!.AbsolutePath == "/services/oauth2/token"
+                ? """{"access_token":"integration","instance_url":"https://acme.my.salesforce.com"}"""
+                : """{"totalSize":0,"done":true,"records":[]}""", Encoding.UTF8, "application/json")
+        };
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Contexts_query_as_the_requests_user(bool pooled)
+    {
+        var user = new SignedInUser();
+        var services = new ServiceCollection()
             .AddSalesforceClient(c =>
             {
                 c.DomainUrl = "https://acme.my.salesforce.com";
                 c.Authentication = new SalesforceAuthenticationConfig { ClientId = "key", ClientSecret = "secret" };
             })
-            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new StubHandler(request =>
-            {
-                lock (authorizations)
-                {
-                    authorizations.Add(request.Headers.Authorization?.Parameter);
-                }
-
-                return new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent("""{"totalSize":0,"done":true,"records":[]}""", Encoding.UTF8, "application/json")
-                };
-            })))
-            .AddScoped<SignedInUser>()
-            .AddScoped<ISalesforceUserContext>(sp => sp.GetRequiredService<SignedInUser>())
-            .AddDbContext<CrmContext>(o => o.UseSalesforce())
-            .BuildServiceProvider();
-
-        foreach (var session in new[] { "session-jane", "session-bob" })
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(Handler))
+            .AddSingleton<ISalesforceUserContext>(user);
+        if (pooled)
         {
-            await using var scope = services.CreateAsyncScope();
-            scope.ServiceProvider.GetRequiredService<SignedInUser>().Session = session;
+            services.AddDbContextPool<CrmContext>(o => o.UseSalesforce());
+        }
+        else
+        {
+            services.AddDbContext<CrmContext>(o => o.UseSalesforce());
+        }
+
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        foreach (var session in new[] { "session-jane", "session-bob", null })
+        {
+            user.Session = session;
+            await using var scope = provider.CreateAsyncScope();
             _ = await scope.ServiceProvider.GetRequiredService<CrmContext>().Accounts.ToListAsync();
         }
 
-        Assert.Equal(["session-jane", "session-bob"], authorizations);
+        Assert.Equal(["session-jane", "session-bob", "integration"], _authorizations.Where(a => a != null));
+    }
+
+    [Fact]
+    public async Task UseSalesforce_with_a_config_forwards_the_applications_user_context()
+    {
+        var user = new SignedInUser { Session = "session-jane" };
+        await using var provider = new ServiceCollection()
+            .AddSingleton<ISalesforceUserContext>(user)
+            .AddDbContext<CrmContext>(o => o.UseSalesforce(c =>
+            {
+                c.DomainUrl = "https://acme.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "key", ClientSecret = "secret" };
+            }))
+            .BuildServiceProvider();
+
+        await using var scope = provider.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+
+        // The client EF Core's service provider creates acts as the application's user context.
+        var client = Assert.IsType<SalesforceClient>(Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<ISalesforceClient>(context));
+        Assert.Same(user, client.UserContext);
+        await Task.CompletedTask;
     }
 
     private sealed class SignedInUser : ISalesforceUserContext
     {
-        public string? Session { get; set; }
+        private readonly AsyncLocal<string?> _session = new();
+
+        public string? Session { get => _session.Value; set => _session.Value = value; }
 
         public string? Username => null;
 
         public ValueTask<SalesforceToken?> GetAccessTokenAsync(CancellationToken cancellationToken)
-            => ValueTask.FromResult<SalesforceToken?>(new SalesforceToken(Session!, "https://acme.my.salesforce.com"));
+            => ValueTask.FromResult(Session == null ? null : new SalesforceToken(Session, "https://acme.my.salesforce.com"));
     }
 
     private class CrmContext(DbContextOptions<CrmContext> options) : DbContext(options)

@@ -56,9 +56,12 @@ public static class SalesforceHealthCheckBuilderExtensions
         TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        // Always as the configured (integration) user: the result mustn't depend on who calls the health endpoint.
         return builder.Add(new HealthCheckRegistration(
             name,
-            sp => ActivatorUtilities.CreateInstance<SalesforceHealthCheck>(sp),
+            sp => new SalesforceHealthCheck(
+                new SalesforceClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ISalesforceClient))),
+                sp.GetRequiredService<IOptions<SalesforceConfig>>()),
             failureStatus,
             tags,
             timeout));

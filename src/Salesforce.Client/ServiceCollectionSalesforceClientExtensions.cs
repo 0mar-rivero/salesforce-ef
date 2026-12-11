@@ -74,7 +74,7 @@ public static class ServiceCollectionSalesforceClientExtensions
                     c.Timeout = Timeout.InfiniteTimeSpan;
                 });
 
-            // Resolved in the caller's scope, so a scoped ISalesforceUserContext (e.g. the web request's user) applies.
+            // The user context (usually a singleton reading the current request) is read on every call.
             client.AddTypedClient<ISalesforceClient>((http, sp) => new SalesforceClient(http)
             {
                 SupportsSynchronousIO = true,

@@ -28,7 +28,8 @@ public interface ISalesforceClient
     /// The org's limits (<c>limits</c> resource), e.g. <c>DailyApiRequests</c>, by name. Reading them doesn't count
     /// against the daily API request limit.
     /// </summary>
-    Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} doesn't read the org's limits.");
 
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);

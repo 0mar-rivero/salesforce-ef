@@ -67,10 +67,11 @@ Option C: pass your own `ISalesforceClient`, e.g. one using a different authenti
 
 #### Acting as the signed-in user
 
-By default every call runs as the integration user. In a web app, calls can instead run as the user making the request, so Salesforce applies their permissions and sharing and records show them as the creator. Register an `ISalesforceUserContext` as a scoped service (with Option A); clients and `AddDbContext` contexts resolved in a request's scope then use it:
+By default every call runs as the integration user. In a web app, calls can instead run as the user making the request, so Salesforce applies their permissions and sharing and records show them as the creator. Register an `ISalesforceUserContext` that reads the current request; it's read on every call, so register it as a singleton:
 
 ```csharp
-builder.Services.AddScoped<ISalesforceUserContext, SignedInSalesforceUser>();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<ISalesforceUserContext, SignedInSalesforceUser>();
 
 public sealed class SignedInSalesforceUser(IHttpContextAccessor http) : ISalesforceUserContext
 {
@@ -79,11 +80,15 @@ public sealed class SignedInSalesforceUser(IHttpContextAccessor http) : ISalesfo
 
     // Or: the user's own token from signing in with Salesforce (OpenID Connect). It isn't refreshed by the provider.
     public async ValueTask<SalesforceToken?> GetAccessTokenAsync(CancellationToken cancellationToken)
-        => await http.HttpContext!.GetTokenAsync("access_token") is { } token ? new SalesforceToken(token, instanceUrl) : null;
+        => http.HttpContext is { } context
+           && await context.GetTokenAsync("access_token") is { } token
+           && context.User.FindFirst("salesforce_instance_url")?.Value is { } instanceUrl
+            ? new SalesforceToken(token, instanceUrl)
+            : null;
 }
 ```
 
-Return `null` from both to use the integration user (e.g. outside a request). `Username` requires the JWT bearer flow; a user-supplied token is used as-is, so an expired one fails with `401` instead of being refreshed.
+Return `null` from both to use the integration user (e.g. outside a request, in background jobs). Don't keep per-request state in fields: clients and pooled contexts outlive requests. It applies to clients from `AddSalesforceClient()`, contexts using them (`UseSalesforce()`, pooled or not), and contexts configured with `UseSalesforce(config)`. `Username` requires the JWT bearer flow; a user-supplied token is used as-is, so an expired one fails with `401` instead of being refreshed. Health checks always run as the integration user.
 
 ### 3. Map entities
 
@@ -514,7 +519,7 @@ It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push perm
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
 - The packages are published as `Sussman.*` (`Sussman.EntityFrameworkCore.Salesforce`, `Sussman.Salesforce.Client`, ...). Nothing was published under the earlier `Salesforce.*` IDs; code needs no changes, since the namespaces are unchanged.
-- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync`, `SearchAsync` and `GetLimitsAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them.
+- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync` and `SearchAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them. (`GetLimitsAsync` has a default implementation that throws `NotSupportedException`.)
 - `[Flags]` enums map to multi-select picklists (values separated by `;`, blank as `0`; only single-bit members are values). A `[Flags]` enum used for a single-select picklist must drop `[Flags]`: values such as `None = 0` no longer read. `ValidateSalesforceModelAsync` reports a multi-select picklist mapped to an enum without `[Flags]`, and a `[Flags]` enum or string collection mapped to another type of field. The scaffolder generates `string[]` for multi-select picklists instead of `string`.
 - Saves that don't fit one composite request now use sObject Collections by default. Store-generated values of those records are read back in a separate request after the write commits: if that read fails, the save still succeeds but the values (such as a `LastModifiedDate` concurrency token) aren't refreshed. Opt out with `UseSObjectCollectionsForLargeSaves(false)`.
 - Polymorphic lookups are union properties (`[SalesforcePolymorphic]`), replacing one navigation per parent type (`WhatAccount`, `WhatOpportunity`) and `IsSalesforcePolymorphic()`, which was removed. Re-scaffold, or replace the navigations with a union property.

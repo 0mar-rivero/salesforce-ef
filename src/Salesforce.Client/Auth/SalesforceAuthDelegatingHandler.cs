@@ -68,8 +68,11 @@ public class SalesforceAuthDelegatingHandler(
     protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         // Started on the thread pool, so continuations of a token request (whose code may not use ConfigureAwait(false))
-        // never need this thread's synchronization context. On a cache hit this completes immediately.
-        var source = Wait(() => GetTokenSourceAsync(request, cancellationToken).AsTask(), cancellationToken);
+        // never need this thread's synchronization context. On a cache hit this completes immediately. Without a user
+        // context, the token source is known without any asynchronous work.
+        var source = request.Options.TryGetValue(SalesforceRequestOptions.UserContext, out _)
+            ? Wait(() => GetTokenSourceAsync(request, cancellationToken).AsTask(), cancellationToken)
+            : GetDefaultTokenSource();
         var token = source.Token ?? Wait(() => cache.GetOrCreateAsync(
             source.CacheKey!,
             source.Fetch!,
@@ -163,6 +166,12 @@ public class SalesforceAuthDelegatingHandler(
                     + "Configure Salesforce:Authentication:Flow = JwtBearer, or return the user's own token from GetAccessTokenAsync.");
         }
 
+        return GetDefaultTokenSource(authenticator);
+    }
+
+    private TokenSource GetDefaultTokenSource(ISalesforceAuthenticator? authenticator = null)
+    {
+        authenticator ??= GetAuthenticator();
         return new TokenSource(null, GetCacheKey(authenticator, options.Value.Authentication?.Username), authenticator.GetTokenAsync);
     }
 
@@ -179,6 +188,7 @@ public class SalesforceAuthDelegatingHandler(
     private string GetCacheKey(ISalesforceAuthenticator authenticator, string? username)
     {
         var config = options.Value;
-        return $"SalesforceToken:{authenticator.GetType().FullName}:{config.DomainUrl}:{config.Authentication?.ClientId}:{username}";
+        // Usernames are case-insensitive: one cache entry (and token) per user.
+        return $"SalesforceToken:{authenticator.GetType().FullName}:{config.DomainUrl}:{config.Authentication?.ClientId}:{username?.ToLowerInvariant()}";
     }
 }

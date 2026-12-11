@@ -1,13 +1,15 @@
 namespace Salesforce.Client.Auth;
 
 /// <summary>
-/// The Salesforce user the current request (e.g. a web request) acts for. Register an implementation as a scoped service
-/// (<c>services.AddScoped&lt;ISalesforceUserContext, MyUserContext&gt;()</c>); clients resolved in that scope (and
-/// contexts registered with <c>AddDbContext</c> and <c>UseSalesforce()</c>) then call Salesforce as that user, so
-/// Salesforce applies the user's permissions and sharing, and records show the user as their creator.
+/// The Salesforce user the current request (e.g. a web request) acts for. Its members are read for every API call, so
+/// register it as a singleton that reads the ambient request, e.g. through <c>IHttpContextAccessor</c>
+/// (<c>services.AddSingleton&lt;ISalesforceUserContext, SignedInSalesforceUser&gt;()</c>). Clients and contexts then call
+/// Salesforce as that user, so Salesforce applies the user's permissions and sharing, and records show the user as their
+/// creator.
 /// </summary>
 /// <remarks>
-/// Return <c>null</c> from both members to use the configured integration user.
+/// Return <c>null</c> from both members to use the configured integration user (e.g. outside a request). Don't keep
+/// per-request state in fields: a client (or a pooled context) can outlive the request it was created in.
 /// </remarks>
 public interface ISalesforceUserContext
 {
