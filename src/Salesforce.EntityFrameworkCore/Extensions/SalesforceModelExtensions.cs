@@ -16,6 +16,7 @@ public static class SalesforceAnnotationNames
     public const string RelationshipName = Prefix + "RelationshipName";
     public const string ExternalId = Prefix + "ExternalId";
     public const string FieldPrefix = Prefix + "FieldPrefix";
+    public const string CompoundField = Prefix + "CompoundField";
     public const string RecordType = Prefix + "RecordType";
 }
 
@@ -216,6 +217,46 @@ public static class SalesforceModelExtensions
         where TComplex : notnull
         => (ComplexPropertyBuilder<TComplex>)HasSalesforceFieldPrefix((ComplexPropertyBuilder)builder, prefix);
 
+    /// <summary>
+    /// Maps a complex property to a geolocation field, e.g. <c>Store_Location__c</c>: its members <c>Latitude</c> and
+    /// <c>Longitude</c> map to <c>Store_Location__Latitude__s</c> and <c>Store_Location__Longitude__s</c>, and
+    /// <c>EF.Functions.Distance</c> uses the field. A <see cref="SalesforceGeolocation"/> property maps to the custom
+    /// field named after it without this.
+    /// </summary>
+    public static ComplexPropertyBuilder HasSalesforceGeolocation(this ComplexPropertyBuilder builder, string fieldName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fieldName);
+        builder.HasPropertyAnnotation(SalesforceAnnotationNames.CompoundField, fieldName);
+        return builder;
+    }
+
+    /// <inheritdoc cref="HasSalesforceGeolocation(ComplexPropertyBuilder, string)" />
+    public static ComplexPropertyBuilder<TComplex> HasSalesforceGeolocation<TComplex>(this ComplexPropertyBuilder<TComplex> builder, string fieldName)
+        where TComplex : notnull
+        => (ComplexPropertyBuilder<TComplex>)HasSalesforceGeolocation((ComplexPropertyBuilder)builder, fieldName);
+
+    /// <summary>
+    /// The compound field a complex property maps to, as <c>EF.Functions.Distance</c> names it: the geolocation field
+    /// (<c>HasSalesforceGeolocation</c>, or a <see cref="SalesforceGeolocation"/> property's <c>Name__c</c>), or the
+    /// address of a prefix (<c>Billing</c> → <c>BillingAddress</c>); null when there's none.
+    /// </summary>
+    public static string? GetSalesforceCompoundFieldName(this IReadOnlyComplexProperty complexProperty)
+    {
+        if (complexProperty.FindAnnotation(SalesforceAnnotationNames.CompoundField)?.Value is string name)
+        {
+            return name;
+        }
+
+        if (complexProperty.FindAnnotation(SalesforceAnnotationNames.FieldPrefix)?.Value is string prefix)
+        {
+            return prefix + "Address";
+        }
+
+        return complexProperty.ClrType == typeof(SalesforceGeolocation)
+            ? complexProperty.Name.EndsWith("__c", StringComparison.OrdinalIgnoreCase) ? complexProperty.Name : complexProperty.Name + "__c"
+            : null;
+    }
+
     /// <summary>Gets the Salesforce field API name the property is mapped to.</summary>
     public static string GetSalesforceFieldName(this IReadOnlyProperty property)
     {
@@ -224,10 +265,20 @@ public static class SalesforceModelExtensions
             return name;
         }
 
+        if (property.DeclaringType is not IReadOnlyComplexType { ComplexProperty: var complexProperty })
+        {
+            return property.Name;
+        }
+
         // A complex type member: prefixed by its complex property's prefix, if any.
-        return property.DeclaringType is IReadOnlyComplexType { ComplexProperty: var complexProperty }
-               && complexProperty.FindAnnotation(SalesforceAnnotationNames.FieldPrefix)?.Value is string prefix
-            ? prefix + property.Name
+        if (complexProperty.FindAnnotation(SalesforceAnnotationNames.FieldPrefix)?.Value is string prefix)
+        {
+            return prefix + property.Name;
+        }
+
+        // A custom geolocation's (or address's) component: Location__c's Latitude is Location__Latitude__s.
+        return complexProperty.GetSalesforceCompoundFieldName() is { } compound && compound.EndsWith("__c", StringComparison.OrdinalIgnoreCase)
+            ? compound[..^3] + "__" + property.Name + "__s"
             : property.Name;
     }
 }

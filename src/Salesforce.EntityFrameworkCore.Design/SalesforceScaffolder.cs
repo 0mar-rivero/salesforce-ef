@@ -233,6 +233,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         /// <summary>Compound address fields, as properties of the shared complex type.</summary>
         public List<CompoundPlan> Compounds { get; } = [];
 
+        /// <summary>Custom geolocation fields, as <c>SalesforceGeolocation</c> properties: (property, field).</summary>
+        public List<(string Name, SalesforceFieldDescription Compound)> Geolocations { get; } = [];
+
         /// <summary>Statements inside <c>modelBuilder.Entity&lt;T&gt;(b =&gt; { ... })</c>.</summary>
         public List<string> Configuration { get; } = [];
 
@@ -262,6 +265,29 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                     components.UnionWith(parts.Select(p => p.Field.Name));
                     var compoundName = options.UseApiNames ? CSharpNames.Identifier(compound.Name) : CSharpNames.Pascal(CSharpNames.StripSuffix(compound.Name));
                     Compounds.Add(new CompoundPlan(CSharpNames.Unique(compoundName, MemberNames), address.ClassName, compound, parts));
+                }
+            }
+
+            // Custom geolocations (Location__c, with Location__Latitude__s and Location__Longitude__s): SalesforceGeolocation.
+            if (!options.FlattenAddresses)
+            {
+                foreach (var compound in Object.Fields.Where(f => f.Type == "location" && f.Name.EndsWith("__c", StringComparison.OrdinalIgnoreCase)
+                                                                  && IsIncluded(f, options)))
+                {
+                    var stem = compound.Name[..^3];
+                    var parts = Object.Fields
+                        .Where(f => string.Equals(f.CompoundFieldName, compound.Name, StringComparison.OrdinalIgnoreCase) && IsIncluded(f, options))
+                        .Select(f => f.Name)
+                        .ToList();
+                    if (!parts.Contains(stem + "__Latitude__s", StringComparer.OrdinalIgnoreCase)
+                        || !parts.Contains(stem + "__Longitude__s", StringComparer.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    components.UnionWith(parts);
+                    var name = options.UseApiNames ? CSharpNames.Identifier(compound.Name) : CSharpNames.Pascal(CSharpNames.StripSuffix(compound.Name));
+                    Geolocations.Add((CSharpNames.Unique(name, MemberNames), compound));
                 }
             }
 
@@ -655,6 +681,10 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         {
             usings = [.. usings, "System.ComponentModel.DataAnnotations", "System.ComponentModel.DataAnnotations.Schema", "Salesforce.EntityFrameworkCore"];
         }
+        else if (entity.Geolocations.Count > 0)
+        {
+            usings = [.. usings, "Salesforce.EntityFrameworkCore"];
+        }
 
         Header(builder, options, usings);
 
@@ -682,6 +712,12 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         {
             Summary(builder, "    ", compound.Compound.Label, compound.Compound.Name);
             builder.AppendLine($"    public {compound.TypeName} {compound.Name} {{ get; set; }} = new();").AppendLine();
+        }
+
+        foreach (var (name, compound) in entity.Geolocations)
+        {
+            Summary(builder, "    ", compound.Label, compound.Name);
+            builder.AppendLine($"    public SalesforceGeolocation {name} {{ get; set; }} = new();").AppendLine();
         }
 
         foreach (var reference in entity.References)
@@ -862,6 +898,16 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         foreach (var property in entity.Properties.Where(p => p.Configuration.Count > 0))
         {
             yield return $"b.Property(e => e.{property.Name}){string.Concat(property.Configuration)};";
+        }
+
+        // A geolocation property maps to the field named after it (Location → Location__c); others are named.
+        foreach (var (name, compound) in entity.Geolocations)
+        {
+            var implied = name.EndsWith("__c", StringComparison.OrdinalIgnoreCase) ? name : name + "__c";
+            if (!string.Equals(implied, compound.Name, StringComparison.Ordinal))
+            {
+                yield return $"b.ComplexProperty(e => e.{name}).HasSalesforceGeolocation({CSharpNames.StringLiteral(compound.Name)});";
+            }
         }
 
         foreach (var compound in entity.Compounds)

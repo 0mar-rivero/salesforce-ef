@@ -251,8 +251,8 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
-        // Functions (aggregates, date functions) can only be ordered by in grouped queries.
-        if (field == null || field.Subquery != null || (field.Function != null && soql.GroupBy.Count == 0))
+        // Functions (aggregates, date functions) can only be ordered by in grouped queries; DISTANCE in any.
+        if (field == null || field.Subquery != null || (field.Function is not (null or "DISTANCE") && soql.GroupBy.Count == 0))
         {
             translator.ReportUnmappedMembers(key);
             return null;
@@ -341,6 +341,22 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             if (new SoqlTranslator(Soql).Resolve(node) is { IsOuter: false, Index: >= 0, Field.IsPlainField: true } reference)
             {
                 return CreateRead(Soql, reference.Field, reference.Index, node.Type);
+            }
+
+            // EF.Functions.Distance(s.Location, lat, lon, unit) => DISTANCE(...) d0 in the SELECT list
+            if (node is MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Distance) } distanceCall
+                && distanceCall.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions))
+            {
+                if (new SoqlTranslator(Soql).TranslateField(distanceCall) is not { Function: "DISTANCE" } distance)
+                {
+                    Failed = true;
+                    return node;
+                }
+
+                var index = Soql.Projection.Count;
+                var item = distance with { Alias = "d" + Soql.Projection.Count(f => f.Function == "DISTANCE") };
+                Soql = Soql.WithProjection([..Soql.Projection, item], Soql.Blocks);
+                return CreateRead(Soql, item, index, node.Type);
             }
 
             // EF.Functions.ConvertCurrency(o.Amount) => convertCurrency(Amount) in the SELECT list
