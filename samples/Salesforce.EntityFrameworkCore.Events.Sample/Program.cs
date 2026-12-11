@@ -19,6 +19,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Grpc.Core;
 using Salesforce;
 using Salesforce.EntityFrameworkCore;
 using Salesforce.EntityFrameworkCore.Events.Sample;
@@ -59,51 +60,61 @@ internal sealed class AccountChangesWorker(IServiceScopeFactory scopes, SampleOp
     {
         await using var scope = scopes.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<EventsContext>();
-
-        IAsyncEnumerable<SalesforceEntityChange<Account>> changes;
-        if (options.Managed)
-        {
-            // Salesforce remembers how far this subscription got: no replay ids to store.
-            if (await tooling.FindManagedEventSubscriptionAsync(ManagedSubscription, stoppingToken) == null)
-            {
-                await tooling.CreateManagedEventSubscriptionAsync(ManagedSubscription, "/data/AccountChangeEvent", cancellationToken: stoppingToken);
-
-                // A new managed subscription takes about a minute to reach the Pub/Sub API.
-                Console.WriteLine($"Created the managed subscription {ManagedSubscription}; waiting a minute for it to be available.");
-                await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
-            }
-
-            changes = context.Accounts.SubscribeManagedChangesAsync(ManagedSubscription, cancellationToken: stoppingToken);
-        }
-        else
-        {
-            changes = context.Accounts.SubscribeChangesAsync(cancellationToken: stoppingToken);
-        }
-
-        Console.WriteLine($"Listening for Account changes{(options.Managed ? $" ({ManagedSubscription})" : "")}...");
         try
         {
-            await foreach (var change in changes)
+            if (options.Managed && await tooling.FindManagedEventSubscriptionAsync(ManagedSubscription, stoppingToken) == null)
             {
-                var account = change.Entity;
-                Console.WriteLine(change.ChangeType switch
+                // Salesforce remembers how far this subscription got: no replay ids to store.
+                await tooling.CreateManagedEventSubscriptionAsync(ManagedSubscription, "/data/AccountChangeEvent", cancellationToken: stoppingToken);
+                Console.WriteLine($"Created the managed subscription {ManagedSubscription}.");
+            }
+
+            Console.WriteLine($"Listening for Account changes{(options.Managed ? $" ({ManagedSubscription})" : "")}...");
+            for (var attempt = 1; ; attempt++)
+            {
+                try
                 {
-                    SalesforceChangeType.Create => $"[Account created] {account.Name} ({account.Id})",
-                    SalesforceChangeType.Update => $"[Account updated] {account.Id}: "
-                                                   + string.Join(", ", change.ChangedProperties.Select(p => $"{p} = {Value(account, p)}")),
-                    SalesforceChangeType.Gap => "[Gap] Salesforce couldn't send some changes: re-read the records.",
-                    SalesforceChangeType.Delete => $"[Account deleted] {account.Id}",
-                    _ => $"[Account undeleted] {account.Id}"
-                });
+                    await foreach (var change in options.Managed
+                                       ? context.Accounts.SubscribeManagedChangesAsync(ManagedSubscription, cancellationToken: stoppingToken)
+                                       : context.Accounts.SubscribeChangesAsync(cancellationToken: stoppingToken))
+                    {
+                        Print(change);
+                    }
+
+                    return;
+                }
+                catch (RpcException e) when (options.Managed && e.StatusCode == StatusCode.NotFound && attempt < 12)
+                {
+                    // A new managed subscription takes about a minute to reach the Pub/Sub API.
+                    Console.WriteLine($"{ManagedSubscription} isn't available yet; retrying in 10 seconds.");
+                    await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
         }
+        catch (Exception e)
+        {
+            // Said, without stopping the other worker.
+            Console.WriteLine($"Account changes stopped: {e.Message} (Is Change Data Capture enabled for Account? Run with --setup.)");
+        }
     }
 
-    private static object? Value(Account account, string property)
-        => typeof(Account).GetProperty(property)?.GetValue(account);
+    private static void Print(SalesforceEntityChange<Account> change)
+    {
+        // One event can cover several records changed together.
+        var ids = string.Join(", ", change.RecordIds);
+        Console.WriteLine(change.ChangeType switch
+        {
+            SalesforceChangeType.Create => $"[Account created] {change.Entity.Name} ({ids})",
+            SalesforceChangeType.Update => $"[Account updated] {ids}: "
+                                           + string.Join(", ", change.ChangedProperties.Select(p => $"{p} = {typeof(Account).GetProperty(p)?.GetValue(change.Entity)}")),
+            SalesforceChangeType.Delete => $"[Account deleted] {ids}",
+            SalesforceChangeType.Undelete => $"[Account undeleted] {ids}",
+            _ => "[Gap] Salesforce couldn't send some changes: re-read the records."
+        });
+    }
 }
 
 /// <summary>A Platform Event: received as entities, and published through the Pub/Sub API.</summary>
@@ -126,6 +137,10 @@ internal sealed class MessagesWorker(IServiceScopeFactory scopes, SampleOptions 
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
         }
+        catch (Exception e)
+        {
+            Console.WriteLine($"{SampleMessage.EventName} events stopped: {e.Message} (Does the event exist? Run with --setup.)");
+        }
 
         await publishing;
     }
@@ -134,17 +149,25 @@ internal sealed class MessagesWorker(IServiceScopeFactory scopes, SampleOptions 
     {
         await using var scope = scopes.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<EventsContext>();
-        for (var count = 1; !stoppingToken.IsCancellationRequested; count++)
+        try
         {
-            try
+            for (var count = 1; ; count++)
             {
-                var results = await context.Messages.PublishAsync([new SampleMessage { Text = $"Hello at {DateTime.Now:T}", Count = count }], stoppingToken);
-                Console.WriteLine(results[0].Success ? $"Published message #{count}." : $"Publishing failed: {results[0].Error}");
+                // After the subscriber has connected (it starts at the latest event).
                 await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                try
+                {
+                    var results = await context.Messages.PublishAsync([new SampleMessage { Text = $"Hello at {DateTime.Now:T}", Count = count }], stoppingToken);
+                    Console.WriteLine(results[0].Success ? $"Published message #{count}." : $"Publishing #{count} failed: {results[0].Error}");
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    Console.WriteLine($"Publishing #{count} failed: {e.Message}");
+                }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
         }
     }
 }
