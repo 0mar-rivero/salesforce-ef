@@ -99,6 +99,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             .TryAddCoreServices();
 
         services.TryAddScoped<SalesforceUpsertTracker>();
+        services.TryAddScoped<SalesforceSaveOutcomeTracker>();
         services.TryAddScoped<SalesforceRecordTypeResolver>();
         services.TryAddScoped<SalesforceSearchBatch>();
         services.TryAddScoped<SalesforceBulkClientAccessor>();

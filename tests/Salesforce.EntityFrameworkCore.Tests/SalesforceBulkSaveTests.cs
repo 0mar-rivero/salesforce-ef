@@ -13,6 +13,9 @@ public class SalesforceBulkSaveTests
     private ISalesforceBulkClient Bulk => (ISalesforceBulkClient)_client;
     private readonly List<(SalesforceBulkJob Job, IReadOnlyList<IReadOnlyDictionary<string, object?>> Records)> _jobs = [];
     private Func<SalesforceBulkJob, IReadOnlyDictionary<string, object?>, int, string?> _fail = (_, _, _) => null;
+    private Func<IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, string>> _echo = f => f;
+    private Func<string, string> _resultId = id => id;
+    private Exception? _throw;
     private int _ids;
 
     public SalesforceBulkSaveTests()
@@ -24,20 +27,25 @@ public class SalesforceBulkSaveTests
                 var job = call.Arg<SalesforceBulkJob>();
                 var records = call.Arg<IReadOnlyList<IReadOnlyDictionary<string, object?>>>();
                 _jobs.Add((job, records));
+                if (_throw != null)
+                {
+                    throw _throw;
+                }
+
                 var successful = new List<SalesforceBulkRecord>();
                 var failed = new List<SalesforceBulkRecord>();
                 // Results in reverse order, as submitted fields.
                 for (var i = records.Count - 1; i >= 0; i--)
                 {
-                    var fields = records[i].ToDictionary(f => f.Key, f => SalesforceBulkFormat.Format(f.Value));
-                    var id = records[i].GetValueOrDefault("Id") as string ?? (job.ObjectName == "Account" ? "001" : "003") + (++_ids).ToString("D3");
+                    var fields = _echo(records[i].ToDictionary(f => f.Key, f => SalesforceBulkFormat.Format(f.Value)));
+                    var id = _resultId(records[i].GetValueOrDefault("Id") as string ?? (job.ObjectName == "Account" ? "001" : "003") + (++_ids).ToString("D3"));
                     if (_fail(job, records[i], i) is { } error)
                     {
-                        failed.Add(new SalesforceBulkRecord(job.Operation == SalesforceBulkOperation.Insert ? null : id, false, error, fields));
+                        failed.Add(new SalesforceBulkRecord(job.Operation == SalesforceBulkOperation.Insert ? null : id, false, error, new Dictionary<string, string>(fields)));
                     }
                     else
                     {
-                        successful.Add(new SalesforceBulkRecord(id, job.Operation == SalesforceBulkOperation.Insert, null, fields));
+                        successful.Add(new SalesforceBulkRecord(id, job.Operation == SalesforceBulkOperation.Insert, null, new Dictionary<string, string>(fields)));
                     }
                 }
 
@@ -105,10 +113,99 @@ public class SalesforceBulkSaveTests
         var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
 
         Assert.Contains("Required fields are missing", exception.Message);
+        Assert.Contains("for 1 of 3 records", exception.Message);
+        Assert.Contains("The other 2 were saved", exception.Message);
+        Assert.DoesNotContain("No changes were saved", exception.Message);
         Assert.Same(bad, Assert.Single(exception.Entries).Entity);
         Assert.All(good, c => Assert.Equal(EntityState.Unchanged, context.Entry(c).State));
         Assert.All(good, c => Assert.StartsWith("003", c.Id));
         Assert.Equal(EntityState.Added, context.Entry(bad).State);
+    }
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("cancel")]
+    public async Task Records_of_a_job_with_an_unknown_outcome_are_never_sent_again(string how)
+    {
+        _throw = how == "timeout"
+            ? new SalesforceBulkException("The Bulk API job 750J didn't finish within 01:00:00.", new SalesforceBulkResult(["750J"], [], [], 3), new TimeoutException())
+            : new OperationCanceledException();
+        await using var context = CreateContext();
+        var contacts = Enumerable.Range(0, 3).Select(i => new Contact { LastName = "L" + i }).ToArray();
+        context.Contacts.AddRange(contacts);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        Assert.Contains(how == "timeout" ? "unknown outcome" : "canceled", exception.Message);
+
+        // The job may still insert them: a second SaveChanges must not.
+        _throw = null;
+        var again = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+        Assert.Contains("outcome is unknown", again.Message);
+        Assert.Single(_jobs);
+
+        // Once detached (after checking the job), new entities are saved as usual.
+        context.ChangeTracker.Clear();
+        context.Contacts.AddRange(Enumerable.Range(0, 3).Select(i => new Contact { LastName = "N" + i }));
+        Assert.Equal(3, await context.SaveChangesAsync());
+    }
+
+    [Fact]
+    public async Task Results_match_with_changed_line_endings_and_18_character_Ids()
+    {
+        // The CSV echo normalizes line endings.
+        _echo = f => f.ToDictionary(p => p.Key, p => p.Value.Replace("\r\n", "\n"));
+        await using var context = CreateContext();
+        var contacts = Enumerable.Range(0, 3).Select(i => new Contact { LastName = $"line{i}\r\nmore" }).ToArray();
+        context.Contacts.AddRange(contacts);
+        Assert.Equal(3, await context.SaveChangesAsync());
+        Assert.All(contacts, c => Assert.StartsWith("003", c.Id));
+
+        // Tracked with 15-character Ids; results carry 18.
+        _resultId = id => id.Length == 15 ? id + "AAA" : id;
+        var tracked = Enumerable.Range(0, 3).Select(i => new Contact { Id = "003000000000" + i.ToString("D3"), LastName = "x" }).ToArray();
+        context.Contacts.AttachRange(tracked);
+        context.Contacts.RemoveRange(tracked);
+        Assert.Equal(3, await context.SaveChangesAsync());
+        Assert.All(tracked, c => Assert.Equal(EntityState.Detached, context.Entry(c).State));
+    }
+
+    [Fact]
+    public async Task A_job_that_cant_be_created_is_a_DbUpdateException()
+    {
+        _throw = new SalesforceApiException(System.Net.HttpStatusCode.BadRequest, [new Salesforce.SalesforceError("INVALIDENTITY", "Entity type not supported")], null);
+        await using var context = CreateContext();
+        context.Contacts.AddRange(Enumerable.Range(0, 3).Select(i => new Contact { LastName = "L" + i }));
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("Entity type not supported", exception.Message);
+        Assert.Equal(3, exception.Entries.Count);
+    }
+
+    [Fact]
+    public async Task A_small_save_without_a_job_stays_one_atomic_request()
+    {
+        var composites = 0;
+        _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                composites++;
+                return (IReadOnlyList<SalesforceCompositeSubresponse>)call.Arg<IReadOnlyList<SalesforceCompositeSubrequest>>()
+                    .Select(r => new SalesforceCompositeSubresponse(r.ReferenceId, r.Method is "POST" or "PATCH" ? 201 : 200,
+                        JsonSerializer.SerializeToElement(new { id = "001N" + r.ReferenceId, success = true, created = true })))
+                    .ToList();
+            });
+        await using var context = CreateContext(threshold: 3);
+
+        // Three Account changes, but upserts never go bulk: no job, so one composite request as without UseBulkApi.
+        context.Accounts.Upsert(new Account { Code = "A", Name = "a" });
+        context.Accounts.Upsert(new Account { Code = "B", Name = "b" });
+        context.Accounts.Add(new Account { Name = "c" });
+
+        await context.SaveChangesAsync();
+
+        Assert.Empty(_jobs);
+        Assert.Equal(1, composites);
     }
 
     [Fact]
@@ -151,6 +248,7 @@ public class SalesforceBulkSaveTests
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.Entity<Account>().HasMany(a => a.Contacts).WithOne().HasForeignKey(c => c.AccountId);
+            modelBuilder.Entity<Account>().Property(a => a.Code).HasSalesforceFieldName("Code__c").IsSalesforceExternalId();
             modelBuilder.Entity<Opportunity>().Property(o => o.LastModifiedDate).IsConcurrencyToken();
         }
     }
@@ -159,6 +257,7 @@ public class SalesforceBulkSaveTests
     {
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
+        public string? Code { get; set; }
         public List<Contact> Contacts { get; set; } = [];
     }
 

@@ -43,7 +43,8 @@ public class SalesforceDatabase(
     SalesforceUpsertTracker upsertTracker,
     SalesforceRecordTypeResolver recordTypes,
     ICurrentDbContext currentContext,
-    IDbContextOptions contextOptions)
+    IDbContextOptions contextOptions,
+    SalesforceSaveOutcomeTracker outcomeTracker)
     : Database(dependencies)
 {
     // Checked once per context, at its first save (see SalesforceOptionsExtension.ValidateBulkClient).
@@ -75,6 +76,16 @@ public class SalesforceDatabase(
         }
 
         CheckUpserts(ordered);
+
+        // A Bulk API job that timed out or was canceled may still apply these: sending them again could duplicate them.
+        if (ordered.FirstOrDefault(e => outcomeTracker.IsUnknown(e, out _)) is { } uncertain)
+        {
+            outcomeTracker.IsUnknown(uncertain, out var jobs);
+            throw new InvalidOperationException(
+                $"A '{uncertain.EntityType.DisplayName()}' being saved was sent in Bulk API job {jobs}, whose outcome is unknown (it timed out or "
+                + "was canceled, and may still apply it). Check the job in Setup > Bulk Data Load Jobs, then reload the entity (or detach it) "
+                + "before saving it again.");
+        }
 
         // Inserts (and upserts) into entities mapped to a record type set its Id, looked up once per object and context,
         // unless every one of them sets RecordTypeId itself.
@@ -108,11 +119,14 @@ public class SalesforceDatabase(
             groups = Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false, StartsNewRequest).Select(b => new SaveGroup(SaveKind.Graph, b)).ToList();
         }
         else if (options?.BulkApiThreshold is { } threshold
-                 && ordered.GroupBy(e => (e.EntityType.GetSalesforceObjectName(), e.EntityState)).Any(g => g.Count() >= threshold))
+                 && ordered.GroupBy(e => (e.EntityType.GetSalesforceObjectName(), e.EntityState)).Any(g => g.Count() >= threshold)
+                 && PlanBulk(PlanCollections(ordered, StartsNewRequest), threshold, StartsNewRequest) is var bulkPlan
+                 && bulkPlan.Any(g => g.Kind is SaveKind.BulkCreate or SaveKind.BulkUpdate or SaveKind.BulkDelete))
         {
             // UseBulkApi(n): at least n records of one object and operation go through Bulk API jobs (planned like
-            // collections: by dependency level for inserts), the rest as usual.
-            groups = PlanBulk(PlanCollections(ordered, StartsNewRequest), threshold, StartsNewRequest);
+            // collections: by dependency level for inserts), the rest as usual. Only when a job runs: otherwise the save
+            // is planned as usual (one atomic composite request when it fits).
+            groups = bulkPlan;
             if (options.UseSObjectCollections == false || !isLarge)
             {
                 groups = groups.SelectMany(g => g.Kind is SaveKind.CollectionCreate or SaveKind.CollectionUpdate or SaveKind.CollectionDelete
@@ -152,6 +166,20 @@ public class SalesforceDatabase(
 
         // Checked already: deleting their children first may change them legitimately (e.g. roll-up summaries).
         var checkedEarlier = preGuards.Select(g => g.Entry).ToHashSet();
+
+        // The bulk client, resolved before anything is saved: a missing one fails the save up front, not halfway.
+        ISalesforceBulkClient? bulkClient = null;
+        if (groups.Any(g => g.Kind is SaveKind.BulkCreate or SaveKind.BulkUpdate or SaveKind.BulkDelete))
+        {
+            try
+            {
+                bulkClient = ((IInfrastructure<IServiceProvider>)currentContext.Context).Instance.GetRequiredService<SalesforceBulkClientAccessor>().Client;
+            }
+            catch (NotSupportedException e)
+            {
+                throw new DbUpdateException($"Nothing was saved: {e.Message}", e, ordered);
+            }
+        }
 
         // Temporary keys of records inserted by earlier requests, mapped to their Salesforce Ids.
         var insertedIds = new Dictionary<string, string>();
@@ -340,7 +368,7 @@ public class SalesforceDatabase(
 
         async Task SaveBulkAsync(SaveGroup group)
         {
-            var saved = savedEntries.Count;
+            var savedBefore = savedEntries.Count;
 
             // Records in one job never reference each other: parents are in earlier groups.
             var batch = CreateOperations(group.Entries, referenceEarlierInserts: false);
@@ -363,8 +391,6 @@ public class SalesforceDatabase(
                 _ => new Dictionary<string, object?> { ["Id"] = o.Id }
             })).ToList();
 
-            var bulk = ((Microsoft.EntityFrameworkCore.Infrastructure.IInfrastructure<IServiceProvider>)currentContext.Context).Instance
-                .GetRequiredService<SalesforceBulkClientAccessor>().Client;
             var options = contextOptions.FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.BulkOptions;
             var stopwatch = Stopwatch.StartNew();
             SalesforceBulkResult result;
@@ -373,23 +399,39 @@ public class SalesforceDatabase(
             {
                 var job = new SalesforceBulkJob(objectName, operation);
                 result = async
-                    ? await bulk.RunBulkJobAsync(job, records, options, cancellationToken).ConfigureAwait(false)
-                    : Task.Run(() => bulk.RunBulkJobAsync(job, records, options, cancellationToken), cancellationToken).GetAwaiter().GetResult();
+                    ? await bulkClient!.RunBulkJobAsync(job, records, options, cancellationToken).ConfigureAwait(false)
+                    : Task.Run(() => bulkClient!.RunBulkJobAsync(job, records, options, cancellationToken), cancellationToken).GetAwaiter().GetResult();
             }
             catch (SalesforceBulkException e)
             {
-                // Earlier jobs were applied: their records are saved; the others failed.
+                // Earlier jobs were applied: their records are saved. The others' outcome may be unknown (below).
                 result = e.PartialResult;
                 jobFailure = e;
+            }
+            catch (OperationCanceledException e)
+            {
+                // A job may have started: its records may still be written.
+                MarkUnknown(batch.Select(o => o.Entry), "(canceled)");
+                throw new DbUpdateException(
+                    $"Saving {batch.Count} {objectName} records through a Bulk API job was canceled. A job that started keeps running and may "
+                    + "still apply them: these entries aren't sent again by SaveChanges; reload them (or detach them) after checking "
+                    + "Setup > Bulk Data Load Jobs." + EarlierChangesNote(savedBefore), e, batch.Select(o => o.Entry).ToList());
+            }
+            catch (Exception e) when (e is SalesforceApiException or InvalidOperationException or HttpRequestException)
+            {
+                throw new DbUpdateException(
+                    $"Saving {batch.Count} {objectName} records through the Bulk API failed: {e.Message}" + EarlierChangesNote(savedBefore),
+                    e, batch.Select(o => o.Entry).ToList());
             }
 
             commandLogger.ExecutedSave(
                 [$"{operation.ToString().ToUpperInvariant()} {objectName} ({batch.Count} records, Bulk API job {string.Join(", ", result.JobIds)})"],
                 stopwatch.Elapsed);
 
-            // Results come back in any order: updates and deletes by Id, inserts by their fields as submitted (records
-            // with identical fields are interchangeable).
+            // Results come back in any order: updates and deletes by Id (15 or 18 characters), inserts by their fields as
+            // submitted (records with identical fields are interchangeable).
             var outcomes = new Dictionary<SaveOperation, SalesforceRecordResult>();
+            var unmatchedSuccesses = 0;
             if (operation == SalesforceBulkOperation.Insert)
             {
                 var columns = records.SelectMany(r => r.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
@@ -412,26 +454,44 @@ public class SalesforceDatabase(
                     {
                         outcomes[o] = new SalesforceRecordResult(record.Id, success, success ? [] : [BulkError(record.Error)]);
                     }
+                    else if (success)
+                    {
+                        unmatchedSuccesses++;
+                    }
                 }
             }
             else
             {
-                var byId = batch.ToDictionary(o => o.Id!, StringComparer.Ordinal);
+                // 15- and 18-character Ids of a record share their first 15 characters.
+                static string IdKey(string id) => id.Length >= 15 ? id[..15] : id;
+                var byId = batch.ToDictionary(o => IdKey(o.Id!), StringComparer.Ordinal);
                 foreach (var (record, success) in result.Successful.Select(r => (r, true)).Concat(result.Failed.Select(r => (r, false))))
                 {
                     var id = record.Id ?? record.Fields.GetValueOrDefault("Id");
-                    if (id != null && byId.TryGetValue(id, out var o))
+                    if (id != null && byId.TryGetValue(IdKey(id), out var o))
                     {
-                        outcomes[o] = new SalesforceRecordResult(id, success, success ? [] : [BulkError(record.Error)]);
+                        outcomes[o] = new SalesforceRecordResult(o.Id, success, success ? [] : [BulkError(record.Error)]);
+                    }
+                    else if (success)
+                    {
+                        unmatchedSuccesses++;
                     }
                 }
             }
 
-            // Unprocessed records (the job failed first), and any result that couldn't be matched.
-            foreach (var o in batch.Where(o => !outcomes.ContainsKey(o)))
+            // Records without a result: after a timeout (the job keeps running), or when a success couldn't be matched,
+            // their outcome is unknown, and they must not be sent again. Otherwise (the job failed first) they weren't saved.
+            var unknown = batch.Where(o => !outcomes.ContainsKey(o)).ToList();
+            var outcomeUnknown = unknown.Count > 0 && (unmatchedSuccesses > 0 || jobFailure?.InnerException is TimeoutException);
+            if (outcomeUnknown)
+            {
+                MarkUnknown(unknown.Select(o => o.Entry), string.Join(", ", result.JobIds.DefaultIfEmpty("(unknown)")));
+            }
+
+            foreach (var o in unknown)
             {
                 outcomes[o] = new SalesforceRecordResult(null, false,
-                    [new SalesforceError("NOT_PROCESSED", jobFailure?.Message ?? "The Bulk API job didn't process this record.")]);
+                    [new SalesforceError(outcomeUnknown ? "OUTCOME_UNKNOWN" : "NOT_PROCESSED", jobFailure?.Message ?? "The Bulk API job didn't report this record.")]);
             }
 
             var resultsById = batch.ToDictionary(o => o.Write.ReferenceId, o => ToSubresponse(o, outcomes[o]));
@@ -440,10 +500,34 @@ public class SalesforceDatabase(
             var succeeded = batch.Where(o => outcomes[o].Success).ToList();
             await RefreshAsync(succeeded, resultsById).ConfigureAwait(false);
             Complete(succeeded, resultsById);
-            ThrowIfFailed(batch.Where(o => !outcomes[o].Success).ToList(), resultsById, savedEntries.Count);
 
+            var failed = batch.Where(o => !outcomes[o].Success).ToList();
+            if (failed.Count > 0)
+            {
+                var reasons = failed.Select(o => outcomes[o].Errors.FirstOrDefault()?.Message).Where(m => m != null).Distinct().Take(3);
+                throw new DbUpdateException(
+                    $"Saving {objectName} records through the Bulk API failed for {failed.Count} of {batch.Count} records: {string.Join("; ", reasons)}. "
+                    + $"The other {succeeded.Count} were saved: Bulk API jobs aren't atomic. "
+                    + (outcomeUnknown
+                        ? $"{unknown.Count} record(s) have an unknown outcome (the job may still apply them): SaveChanges won't send them again; "
+                          + "reload or detach them after checking the job in Setup > Bulk Data Load Jobs. "
+                        : "")
+                    + $"Job(s): {string.Join(", ", result.JobIds)}." + EarlierChangesNote(savedBefore),
+                    jobFailure,
+                    failed.Select(o => o.Entry).ToList());
+            }
+
+            void MarkUnknown(IEnumerable<IUpdateEntry> entries, string jobs)
+            {
+                foreach (var entry in entries)
+                {
+                    outcomeTracker.MarkUnknown(entry, jobs);
+                }
+            }
+
+            // Line endings may come back changed in the CSV results.
             static string Signature(IReadOnlyList<string> columns, Func<string, object?> value)
-                => string.Join("\u001f", columns.Select(c => SalesforceBulkFormat.Format(value(c))));
+                => string.Join("\u001f", columns.Select(c => SalesforceBulkFormat.Format(value(c)).Replace("\r\n", "\n", StringComparison.Ordinal)));
 
             // Bulk errors read "STATUS_CODE:message:fields".
             static SalesforceError BulkError(string? error)
