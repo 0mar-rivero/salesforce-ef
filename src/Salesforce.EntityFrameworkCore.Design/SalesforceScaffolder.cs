@@ -72,6 +72,19 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 entity.TypeNames = classNames;
             }
 
+            // Classes for record types, after the objects' classes so these keep their names.
+            if (options.RecordTypes)
+            {
+                foreach (var entity in Entities)
+                {
+                    foreach (var recordType in (entity.Object.RecordTypeInfos ?? []).Where(r => r is { Master: false, Active: true }))
+                    {
+                        entity.RecordTypes.Add(new RecordTypePlan(
+                            CSharpNames.Unique(entity.ClassName + CSharpNames.Pascal(recordType.DeveloperName), classNames), recordType));
+                    }
+                }
+            }
+
             // After all class names are taken, so an enum never takes a class's name.
             foreach (var entity in Entities)
             {
@@ -102,6 +115,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         public List<PolymorphicPlan> Polymorphic { get; } = [];
         public List<NavigationPlan> Collections { get; } = [];
         public List<string> SkippedFields { get; } = [];
+
+        /// <summary>Derived classes for the object's record types.</summary>
+        public List<RecordTypePlan> RecordTypes { get; } = [];
 
         /// <summary>Statements inside <c>modelBuilder.Entity&lt;T&gt;(b =&gt; { ... })</c>.</summary>
         public List<string> Configuration { get; } = [];
@@ -345,6 +361,8 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         public bool CascadeDelete { get; set; }
     }
 
+    private sealed record RecordTypePlan(string ClassName, SalesforceRecordTypeInfo RecordType);
+
     private sealed class EnumPlan(string name, SalesforceFieldDescription field, bool isFlags)
     {
         public string Name { get; } = name;
@@ -428,6 +446,15 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
         TrimTrailingBlankLine(builder);
         builder.AppendLine("}");
+
+        foreach (var recordType in entity.RecordTypes)
+        {
+            builder.AppendLine();
+            Summary(builder, "", recordType.RecordType.Name, recordType.RecordType.DeveloperName);
+            builder.AppendLine($"public partial class {recordType.ClassName} : {entity.ClassName}")
+                .AppendLine("{")
+                .AppendLine("}");
+        }
 
         foreach (var polymorphic in entity.Polymorphic)
         {
@@ -518,6 +545,17 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             }
 
             builder.AppendLine("        });").AppendLine();
+        }
+
+        // Record types: classes deriving from their object's class, told apart by RecordType.DeveloperName.
+        foreach (var recordType in plan.Entities.SelectMany(e => e.RecordTypes))
+        {
+            builder.AppendLine($"        modelBuilder.Entity<{recordType.ClassName}>().HasSalesforceRecordType({CSharpNames.StringLiteral(recordType.RecordType.DeveloperName)});");
+        }
+
+        if (plan.Entities.Any(e => e.RecordTypes.Count > 0))
+        {
+            builder.AppendLine();
         }
 
         builder.AppendLine("        OnModelCreatingPartial(modelBuilder);").AppendLine("    }").AppendLine()

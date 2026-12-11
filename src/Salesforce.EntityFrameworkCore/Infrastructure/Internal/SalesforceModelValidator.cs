@@ -17,6 +17,12 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
 
     public override void Validate(IModel model, IDiagnosticsLogger<DbLoggerCategory.Model.Validation> logger)
     {
+        // Before EF Core's checks, which would report a missing record type as a duplicate discriminator value.
+        foreach (var entityType in model.GetEntityTypes().Where(Metadata.Internal.SalesforceRecordTypes.IsInHierarchy))
+        {
+            ValidateRecordTypeHierarchy(entityType);
+        }
+
         base.Validate(model, logger);
 
         foreach (var entityType in model.GetEntityTypes())
@@ -25,16 +31,59 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
         }
     }
 
+    /// <summary>
+    /// Inheritance maps record types (TPH on <c>RecordType.DeveloperName</c>): one object, a record type per concrete
+    /// type below the root, each used once.
+    /// </summary>
+    protected virtual void ValidateRecordTypeHierarchy(IEntityType entityType)
+    {
+        var name = entityType.DisplayName();
+        var root = entityType.GetRootType();
+        const string help = "Inheritance maps record types: give each concrete derived type HasSalesforceRecordType(\"DeveloperName\").";
+
+        if (entityType.BaseType == null)
+        {
+            if (entityType.FindDiscriminatorProperty() is not { } discriminator
+                || !Metadata.Internal.SalesforceRecordTypes.IsDiscriminator(discriminator)
+                || discriminator.GetSalesforceFieldName() != Metadata.Internal.SalesforceRecordTypes.DiscriminatorField)
+            {
+                throw new InvalidOperationException(
+                    $"The discriminator of '{name}' must be a string read from RecordType.DeveloperName. Remove its HasDiscriminator() "
+                    + "configuration: the provider configures it. " + help);
+            }
+
+            var duplicate = entityType.GetDerivedTypesInclusive()
+                .Where(t => !t.IsAbstract() && t.GetSalesforceRecordType() != null)
+                .GroupBy(t => t.GetSalesforceRecordType(), StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(g => g.Count() > 1);
+            if (duplicate != null)
+            {
+                throw new InvalidOperationException(
+                    $"The entity types {string.Join(" and ", duplicate.Select(t => $"'{t.DisplayName()}'"))} are mapped to the same "
+                    + $"record type '{duplicate.Key}'. Each record type maps to one entity type of the hierarchy.");
+            }
+
+            return;
+        }
+
+        if (entityType.FindAnnotation(SalesforceAnnotationNames.ObjectName)?.Value is string objectName
+            && !string.Equals(objectName, root.GetSalesforceObjectName(), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"'{name}' is mapped to '{objectName}', but its base type '{root.DisplayName()}' to '{root.GetSalesforceObjectName()}'. "
+                + "The types of an inheritance hierarchy are record types of one object. " + help);
+        }
+
+        if (!entityType.IsAbstract() && entityType.GetSalesforceRecordType() == null)
+        {
+            throw new InvalidOperationException($"'{name}' derives from '{entityType.BaseType!.DisplayName()}' but has no record type. " + help);
+        }
+    }
+
     protected virtual void ValidateEntityType(IEntityType entityType)
     {
         var name = entityType.DisplayName();
 
-        if (entityType.BaseType != null || entityType.GetDirectlyDerivedTypes().Any())
-        {
-            throw new InvalidOperationException(
-                $"The entity type '{name}' is part of an inheritance hierarchy, which the Salesforce provider does not support. "
-                + "Map each Salesforce object to a separate entity type without a mapped base type.");
-        }
 
         if (entityType.IsOwned())
         {
@@ -67,7 +116,7 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
         foreach (var property in entityType.GetProperties())
         {
             // Shadow foreign keys (e.g. AccountId when only Contact.Account is declared) are fine: they map to a field.
-            if (property.IsShadowProperty() && !property.IsForeignKey())
+            if (property.IsShadowProperty() && !property.IsForeignKey() && !Metadata.Internal.SalesforceRecordTypes.IsDiscriminator(property))
             {
                 throw new InvalidOperationException(
                     $"The shadow property '{name}.{property.Name}' is not supported by the Salesforce provider. "

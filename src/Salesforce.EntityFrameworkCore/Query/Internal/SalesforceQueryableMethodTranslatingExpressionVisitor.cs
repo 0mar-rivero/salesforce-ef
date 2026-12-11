@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Storage;
+using Salesforce.EntityFrameworkCore.Metadata.Internal;
 using Salesforce.EntityFrameworkCore.Query.Expressions;
 
 namespace Salesforce.EntityFrameworkCore.Query.Internal;
@@ -50,10 +51,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             soql = soql.WithUserMode();
         }
 
-        // HasSalesforceRecordType: only the records of that type.
-        if (entityType.GetSalesforceRecordType() is { } recordType)
+        // HasSalesforceRecordType, or a type of a record type hierarchy: only the records of its record types.
+        if (SalesforceRecordTypes.Filter(entityType) is { } recordTypes)
         {
-            soql = soql.WithPredicate(RecordTypeFilter(recordType));
+            soql = soql.WithPredicate(SoqlTranslator.RecordTypeCheck("", recordTypes, equal: true));
         }
 
         return new ShapedQueryExpression(
@@ -86,14 +87,20 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         return base.VisitExtension(extensionExpression);
     }
 
-    /// <summary><c>RecordType.DeveloperName = 'Enterprise'</c>, or through a parent relationship (<c>Account.RecordType...</c>).</summary>
-    internal static SoqlNode RecordTypeFilter(string developerName, string pathPrefix = "")
-        => new SoqlBinary("=", new SoqlField(pathPrefix + "RecordType.DeveloperName", typeof(string), null), new SoqlValue(Expression.Constant(developerName), null));
-
     /// <summary>Whether a query's whole predicate is its entity's record type filter (added when the query was created).</summary>
     private static bool IsRecordTypeFilter(SoqlNode predicate, IEntityType entityType)
-        => predicate is SoqlBinary { Operator: "=", Left: SoqlField { Name: "RecordType.DeveloperName" }, Right: SoqlValue { Value: ConstantExpression { Value: string name } } }
-           && name == entityType.GetSalesforceRecordType();
+    {
+        var values = predicate switch
+        {
+            SoqlBinary { Operator: "=", Left: SoqlField { Name: SalesforceRecordTypes.DiscriminatorField }, Right: SoqlValue { Value: ConstantExpression { Value: string name } } }
+                => [name],
+            SoqlIn { Field.Name: SalesforceRecordTypes.DiscriminatorField } @in
+                => @in.Values.Select(v => (v.Value as ConstantExpression)?.Value as string).ToList(),
+            _ => null
+        };
+
+        return values != null && SalesforceRecordTypes.Filter(entityType) is { } expected && values.SequenceEqual(expected);
+    }
 
     /// <summary>A reference to the value buffer, starting at <paramref name="offset"/> (0 for the whole buffer).</summary>
     internal static ProjectionBindingExpression Binding(SoqlExpression soql, int offset)
@@ -601,8 +608,8 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         var isPolymorphic = foreignKey.IsSalesforcePolymorphic();
         var polymorphicType = isPolymorphic ? innerSoql.ObjectName : null;
 
-        // A parent mapped to a record type reads as null when it's of another type.
-        var recordType = isPolymorphic ? null : innerSoql.EntityType.GetSalesforceRecordType();
+        // A parent mapped to record types reads as null when it's of another type.
+        var recordType = isPolymorphic ? null : SalesforceRecordTypes.Filter(innerSoql.EntityType);
         var joined = soql.AddJoin(innerSoql.EntityType, path, nullable, out var offset, polymorphicType);
         nullable |= recordType != null;
         if (!optional)
@@ -612,7 +619,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             joined = joined.WithPredicate(isPolymorphic
                 ? SoqlTranslator.PolymorphicTypeCheck(path, polymorphicType!)
                 : recordType != null
-                    ? RecordTypeFilter(recordType, path + ".")
+                    ? SoqlTranslator.RecordTypeCheck(path + ".", recordType, equal: true)
                     : new SoqlBinary("!=", outerKey, new SoqlValue(Expression.Constant(null, typeof(string)), outerKey.Property)));
         }
 
@@ -1249,7 +1256,34 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     protected override ShapedQueryExpression? TranslateGroupJoin(ShapedQueryExpression outer, ShapedQueryExpression inner, LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector) => null;
     protected override ShapedQueryExpression? TranslateIntersect(ShapedQueryExpression source1, ShapedQueryExpression source2) => null;
     protected override ShapedQueryExpression? TranslateLastOrDefault(ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty) => null;
-    protected override ShapedQueryExpression? TranslateOfType(ShapedQueryExpression source, Type resultType) => null;
+    /// <summary>
+    /// <c>OfType&lt;EnterpriseAccount&gt;()</c> on a record type hierarchy: only the records of that type's record types.
+    /// </summary>
+    protected override ShapedQueryExpression? TranslateOfType(ShapedQueryExpression source, Type resultType)
+    {
+        if (source.ShaperExpression is not StructuralTypeShaperExpression { StructuralType: IEntityType entityType } shaper)
+        {
+            return null;
+        }
+
+        if (resultType.IsAssignableFrom(entityType.ClrType))
+        {
+            return source;
+        }
+
+        if (entityType.GetDerivedTypes().FirstOrDefault(t => t.ClrType == resultType) is not { } derived
+            || !TryGetComposable(source, out var soql)
+            || soql.HasLimitOrOffset
+            || soql.IsAggregate)
+        {
+            return null;
+        }
+
+        var filter = SalesforceRecordTypes.Filter(derived);
+        return new ShapedQueryExpression(
+            filter == null ? soql : soql.WithPredicate(SoqlTranslator.RecordTypeCheck("", filter, equal: true)),
+            new StructuralTypeShaperExpression(derived, shaper.ValueBufferExpression, shaper.IsNullable));
+    }
     protected override ShapedQueryExpression? TranslateReverse(ShapedQueryExpression source) => null;
     protected override ShapedQueryExpression? TranslateRightJoin(ShapedQueryExpression outer, ShapedQueryExpression inner, LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector) => null;
 #if NET11_0_OR_GREATER

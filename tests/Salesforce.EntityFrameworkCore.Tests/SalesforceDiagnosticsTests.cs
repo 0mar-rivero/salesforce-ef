@@ -126,7 +126,7 @@ public class SalesforceModelValidationTests
     }
 
     [Fact]
-    public void Inheritance_is_rejected()
+    public void Inheritance_without_record_types_is_rejected()
     {
         var message = BuildModelError(b =>
         {
@@ -134,7 +134,8 @@ public class SalesforceModelValidationTests
             b.Entity<PartnerAccount>();
         });
 
-        Assert.Contains("inheritance", message);
+        Assert.Contains("'PartnerAccount' derives from 'Account' but has no record type", message);
+        Assert.Contains("HasSalesforceRecordType", message);
     }
 
     [Fact]

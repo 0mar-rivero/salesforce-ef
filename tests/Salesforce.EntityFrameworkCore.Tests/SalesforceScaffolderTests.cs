@@ -36,14 +36,21 @@ public class SalesforceScaffolderTests
         new("External_Key__c", "string", ExternalId: true, Custom: true),
         new("Score__c", "double", Createable: false, Updateable: false, Calculated: true, Custom: true),
         new("Parent__c", "reference", RelationshipName: "Parent__r", ReferenceTo: ["Account"], Custom: true),
-        new("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"])
+        new("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"]),
+        new("RecordTypeId", "reference", RelationshipName: "RecordType", ReferenceTo: ["RecordType"])
     ],
     [
         new("Contacts", "Contact", "AccountId", CascadeDelete: true),
         new("Tasks", "Task", "WhatId", CascadeDelete: true),
         new("Children__r", "Account", "Parent__c"),
         new(null, "AccountHistory", "AccountId")
-    ], Label: "Account");
+    ], Label: "Account", RecordTypeInfos:
+    [
+        new("Enterprise", "012E", "Enterprise Account"),
+        new("Small_Business", "012S"),
+        new("Retired", "012R", Active: false),
+        new("Master", "012000000000000AAA", Master: true)
+    ]);
 
     private static readonly SalesforceObjectDescription Contact = new("Contact",
     [
@@ -86,26 +93,47 @@ public class SalesforceScaffolderTests
         }
     }
 
-    private Task<IReadOnlyList<ScaffoldedFile>> ScaffoldAsync(bool enums = false)
+    private Task<IReadOnlyList<ScaffoldedFile>> ScaffoldAsync(bool enums = false, bool recordTypes = false)
         => new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions
         {
             Objects = ["Account", "Contact", "Opportunity", "Task"],
             Namespace = "Crm.Models",
             ContextName = "CrmContext",
-            PicklistsAsEnums = enums
+            PicklistsAsEnums = enums,
+            RecordTypes = recordTypes
         });
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Scaffolded_code_compiles_and_matches_the_org(bool enums)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Scaffolded_code_compiles_and_matches_the_org(bool enums, bool recordTypes)
     {
-        var files = await ScaffoldAsync(enums);
+        var files = await ScaffoldAsync(enums, recordTypes);
 
         await using var context = CreateContext(Compile(files), "Crm.Models.CrmContext");
         var result = await context.Database.ValidateSalesforceModelAsync();
 
         Assert.Empty(result.Issues);
+    }
+
+    [Fact]
+    public async Task Record_types_become_derived_classes()
+    {
+        var files = await ScaffoldAsync(recordTypes: true);
+        var account = files.Single(f => f.FileName == "Account.cs").Content;
+        var context = files.Single(f => f.FileName == "CrmContext.cs").Content;
+
+        Assert.Contains("public partial class AccountEnterprise : Account", account);
+        Assert.Contains("public partial class AccountSmallBusiness : Account", account);
+        Assert.DoesNotContain("Retired", account);
+        Assert.DoesNotContain("AccountMaster", account);
+        Assert.Contains("modelBuilder.Entity<AccountEnterprise>().HasSalesforceRecordType(\"Enterprise\");", context);
+        Assert.Contains("modelBuilder.Entity<AccountSmallBusiness>().HasSalesforceRecordType(\"Small_Business\");", context);
+
+        await using var compiled = CreateContext(Compile(files), "Crm.Models.CrmContext");
+        var enterprise = compiled.Model.GetEntityTypes().Single(t => t.ClrType.Name == "AccountEnterprise");
+        Assert.Equal("Account", enterprise.BaseType!.ClrType.Name);
     }
 
     [Fact]
