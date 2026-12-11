@@ -10,13 +10,16 @@ This is a pet project for building an Entity Framework Core provider for Salesfo
 | `Sussman.Salesforce.Core` | `Salesforce`, `Salesforce.Authentication`, `Salesforce.Configuration` | What every API client shares: configuration, authentication (client credentials, JWT bearer, the signed-in user), the HTTP pipeline (retries, timeouts, API limits, tracing and metrics) and errors. |
 | `Sussman.Salesforce.Rest` | `Salesforce.Rest` | The REST API client: SOQL and SOSL, records, Composite and Collections APIs, describe, limits, files; and a health check. |
 | `Sussman.Salesforce.Bulk` | `Salesforce.Bulk` | The Bulk API 2.0 client: ingest jobs for millions of records. |
+| `Sussman.Salesforce.PubSub` | `Salesforce.PubSub` | The Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events, publish Platform Events. |
+| `Sussman.EntityFrameworkCore.Salesforce.PubSub` | `Salesforce.EntityFrameworkCore` | Change Data Capture as typed entity changes: `context.Accounts.SubscribeChangesAsync()`. |
 
 None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection:
 
 ```csharp
 builder.Services.AddSalesforce()      // the "Salesforce" configuration section: domain, authentication, resilience
     .AddRestClient()                  // ISalesforceClient
-    .AddBulkClient();                 // ISalesforceBulkClient
+    .AddBulkClient()                  // ISalesforceBulkClient
+    .AddPubSubClient();               // ISalesforcePubSubClient
 ```
 
 ```powershell
@@ -468,6 +471,34 @@ await context.Contacts.BulkInsertAsync(contacts);
 
 Bulk jobs are queued by Salesforce and take seconds to minutes, so they're only worth it for large operations. They aren't atomic: each record succeeds or fails on its own. If some fail (or a job fails), a `DbUpdateException` says how many and why, and what was already applied (inserted entities have their Ids); at the client level, a failure after some jobs completed is a `SalesforceBulkException` carrying their results. Updates send `null` as a cleared field. `BulkInsertAsync` creates the records immediately (not in `SaveChanges`); parents must already be saved, and store-generated fields aren't read back. `SalesforceBulkOptions` sets how often jobs are checked and how long to wait (1 hour by default). The client exposes the jobs directly through `ISalesforceBulkClient.RunBulkJobAsync` (insert, update, upsert, delete, hard delete). The provider uses the bulk client registered with `AddSalesforce().AddBulkClient()` (or the one `UseSalesforce(config)` creates); with `UseSalesforce(client)`, pass the same connection's bulk client with `UseBulkClient(...)`, since an application-wide one may be another org's.
 
+## Change Data Capture and Platform Events
+
+`Sussman.Salesforce.PubSub` talks to the [Pub/Sub API](https://developer.salesforce.com/docs/platform/pub-sub-api/overview) over gRPC, with the same connection and authentication as the other clients. Events arrive decoded (Avro) as fields by name; Change Data Capture events also carry their header, with the changed, nulled and diff fields named (including compound components such as `BillingAddress.City`).
+
+```csharp
+await foreach (var e in pubSub.SubscribeAsync("/data/AccountChangeEvent", new SalesforceSubscribeOptions { ReplayAfter = lastReplayId }, ct))
+{
+    Console.WriteLine($"{e.ChangeEventHeader!.ChangeType} {string.Join(", ", e.ChangeEventHeader.RecordIds)}");
+    lastReplayId = e.ReplayId; // store it to resume after this event
+}
+
+await pubSub.PublishAsync("/event/Order_Shipped__e", [new Dictionary<string, object?> { ["Order_Number__c"] = "42" }]);
+```
+
+A subscription asks for events in batches of `BatchSize`, and resumes after the last event delivered when the connection drops or the session expires (up to `MaxReconnectAttempts` in a row). The org Id the API needs comes from the access token; set `SalesforcePubSubOptions.TenantId` if yours doesn't carry it.
+
+With `Sussman.EntityFrameworkCore.Salesforce.PubSub`, an entity's changes arrive typed, mapped through the model (field names, converters, enums, compound fields mapped flat):
+
+```csharp
+await foreach (var change in context.Accounts.SubscribeChangesAsync(cancellationToken: ct))
+{
+    // Create, Update (only the changed properties are set), Delete, Undelete, or Gap (re-read the records).
+    Console.WriteLine($"{change.ChangeType} {change.Entity.Id}: {string.Join(", ", change.ChangedProperties)}");
+}
+```
+
+Long text fields that Salesforce sends as a diff aren't set on the entity; they're listed in `StaleProperties`, to re-read. Entities need a parameterless constructor (it can be private). Change Data Capture must be enabled for the object (Setup → Change Data Capture), and the context registered with `AddDbContext` (or `AddDbContextPool`) in an app that calls `AddPubSubClient()`. Publishing a Platform Event also works by mapping an entity to `My_Event__e` and saving it.
+
 ## Checking the model against the org
 
 Mapping mistakes otherwise only surface when a query or save first uses them. Compare the model with the org's metadata at startup, or in a test against a sandbox:
@@ -563,7 +594,7 @@ Tests in `tests/Salesforce.EntityFrameworkCore.Tests/Live` run against a real or
 | `SALESFORCE_JWT_USERNAME` | Optional: also test the JWT bearer flow as this user (same consumer key) |
 | `SALESFORCE_JWT_PRIVATE_KEY_FILE` | Optional: PEM private key for the JWT bearer test |
 
-The Run As user needs create/edit/delete permission on Account and Contact, and can create files (ContentVersion).
+The Run As user needs create/edit/delete permission on Account and Contact, and can create files (ContentVersion). The Change Data Capture test needs Change Data Capture enabled for Account.
 
 ```powershell
 $env:SALESFORCE_LIVE_TESTS = "1"   # plus the connection variables

@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Salesforce.Bulk;
+using Salesforce.PubSub;
 using Salesforce.Rest;
 using Salesforce.Configuration;
 #if !NET11_0_OR_GREATER
@@ -348,6 +349,77 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
 
         output.WriteLine(result.ToString());
         result.ThrowIfInvalid();
+    }
+
+    /// <remarks>Needs Change Data Capture enabled for Account (Setup, Change Data Capture).</remarks>
+    [LiveFact]
+    public async Task Change_Data_Capture_streams_typed_changes()
+    {
+        var config = LiveSettings.CreateConfig();
+        await using var services = new ServiceCollection()
+            .AddSalesforce(c =>
+            {
+                c.DomainUrl = config.DomainUrl;
+                c.ApiVersion = config.ApiVersion;
+                c.Authentication = config.Authentication;
+            })
+            .AddRestClient()
+            .AddPubSubClient().Services
+            .AddDbContext<LiveContext>(o => o.UseSalesforce())
+            .BuildServiceProvider();
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<LiveContext>();
+
+        // Every change is buffered (other activity in the org may show up too) and filtered once the Id is known.
+        using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var received = new System.Collections.Concurrent.ConcurrentQueue<SalesforceEntityChange<LiveAccount>>();
+        var subscribed = new TaskCompletionSource();
+        var subscription = Task.Run(async () =>
+        {
+            await using var stream = context.Accounts.SubscribeChangesAsync(cancellationToken: stop.Token).GetAsyncEnumerator(stop.Token);
+            var next = stream.MoveNextAsync();
+            subscribed.SetResult();
+            while (await next)
+            {
+                received.Enqueue(stream.Current);
+                next = stream.MoveNextAsync();
+            }
+        });
+
+        await subscribed.Task;
+        await Task.Delay(TimeSpan.FromSeconds(5)); // the subscription starts at the latest event
+
+        // A context of its own: the subscription's context is in use on the other thread.
+        await using var writes = CreateContext();
+        var account = new LiveAccount { Name = $"{_runName}-cdc", Description = "created by live tests" };
+        writes.Accounts.Add(account);
+        await writes.SaveChangesAsync();
+        _createdIds.Add(account.Id);
+        account.Description = null;
+        await writes.SaveChangesAsync();
+        writes.Accounts.Remove(account);
+        await writes.SaveChangesAsync();
+
+        List<SalesforceEntityChange<LiveAccount>> changes;
+        while ((changes = received.Where(c => c.RecordIds.Contains(account.Id)).ToList()).Count < 3 && !subscription.IsCompleted)
+        {
+            await Task.Delay(500);
+        }
+
+        await stop.CancelAsync();
+        try
+        {
+            await subscription;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        Assert.Equal([SalesforceChangeType.Create, SalesforceChangeType.Update, SalesforceChangeType.Delete], changes.Select(c => c.ChangeType));
+        Assert.Equal($"{_runName}-cdc", changes[0].Entity.Name);
+        Assert.Contains("Description", changes[1].ChangedProperties);
+        Assert.Null(changes[1].Entity.Description);
+        Assert.All(changes, c => Assert.Equal(account.Id, c.Entity.Id));
     }
 
     [LiveFact]

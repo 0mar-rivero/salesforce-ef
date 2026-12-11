@@ -55,6 +55,7 @@ public static class SalesforceServiceCollectionExtensions
             services.TryAddKeyedScoped<ISalesforceAuthenticator, JwtBearerAuthenticator>(nameof(AuthenticationFlowType.JwtBearer));
 
             services.AddHybridCache();
+            services.TryAddScoped<ISalesforceTokenProvider, SalesforceTokenProvider>();
             services.TryAddSingleton<SalesforceApiLimits>();
             services.TryAddSingleton(sp => new SalesforceClientMetrics(
                 sp.GetRequiredService<SalesforceApiLimits>(), sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));

@@ -36,6 +36,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore.PubSub\Salesforce.EntityFrameworkCore.PubSub.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore\Salesforce.EntityFrameworkCore.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore.Design\Salesforce.EntityFrameworkCore.Design.csproj" />
   </ItemGroup>

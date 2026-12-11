@@ -1,0 +1,239 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.Extensions.DependencyInjection;
+using Salesforce.EntityFrameworkCore.Storage.Internal;
+using Salesforce.PubSub;
+
+namespace Salesforce.EntityFrameworkCore;
+
+/// <summary>The kind of a record change.</summary>
+public enum SalesforceChangeType
+{
+    Create,
+    Update,
+    Delete,
+    Undelete,
+
+    /// <summary>
+    /// Salesforce couldn't send the change's details (a <c>GAP_</c> event, e.g. after a bulk change outside the
+    /// application server): re-read the records.
+    /// </summary>
+    Gap
+}
+
+/// <summary>A change to records of an entity's object, from Change Data Capture.</summary>
+/// <param name="ChangeType">What happened.</param>
+/// <param name="RecordIds">The changed records (several when changes are made together).</param>
+/// <param name="Entity">
+/// The new values: for a create, every field set; for an update, the changed fields (others keep their defaults); for a
+/// delete or a gap, only the Id. Not tracked.
+/// </param>
+/// <param name="ChangedProperties">The entity properties the change set (for a create, every non-null one).</param>
+/// <param name="Event">The underlying event, with its replay id (store it to resume after this change).</param>
+/// <param name="StaleProperties">
+/// Properties that changed but whose new value the event doesn't carry (long text fields Salesforce sends as a diff):
+/// not set on <paramref name="Entity"/>; re-read them.
+/// </param>
+public sealed record SalesforceEntityChange<TEntity>(
+    SalesforceChangeType ChangeType,
+    IReadOnlyList<string> RecordIds,
+    TEntity Entity,
+    IReadOnlyList<string> ChangedProperties,
+    SalesforceEvent Event,
+    IReadOnlyList<string> StaleProperties)
+    where TEntity : class;
+
+/// <summary>Change Data Capture for entities.</summary>
+public static class SalesforceChangeDataCaptureExtensions
+{
+    /// <summary>
+    /// Subscribes to the changes of the entity's object (its Change Data Capture topic, e.g.
+    /// <c>/data/AccountChangeEvent</c>) and yields them as typed changes. Change Data Capture must be enabled for the
+    /// object in Setup, and the application must register the Pub/Sub client
+    /// (<c>services.AddSalesforce().AddPubSubClient()</c>).
+    /// </summary>
+    public static async IAsyncEnumerable<SalesforceEntityChange<TEntity>> SubscribeChangesAsync<TEntity>(
+        this DbSet<TEntity> set,
+        SalesforceSubscribeOptions? options = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        where TEntity : class
+    {
+        var entityType = set.EntityType;
+        CheckConstructible(entityType);
+
+        // In a scope of its own: a pooled context's application provider is the root one. The signed-in user still
+        // applies, since ISalesforceUserContext is a singleton.
+        var applicationServices = set.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
+        await using var scope = applicationServices?.CreateAsyncScope();
+        var pubSub = scope?.ServiceProvider.GetService<ISalesforcePubSubClient>()
+                     ?? throw new InvalidOperationException(
+                         "Subscribing to changes needs the Pub/Sub client: register it with services.AddSalesforce().AddPubSubClient(), "
+                         + "and the context with AddDbContext.");
+
+        await foreach (var e in pubSub.SubscribeAsync(ChangeTopic(entityType), options, cancellationToken).ConfigureAwait(false))
+        {
+            if (e.ChangeEventHeader is { } header)
+            {
+                yield return ToChange<TEntity>(entityType, e, header);
+            }
+        }
+    }
+
+    /// <summary>The Change Data Capture topic of an entity's object: <c>/data/AccountChangeEvent</c>, <c>/data/Invoice__ChangeEvent</c>.</summary>
+    public static string ChangeTopic(IReadOnlyEntityType entityType)
+    {
+        var objectName = entityType.GetSalesforceObjectName();
+        return "/data/" + (objectName.EndsWith("__c", StringComparison.OrdinalIgnoreCase) ? objectName[..^1] : objectName) + "ChangeEvent";
+    }
+
+    private static void CheckConstructible(IEntityType entityType)
+    {
+        if (entityType.ClrType.GetConstructor(
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
+                Type.EmptyTypes) == null)
+        {
+            throw new InvalidOperationException(
+                $"Change events are mapped to new '{entityType.DisplayName()}' instances, which needs a parameterless constructor "
+                + "(it can be private).");
+        }
+    }
+
+    internal static SalesforceEntityChange<TEntity> ToChange<TEntity>(IEntityType entityType, SalesforceEvent e, SalesforceChangeEventHeader header)
+        where TEntity : class
+    {
+        var changeType = header.ChangeType switch
+        {
+            "CREATE" => SalesforceChangeType.Create,
+            "UPDATE" => SalesforceChangeType.Update,
+            "DELETE" => SalesforceChangeType.Delete,
+            "UNDELETE" => SalesforceChangeType.Undelete,
+            _ => SalesforceChangeType.Gap
+        };
+
+        CheckConstructible(entityType);
+        var entity = (TEntity)Activator.CreateInstance(entityType.ClrType, nonPublic: true)!;
+        var key = entityType.FindPrimaryKey()?.Properties.FirstOrDefault();
+        if (key != null && header.RecordIds.Count > 0)
+        {
+            Set(key, entity, header.RecordIds[0]);
+        }
+
+        var changed = new List<string>();
+        var stale = new List<string>();
+        if (changeType is SalesforceChangeType.Create or SalesforceChangeType.Update or SalesforceChangeType.Undelete)
+        {
+            var values = Flatten(e.Fields);
+
+            // A create carries every field set; an update, the changed (and nulled) ones.
+            var setFields = changeType == SalesforceChangeType.Update
+                ? new HashSet<string>(header.ChangedFields.Concat(header.NulledFields).SelectMany(FlatNames), StringComparer.OrdinalIgnoreCase)
+                : null;
+
+            // Long text fields can arrive as a diff of their old value, not the new value.
+            var diffFields = new HashSet<string>(header.DiffFields.SelectMany(FlatNames), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var property in entityType.GetProperties())
+            {
+                var field = property.GetSalesforceFieldName();
+                if (property != key && diffFields.Contains(field))
+                {
+                    stale.Add(property.Name);
+                    continue;
+                }
+
+                if (property == key || field.Contains('.') || !values.TryGetValue(field, out var value)
+                    || (setFields != null ? !setFields.Contains(field) : value == null))
+                {
+                    continue;
+                }
+
+                Set(property, entity, value);
+                changed.Add(property.Name);
+            }
+        }
+
+        return new SalesforceEntityChange<TEntity>(changeType, header.RecordIds, entity, changed, e, stale);
+    }
+
+    /// <summary>
+    /// Change events nest compound fields (<c>BillingAddress.City</c>, <c>Name.LastName</c>), which entities map flat
+    /// (<c>BillingCity</c>, <c>LastName</c>): both names are given.
+    /// </summary>
+    private static Dictionary<string, object?> Flatten(IReadOnlyDictionary<string, object?> fields)
+    {
+        var flat = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in fields)
+        {
+            if (value is IReadOnlyDictionary<string, object?> compound && name != "ChangeEventHeader")
+            {
+                foreach (var (component, componentValue) in compound)
+                {
+                    foreach (var flatName in FlatNames(name + "." + component))
+                    {
+                        flat.TryAdd(flatName, componentValue);
+                    }
+                }
+            }
+            else
+            {
+                flat[name] = value;
+            }
+        }
+
+        return flat;
+    }
+
+    private static IEnumerable<string> FlatNames(string field)
+    {
+        var dot = field.IndexOf('.');
+        if (dot < 0)
+        {
+            yield return field;
+            yield break;
+        }
+
+        var compound = field[..dot];
+        var component = field[(dot + 1)..];
+        yield return component;
+        yield return (compound.EndsWith("Address", StringComparison.Ordinal) ? compound[..^"Address".Length] : compound) + component;
+    }
+
+    private static void Set(IProperty property, object entity, object? value)
+    {
+        var converted = Convert(property, value);
+        if (property.PropertyInfo is { CanWrite: true } info)
+        {
+            info.SetValue(entity, converted);
+        }
+        else if (property.FieldInfo is { } field)
+        {
+            field.SetValue(entity, converted);
+        }
+    }
+
+    private static object? Convert(IProperty property, object? value)
+    {
+        var converter = property.GetTypeMapping().Converter;
+        var type = converter?.ProviderClrType ?? property.ClrType;
+        var underlying = Nullable.GetUnderlyingType(type) ?? type;
+
+        // Change events carry dates as days (int) and date/times as milliseconds (long) since 1970.
+        object? provider = (value, underlying) switch
+        {
+            (null, _) => SalesforceValueReader.ReadValue(default, type),
+            (long ms, var t) when t == typeof(DateTime) => DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime,
+            (long ms, var t) when t == typeof(DateTimeOffset) => DateTimeOffset.FromUnixTimeMilliseconds(ms),
+            (long ms, var t) when t == typeof(DateOnly) => DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime),
+            (int days, var t) when t == typeof(DateOnly) => DateOnly.FromDayNumber(DateOnly.FromDateTime(DateTime.UnixEpoch).DayNumber + days),
+            (int days, var t) when t == typeof(DateTime) => DateTime.UnixEpoch.AddDays(days),
+            (long ms, var t) when t == typeof(TimeOnly) => TimeOnly.FromTimeSpan(TimeSpan.FromMilliseconds(ms)),
+            (int ms, var t) when t == typeof(TimeOnly) => TimeOnly.FromTimeSpan(TimeSpan.FromMilliseconds(ms)),
+            _ => SalesforceValueReader.ReadValue(JsonSerializer.SerializeToElement(value), type)
+        };
+
+        return converter != null && provider != null ? converter.ConvertFromProvider(provider) : provider;
+    }
+}

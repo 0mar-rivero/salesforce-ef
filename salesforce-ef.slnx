@@ -5,6 +5,8 @@
   <Project Path="src/Salesforce.Core/Salesforce.Core.csproj" />
   <Project Path="src/Salesforce.Rest/Salesforce.Rest.csproj" />
   <Project Path="src/Salesforce.EntityFrameworkCore/Salesforce.EntityFrameworkCore.csproj" />
+  <Project Path="src/Salesforce.EntityFrameworkCore.PubSub/Salesforce.EntityFrameworkCore.PubSub.csproj" />
+  <Project Path="src/Salesforce.PubSub/Salesforce.PubSub.csproj" />
   <Project Path="src/Salesforce.EntityFrameworkCore.Design/Salesforce.EntityFrameworkCore.Design.csproj" />
   <Project Path="src/Salesforce.EntityFrameworkCore.Tool/Salesforce.EntityFrameworkCore.Tool.csproj" />
   <Project Path="tests/Salesforce.Tests/Salesforce.Tests.csproj" />
