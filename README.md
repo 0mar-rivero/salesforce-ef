@@ -363,7 +363,7 @@ Each query's results are materialized and tracked as if it had run on its own.
 
 ### Several queries in one request
 
-`QueryBatchAsync` runs several queries with one Composite API request (one per 25 queries) instead of one request each, e.g. for a page that loads several unrelated sets:
+`QueryBatchAsync` runs several queries with one Composite API request (one per 5 queries, Salesforce's limit for queries in a Composite request) instead of one request each, e.g. for a page that loads several unrelated sets:
 
 ```csharp
 var results = await context.QueryBatchAsync(
@@ -375,7 +375,7 @@ var account = results.Of<Account>().Single();
 var openCases = results.Of<Case>();   // or results[2]
 ```
 
-Each query is materialized (and tracked) as if it had run on its own; results longer than a page fetch the rest as usual. Nothing is sent until every query is translated, and a query that Salesforce rejects fails the batch with its `SalesforceApiException`. `WithBulkApi()` queries can't be batched.
+Each query is materialized (and tracked) as if it had run on its own; results longer than a page fetch the rest as usual. Nothing is sent until every query is translated, and a query that Salesforce rejects fails the batch with its `SalesforceApiException`. The queries must come from the context the batch runs on; `WithBulkApi()` queries can't be batched. A replaced `ISalesforceQueryExecutor` runs the batch through its `ExecuteBatchAsync` (by default, one query at a time).
 
 ## Raw SOQL
 

@@ -165,6 +165,12 @@ public class SalesforceQueryingEnumerable<T>(
         private async Task<IReadOnlyList<JsonElement>> AddWideFieldsAsync(
             IReadOnlyList<JsonElement> records, SalesforceQuerySqlGenerator.SoqlWidePlan wide, bool async)
         {
+            // Nothing to complete (e.g. while a batch of queries is being captured).
+            if (records.Count == 0)
+            {
+                return records;
+            }
+
             var merged = records.Select(r => System.Text.Json.Nodes.JsonNode.Parse(r.GetRawText())!.AsObject()).ToList();
             var byId = new Dictionary<string, System.Text.Json.Nodes.JsonObject>();
             foreach (var record in merged)
@@ -189,7 +195,7 @@ public class SalesforceQueryingEnumerable<T>(
                 var query = SalesforceQuerySqlGenerator.SoqlWidePlan.ForIds(rest, wide.IdField, byId.Keys.ToList());
                 foreach (var batch in generator.GenerateBatches(query, _queryContext.Parameters))
                 {
-                    var result = await ExecuteAsync(batch, async).ConfigureAwait(false);
+                    var result = await ExecuteAsync(batch, async, followUp: true).ConfigureAwait(false);
                     while (true)
                     {
                         foreach (var extra in result.Records)
@@ -252,10 +258,10 @@ public class SalesforceQueryingEnumerable<T>(
             }
         }
 
-        private async Task<SalesforceQueryResult> ExecuteAsync(SoqlBatch batch, bool async)
+        private async Task<SalesforceQueryResult> ExecuteAsync(SoqlBatch batch, bool async, bool followUp = false)
         {
-            // context.SearchAsync(...): this search is part of one request over several objects.
-            if (_queryContext.SearchBatch.TryIntercept(batch, _queryContext.Parameters, out var batched))
+            // context.SearchAsync(...)/QueryBatchAsync(...): this query is part of one request.
+            if (_queryContext.SearchBatch.TryIntercept(batch, _queryContext.Parameters, out var batched, followUp))
             {
                 return batched;
             }

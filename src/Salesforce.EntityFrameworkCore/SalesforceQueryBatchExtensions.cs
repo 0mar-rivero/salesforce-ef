@@ -1,11 +1,9 @@
 using System.Diagnostics;
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
 using Salesforce.EntityFrameworkCore.Query.Internal;
-using Salesforce.Rest;
 
 namespace Salesforce.EntityFrameworkCore;
 
@@ -13,7 +11,7 @@ namespace Salesforce.EntityFrameworkCore;
 public static class SalesforceQueryBatchExtensions
 {
     /// <summary>
-    /// Runs several queries with one Composite API request (one per 25 queries) instead of one request each, e.g.
+    /// Runs several queries with one Composite API request (one per 5 queries, Salesforce's limit) instead of one request each, e.g.
     /// <c>context.QueryBatchAsync(context.Accounts.Where(a =&gt; a.Id == id), context.Contacts.Where(c =&gt; c.AccountId == id))</c>.
     /// Each query's results are materialized (and tracked) as if it had run on its own; read them with
     /// <see cref="SalesforceQueryResults.Of{T}"/> or by index.
@@ -51,61 +49,41 @@ public static class SalesforceQueryBatchExtensions
             }
         }
 
-        // 2. Composite requests of up to 25 queries.
-        var all = captured.SelectMany((c, query) => c.Select(b => (Query: query, b.Batch))).ToList();
-        var client = context.GetService<ISalesforceClient>();
+        // 2. Composite requests (of up to 5 queries each, Salesforce's limit).
+        var all = captured.SelectMany(c => c).ToList();
+        var stopwatch = Stopwatch.StartNew();
+        var allResults = all.Count == 0
+            ? []
+            : await context.GetService<ISalesforceQueryExecutor>().ExecuteBatchAsync(all, cancellationToken).ConfigureAwait(false);
         var logger = context.GetService<IDiagnosticsLogger<DbLoggerCategory.Database.Command>>();
-        var results = new Dictionary<int, Dictionary<string, Queue<SalesforceQueryResult>>>();
-        for (var start = 0; start < all.Count; start += SalesforceClient.MaxCompositeSubrequests)
+        foreach (var (query, _) in all)
         {
-            var chunk = all.Skip(start).Take(SalesforceClient.MaxCompositeSubrequests).ToList();
-            var subrequests = chunk.Select((b, i) => new SalesforceCompositeSubrequest(
-                "GET",
-                (b.Batch.Query.IsSearch ? "search" : b.Batch.Query.IncludeDeleted ? "queryAll" : "query") + "?q=" + Uri.EscapeDataString(b.Batch.Text),
-                "q" + i)).ToList();
-
-            var stopwatch = Stopwatch.StartNew();
-            var responses = await client.ExecuteCompositeAsync(subrequests, allOrNone: false, cancellationToken).ConfigureAwait(false);
-            for (var i = 0; i < chunk.Count; i++)
-            {
-                logger.ExecutedQuery(
-                    "(Composite) " + (logger.ShouldLogSensitiveData() ? chunk[i].Batch.Text : generator.Generate(chunk[i].Batch.Query)),
-                    stopwatch.Elapsed);
-
-                var response = responses.FirstOrDefault(r => r.ReferenceId == "q" + i)
-                               ?? throw new InvalidOperationException($"The Composite response has no result for query {chunk[i].Query + 1}.");
-                if (!response.IsSuccess)
-                {
-                    throw new SalesforceApiException((System.Net.HttpStatusCode)response.HttpStatusCode, response.Errors, response.Body.GetRawText());
-                }
-
-                var result = ToQueryResult(response.Body, chunk[i].Batch.Query.IsSearch);
-                if (!results.TryGetValue(chunk[i].Query, out var byText))
-                {
-                    results[chunk[i].Query] = byText = new Dictionary<string, Queue<SalesforceQueryResult>>(StringComparer.Ordinal);
-                }
-
-                if (!byText.TryGetValue(chunk[i].Batch.Text, out var queue))
-                {
-                    byText[chunk[i].Batch.Text] = queue = new Queue<SalesforceQueryResult>();
-                }
-
-                queue.Enqueue(result);
-            }
+            logger.ExecutedQuery(
+                $"(batch of {all.Count}) " + (logger.ShouldLogSensitiveData() ? query.Text : generator.Generate(query.Query)),
+                stopwatch.Elapsed);
         }
 
-        // 3. Each query materializes its results.
+        // 3. Each query materializes its results, handed out in the order it captured them.
         var lists = new List<IReadOnlyList<object>>();
+        var next = 0;
         for (var i = 0; i < queries.Count; i++)
         {
-            batch.BeginQueryReplay(results.GetValueOrDefault(i) ?? []);
+            batch.BeginQueryReplay(allResults.Skip(next).Take(captured[i].Count));
+            next += captured[i].Count;
+            bool complete;
             try
             {
                 lists.Add(await SalesforceSearchExtensions.ToListAsync(queries[i], cancellationToken).ConfigureAwait(false));
             }
             finally
             {
-                batch.EndQueryReplay();
+                complete = batch.EndQueryReplay();
+            }
+
+            if (!complete)
+            {
+                throw new InvalidOperationException(
+                    $"The query of '{queries[i].ElementType.Name}' sent fewer requests than when it was prepared (its parameters changed between the runs).");
             }
         }
 
@@ -119,21 +97,6 @@ public static class SalesforceQueryBatchExtensions
     /// <inheritdoc cref="QueryBatchAsync(DbContext, IReadOnlyList{IQueryable}, CancellationToken)" />
     public static Task<SalesforceQueryResults> QueryBatchAsync(this DbContext context, CancellationToken cancellationToken, params IQueryable[] queries)
         => QueryBatchAsync(context, (IReadOnlyList<IQueryable>)queries, cancellationToken);
-
-    /// <summary>A query result, or a search result (<c>{"searchRecords": [...]}</c>) as one.</summary>
-    private static SalesforceQueryResult ToQueryResult(JsonElement body, bool search)
-    {
-        if (!search)
-        {
-            return body.Deserialize<SalesforceQueryResult>()
-                   ?? throw new InvalidOperationException("Received an empty query result in the Composite response.");
-        }
-
-        var records = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("searchRecords", out var found)
-            ? found.EnumerateArray().Select(r => r.Clone()).ToList()
-            : [];
-        return new SalesforceQueryResult(records.Count, true, null, records);
-    }
 }
 
 /// <summary>The results of several queries run together: one list per query, in order.</summary>

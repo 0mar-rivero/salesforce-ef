@@ -67,15 +67,85 @@ public class SalesforceQueryBatchTests
     }
 
     [Fact]
-    public async Task More_than_25_queries_take_several_requests()
+    public async Task More_than_5_queries_take_several_requests()
     {
         await using var context = CreateContext();
 
-        var results = await context.QueryBatchAsync(Enumerable.Range(0, 30).Select(i => (IQueryable)context.Accounts.Where(a => a.Name == "a" + i)).ToList());
+        var results = await context.QueryBatchAsync(Enumerable.Range(0, 12).Select(i => (IQueryable)context.Accounts.Where(a => a.Name == "a" + i)).ToList());
 
-        Assert.Equal([25, 5], _composites.Select(c => c.Count));
-        Assert.Equal(30, results.Count);
-        Assert.Contains("'a29'", Soql(_composites[1][4]));
+        // Salesforce allows 5 query subrequests per Composite request.
+        Assert.Equal([5, 5, 2], _composites.Select(c => c.Count));
+        Assert.Equal(12, results.Count);
+        Assert.Contains("'a11'", Soql(_composites[2][1]));
+    }
+
+    [Fact]
+    public async Task Results_are_replayed_in_order_even_when_the_text_changes()
+    {
+        _respond = _ => (200, """{"totalSize":1,"done":true,"records":[{"attributes":{"type":"Account"},"Id":"001A","Name":"Acme"}]}""");
+        await using var context = CreateContext();
+
+        // The query's text differs on each run (as with DateTime.UtcNow).
+        var counter = new Counter();
+        var results = await context.QueryBatchAsync(context.Accounts.Where(a => a.Name != counter.Next));
+
+        Assert.Equal("Acme", results.Of<Account>().Single().Name);
+        Assert.Single(_composites);
+        await _client.DidNotReceiveWithAnyArgs().ExecuteSoqlAsync(default!, default);
+    }
+
+    [Fact]
+    public async Task Queries_of_another_context_are_rejected_before_anything_is_sent()
+    {
+        await using var context = CreateContext();
+        await using var other = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.QueryBatchAsync(context.Accounts, other.Contacts));
+
+        Assert.Contains("another DbContext", exception.Message);
+        Assert.Empty(_composites);
+        await _client.DidNotReceiveWithAnyArgs().ExecuteSoqlAsync(default!, default);
+
+        // Both contexts work normally afterwards.
+        _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(JsonSerializer.Deserialize<SalesforceQueryResult>("""{"totalSize":0,"done":true,"records":[]}""")!);
+        Assert.Empty(await other.Contacts.ToListAsync());
+        Assert.Equal(0, (await context.QueryBatchAsync(context.Accounts))[0].Count);
+    }
+
+    [Fact]
+    public async Task A_replaced_query_executor_runs_the_batch()
+    {
+        var executor = new RecordingExecutor();
+        await using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>()
+            .UseSalesforce(_client)
+            .ReplaceService<Query.Internal.ISalesforceQueryExecutor, RecordingExecutor>()
+            .Options);
+        RecordingExecutor.Texts.Clear();
+
+        await context.QueryBatchAsync(context.Accounts, context.Contacts);
+
+        Assert.Equal(2, RecordingExecutor.Texts.Count);
+        Assert.Empty(_composites);
+    }
+
+    private sealed class Counter
+    {
+        private int _value;
+
+        public string Next => "run " + _value++;
+    }
+
+    private sealed class RecordingExecutor : Query.Internal.ISalesforceQueryExecutor
+    {
+        public static readonly List<string> Texts = [];
+
+        public Task<SalesforceQueryResult> ExecuteAsync(
+            Query.Internal.SoqlBatch batch, IReadOnlyDictionary<string, object?> parameterValues, CancellationToken cancellationToken)
+        {
+            Texts.Add(batch.Text);
+            return Task.FromResult(new SalesforceQueryResult(0, true, null, []));
+        }
     }
 
     [Fact]
