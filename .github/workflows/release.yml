@@ -145,7 +145,7 @@ jobs:
           NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
         run: |
           if [ -z "$NUGET_API_KEY" ]; then
-            echo "::error::Set the NUGET_API_KEY repository secret (a NuGet.org API key that can push Salesforce.* packages)."
+            echo "::error::Set the NUGET_API_KEY repository secret (a NuGet.org API key that can push the Sussman.* packages)."
             exit 1
           fi
           dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" \
