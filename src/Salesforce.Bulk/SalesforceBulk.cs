@@ -32,6 +32,22 @@ public sealed record SalesforceBulkOptions
 
     /// <summary>How long to wait for the job to finish before giving up (the job keeps running in Salesforce).</summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// How many result pages of a query job are downloaded at once (see
+    /// <see cref="SalesforceBulkQueryOptions.MaxParallelDownloads"/>); 1 reads them one after another.
+    /// </summary>
+    public int QueryParallelDownloads
+    {
+        get => _queryParallelDownloads;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(QueryParallelDownloads));
+            _queryParallelDownloads = value;
+        }
+    }
+
+    private readonly int _queryParallelDownloads = 1;
 }
 
 /// <summary>How bulk jobs write values in their CSV (and how results echo them).</summary>
@@ -85,8 +101,15 @@ public sealed record SalesforceBulkQueryOptions
     /// <summary>Include deleted and archived records (<c>queryAll</c>).</summary>
     public bool IncludeDeleted { get; init; }
 
-    /// <summary>The most records read per request of the results.</summary>
+    /// <summary>The most records read per request of the results, when they're read one page after another.</summary>
     public int PageSize { get; init; } = 50_000;
+
+    /// <summary>
+    /// How many result pages are downloaded at once. Above 1, the pages Salesforce splits the results into
+    /// (<c>resultPages</c>, API 58.0 and later; their size is Salesforce's, not <see cref="PageSize"/>) are downloaded up
+    /// to this many at a time while records are read, still in order; at most this many pages are held in memory.
+    /// </summary>
+    public int MaxParallelDownloads { get; init; } = 1;
 
     /// <summary>The first wait between checks of the job's state (it doubles, up to ten times this).</summary>
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
@@ -257,6 +280,7 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
         ArgumentException.ThrowIfNullOrWhiteSpace(soql);
         options ??= new SalesforceBulkQueryOptions();
         ArgumentOutOfRangeException.ThrowIfLessThan(options.PageSize, 1, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxParallelDownloads, 1, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.PollInterval, TimeSpan.Zero, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero, nameof(options));
 
@@ -297,6 +321,20 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
                 $"The Bulk API query job {jobId} {info.State?.ToLowerInvariant()}: {info.ErrorMessage ?? "no reason given"}.");
         }
 
+        if (options.MaxParallelDownloads > 1)
+        {
+            var pages = await FirstResultPagesAsync(jobId, cancellationToken).ConfigureAwait(false);
+            if (pages != null)
+            {
+                await foreach (var record in ParallelResultsAsync(jobId, pages, options.MaxParallelDownloads, cancellationToken).ConfigureAwait(false))
+                {
+                    yield return record;
+                }
+
+                yield break;
+            }
+        }
+
         string? locator = null;
         do
         {
@@ -320,20 +358,169 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
                 continue;
             }
 
-            var header = rows[0];
-            foreach (var row in rows.Skip(1))
+            foreach (var record in Records(rows))
             {
-                var record = new Dictionary<string, string?>(header.Count, StringComparer.OrdinalIgnoreCase);
-                for (var i = 0; i < header.Count; i++)
-                {
-                    // Bulk query results don't distinguish an empty text from no value; Salesforce stores neither.
-                    record[header[i]] = i < row.Count && row[i].Length > 0 ? row[i] : null;
-                }
-
                 yield return record;
             }
         }
         while (locator != null);
+    }
+
+    private static IEnumerable<IReadOnlyDictionary<string, string?>> Records(List<List<string>> rows)
+    {
+        if (rows.Count == 0)
+        {
+            yield break;
+        }
+
+        var header = rows[0];
+        foreach (var row in rows.Skip(1))
+        {
+            var record = new Dictionary<string, string?>(header.Count, StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < header.Count; i++)
+            {
+                // Bulk query results don't distinguish an empty text from no value; Salesforce stores neither.
+                record[header[i]] = i < row.Count && row[i].Length > 0 ? row[i] : null;
+            }
+
+            yield return record;
+        }
+    }
+
+    private sealed record ResultPages(
+        [property: JsonPropertyName("resultPages")] List<ResultPage>? Pages,
+        [property: JsonPropertyName("nextRecordsUrl")] string? NextRecordsUrl,
+        [property: JsonPropertyName("done")] bool Done);
+
+    private sealed record ResultPage([property: JsonPropertyName("resultUrl")] string? ResultUrl);
+
+    /// <summary>
+    /// The first group of result pages, or null where the org's API version doesn't have the resource (before 58.0),
+    /// however Salesforce says so: then the results are read one page after another.
+    /// </summary>
+    private async Task<ResultPages?> FirstResultPagesAsync(string jobId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await GetResultPagesAsync(jobId, $"jobs/query/{EscapeSegment(jobId)}/resultPages", cancellationToken).ConfigureAwait(false);
+        }
+        catch (SalesforceApiException e) when (e.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.BadRequest
+                                                   or System.Net.HttpStatusCode.MethodNotAllowed)
+        {
+            return null;
+        }
+    }
+
+    private async Task<ResultPages> GetResultPagesAsync(string jobId, string path, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        return await ReadJsonAsync<ResultPages>(response, sync: false, cancellationToken).ConfigureAwait(false)
+               ?? throw new InvalidOperationException($"Salesforce returned an empty list of result pages for Bulk API query job {jobId}.");
+    }
+
+    /// <summary>A URL Salesforce returns (<c>/services/data/v67.0/jobs/...</c>), relative to the client's API base.</summary>
+    private static string Relative(string url)
+    {
+        const string prefix = "/services/data/";
+        if (!url.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return url;
+        }
+
+        var version = url.IndexOf('/', prefix.Length);
+        return version < 0 ? url : url[(version + 1)..];
+    }
+
+    /// <summary>
+    /// The result pages, downloaded up to <paramref name="parallelism"/> at once ahead of the reader, and read in order.
+    /// </summary>
+    private async IAsyncEnumerable<IReadOnlyDictionary<string, string?>> ParallelResultsAsync(
+        string jobId, ResultPages first, int parallelism, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        using var downloads = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var queued = new Queue<Task<List<List<string>>>>();
+        var pending = new Queue<string>();
+        string? next = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        // The pages of a group, and where the next group is (none once Salesforce says it's done, or it repeats itself).
+        void Add(ResultPages group)
+        {
+            foreach (var page in group.Pages ?? [])
+            {
+                if (!string.IsNullOrEmpty(page.ResultUrl))
+                {
+                    pending.Enqueue(page.ResultUrl);
+                }
+            }
+
+            next = group.Done || string.IsNullOrEmpty(group.NextRecordsUrl) ? null : group.NextRecordsUrl;
+            if (next != null && !seen.Add(next))
+            {
+                throw new InvalidOperationException(
+                    $"Salesforce returned the same group of result pages twice for Bulk API query job {jobId} ({next}).");
+            }
+        }
+
+        Add(first);
+
+        async Task<List<List<string>>> DownloadAsync(string url)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, Relative(url));
+            using var response = await SendAsync(request, sync: false, downloads.Token).ConfigureAwait(false);
+            return Csv.Parse(await response.Content.ReadAsStringAsync(downloads.Token).ConfigureAwait(false));
+        }
+
+        try
+        {
+            while (true)
+            {
+                // Keep `parallelism` downloads going: from this group of pages, then the next group's.
+                while (queued.Count < parallelism)
+                {
+                    if (pending.Count == 0 && next != null)
+                    {
+                        Add(await GetResultPagesAsync(jobId, Relative(next), cancellationToken).ConfigureAwait(false));
+                        continue;
+                    }
+
+                    if (pending.Count == 0)
+                    {
+                        break;
+                    }
+
+                    queued.Enqueue(DownloadAsync(pending.Dequeue()));
+                }
+
+                if (queued.Count == 0)
+                {
+                    yield break;
+                }
+
+                var rows = await queued.Dequeue().ConfigureAwait(false);
+                foreach (var record in Records(rows))
+                {
+                    yield return record;
+                }
+            }
+        }
+        finally
+        {
+            // Stopped early (or failed): the downloads ahead aren't needed.
+            downloads.Cancel();
+            foreach (var download in queued)
+            {
+                try
+                {
+                    await download.ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Canceled, or failed after the reader stopped: nothing to report.
+                }
+            }
+        }
     }
 
     private async Task AbortAsync(string jobId, string kind)

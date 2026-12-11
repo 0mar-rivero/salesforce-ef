@@ -434,7 +434,10 @@ public class SalesforceQueryingEnumerable<T>(
             if (_queryContext.Context.GetService<Microsoft.EntityFrameworkCore.Infrastructure.IDbContextOptions>()
                     .FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.BulkOptions is { } bulkOptions)
             {
-                options = options with { PollInterval = bulkOptions.PollInterval, Timeout = bulkOptions.Timeout };
+                options = options with
+                {
+                    PollInterval = bulkOptions.PollInterval, Timeout = bulkOptions.Timeout, MaxParallelDownloads = bulkOptions.QueryParallelDownloads
+                };
             }
 
             _bulkStopwatch = Stopwatch.StartNew();

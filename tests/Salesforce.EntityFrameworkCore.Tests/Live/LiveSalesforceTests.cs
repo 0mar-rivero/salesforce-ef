@@ -1046,6 +1046,15 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             Assert.All(bulkLoaded, a => Assert.Equal(loaded[a.Id].Description, a.Description));
             Assert.All(bulkLoaded, a => Assert.Equal(loaded[a.Id].CreatedDate, a.CreatedDate));
 
+            // And with the result pages downloaded in parallel.
+            await using (var parallel = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
+                             .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseBulkApi(options: new SalesforceBulkOptions { QueryParallelDownloads = 4 }))
+                             .Options))
+            {
+                var parallelLoaded = await parallel.Accounts.AsNoTracking().Where(a => a.Name!.StartsWith(_runName + "-bulk-")).WithBulkApi().ToListAsync();
+                Assert.Equal(loaded.Keys.Order(), parallelLoaded.Select(a => a.Id).Order());
+            }
+
             var updated = await context.Accounts.Where(a => a.Name!.StartsWith(_runName + "-bulk-"))
                 .WithBulkApi().ExecuteUpdateAsync(s => s.SetProperty(a => a.Description, (string?)null));
             Assert.Equal(50, updated);

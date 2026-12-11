@@ -30,7 +30,12 @@ public class BulkApiTests
                     return Text(HttpStatusCode.OK, """{"access_token":"t","instance_url":"https://acme.my.salesforce.com"}""", "application/json");
                 }
 
-                _requests.Add((request.Method, path.Replace("/services/data/v67.0/", ""), request.Content == null ? null : await request.Content.ReadAsStringAsync()));
+                var body = request.Content == null ? null : await request.Content.ReadAsStringAsync();
+                lock (_requests)
+                {
+                    // Parallel downloads go through the handler at once.
+                    _requests.Add((request.Method, path.Replace("/services/data/v67.0/", ""), body));
+                }
                 if (_override(request) is { } overridden)
                 {
                     return overridden;
@@ -223,6 +228,97 @@ public class BulkApiTests
         var create = _requests.Single(r => r.Method == HttpMethod.Post);
         Assert.Contains("\"operation\":\"queryAll\"", create.Body);
         Assert.Contains("SELECT Id, Name, Account.Name FROM Contact", create.Body);
+    }
+
+    private Func<HttpRequestMessage, HttpResponseMessage?> ParallelQueryJob(bool resultPagesExist = true, HttpStatusCode missing = HttpStatusCode.NotFound)
+    {
+        var serial = QueryJob();
+        return request => (request.Method.Method, request.RequestUri!.PathAndQuery.Replace("/services/data/v67.0/", "")) switch
+        {
+            ("GET", "jobs/query/750Q/resultPages") => resultPagesExist
+                ? Text(HttpStatusCode.OK, """
+                    {"done":false,"nextRecordsUrl":"/services/data/v67.0/jobs/query/750Q/resultPages?locator=G2","resultPages":[
+                      {"resultUrl":"/services/data/v67.0/jobs/query/750Q/results?locator=P1"},{"resultUrl":"/services/data/v67.0/jobs/query/750Q/results?locator=P2"},
+                      {"resultUrl":"/services/data/v67.0/jobs/query/750Q/results?locator=P3"},{"resultUrl":null}]}
+                    """, "application/json")
+                : Text(missing, """[{"errorCode":"NOT_FOUND","message":"The requested resource does not exist"}]""", "application/json"),
+            ("GET", "jobs/query/750Q/resultPages?locator=G2") => Text(HttpStatusCode.OK, """
+                {"done":true,"nextRecordsUrl":null,"resultPages":[{"resultUrl":"/services/data/v67.0/jobs/query/750Q/results?locator=P4"}]}
+                """, "application/json"),
+            ("GET", var path) when path.StartsWith("jobs/query/750Q/results?locator=P", StringComparison.Ordinal) => WithLocator(
+                Text(HttpStatusCode.OK, $"\"Id\"\n\"003{path[^1]}a\"\n\"003{path[^1]}b\"\n", "text/csv"), "null"),
+            _ => serial(request)
+        };
+    }
+
+    [Fact]
+    public async Task Query_results_download_in_parallel_and_read_in_order()
+    {
+        _override = ParallelQueryJob();
+        await using var services = BuildServices();
+        var bulk = services.GetRequiredService<ISalesforceBulkClient>();
+        var options = new SalesforceBulkQueryOptions { PollInterval = TimeSpan.FromMilliseconds(1), MaxParallelDownloads = 2 };
+
+        var rows = new List<string?>();
+        await foreach (var row in bulk.QueryAsync("SELECT Id FROM Contact", options))
+        {
+            rows.Add(row["Id"]);
+        }
+
+        Assert.Equal(["0031a", "0031b", "0032a", "0032b", "0033a", "0033b", "0034a", "0034b"], rows);
+        // (The log has paths without their query: the pages' locators.)
+        Assert.Equal(4, _requests.Count(r => r.Path.EndsWith("/results", StringComparison.Ordinal)));
+        Assert.Equal(2, _requests.Count(r => r.Path.EndsWith("/resultPages", StringComparison.Ordinal)));
+
+        // A reader that stops early leaves the pages beyond those downloading alone (2 ahead: P1 and P2, not P3 or the next group).
+        _requests.Clear();
+        await foreach (var _ in bulk.QueryAsync("SELECT Id FROM Contact", options))
+        {
+            break;
+        }
+
+        Assert.Equal(2, _requests.Count(r => r.Path.EndsWith("/results", StringComparison.Ordinal)));
+        Assert.Equal(1, _requests.Count(r => r.Path.EndsWith("/resultPages", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Result_page_groups_that_repeat_fail_instead_of_looping()
+    {
+        var parallel = ParallelQueryJob();
+        _override = request => request.RequestUri!.PathAndQuery.EndsWith("resultPages?locator=G2", StringComparison.Ordinal)
+            ? Text(HttpStatusCode.OK, """{"done":false,"nextRecordsUrl":"/services/data/v67.0/jobs/query/750Q/resultPages?locator=G2","resultPages":[]}""", "application/json")
+            : parallel(request);
+        await using var services = BuildServices();
+        var bulk = services.GetRequiredService<ISalesforceBulkClient>();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in bulk.QueryAsync("SELECT Id FROM Contact", new SalesforceBulkQueryOptions { PollInterval = TimeSpan.FromMilliseconds(1), MaxParallelDownloads = 2 }))
+            {
+            }
+        });
+
+        Assert.Contains("same group of result pages twice for Bulk API query job 750Q", exception.Message);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SalesforceBulkOptions { QueryParallelDownloads = 0 });
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.BadRequest)]
+    public async Task Without_result_pages_query_results_are_read_one_page_after_another(HttpStatusCode status)
+    {
+        _override = ParallelQueryJob(resultPagesExist: false, status);
+        await using var services = BuildServices();
+        var bulk = services.GetRequiredService<ISalesforceBulkClient>();
+
+        var rows = new List<string?>();
+        await foreach (var row in bulk.QueryAsync("SELECT Id FROM Contact",
+                           new SalesforceBulkQueryOptions { PageSize = 2, PollInterval = TimeSpan.FromMilliseconds(1), MaxParallelDownloads = 4 }))
+        {
+            rows.Add(row["Id"]);
+        }
+
+        Assert.Equal(["003A", "003B", "003C"], rows);
     }
 
     [Fact]
