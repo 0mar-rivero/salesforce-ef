@@ -9,7 +9,7 @@
     <ToolCommandName>salesforce-ef</ToolCommandName>
     <PackageId>Sussman.EntityFrameworkCore.Salesforce.Tool</PackageId>
     <AssemblyName>salesforce-ef</AssemblyName>
-    <Description>The salesforce-ef command: scaffolds Entity Framework Core entity classes and a DbContext from a Salesforce org, for the Salesforce.EntityFrameworkCore provider.</Description>
+    <Description>The salesforce-ef command: scaffolds Entity Framework Core entity classes and a DbContext from a Salesforce org, for the Sussman.EntityFrameworkCore.Salesforce provider.</Description>
   </PropertyGroup>
 
   <ItemGroup>

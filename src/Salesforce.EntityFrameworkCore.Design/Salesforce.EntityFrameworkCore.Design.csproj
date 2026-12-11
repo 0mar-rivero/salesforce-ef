@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Sussman.EntityFrameworkCore.Salesforce.Design</PackageId>
-    <Description>Scaffolds Entity Framework Core entity classes and a DbContext from a Salesforce org's metadata, for the Salesforce.EntityFrameworkCore provider.</Description>
+    <Description>Scaffolds Entity Framework Core entity classes and a DbContext from a Salesforce org's metadata, for the Sussman.EntityFrameworkCore.Salesforce provider.</Description>
   </PropertyGroup>
 
   <ItemGroup>

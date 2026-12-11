@@ -479,14 +479,13 @@ The **Release** workflow publishes the packages:
 1. Push a tag with the version, e.g. `git tag v0.1.0-preview.2 && git push origin v0.1.0-preview.2`. The tag's version (without the `v`) is the packages' version; a version with a suffix (`-preview.2`) is a prerelease.
 2. The workflow builds, runs the unit and specification tests, packs the four packages with that version, and pushes them to NuGet.org. Then it creates a GitHub release with the packages and generated notes. Only tags on commits that are on `master` are published.
 
-It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push permission for the `Sussman.*` package IDs. Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. To publish by hand (e.g. after a failed push), run it on the release's tag with "Publish" ticked; re-runs skip packages already on NuGet.org and update the existing GitHub release.
+It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push permission for the `Sussman.*` package IDs. The IDs were free on NuGet.org when chosen; if the `Sussman` prefix gets reserved, the key's account must own it or the push fails with 403. Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. To publish by hand (e.g. after a failed push), run it on the release's tag with "Publish" ticked; re-runs skip packages already on NuGet.org and update the existing GitHub release.
 
 ## Breaking changes
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
-- The packages are published as `Sussman.*` (`Sussman.EntityFrameworkCore.Salesforce`, `Sussman.Salesforce.Client`, ...); the namespaces are unchanged.
-
+- The packages are published as `Sussman.*` (`Sussman.EntityFrameworkCore.Salesforce`, `Sussman.Salesforce.Client`, ...). Nothing was published under the earlier `Salesforce.*` IDs; code needs no changes, since the namespaces are unchanged.
 - `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync` and `SearchAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them.
 - `[Flags]` enums map to multi-select picklists (values separated by `;`, blank as `0`; only single-bit members are values). A `[Flags]` enum used for a single-select picklist must drop `[Flags]`: values such as `None = 0` no longer read. `ValidateSalesforceModelAsync` reports a multi-select picklist mapped to an enum without `[Flags]`, and a `[Flags]` enum or string collection mapped to another type of field. The scaffolder generates `string[]` for multi-select picklists instead of `string`.
 - Saves that don't fit one composite request now use sObject Collections by default. Store-generated values of those records are read back in a separate request after the write commits: if that read fails, the save still succeeds but the values (such as a `LastModifiedDate` concurrency token) aren't refreshed. Opt out with `UseSObjectCollectionsForLargeSaves(false)`.
