@@ -380,7 +380,9 @@ public class SalesforceQuerySqlGenerator
 
         var idField = SoqlExpression.CreateField(keyProperty);
         // Record-type-checked parent fields stay with their check in the first query.
-        static bool IsSimple(SoqlField f) => f is { IsPlainField: true, Alias: null, PolymorphicType: null, Subquery: null, RecordTypePath: null };
+        static bool IsSimple(SoqlField f)
+            => f is { IsPlainField: true, Alias: null, PolymorphicType: null, Subquery: null, RecordTypePath: null }
+               && (f.Property == null || !Metadata.Internal.SalesforceRecordTypes.IsDiscriminator(f.Property));
 
         var movable = soql.Projection.Where(IsSimple)
             .Where(f => !string.Equals(f.Name, idField.Name, StringComparison.OrdinalIgnoreCase))
@@ -478,6 +480,12 @@ public class SalesforceQuerySqlGenerator
         {
             if (field is { PolymorphicType: { } type, PolymorphicPath: { } path, IsPlainField: true })
             {
+                // TYPEOF can't select the parent's record type: it's loaded as the hierarchy's root type.
+                if (field.Property != null && Metadata.Internal.SalesforceRecordTypes.IsDiscriminator(field.Property))
+                {
+                    continue;
+                }
+
                 if (!typeOfs.TryGetValue(path, out var byType))
                 {
                     typeOfs[path] = byType = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -557,8 +565,13 @@ public class SalesforceQuerySqlGenerator
         var nullMatches = node.Comparison.Operator == "=" ? isNull : !isNull;
 
         return nullMatches
-            ? new SoqlBinary("OR", SoqlTranslator.TypeCheck(node.Path, node.Type, node.IsRecordType, equal: false), node.Comparison)
-            : new SoqlBinary("AND", SoqlTranslator.TypeCheck(node.Path, node.Type, node.IsRecordType, equal: true), node.Comparison);
+            ? new SoqlBinary("OR", Check(equal: false), node.Comparison)
+            : new SoqlBinary("AND", Check(equal: true), node.Comparison);
+
+        SoqlNode Check(bool equal)
+            => node.RecordTypes != null
+                ? SoqlTranslator.RecordTypeCheck(node.Path + ".", node.RecordTypes, equal)
+                : SoqlTranslator.PolymorphicTypeCheck(node.Path, node.Type, equal);
     }
 
     private static string GenerateValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)

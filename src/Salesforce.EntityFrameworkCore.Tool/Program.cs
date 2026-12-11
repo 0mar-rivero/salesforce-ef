@@ -14,6 +14,7 @@ const string Usage = """
       --namespace <name>       Namespace of the generated code (default: SalesforceModels).
       --context <name>         DbContext class name (default: SalesforceContext).
       --enums                  Generate enums for picklists ([Flags] for multi-select).
+      --record-types           Generate a derived class for each record type.
       --no-concurrency         Don't use LastModifiedDate as a concurrency token.
       --force                  Overwrite existing files.
       --domain <url>           My Domain URL, e.g. https://acme.my.salesforce.com
@@ -35,7 +36,7 @@ if (args is not ["scaffold", .. var rest])
 
 var flags = new HashSet<string>(StringComparer.Ordinal);
 var values = new Dictionary<string, string>(StringComparer.Ordinal);
-string[] flagNames = ["--enums", "--no-concurrency", "--force"];
+string[] flagNames = ["--enums", "--record-types", "--no-concurrency", "--force"];
 string[] valueNames = ["--objects", "--output", "--namespace", "--context", "--domain", "--client-id", "--username", "--private-key-file", "--api-version"];
 for (var i = 0; i < rest.Length; i++)
 {
@@ -90,6 +91,7 @@ var options = new SalesforceScaffoldingOptions
     Namespace = values.GetValueOrDefault("--namespace") ?? "SalesforceModels",
     ContextName = values.GetValueOrDefault("--context") ?? "SalesforceContext",
     PicklistsAsEnums = flags.Contains("--enums"),
+    RecordTypes = flags.Contains("--record-types"),
     ConcurrencyTokens = !flags.Contains("--no-concurrency")
 };
 

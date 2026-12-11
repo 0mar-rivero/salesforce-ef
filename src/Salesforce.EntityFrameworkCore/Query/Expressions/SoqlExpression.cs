@@ -45,13 +45,13 @@ public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Pro
     public string PolymorphicLeaf => PolymorphicPath == null ? Name : Name[(PolymorphicPath.Length + 1)..];
 
     /// <summary>
-    /// For a field of a parent mapped to a record type (<c>HasSalesforceRecordType</c>): the record type's developer
-    /// name. The field reads as null when the parent at <see cref="RecordTypePath"/> is of another record type, so such a
-    /// parent isn't loaded as this entity.
+    /// For a field of a parent mapped to record types (<c>HasSalesforceRecordType</c>, or a derived type of a record type
+    /// hierarchy): their developer names. The field reads as null when the parent at <see cref="RecordTypePath"/> is of
+    /// another record type, so such a parent isn't loaded as this entity.
     /// </summary>
-    public string? RecordType { get; init; }
+    public IReadOnlyList<string>? RecordTypes { get; init; }
 
-    /// <summary>The parent relationship path checked for <see cref="RecordType"/>, e.g. <c>Account</c>.</summary>
+    /// <summary>The parent relationship path checked for <see cref="RecordTypes"/>, e.g. <c>Account</c>.</summary>
     public string? RecordTypePath { get; init; }
 
     public bool IsPlainField => Function == null && Subquery == null;
@@ -109,10 +109,11 @@ public sealed record SoqlInParameter(SoqlField Field, SoqlValue Collection) : So
 /// the query runs.
 /// </summary>
 /// <remarks>
-/// With <paramref name="IsRecordType"/>, the same for a field of a parent mapped to a record type: <paramref name="Type"/>
-/// is the record type's developer name, checked with <c>Path.RecordType.DeveloperName</c>.
+/// With <paramref name="RecordTypes"/>, the same for a field of a parent mapped to record types (<paramref name="Type"/>
+/// unused), checked with <c>Path.RecordType.DeveloperName</c>.
 /// </remarks>
-public sealed record SoqlPolymorphicComparison(string Path, string Type, SoqlBinary Comparison, SoqlValue Value, bool IsRecordType = false) : SoqlNode;
+public sealed record SoqlPolymorphicComparison(
+    string Path, string Type, SoqlBinary Comparison, SoqlValue Value, IReadOnlyList<string>? RecordTypes = null) : SoqlNode;
 
 /// <summary><c>Field IN (...)</c> with pre-formatted literals, used when a long IN list is split into batches.</summary>
 public sealed record SoqlInLiterals(SoqlField Field, IReadOnlyList<string> Literals) : SoqlNode;
@@ -384,17 +385,19 @@ public class SoqlExpression : Expression
         offset = Projection.Count;
         var copy = Copy();
 
-        // A parent mapped to a record type is null when it's of another type.
-        var recordType = entityType.GetSalesforceRecordType();
-        if (recordType != null && polymorphicType != null)
+        // A parent mapped to record types is null when it's of another type.
+        var recordTypes = Metadata.Internal.SalesforceRecordTypes.Filter(entityType);
+        if (polymorphicType != null && (recordTypes != null || entityType.IsAbstract()))
         {
-            // TYPEOF branches can't select the parent's record type, so it couldn't be checked.
+            // TYPEOF branches can't select the parent's record type, so it couldn't be checked. (A hierarchy's root without
+            // a record type is loaded as the root type.)
             throw new InvalidOperationException(
-                $"'{entityType.DisplayName()}' is mapped to the record type '{recordType}', so it can't be the parent of the "
-                + $"polymorphic relationship '{path}': SOQL can't check a polymorphic parent's record type. Use an entity type "
-                + "without HasSalesforceRecordType in the polymorphic lookup's allowed types.");
+                $"'{entityType.DisplayName()}' is mapped to record types, so it can't be the parent of the polymorphic "
+                + $"relationship '{path}': SOQL can't read a polymorphic parent's record type. Use an entity type without "
+                + "HasSalesforceRecordType (the root of a record type hierarchy) in the polymorphic lookup's allowed types.");
         }
 
+        var recordType = recordTypes;
         optional |= recordType != null;
         var fields = CreateEntityProjection(entityType, path, optional);
         if (polymorphicType != null)
@@ -404,7 +407,7 @@ public class SoqlExpression : Expression
 
         if (recordType != null)
         {
-            fields = fields.Select(f => f with { RecordType = recordType, RecordTypePath = path }).ToList();
+            fields = fields.Select(f => f with { RecordTypes = recordType, RecordTypePath = path }).ToList();
             copy.Projection = [..Projection, ..fields, new SoqlField(path + ".RecordType.DeveloperName", typeof(string), null) { IsOptional = true, RecordTypePath = path }];
         }
         else
@@ -436,8 +439,8 @@ public class SoqlExpression : Expression
 
     public static IReadOnlyList<SoqlField> CreateEntityProjection(IEntityType entityType, string? path, bool optional)
         // Flattened: complex type members (e.g. BillingAddress.City) are read from the entity's own value buffer.
-        => entityType.GetFlattenedProperties()
-            .OrderBy(p => p.GetIndex())
+        // Record type hierarchies: the fields of every type the rows can be (see SalesforceRecordTypes.Layout).
+        => Metadata.Internal.SalesforceRecordTypes.Layout(entityType)
             .Select(p => CreateField(p, path) with { IsOptional = optional })
             .ToList();
 

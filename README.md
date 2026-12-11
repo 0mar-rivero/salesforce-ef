@@ -77,7 +77,7 @@ $env:SALESFORCE_CLIENT_SECRET = "..."   # or --username and --private-key-file f
 salesforce-ef scaffold --objects Account,Contact,Opportunity,Task,Invoice__c --output Models --namespace Crm.Models --context CrmContext
 ```
 
-It writes one class per object and a `DbContext` with the mappings: field types and nullability, `__c` names, read-only fields as store-generated, `LastModifiedDate` as a concurrency token, the external Id (when there's only one), and relationships between the scaffolded objects, polymorphic lookups included, with `OnDelete(DeleteBehavior.Cascade)` where Salesforce cascades deletes (multi-select picklists are `string[]`; `--enums` makes picklists enums and multi-select picklists `[Flags]` enums). Fields that can be updated but not set on insert aren't sent on inserts. Compound fields (addresses) come out as their component fields, and unsupported fields (`base64`) are listed in a comment. The classes are `partial`; customize the model in `OnModelCreatingPartial` so you can regenerate. The secret is only read from the environment, never from arguments.
+It writes one class per object and a `DbContext` with the mappings: field types and nullability, `__c` names, read-only fields as store-generated, `LastModifiedDate` as a concurrency token, the external Id (when there's only one), and relationships between the scaffolded objects, polymorphic lookups included, with `OnDelete(DeleteBehavior.Cascade)` where Salesforce cascades deletes (multi-select picklists are `string[]`; `--enums` makes picklists enums and multi-select picklists `[Flags]` enums; `--record-types` adds a derived class per record type). Fields that can be updated but not set on insert aren't sent on inserts. Compound fields (addresses) come out as their component fields, and unsupported fields (`base64`) are listed in a comment. The classes are `partial`; customize the model in `OnModelCreatingPartial` so you can regenerate. The secret is only read from the environment, never from arguments.
 
 Entities map to sObjects by CLR type name and to fields by property name. Override either with explicit mappings:
 
@@ -111,6 +111,21 @@ modelBuilder.Entity<Invoice>(b =>
   ```csharp
   modelBuilder.Entity<EnterpriseAccount>().ToSalesforceObject("Account").HasSalesforceRecordType("Enterprise");
   ```
+- **Record types as inheritance:** derive a class per record type from the object's class, and each record is materialized as its record type's class:
+
+  ```csharp
+  public class Account { public string Id { get; set; } = null!; public string? Name { get; set; } }
+  public class EnterpriseAccount : Account { public string? Tier { get; set; } }      // Tier__c
+  public class SmallBusinessAccount : Account { public int? Employees { get; set; } } // NumberOfEmployees
+
+  modelBuilder.Entity<EnterpriseAccount>().HasSalesforceRecordType("Enterprise");
+  modelBuilder.Entity<SmallBusinessAccount>().HasSalesforceRecordType("Small_Business");
+
+  var accounts = await context.Accounts.ToListAsync();                    // EnterpriseAccount, SmallBusinessAccount or Account
+  var enterprise = await context.Set<EnterpriseAccount>().ToListAsync(); // WHERE RecordType.DeveloperName = 'Enterprise'
+  ```
+
+  The discriminator is the record's `RecordType.DeveloperName` (configured by the provider; it's never written). Every concrete derived class needs a record type, and each record type maps to one class. A concrete root without one holds the records of every other record type (and of none); an abstract root returns only its derived types' record types (`IN (...)`). Derived classes map to the root's object, and their properties to fields of that object. `OfType<T>()`, `e is T`, casts to read a derived property (`((EnterpriseAccount)a).Tier`), includes, child collections, search and saves work as for other entities; inserts set `RecordTypeId`. Filters on a derived property through a cast also check the record type. `FromSoql` over a hierarchy must select `RecordType.DeveloperName` and every type's fields. As a polymorphic lookup's parent, the root is loaded as the root class (TYPEOF can't read the record type), and derived classes can't be parents. The scaffolder generates a class per active record type with `--record-types`.
 - Salesforce **Time** fields map to `TimeOnly` or `TimeSpan` (a time of day).
 - Make a property nullable if the Salesforce field can be blank; a null in a non-nullable property throws a descriptive error.
 - Compound fields such as addresses map to complex types whose members are the component fields:
@@ -122,7 +137,7 @@ modelBuilder.Entity<Invoice>(b =>
   ```
 
   Members can be filtered, ordered, projected and saved like other properties (`Where(a => a.BillingAddress.City == "Paris")`). Use `HasSalesforceFieldName` on a member for other names, e.g. geolocation components (`Location__Latitude__s`). Complex properties must be required; collections of complex types aren't supported.
-- Models are validated when they're built. Many-to-many navigations, inheritance, owned/complex types, shadow properties (other than foreign keys), duplicate field mappings and unsupported property types fail immediately, with a message describing the fix.
+- Models are validated when they're built. Many-to-many navigations, inheritance other than record types, owned/complex types, shadow properties (other than foreign keys), duplicate field mappings and unsupported property types fail immediately, with a message describing the fix.
 
 ### 4. Relationships
 
