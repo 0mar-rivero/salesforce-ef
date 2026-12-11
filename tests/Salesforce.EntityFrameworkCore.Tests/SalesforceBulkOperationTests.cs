@@ -125,17 +125,101 @@ public class SalesforceBulkOperationTests
         });
     }
 
+    private void ReturnsRecords(params string[] records)
+        => _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => JsonSerializer.Deserialize<SalesforceQueryResult>(
+                $$"""{"totalSize":{{records.Length}},"done":true,"records":[{{string.Join(",", records)}}]}""")!);
+
     [Fact]
-    public void ExecuteUpdate_from_the_record_s_own_values_fails_clearly()
+    public async Task ExecuteUpdate_computes_values_from_each_record()
+    {
+        ReturnsRecords(
+            """{"Id":"006A","Amount":100,"Name":"Big","StageName":"Prospecting","CloseDate":"2026-12-01"}""",
+            """{"Id":"006B","Amount":2.5,"Name":"Small","StageName":"Closed Won","CloseDate":"2026-12-24"}""");
+        await using var context = CreateContext();
+        var factor = 1.1m;
+
+        var updated = await context.Opportunities.Where(o => !o.IsWon).ExecuteUpdateAsync(s => s
+            .SetProperty(o => o.Amount, o => o.Amount * factor)
+            .SetProperty(o => o.Name, o => o.Name + " (" + o.StageName + ")")
+            .SetProperty(o => o.CloseDate, o => o.CloseDate.AddDays(7))
+            .SetProperty(o => o.StageName, "Negotiation"));
+
+        Assert.Equal(2, updated);
+
+        // The fields the values read come with the Ids.
+        var soql = Assert.Single(_executedSoql);
+        Assert.StartsWith("SELECT Id, Amount, Name, StageName, CloseDate FROM Opportunity WHERE", soql);
+
+        var records = _updates.Single().ToDictionary(r => r.Id, r => r.Fields);
+        Assert.Equal(110m, records["006A"]["Amount"]);
+        Assert.Equal(2.75m, records["006B"]["Amount"]);
+        Assert.Equal("Big (Prospecting)", records["006A"]["Name"]);
+        Assert.Equal("2026-12-31", records["006B"]["CloseDate"]);
+        Assert.All(records.Values, f => Assert.Equal("Negotiation", f["StageName"]));
+    }
+
+    [Fact]
+    public void ExecuteUpdate_values_that_cant_be_computed_fail_clearly()
     {
         using var context = CreateContext();
 
         var exception = Assert.Throws<InvalidOperationException>(() =>
-            context.Opportunities.ExecuteUpdate(s => s.SetProperty(o => o.Amount, o => o.Amount * 2)));
+            context.Opportunities.ExecuteUpdate(s => s.SetProperty(o => o.Name, o => o.ToString())));
 
         // EF Core 11 wraps the provider's explanation in its own "could not be translated" error.
-        Assert.Contains("constant or a variable", exception.InnerException?.Message ?? exception.Message);
+        Assert.Contains("uses the record itself", exception.InnerException?.Message ?? exception.Message);
         Assert.Empty(_executedSoql);
+    }
+
+    [Fact]
+    public void Values_from_a_parent_fail_clearly()
+    {
+        using var context = new ContactContext(new DbContextOptionsBuilder<ContactContext>().UseSalesforce(_client).Options);
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.ExecuteUpdate(s => s.SetProperty(c => c.LastName, c => c.Account!.Name)));
+
+        Assert.Contains("not from its parents'", exception.InnerException?.Message ?? exception.Message);
+        Assert.Empty(_executedSoql);
+    }
+
+    private class ContactContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Contact> Contacts => Set<Contact>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Contact>().HasOne(c => c.Account).WithMany().HasForeignKey(c => c.AccountId);
+    }
+
+    private class Contact
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public string? AccountId { get; set; }
+        public ParentAccount? Account { get; set; }
+    }
+
+    private class ParentAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+    }
+
+    [Fact]
+    public async Task A_value_that_fails_to_compute_changes_nothing()
+    {
+        ReturnsRecords(
+            """{"Id":"006A","Name":"Big"}""",
+            """{"Id":"006B","Name":null}""");
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            context.Opportunities.ExecuteUpdateAsync(s => s.SetProperty(o => o.Name, o => o.Name!.ToUpperInvariant())));
+
+        Assert.Contains("for record '006B' failed", exception.Message);
+        Assert.Contains("No records were changed", exception.Message);
+        Assert.Empty(_updates);
     }
 
     [Fact]

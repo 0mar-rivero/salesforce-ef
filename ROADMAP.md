@@ -8,7 +8,7 @@ Done so far: `dotnet ef dbcontext scaffold` (the Design package's scaffolder, be
 
 ### Bulk operations
 - Bulk API 2.0: parallel reading of bulk query results (`jobs/query` with PK chunking).
-- `ExecuteUpdate` with values computed from each record (`o => o.Amount * 2`): would need to fetch the inputs and compute on the client.
+- `ExecuteUpdate` values computed from a parent's fields (`c => c.Account.Name`): EF Core joins the parent into the query, which the update's translation doesn't handle yet.
 
 ### Binary fields
 `byte[]` fields are downloaded per record and uploaded as base64 in JSON; `OpenBinaryAsync`/`AddWithBinaryAsync` stream large files. Possible: streamed updates of existing records' content (a new ContentVersion is the usual way), and multipart inserts inside `SaveChanges`.

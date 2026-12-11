@@ -1058,6 +1058,14 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     protected override Expression? TranslateExecuteUpdate(ShapedQueryExpression source, IReadOnlyList<ExecuteUpdateSetter> setters)
     {
+        // A value reading a parent (c => c.Account.Name) makes EF Core join the parent into the query itself.
+        if (source.ShaperExpression is not StructuralTypeShaperExpression)
+        {
+            AddTranslationErrorDetails(
+                "ExecuteUpdate values can be computed from the record's own fields (o => o.Amount * 2, c => c.AccountId), not from its parents' "
+                + "(c => c.Account.Name). Load the entities with their parents and change them instead.");
+        }
+
         if (!TryGetBulkSource(source, out var idQuery))
         {
             return NotTranslated("ExecuteUpdate");
@@ -1081,16 +1089,33 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             }
 
             var value = setter.ValueExpression is LambdaExpression lambda ? Body(lambda, source.ShaperExpression) : setter.ValueExpression;
-            value = SoqlTranslator.StripConvert(value);
-            if (value is not (ConstantExpression or QueryParameterExpression))
+            var stripped = SoqlTranslator.StripConvert(value);
+            if (stripped is ConstantExpression or QueryParameterExpression)
             {
-                AddTranslationErrorDetails(
-                    $"ExecuteUpdate can only set '{property.Name}' to a constant or a variable: Salesforce can't compute a field's "
-                    + "new value from the record. Load the entities and change them instead.");
-                return NotTranslated("ExecuteUpdate");
+                bulkSetters.Add(new SoqlBulkSetter(field, property, stripped));
+                continue;
             }
 
-            bulkSetters.Add(new SoqlBulkSetter(field, property, value));
+            // Computed from the record (o => o.Amount * 2): SOQL can't, so the fields it reads are queried with the Ids and
+            // the value is computed for each record on the client.
+            if (ComputedValues.TryCompile(value, translator, source.ShaperExpression, setter.ValueExpression.ToString(), out var computed, out var error))
+            {
+                bulkSetters.Add(new SoqlBulkSetter(field, property, value) { Computed = computed });
+                continue;
+            }
+
+            AddTranslationErrorDetails($"ExecuteUpdate can't set '{property.Name}' to '{setter.ValueExpression}': {error}");
+            return NotTranslated("ExecuteUpdate");
+        }
+
+        // The Ids, and the fields computed values read.
+        var inputs = bulkSetters.Where(s => s.Computed != null).SelectMany(s => s.Computed!.Inputs)
+            .Where(f => !string.Equals(f.Name, idQuery.Projection[0].Name, StringComparison.OrdinalIgnoreCase))
+            .DistinctBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (inputs.Count > 0)
+        {
+            idQuery = idQuery.WithProjection([idQuery.Projection[0], .. inputs], []);
         }
 
         return new SoqlBulkOperationExpression(SoqlBulkOperationKind.Update, idQuery, bulkSetters, UsesBulkApi);
