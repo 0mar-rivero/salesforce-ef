@@ -541,7 +541,20 @@ await foreach (var change in context.Accounts.SubscribeChangesAsync(cancellation
 }
 ```
 
-Long text fields that Salesforce sends as a diff aren't set on the entity; they're listed in `StaleProperties`, to re-read. Entities need a parameterless constructor (it can be private). Change Data Capture must be enabled for the object (Setup → Change Data Capture), and the context registered with `AddDbContext` (or `AddDbContextPool`) in an app that calls `AddPubSubClient()`. Publishing a Platform Event also works by mapping an entity to `My_Event__e` and saving it.
+Long text fields that Salesforce sends as a diff aren't set on the entity; they're listed in `StaleProperties`, to re-read. Entities need a parameterless constructor (it can be private). Platform Events mapped as entities (`ToSalesforceObject("Order_Shipped__e")`) are received and published the same way:
+
+```csharp
+await foreach (var message in context.Shipments.SubscribeAsync(new SalesforceSubscribeOptions { ReplayAfter = lastReplayId }, ct))
+{
+    Console.WriteLine($"{message.Event.OrderNumber} shipped by {message.Event.Carrier}");
+    lastReplayId = message.ReplayId;
+}
+
+// Through the Pub/Sub API: faster than SaveChanges for many events; one result per event.
+var results = await context.Shipments.PublishAsync(shipments);
+```
+
+Change Data Capture must be enabled for the object (Setup → Change Data Capture, or `EnableChangeDataCaptureAsync` from `Sussman.Salesforce.Tooling`), and the context registered with `AddDbContext` (or `AddDbContextPool`) in an app that calls `AddPubSubClient()`. Publishing a Platform Event also works by mapping an entity to `My_Event__e` and saving it.
 
 ## Apex REST, Flows and invocable actions
 
@@ -589,6 +602,14 @@ var result = await tooling.ExecuteAnonymousAsync("Database.executeBatch(new Reca
 
 // Any tooling object: queries and records (ApexClass, CustomField, ...).
 var classes = await tooling.QueryAsync("SELECT Id, Name FROM ApexClass WHERE NamespacePrefix = null");
+
+// What the Tooling API can't create (objects, Platform Events): a Metadata API deployment of source files.
+var deployment = await tooling.DeployMetadataAsync(new Dictionary<string, string>
+{
+    ["package.xml"] = packageXml,                       // <types><members>Order_Shipped__e</members><name>CustomObject</name></types>
+    ["objects/Order_Shipped__e.object"] = objectXml     // <CustomObject> with eventType, fields, ...
+});
+if (!deployment.Success) { /* deployment.Failures: component, problem */ }
 ```
 
 Metadata changes need the API user's permissions (Customize Application, Modify All Data, Author Apex). Apex classes can be created this way in sandboxes and developer orgs, not in production.
@@ -690,7 +711,7 @@ Tests in `tests/Salesforce.EntityFrameworkCore.Tests/Live` run against a real or
 | `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` | Optional: the Account External ID field for the upsert test (default `EfLiveExternalId__c`) |
 | `SALESFORCE_LIVE_ORG_SETUP` | Optional: `0` skips the tests that change the org's setup |
 
-The Run As user needs create/edit/delete permission on Account and Contact, can create files (ContentVersion), and needs the permissions to change setup (Customize Application, Author Apex): the tests set up what they need through the Tooling API. They create the Account field `EfLiveExternalId__c` (External ID) and the permission set `EfCore_Live_Tests` that grants access to it, enable Change Data Capture for Account, turn it on and back off for Contact, and deploy and remove an Apex REST class (`EfCoreLiveEcho`). The field, the permission set and Account's Change Data Capture stay, and are reused by later runs; `SALESFORCE_LIVE_ORG_SETUP=0` skips the tests that change setup (the Change Data Capture test then needs it enabled already).
+The Run As user needs create/edit/delete permission on Account and Contact, can create files (ContentVersion), and needs the permissions to change setup (Customize Application, Author Apex): the tests set up what they need through the Tooling API. They create the Account field `EfLiveExternalId__c` (External ID) and the permission set `EfCore_Live_Tests` that grants access to it, enable Change Data Capture for Account, turn it on and back off for Contact, deploy and remove an Apex REST class (`EfCoreLiveEcho`), and deploy the Platform Event `EfLive_Event__e`. The field, the permission set, the Platform Event and Account's Change Data Capture stay, and are reused by later runs; `SALESFORCE_LIVE_ORG_SETUP=0` skips the tests that change setup (the Change Data Capture test then needs it enabled already).
 
 ```powershell
 $env:SALESFORCE_LIVE_TESTS = "1"   # plus the connection variables

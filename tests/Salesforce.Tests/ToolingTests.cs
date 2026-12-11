@@ -200,6 +200,64 @@ public class ToolingTests
     }
 
     [Fact]
+    public async Task Metadata_is_deployed_as_a_zip_and_waited_for()
+    {
+        var polls = 0;
+        string? multipart = null;
+        _respond = request => request.Method == HttpMethod.Post
+            ? Json("""{"id":"0Af1","deployResult":{"status":"Pending"}}""", HttpStatusCode.Created)
+            : Json(polls++ == 0
+                ? """{"id":"0Af1","deployResult":{"status":"InProgress"}}"""
+                : """{"id":"0Af1","deployResult":{"status":"Failed","details":{"componentFailures":[{"componentType":"CustomObject","fullName":"Order_Shipped__e","problem":"Invalid eventType"}]}}}""");
+        var tooling = CreateClient();
+
+        var result = await tooling.DeployMetadataAsync(new Dictionary<string, string>
+        {
+            ["package.xml"] = "<Package/>",
+            ["objects/Order_Shipped__e.object"] = "<CustomObject/>"
+        }, new SalesforceDeployOptions { PollInterval = TimeSpan.FromMilliseconds(1), CheckOnly = true });
+        multipart = _requests[0].Body;
+
+        Assert.False(result.Success);
+        Assert.Equal(("CustomObject", "Order_Shipped__e", "Invalid eventType"), (result.Failures.Single().ComponentType, result.Failures.Single().FullName, result.Failures.Single().Problem));
+        Assert.Equal("/services/data/v67.0/metadata/deployRequest", _requests[0].Url);
+        Assert.Contains("\"checkOnly\":true", multipart);
+        Assert.Contains("application/zip", multipart);
+        Assert.Equal("/services/data/v67.0/metadata/deployRequest/0Af1?includeDetails=true", _requests[1].Url);
+        await Assert.ThrowsAsync<ArgumentException>(() => tooling.DeployMetadataAsync(new Dictionary<string, string> { ["x.object"] = "" }));
+    }
+
+    [Fact]
+    public async Task Failed_Apex_tests_say_why_a_deployment_failed()
+    {
+        _respond = request => request.Method == HttpMethod.Post
+            ? Json("""{"id":"0Af2"}""", HttpStatusCode.Created)
+            : Json("""
+                {"deployResult":{"status":"Failed","errorMessage":null,"details":{"componentFailures":[],
+                  "runTestResult":{"failures":[{"name":"OrderTests","methodName":"ships","message":"System.AssertException: Assertion Failed"}],
+                                   "codeCoverageWarnings":[{"name":"OrderService","message":"Test coverage of selected Apex Class is 40%, at least 75% test coverage is required"}]}}}}
+                """);
+
+        var result = await CreateClient().DeployMetadataAsync(new Dictionary<string, string> { ["package.xml"] = "<Package/>" },
+            new SalesforceDeployOptions { TestLevel = "RunLocalTests", PollInterval = TimeSpan.FromMilliseconds(1) });
+
+        Assert.Equal(["ApexTest OrderTests.ships: System.AssertException: Assertion Failed", "CodeCoverage OrderService: Test coverage of selected Apex Class is 40%, at least 75% test coverage is required"],
+            result.Failures.Select(f => $"{f.ComponentType} {f.FullName}: {f.Problem}"));
+    }
+
+    [Fact]
+    public async Task Deployments_reject_bad_polling_and_report_odd_statuses()
+    {
+        var files = new Dictionary<string, string> { ["package.xml"] = "<Package/>" };
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => CreateClient().DeployMetadataAsync(files, new SalesforceDeployOptions { PollInterval = TimeSpan.Zero }));
+        Assert.Empty(_requests);
+
+        _respond = request => request.Method == HttpMethod.Post ? Json("""{"id":"0Af3"}""", HttpStatusCode.Created) : Json("""{"id":"0Af3","deployResult":{}}""");
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient().DeployMetadataAsync(files));
+        Assert.Contains("0Af3", exception.Message);
+    }
+
+    [Fact]
     public async Task Data_requests_stay_under_the_data_API()
     {
         var tooling = CreateClient();

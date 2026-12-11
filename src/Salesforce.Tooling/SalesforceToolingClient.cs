@@ -33,7 +33,8 @@ public interface ISalesforceToolingClient
 
     /// <summary>
     /// Sends a request to the data API (<c>sobjects/...</c>, <c>query</c>) on the same connection, for the setup objects
-    /// that live there (permission sets, field permissions). Relative to <c>/services/data/vXX.X/</c>.
+    /// that live there (permission sets, field permissions). Relative to <c>/services/data/vXX.X/</c>. The body is sent as
+    /// JSON, or as given if it's an <see cref="HttpContent"/> (a multipart deployment), which the call then owns and disposes.
     /// </summary>
     Task<JsonElement?> SendDataAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default);
 }
@@ -156,7 +157,8 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
         using var request = new HttpRequestMessage(method, target);
         if (body != null)
         {
-            request.Content = JsonContent.Create(body, body.GetType(), options: AsWritten);
+            // Content as given (multipart deployments), otherwise JSON.
+            request.Content = body as HttpContent ?? JsonContent.Create(body, body.GetType(), options: AsWritten);
         }
 
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);

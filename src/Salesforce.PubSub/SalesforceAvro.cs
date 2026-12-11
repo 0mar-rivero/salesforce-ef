@@ -16,6 +16,8 @@ internal static class SalesforceAvro
         return ToDictionary(record);
     }
 
+    private static readonly int UnixEpochDay = DateOnly.FromDateTime(DateTime.UnixEpoch).DayNumber;
+
     public static byte[] Encode(RecordSchema schema, IReadOnlyDictionary<string, object?> fields)
     {
         var record = ToRecord(schema, fields);
@@ -88,9 +90,24 @@ internal static class SalesforceAvro
             {
                 DateTimeOffset dto => dto.ToUnixTimeMilliseconds(),
                 DateTime dt => new DateTimeOffset(dt.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(dt, DateTimeKind.Utc) : dt).ToUnixTimeMilliseconds(),
+                // Dates and date/times (also as text: 2026-12-11, 2026-12-11T10:00:00.000Z) are milliseconds since 1970;
+                // Platform Event dates are their midnight UTC.
+                DateOnly date => new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).ToUnixTimeMilliseconds(),
+                string text when DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+                    => new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).ToUnixTimeMilliseconds(),
+                string text when text.Contains('T') && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed)
+                    => parsed.ToUnixTimeMilliseconds(),
                 _ => Convert.ToInt64(value, CultureInfo.InvariantCulture)
             },
-            Schema.Type.Int => Convert.ToInt32(value, CultureInfo.InvariantCulture),
+            // Date fields as days since 1970 (where a schema declares them as int).
+            Schema.Type.Int => value switch
+            {
+                DateOnly date => date.DayNumber - UnixEpochDay,
+                DateTime dt => DateOnly.FromDateTime(dt).DayNumber - UnixEpochDay,
+                string text when DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+                    => day.DayNumber - UnixEpochDay,
+                _ => Convert.ToInt32(value, CultureInfo.InvariantCulture)
+            },
             Schema.Type.Double => Convert.ToDouble(value, CultureInfo.InvariantCulture),
             Schema.Type.Float => Convert.ToSingle(value, CultureInfo.InvariantCulture),
             Schema.Type.Boolean => Convert.ToBoolean(value, CultureInfo.InvariantCulture),

@@ -64,14 +64,8 @@ public static class SalesforceChangeDataCaptureExtensions
         var entityType = set.EntityType;
         CheckConstructible(entityType);
 
-        // In a scope of its own: a pooled context's application provider is the root one. The signed-in user still
-        // applies, since ISalesforceUserContext is a singleton.
-        var applicationServices = set.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
-        await using var scope = applicationServices?.CreateAsyncScope();
-        var pubSub = scope?.ServiceProvider.GetService<ISalesforcePubSubClient>()
-                     ?? throw new InvalidOperationException(
-                         "Subscribing to changes needs the Pub/Sub client: register it with services.AddSalesforce().AddPubSubClient(), "
-                         + "and the context with AddDbContext.");
+        await using var scope = PubSubScope(set);
+        var pubSub = scope.ServiceProvider.GetRequiredService<ISalesforcePubSubClient>();
 
         await foreach (var e in pubSub.SubscribeAsync(ChangeTopic(entityType), options, cancellationToken).ConfigureAwait(false))
         {
@@ -82,6 +76,54 @@ public static class SalesforceChangeDataCaptureExtensions
         }
     }
 
+    /// <summary>
+    /// A scope of the application's services with the Pub/Sub client. Its own scope: a pooled context's application
+    /// provider is the root one. The signed-in user still applies, since ISalesforceUserContext is a singleton.
+    /// </summary>
+    internal static AsyncServiceScope PubSubScope<TEntity>(DbSet<TEntity> set)
+        where TEntity : class
+    {
+        var applicationServices = set.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
+        if (applicationServices?.GetService<IServiceScopeFactory>() is not { } scopes)
+        {
+            throw MissingClient();
+        }
+
+        var scope = scopes.CreateAsyncScope();
+        if (scope.ServiceProvider.GetService<ISalesforcePubSubClient>() == null)
+        {
+            scope.Dispose();
+            throw MissingClient();
+        }
+
+        return scope;
+
+        static InvalidOperationException MissingClient() => new(
+            "The Pub/Sub API needs its client: register it with services.AddSalesforce().AddPubSubClient(), and the context with AddDbContext.");
+    }
+
+    /// <summary>
+    /// A new entity with the given fields' values (by field name, as Pub/Sub delivers them: dates as days, date/times as
+    /// milliseconds since 1970). Fields the entity doesn't map, and nulls, are skipped.
+    /// </summary>
+    internal static TEntity ReadEntity<TEntity>(IEntityType entityType, IReadOnlyDictionary<string, object?> fields)
+        where TEntity : class
+    {
+        CheckConstructible(entityType);
+        var entity = (TEntity)Activator.CreateInstance(entityType.ClrType, nonPublic: true)!;
+        var values = Flatten(fields);
+        foreach (var property in entityType.GetProperties())
+        {
+            var field = property.GetSalesforceFieldName();
+            if (!property.IsShadowProperty() && !field.Contains('.') && values.TryGetValue(field, out var value) && value != null)
+            {
+                Set(property, entity, value);
+            }
+        }
+
+        return entity;
+    }
+
     /// <summary>The Change Data Capture topic of an entity's object: <c>/data/AccountChangeEvent</c>, <c>/data/Invoice__ChangeEvent</c>.</summary>
     public static string ChangeTopic(IReadOnlyEntityType entityType)
     {
@@ -89,14 +131,14 @@ public static class SalesforceChangeDataCaptureExtensions
         return "/data/" + (objectName.EndsWith("__c", StringComparison.OrdinalIgnoreCase) ? objectName[..^1] : objectName) + "ChangeEvent";
     }
 
-    private static void CheckConstructible(IEntityType entityType)
+    internal static void CheckConstructible(IEntityType entityType)
     {
         if (entityType.ClrType.GetConstructor(
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
                 Type.EmptyTypes) == null)
         {
             throw new InvalidOperationException(
-                $"Change events are mapped to new '{entityType.DisplayName()}' instances, which needs a parameterless constructor "
+                $"Events are mapped to new '{entityType.DisplayName()}' instances, which needs a parameterless constructor "
                 + "(it can be private).");
         }
     }

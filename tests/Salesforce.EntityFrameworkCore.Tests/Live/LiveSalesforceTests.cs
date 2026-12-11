@@ -551,6 +551,132 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveOrgSetupFact]
+    public async Task Platform_Events_are_published_and_received_as_entities()
+    {
+        await using (var setup = LiveSettings.CreateServices())
+        {
+            var tooling = setup.GetRequiredService<ISalesforceToolingClient>();
+            if ((await tooling.QueryAsync("SELECT DurableId FROM EntityDefinition WHERE QualifiedApiName = 'EfLive_Event__e'")).Count == 0)
+            {
+                output.WriteLine("Deploying the EfLive_Event__e Platform Event.");
+                var deployment = await tooling.DeployMetadataAsync(new Dictionary<string, string>
+                {
+                    ["package.xml"] = """
+                        <?xml version="1.0" encoding="UTF-8"?>
+                        <Package xmlns="http://soap.sforce.com/2006/04/metadata">
+                            <types><members>EfLive_Event__e</members><name>CustomObject</name></types>
+                            <version>67.0</version>
+                        </Package>
+                        """,
+                    ["objects/EfLive_Event__e.object"] = """
+                        <?xml version="1.0" encoding="UTF-8"?>
+                        <CustomObject xmlns="http://soap.sforce.com/2006/04/metadata">
+                            <deploymentStatus>Deployed</deploymentStatus>
+                            <eventType>HighVolume</eventType>
+                            <label>EF Live Event</label>
+                            <pluralLabel>EF Live Events</pluralLabel>
+                            <publishBehavior>PublishImmediately</publishBehavior>
+                            <description>Used by the Salesforce EF Core provider's live tests.</description>
+                            <fields><fullName>Message__c</fullName><label>Message</label><type>Text</type><length>255</length></fields>
+                            <fields><fullName>Amount__c</fullName><label>Amount</label><type>Number</type><precision>18</precision><scale>2</scale></fields>
+                            <fields><fullName>Due__c</fullName><label>Due</label><type>Date</type></fields>
+                            <fields><fullName>At__c</fullName><label>At</label><type>DateTime</type></fields>
+                        </CustomObject>
+                        """
+                });
+                Assert.True(deployment.Success, string.Join("; ", deployment.Failures.Select(f => $"{f.FullName}: {f.Problem}")));
+            }
+        }
+
+        var config = LiveSettings.CreateConfig();
+        await using var services = new ServiceCollection()
+            .AddSalesforce(c =>
+            {
+                c.DomainUrl = config.DomainUrl;
+                c.ApiVersion = config.ApiVersion;
+                c.Authentication = config.Authentication;
+            })
+            .AddRestClient()
+            .AddPubSubClient().Services
+            .AddDbContext<EventContext>(o => o.UseSalesforce())
+            .BuildServiceProvider();
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<EventContext>();
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var received = new System.Collections.Concurrent.ConcurrentQueue<LiveEvent>();
+        var subscribed = new TaskCompletionSource();
+        var subscription = Task.Run(async () =>
+        {
+            await using var stream = context.Events.SubscribeAsync(cancellationToken: stop.Token).GetAsyncEnumerator(stop.Token);
+            var next = stream.MoveNextAsync();
+            subscribed.SetResult();
+            while (await next)
+            {
+                received.Enqueue(stream.Current.Event);
+                next = stream.MoveNextAsync();
+            }
+        });
+        await subscribed.Task;
+        await Task.Delay(TimeSpan.FromSeconds(5)); // the subscription starts at the latest event
+
+        // Through the Pub/Sub API, and through SaveChanges (the REST API), from a context of its own.
+        var at = new DateTime(2026, 12, 11, 10, 30, 0, DateTimeKind.Utc);
+        var results = await context.Events.PublishAsync([new LiveEvent { Message = _runName + "-pubsub", Amount = 12.5m, Due = new DateOnly(2026, 12, 24), At = at }]);
+        Assert.True(results.Single().Success, results.Single().Error);
+        await using (var writes = new EventContext(new DbContextOptionsBuilder<EventContext>().UseSalesforce(LiveSettings.CreateConfig()).Options))
+        {
+            writes.Events.Add(new LiveEvent { Message = _runName + "-rest", Amount = 3m });
+            await writes.SaveChangesAsync();
+        }
+
+        List<LiveEvent> mine;
+        while ((mine = received.Where(e => e.Message?.StartsWith(_runName) == true).ToList()).Count < 2 && !subscription.IsCompleted)
+        {
+            await Task.Delay(500);
+        }
+
+        await stop.CancelAsync();
+        try
+        {
+            await subscription;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        var viaPubSub = Assert.Single(mine, e => e.Message == _runName + "-pubsub");
+        Assert.Equal(12.5m, viaPubSub.Amount);
+        Assert.Equal(new DateOnly(2026, 12, 24), viaPubSub.Due);
+        Assert.Equal(at, viaPubSub.At);
+        Assert.Equal(3m, Assert.Single(mine, e => e.Message == _runName + "-rest").Amount);
+    }
+
+    private class EventContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LiveEvent> Events => Set<LiveEvent>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<LiveEvent>(b =>
+            {
+                b.ToSalesforceObject("EfLive_Event__e");
+                b.Property(e => e.Message).HasSalesforceFieldName("Message__c");
+                b.Property(e => e.Amount).HasSalesforceFieldName("Amount__c");
+                b.Property(e => e.Due).HasSalesforceFieldName("Due__c");
+                b.Property(e => e.At).HasSalesforceFieldName("At__c");
+            });
+    }
+
+    private class LiveEvent
+    {
+        public string? Id { get; set; }
+        public string? Message { get; set; }
+        public decimal? Amount { get; set; }
+        public DateOnly? Due { get; set; }
+        public DateTime? At { get; set; }
+    }
+
+    [LiveOrgSetupFact]
     public async Task Tooling_API_sets_up_the_org()
     {
         await using var services = LiveSettings.CreateServices();
