@@ -29,6 +29,9 @@ public sealed class SalesforceScaffoldingOptions
     /// <summary>Namespace of the generated classes.</summary>
     public string Namespace { get; init; } = "SalesforceModels";
 
+    /// <summary>Namespace of the generated <c>DbContext</c>, if not <see cref="Namespace"/> (it then imports the entities' namespace).</summary>
+    public string? ContextNamespace { get; init; }
+
     /// <summary>Name of the generated <c>DbContext</c>.</summary>
     public string ContextName { get; init; } = "SalesforceContext";
 

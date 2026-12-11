@@ -146,15 +146,17 @@ public static class SalesforceScaffoldedFiles
             }
             else
             {
+                // A file name can include a folder (the context in its own, with dotnet ef --context-dir).
+                Directory.CreateDirectory(Path.GetDirectoryName(results[i].Path)!);
                 await File.WriteAllTextAsync(results[i].Path, results[i].Content, cancellationToken).ConfigureAwait(false);
             }
         }
 
         // Only files of the same context: another context's files in the same directory aren't stale.
         var context = files.Select(f => ContextOf(f.Content)).FirstOrDefault(c => c != null);
-        var names = new HashSet<string>(files.Select(f => f.FileName), StringComparer.OrdinalIgnoreCase);
+        var names = new HashSet<string>(files.Select(f => Path.GetFullPath(Path.Combine(directory, f.FileName))), StringComparer.OrdinalIgnoreCase);
         var stale = new List<(string, ScaffoldedFileOutcome)>();
-        foreach (var path in Directory.EnumerateFiles(directory, "*.cs").Where(p => !names.Contains(Path.GetFileName(p))).Order(StringComparer.Ordinal))
+        foreach (var path in Directory.EnumerateFiles(directory, "*.cs").Where(p => !names.Contains(Path.GetFullPath(p))).Order(StringComparer.Ordinal))
         {
             var content = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
             if (context != null && Inspect(content).Generated && ContextOf(content) == context)
