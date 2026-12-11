@@ -5,7 +5,7 @@ using Salesforce.Authentication;
 namespace Salesforce;
 
 /// <summary>HTTP helpers shared by the Salesforce API clients.</summary>
-public static class SalesforceHttp
+internal static class SalesforceHttp
 {
     /// <summary>
     /// Sends a request as <paramref name="user"/> (or the configured user), synchronously with

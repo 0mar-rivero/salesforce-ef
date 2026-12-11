@@ -19,7 +19,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Salesforce.Rest" />
     <InternalsVisibleTo Include="Salesforce.Bulk" />
-    <InternalsVisibleTo Include="Salesforce.PubSub" />
     <InternalsVisibleTo Include="Salesforce.Tests" />
   </ItemGroup>
 

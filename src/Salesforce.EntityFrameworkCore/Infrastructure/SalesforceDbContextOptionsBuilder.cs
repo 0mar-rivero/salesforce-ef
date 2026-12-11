@@ -58,4 +58,17 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
         ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithBulkApi(minimumRecords, options));
         return this;
     }
+
+    /// <summary>
+    /// The Bulk API client of the connection passed to <c>UseSalesforce(client)</c>, for the Bulk API features
+    /// (<c>UseBulkApi</c>, <c>WithBulkApi</c>, <c>BulkInsertAsync</c>). Not needed with <c>UseSalesforce(config)</c> or clients
+    /// registered with <c>AddSalesforce().AddBulkClient()</c>.
+    /// </summary>
+    public virtual SalesforceDbContextOptionsBuilder UseBulkClient(Salesforce.Bulk.ISalesforceBulkClient bulkClient)
+    {
+        ArgumentNullException.ThrowIfNull(bulkClient);
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithBulkClient(bulkClient));
+        return this;
+    }
 }

@@ -37,7 +37,14 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         UseSObjectCollections = copyFrom.UseSObjectCollections;
         BulkApiThreshold = copyFrom.BulkApiThreshold;
         BulkOptions = copyFrom.BulkOptions;
+        BulkClient = copyFrom.BulkClient;
     }
+
+    /// <summary>The Bulk API client to use with an explicit <see cref="Client"/> (<c>UseBulkClient</c>).</summary>
+    public ISalesforceBulkClient? BulkClient { get; private set; }
+
+    public SalesforceOptionsExtension WithBulkClient(ISalesforceBulkClient bulkClient)
+        => new SalesforceOptionsExtension(this) { BulkClient = bulkClient };
 
     /// <summary><c>ExecuteUpdate</c>/<c>ExecuteDelete</c> of at least this many records use the Bulk API; null: only when asked.</summary>
     public int? BulkApiThreshold { get; private set; }
@@ -150,6 +157,31 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             throw new InvalidOperationException(
                 $"The Salesforce DomainUrl '{Config.DomainUrl}' is not an absolute URL, e.g. https://yourdomain.my.salesforce.com.");
         }
+    }
+
+    /// <summary>
+    /// UseBulkApi needs a bulk client for this connection: checked when a context first queries or saves (the internal
+    /// service provider, and so <see cref="Validate"/>, is shared by contexts), rather than at the first large save.
+    /// </summary>
+    internal void ValidateBulkClient(IDbContextOptions options)
+    {
+        // UseBulkApi needs a bulk client for this connection; fail now rather than at the first large save.
+        if (BulkApiThreshold != null && Config == null && BulkClient == null && Client is not ISalesforceBulkClient)
+        {
+            if (Client != null)
+            {
+                throw new InvalidOperationException(
+                    "UseBulkApi() with UseSalesforce(client) needs the Bulk API client of the same connection: pass it with UseBulkClient(...).");
+            }
+
+            if (options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider?.GetService<IServiceProviderIsService>() is { } isService
+                && !isService.IsService(typeof(ISalesforceBulkClient)))
+            {
+                throw new InvalidOperationException(
+                    "UseBulkApi() needs an ISalesforceBulkClient: register it with services.AddSalesforce().AddRestClient().AddBulkClient().");
+            }
+        }
+
     }
 
     private static SalesforceConfig CopyConfig(SalesforceConfig config)

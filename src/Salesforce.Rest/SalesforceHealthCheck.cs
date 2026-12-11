@@ -58,11 +58,15 @@ public static class SalesforceHealthCheckBuilderExtensions
         TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
+
+        // The check reads the limits through the REST client's pipeline (registered once, whoever registers it).
+        new SalesforceBuilder(builder.Services).AddRestClient();
+
         // Always as the configured (integration) user: the result mustn't depend on who calls the health endpoint.
         return builder.Add(new HealthCheckRegistration(
             name,
             sp => new SalesforceHealthCheck(
-                new SalesforceClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ISalesforceClient))),
+                new SalesforceClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(SalesforceBuilder.HttpClientName<ISalesforceClient>())),
                 sp.GetRequiredService<IOptions<SalesforceConfig>>()),
             failureStatus,
             tags,
