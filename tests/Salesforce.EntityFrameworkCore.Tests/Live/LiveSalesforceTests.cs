@@ -198,6 +198,28 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Health_check_reads_the_org_limits()
+    {
+        var config = LiveSettings.CreateConfig();
+        await using var services = new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = config.DomainUrl;
+                c.ApiVersion = config.ApiVersion;
+                c.Authentication = config.Authentication;
+            })
+            .AddHealthChecks().AddSalesforce().Services
+            .BuildServiceProvider();
+
+        var report = await services.GetRequiredService<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckService>().CheckHealthAsync();
+
+        var entry = report.Entries["salesforce"];
+        output.WriteLine($"{entry.Status}: {entry.Description}");
+        Assert.NotEqual(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy, entry.Status);
+        Assert.True((long)entry.Data["DailyApiRequests.Max"] > 0);
+    }
+
+    [LiveFact]
     public async Task Inserts_reads_updates_and_deletes()
     {
         var created = await CreateAccountAsync("crud");

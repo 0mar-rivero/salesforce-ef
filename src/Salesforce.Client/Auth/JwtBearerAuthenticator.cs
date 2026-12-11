@@ -23,13 +23,17 @@ public class JwtBearerAuthenticator(
     /// <summary>Salesforce rejects assertions valid for more than 3 minutes.</summary>
     private static readonly TimeSpan AssertionLifetime = TimeSpan.FromMinutes(3);
 
-    public async Task<SalesforceToken> GetTokenAsync(CancellationToken cancellationToken = default)
+    public Task<SalesforceToken> GetTokenAsync(CancellationToken cancellationToken = default)
+        => GetTokenAsync(options.Value.Authentication?.Username, cancellationToken);
+
+    /// <summary>A token for the given user (who must be pre-authorized for the connected app).</summary>
+    public async Task<SalesforceToken> GetTokenAsync(string? username, CancellationToken cancellationToken = default)
     {
         var config = options.Value;
         var auth = config.Authentication
                    ?? throw new InvalidOperationException("Salesforce:Authentication is not configured.");
 
-        if (string.IsNullOrEmpty(auth.ClientId) || string.IsNullOrEmpty(auth.Username))
+        if (string.IsNullOrEmpty(auth.ClientId) || string.IsNullOrEmpty(username))
         {
             throw new InvalidOperationException("The JWT bearer flow requires Salesforce:Authentication:ClientId and Username.");
         }
@@ -42,7 +46,7 @@ public class JwtBearerAuthenticator(
 
         var assertion = CreateAssertion(
             auth.ClientId,
-            auth.Username,
+            username,
             auth.Audience ?? GetDefaultAudience(config.DomainUrl),
             (timeProvider ?? TimeProvider.System).GetUtcNow(),
             privateKey);
