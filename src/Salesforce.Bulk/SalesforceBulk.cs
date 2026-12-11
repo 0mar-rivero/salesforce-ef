@@ -273,14 +273,16 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
                    })
                })
         {
-            using var response = await SendAsync(create, sync: false, cancellationToken).ConfigureAwait(false);
-            jobId = (await ReadJsonAsync<BulkJobInfo>(response, sync: false, cancellationToken).ConfigureAwait(false))?.Id
+            // Not canceled midway: a job created without its Id read back couldn't be aborted.
+            using var response = await SendAsync(create, sync: false, CancellationToken.None).ConfigureAwait(false);
+            jobId = (await ReadJsonAsync<BulkJobInfo>(response, sync: false, CancellationToken.None).ConfigureAwait(false))?.Id
                     ?? throw new InvalidOperationException("Salesforce didn't return the new Bulk API query job's Id.");
         }
 
         BulkJobInfo info;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             info = await WaitForJobAsync(jobId, "query", options.PollInterval, options.Timeout, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -344,9 +346,9 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
             };
             using var _ = await SendAsync(request, sync: false, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is HttpRequestException or SalesforceApiException or TaskCanceledException)
+        catch (Exception e) when (e is not (OutOfMemoryException or StackOverflowException))
         {
-            // Best effort: the job finishes on its own.
+            // Best effort, without hiding the cancellation: the job finishes on its own.
         }
     }
 

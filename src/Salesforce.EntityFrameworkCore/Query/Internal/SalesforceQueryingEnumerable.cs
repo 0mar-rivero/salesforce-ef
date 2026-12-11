@@ -405,6 +405,7 @@ public class SalesforceQueryingEnumerable<T>(
                 { IsCount: true } or { CountsRows: true } => "counted (Count, Any)",
                 _ when _soql.IsAggregate => "grouped or aggregated",
                 { Offset: not null } => "paged with Skip (OFFSET)",
+                { UserMode: true } => "run in user mode (WITH USER_MODE)",
                 _ when _soql.Projection.Any(f => f.Subquery != null) => "combined with child relationships (Include of a collection, or a subquery in Select)",
                 _ when _soql.Projection.Any(f => f.PolymorphicType != null) => "combined with polymorphic parents (TYPEOF)",
                 _ when _soql.Projection.Any(f => f.ProviderClrType == typeof(byte[])) => "reading binary (base64) fields",
@@ -431,14 +432,10 @@ public class SalesforceQueryingEnumerable<T>(
 
         private async Task<IReadOnlyList<JsonElement>> ReadBulkChunkAsync(bool async)
         {
-            var records = new List<JsonElement>();
-            while (records.Count < BulkChunkSize
-                   && (async
-                       ? await _bulkRows!.MoveNextAsync().ConfigureAwait(false)
-                       : Task.Run(() => _bulkRows!.MoveNextAsync().AsTask()).GetAwaiter().GetResult()))
-            {
-                records.Add(ToRecord(_bulkRows!.Current));
-            }
+            // Synchronously: one blocking hop per chunk, not per row.
+            var records = async
+                ? await ReadChunkAsync().ConfigureAwait(false)
+                : Task.Run(ReadChunkAsync).GetAwaiter().GetResult();
 
             // Logged once the job has run and its first results are read.
             if (_bulkStopwatch != null)
@@ -451,56 +448,74 @@ public class SalesforceQueryingEnumerable<T>(
             }
 
             return records;
-        }
 
-        internal static JsonElement ToRecord(IReadOnlyDictionary<string, string?> row)
-        {
-            var record = new System.Text.Json.Nodes.JsonObject();
-            foreach (var (column, value) in row)
+            async Task<List<JsonElement>> ReadChunkAsync()
             {
-                var target = record;
-                var segments = column.Split('.');
-                for (var i = 0; i < segments.Length - 1; i++)
+                var chunk = new List<JsonElement>();
+                while (chunk.Count < BulkChunkSize && await _bulkRows!.MoveNextAsync().ConfigureAwait(false))
                 {
-                    if (target[segments[i]] is not System.Text.Json.Nodes.JsonObject nested)
-                    {
-                        target[segments[i]] = nested = new System.Text.Json.Nodes.JsonObject();
-                    }
-
-                    target = nested;
+                    chunk.Add(SalesforceBulkRecords.ToRecord(_bulkRows.Current));
                 }
 
-                target[segments[^1]] = value;
+                return chunk;
+            }
+        }
+    }
+}
+
+/// <summary>Bulk API query rows as the records a REST query returns.</summary>
+public static class SalesforceBulkRecords
+{
+    /// <summary>Relationship fields (<c>Account.Name</c>) as nested objects; a parent with no values as null.</summary>
+    public static JsonElement ToRecord(IReadOnlyDictionary<string, string?> row)
+    {
+        // Case-insensitive, as field names are: Account.Name and account.Industry are the same parent.
+        var options = new System.Text.Json.Nodes.JsonNodeOptions { PropertyNameCaseInsensitive = true };
+        var record = new System.Text.Json.Nodes.JsonObject(options);
+        foreach (var (column, value) in row)
+        {
+            var target = record;
+            var segments = column.Split('.');
+            for (var i = 0; i < segments.Length - 1; i++)
+            {
+                if (target[segments[i]] is not System.Text.Json.Nodes.JsonObject nested)
+                {
+                    target[segments[i]] = nested = new System.Text.Json.Nodes.JsonObject(options);
+                }
+
+                target = nested;
             }
 
-            NullEmptyParents(record);
-            return JsonSerializer.SerializeToElement(record);
+            target[segments[^1]] = value;
+        }
 
-            // REST queries return a missing parent as null, not as an object of nulls.
-            static bool NullEmptyParents(System.Text.Json.Nodes.JsonObject node)
+        NullEmptyParents(record);
+        return JsonSerializer.SerializeToElement(record);
+
+        // REST queries return a missing parent as null, not as an object of nulls.
+        static bool NullEmptyParents(System.Text.Json.Nodes.JsonObject node)
+        {
+            var empty = true;
+            foreach (var (name, value) in node.ToList())
             {
-                var empty = true;
-                foreach (var (name, value) in node.ToList())
+                if (value is System.Text.Json.Nodes.JsonObject nested)
                 {
-                    if (value is System.Text.Json.Nodes.JsonObject nested)
+                    if (NullEmptyParents(nested))
                     {
-                        if (NullEmptyParents(nested))
-                        {
-                            node[name] = null;
-                        }
-                        else
-                        {
-                            empty = false;
-                        }
+                        node[name] = null;
                     }
-                    else if (value != null)
+                    else
                     {
                         empty = false;
                     }
                 }
-
-                return empty;
+                else if (value != null)
+                {
+                    empty = false;
+                }
             }
+
+            return empty;
         }
     }
 }

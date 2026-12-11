@@ -164,9 +164,15 @@ public static partial class SalesforceValueReader
             {
                 // Numbers occasionally arrive as strings (and always from Bulk API queries), integers with a fractional
                 // part (42.0) as well.
-                return IsInteger(type)
-                    ? Convert.ChangeType(decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture), type, CultureInfo.InvariantCulture)
-                    : Convert.ChangeType(text, type, CultureInfo.InvariantCulture);
+                if (IsInteger(type))
+                {
+                    var number = decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
+                    return decimal.Truncate(number) == number
+                        ? Convert.ChangeType(number, type, CultureInfo.InvariantCulture)
+                        : throw new FormatException($"'{text}' isn't a whole number, so it can't be read as {type.Name}.");
+                }
+
+                return Convert.ChangeType(text, type, CultureInfo.InvariantCulture);
             }
         }
 

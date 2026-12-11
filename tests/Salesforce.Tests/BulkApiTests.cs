@@ -244,6 +244,31 @@ public class BulkApiTests
     }
 
     [Fact]
+    public async Task A_query_job_canceled_while_being_created_is_aborted()
+    {
+        using var cancel = new CancellationTokenSource();
+        _override = request =>
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                cancel.Cancel();
+            }
+
+            return QueryJob()(request);
+        };
+        await using var services = BuildServices();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in services.GetRequiredService<ISalesforceBulkClient>().QueryAsync("SELECT Id FROM Contact", cancellationToken: cancel.Token))
+            {
+            }
+        });
+
+        Assert.Contains(_requests, r => r.Method == HttpMethod.Patch && r.Path == "jobs/query/750Q/" && r.Body!.Contains("Aborted"));
+    }
+
+    [Fact]
     public async Task A_canceled_query_job_is_aborted()
     {
         using var cancel = new CancellationTokenSource();

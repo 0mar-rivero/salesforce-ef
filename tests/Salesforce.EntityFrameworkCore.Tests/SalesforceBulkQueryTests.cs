@@ -122,6 +122,52 @@ public class SalesforceBulkQueryTests
     }
 
     [Fact]
+    public async Task BulkUpsertAsync_rejects_duplicate_external_Ids_and_sends_read_only_ones()
+    {
+        var jobs = new List<IReadOnlyList<IReadOnlyDictionary<string, object?>>>();
+        Bulk.RunBulkJobAsync(Arg.Any<SalesforceBulkJob>(), Arg.Any<IReadOnlyList<IReadOnlyDictionary<string, object?>>>(),
+                Arg.Any<SalesforceBulkOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var records = call.Arg<IReadOnlyList<IReadOnlyDictionary<string, object?>>>();
+                jobs.Add(records);
+                return new SalesforceBulkResult(["750JOB"], records.Select(r => new SalesforceBulkRecord("00QA", true, null,
+                    r.ToDictionary(f => f.Key, f => SalesforceBulkFormat.Format(f.Value)))).ToList(), [], 0);
+            });
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Contacts.BulkUpsertAsync(
+            [new Contact { Code = "A", LastName = "x" }, new Contact { Code = "A", LastName = "y" }]));
+        Assert.Contains("same 'Code'", exception.Message);
+        Assert.Empty(jobs);
+
+        // An external Id that isn't otherwise saved (BeforeSaveBehavior Ignore) is still sent and matched.
+        var lead = new Lead { Code = "L1", LastName = "x" };
+        Assert.Equal(1, await context.Set<Lead>().BulkUpsertAsync([lead]));
+        Assert.Equal("L1", jobs.Single()[0]["Code__c"]);
+        Assert.Equal("00QA", lead.Id);
+    }
+
+    [Fact]
+    public async Task WithBulkApi_rejects_user_mode_and_reads_relationship_columns_whatever_their_case()
+    {
+        await using var context = CreateContext();
+        var exception = await Assert.ThrowsAsync<NotSupportedException>(() => context.Contacts.WithBulkApi().WithUserMode().ToListAsync());
+        Assert.Contains("WITH USER_MODE", exception.Message);
+
+        var record = Query.Internal.SalesforceBulkRecords.ToRecord(
+            new Dictionary<string, string?> { ["Account.Name"] = "Acme", ["account.Industry"] = "Energy", ["Owner.Name"] = null });
+        Assert.Equal("""{"Account":{"Name":"Acme","Industry":"Energy"},"Owner":null}""", record.GetRawText());
+    }
+
+    [Fact]
+    public void Integers_read_from_text_must_be_whole()
+    {
+        Assert.Equal(42, Storage.Internal.SalesforceValueReader.ReadValue(System.Text.Json.JsonSerializer.SerializeToElement("42.0"), typeof(int)));
+        Assert.ThrowsAny<FormatException>(() => Storage.Internal.SalesforceValueReader.ReadValue(System.Text.Json.JsonSerializer.SerializeToElement("2.5"), typeof(int)));
+    }
+
+    [Fact]
     public async Task BulkUpsertAsync_needs_an_external_Id()
     {
         await using var context = CreateContext();
@@ -147,7 +193,19 @@ public class SalesforceBulkQueryTests
                 b.Property(c => c.Code).HasSalesforceFieldName("Code__c").IsSalesforceExternalId();
                 b.HasOne(c => c.Account).WithMany(a => a.Contacts).HasForeignKey(c => c.AccountId);
             });
+            modelBuilder.Entity<Lead>(b =>
+            {
+                b.Property(l => l.Code).HasSalesforceFieldName("Code__c").IsSalesforceExternalId()
+                    .Metadata.SetBeforeSaveBehavior(Microsoft.EntityFrameworkCore.Metadata.PropertySaveBehavior.Ignore);
+            });
         }
+    }
+
+    private class Lead
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public string? Code { get; set; }
     }
 
     private class Account

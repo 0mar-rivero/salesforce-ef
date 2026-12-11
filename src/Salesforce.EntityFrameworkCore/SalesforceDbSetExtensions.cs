@@ -261,11 +261,18 @@ public static class SalesforceDbSetExtensions
             }
 
             var fields = InsertFields(entityType, key, entity);
-            if (externalId != null
-                && !fields.Keys.Any(f => string.Equals(f, externalId.GetSalesforceFieldName(), StringComparison.OrdinalIgnoreCase)))
+            if (externalId != null)
             {
-                throw new InvalidOperationException(
-                    $"A '{entityType.DisplayName()}' to bulk upsert has no '{externalId.Name}': its external Id must be set.");
+                // Read directly: the external Id is sent whatever its save behavior (as Upsert does).
+                var externalIdValue = externalId.GetGetter().GetClrValueUsingContainingEntity(entity);
+                if (externalIdValue is null or "")
+                {
+                    throw new InvalidOperationException(
+                        $"A '{entityType.DisplayName()}' to bulk upsert has no '{externalId.Name}': its external Id must be set.");
+                }
+
+                fields.Remove(externalId.GetSalesforceFieldName());
+                fields[externalId.GetSalesforceFieldName()] = SalesforceDatabase.ToSalesforceValue(externalId, externalIdValue);
             }
 
             if (!fields.Keys.Any(f => string.Equals(f, "RecordTypeId", StringComparison.OrdinalIgnoreCase))
@@ -292,6 +299,14 @@ public static class SalesforceDbSetExtensions
             }
 
             queue.Enqueue((entity, key));
+        }
+
+        // Results are matched by external Id: two entities with the same one would be the same record.
+        if (externalId != null && pending.FirstOrDefault(p => p.Value.Count > 1) is { Value: not null } duplicate)
+        {
+            throw new InvalidOperationException(
+                $"Several '{set.EntityType.DisplayName()}' entities to bulk upsert have the same '{externalId.Name}' ({duplicate.Key}): "
+                + "each external Id can be upserted once per call.");
         }
 
         var objectName = set.EntityType.GetSalesforceObjectName();
