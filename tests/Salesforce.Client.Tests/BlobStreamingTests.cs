@@ -1,0 +1,98 @@
+using System.Net;
+using System.Text;
+using Microsoft.Extensions.DependencyInjection;
+using Salesforce.Client.Configuration;
+
+namespace Salesforce.Client.Tests;
+
+/// <summary>Binary content streamed down (OpenBlobAsync) and up (CreateWithBlobAsync, multipart).</summary>
+public class BlobStreamingTests
+{
+    private readonly List<(HttpMethod Method, string Path, string? ContentType, string? Body)> _requests = [];
+    private int _tokens;
+    private Func<HttpRequestMessage, HttpResponseMessage> _respond = _ => new HttpResponseMessage(HttpStatusCode.OK);
+
+    private ServiceProvider BuildServices()
+        => new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://acme.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "key", ClientSecret = "secret" };
+            })
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new StubHandler(async request =>
+            {
+                if (request.RequestUri!.AbsolutePath == "/services/oauth2/token")
+                {
+                    _tokens++;
+                    return Json(HttpStatusCode.OK, """{"access_token":"t","instance_url":"https://acme.my.salesforce.com"}""");
+                }
+
+                _requests.Add((request.Method, request.RequestUri.AbsolutePath, request.Content?.Headers.ContentType?.MediaType,
+                    request.Content == null ? null : await request.Content.ReadAsStringAsync()));
+                return _respond(request);
+            })))
+            .BuildServiceProvider();
+
+    [Fact]
+    public async Task Blobs_are_streamed_from_the_field_resource()
+    {
+        var content = Enumerable.Range(0, 100_000).Select(i => (byte)i).ToArray();
+        _respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(content) };
+        await using var services = BuildServices();
+
+        await using var stream = await services.GetRequiredService<ISalesforceClient>().OpenBlobAsync("ContentVersion", "068A", "VersionData");
+        using var copy = new MemoryStream();
+        await stream.CopyToAsync(copy);
+
+        Assert.Equal(content, copy.ToArray());
+        Assert.Equal("/services/data/v67.0/sobjects/ContentVersion/068A/VersionData", _requests.Single().Path);
+        Assert.False(stream.CanSeek);
+    }
+
+    [Fact]
+    public async Task Records_with_blobs_are_created_with_a_multipart_request()
+    {
+        _respond = _ => Json(HttpStatusCode.Created, """{"id":"068NEW","success":true,"errors":[]}""");
+        await using var services = BuildServices();
+
+        var id = await services.GetRequiredService<ISalesforceClient>().CreateWithBlobAsync(
+            "ContentVersion", new Dictionary<string, object?> { ["Title"] = "Q3", ["PathOnClient"] = "q3.txt" },
+            "VersionData", new MemoryStream(Encoding.UTF8.GetBytes("file body")), "q3.txt");
+
+        Assert.Equal("068NEW", id);
+        var request = _requests.Single();
+        Assert.Equal("/services/data/v67.0/sobjects/ContentVersion/", request.Path);
+        Assert.Equal("multipart/form-data", request.ContentType);
+        Assert.Contains("name=entity_content", request.Body);
+        Assert.Contains("""{"Title":"Q3","PathOnClient":"q3.txt"}""", request.Body);
+        Assert.Contains("name=VersionData; filename=q3.txt", request.Body);
+        Assert.Contains("file body", request.Body);
+    }
+
+    [Fact]
+    public async Task A_streamed_upload_is_not_resent_after_a_401()
+    {
+        _respond = _ => Json(HttpStatusCode.Unauthorized, """[{"message":"Session expired or invalid","errorCode":"INVALID_SESSION_ID"}]""");
+        await using var services = BuildServices();
+
+        var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => services.GetRequiredService<ISalesforceClient>()
+            .CreateWithBlobAsync("ContentVersion", new Dictionary<string, object?>(), "VersionData", new MemoryStream([1, 2, 3]), "a.bin"));
+
+        Assert.Equal("INVALID_SESSION_ID", exception.ErrorCode);
+        Assert.Single(_requests);
+        Assert.Equal(1, _tokens);
+    }
+
+    private static HttpResponseMessage Json(HttpStatusCode status, string json)
+        => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private sealed class StubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await respond(request);
+            response.RequestMessage = request;
+            return response;
+        }
+    }
+}

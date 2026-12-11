@@ -28,8 +28,7 @@ public interface ISalesforceClient
     /// The org's limits (<c>limits</c> resource), e.g. <c>DailyApiRequests</c>, by name. Reading them doesn't count
     /// against the daily API request limit.
     /// </summary>
-    Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)
-        => throw new NotSupportedException($"{GetType().Name} doesn't read the org's limits.");
+    Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);
@@ -44,8 +43,7 @@ public interface ISalesforceClient
     /// Opens the content of a record's binary field (<c>sobjects/{Object}/{Id}/{Field}</c>, e.g. a ContentVersion's
     /// <c>VersionData</c>) as a stream, without loading it into memory. Dispose the stream to release the connection.
     /// </summary>
-    Task<Stream> OpenBlobAsync(string objectName, string id, string fieldName, CancellationToken cancellationToken = default)
-        => throw new NotSupportedException($"{GetType().Name} doesn't stream binary content.");
+    Task<Stream> OpenBlobAsync(string objectName, string id, string fieldName, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Creates a record whose binary field (e.g. ContentVersion's <c>VersionData</c>) is sent from a stream as a multipart
@@ -57,8 +55,7 @@ public interface ISalesforceClient
         string blobFieldName,
         Stream content,
         string fileName,
-        CancellationToken cancellationToken = default)
-        => throw new NotSupportedException($"{GetType().Name} doesn't upload binary content from streams.");
+        CancellationToken cancellationToken = default);
 
     /// <summary>Creates a record and returns its new Salesforce ID.</summary>
     Task<string> CreateAsync(

@@ -295,7 +295,22 @@ Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls (`T
 
 ### Binary fields
 
-Binary (base64) fields such as `ContentVersion.VersionData` or `Attachment.Body` map to `byte[]`. Queries return them as a link to the content, so the provider downloads each non-null value: one extra request per record, so select them only when needed (e.g. project the other fields for lists). Inserts and updates send the content as base64 in the composite request, which limits it to what a JSON request can carry (Salesforce documents about 37 MB for `ContentVersion`); larger files need a multipart upload, which isn't supported yet. SOQL can't filter or sort by binary fields.
+Binary (base64) fields such as `ContentVersion.VersionData` or `Attachment.Body` map to `byte[]`. Queries return them as a link to the content, so the provider downloads each non-null value: one extra request per record, so select them only when needed (e.g. project the other fields for lists). Inserts and updates send the content as base64 in the composite request, which limits it to what a JSON request can carry (Salesforce documents about 37 MB for `ContentVersion`). SOQL can't filter or sort by binary fields.
+
+For large files, stream the content instead of loading it into memory:
+
+```csharp
+// Upload: a multipart insert (up to 2 GB), sent right away; the entity is then tracked with its new Id.
+await using var file = File.OpenRead("q3-report.pdf");
+var version = new ContentVersion { Title = "Q3 report", PathOnClient = "q3-report.pdf" };
+await context.ContentVersions.AddWithBinaryAsync(version, v => v.VersionData, file, "q3-report.pdf");
+
+// Download: query the other fields without the binary property, then open the content as a stream.
+await using var content = await context.ContentVersions.OpenBinaryAsync(version.Id, v => v.VersionData);
+await content.CopyToAsync(destination);
+```
+
+`AddWithBinaryAsync` creates the record immediately, not in `SaveChanges`; the binary property stays null, and store-generated fields (such as `ContentDocumentId`) aren't read back, so query them if needed. A streamed upload is sent once: it isn't retried, even after an expired session.
 
 ### Search (SOSL)
 
@@ -534,7 +549,7 @@ It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push perm
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
 - The packages are published as `Sussman.*` (`Sussman.EntityFrameworkCore.Salesforce`, `Sussman.Salesforce.Client`, ...). Nothing was published under the earlier `Salesforce.*` IDs; code needs no changes, since the namespaces are unchanged.
-- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync` and `SearchAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them. (`GetLimitsAsync` has a default implementation that throws `NotSupportedException`.)
+- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync`, `SearchAsync`, `GetLimitsAsync`, `OpenBlobAsync` and `CreateWithBlobAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them. (They're plain interface members rather than default implementations, so that mocking libraries can substitute them.)
 - `[Flags]` enums map to multi-select picklists (values separated by `;`, blank as `0`; only single-bit members are values). A `[Flags]` enum used for a single-select picklist must drop `[Flags]`: values such as `None = 0` no longer read. `ValidateSalesforceModelAsync` reports a multi-select picklist mapped to an enum without `[Flags]`, and a `[Flags]` enum or string collection mapped to another type of field. The scaffolder generates `string[]` for multi-select picklists instead of `string`.
 - Saves that don't fit one composite request now use sObject Collections by default. Store-generated values of those records are read back in a separate request after the write commits: if that read fails, the save still succeeds but the values (such as a `LastModifiedDate` concurrency token) aren't refreshed. Opt out with `UseSObjectCollectionsForLargeSaves(false)`.
 - Polymorphic lookups are union properties (`[SalesforcePolymorphic]`), replacing one navigation per parent type (`WhatAccount`, `WhatOpportunity`) and `IsSalesforcePolymorphic()`, which was removed. Re-scaffold, or replace the navigations with a union property.
