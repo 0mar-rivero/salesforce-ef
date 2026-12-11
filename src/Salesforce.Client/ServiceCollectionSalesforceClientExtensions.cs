@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
 using Polly;
+using Polly.Timeout;
 using Salesforce.Client.Auth;
 using Salesforce.Client.Configuration;
 
@@ -88,7 +89,11 @@ public static class ServiceCollectionSalesforceClientExtensions
                 {
                     var resilience = context.ServiceProvider.GetRequiredService<IOptions<SalesforceConfig>>().Value.Resilience;
 
-                    pipeline.AddTimeout(resilience.TotalTimeout);
+                    // Streamed uploads (large files) are sent within the request: they get UploadTimeout instead.
+                    pipeline.AddTimeout(new TimeoutStrategyOptions
+                    {
+                        TimeoutGenerator = args => ValueTask.FromResult(IsUpload(args.Context) ? resilience.UploadTimeout : resilience.TotalTimeout)
+                    });
 
                     if (resilience.MaxRetryAttempts > 0)
                     {
@@ -105,7 +110,10 @@ public static class ServiceCollectionSalesforceClientExtensions
                         pipeline.AddRetry(retry);
                     }
 
-                    pipeline.AddTimeout(resilience.AttemptTimeout);
+                    pipeline.AddTimeout(new TimeoutStrategyOptions
+                    {
+                        TimeoutGenerator = args => ValueTask.FromResult(IsUpload(args.Context) ? resilience.UploadTimeout : resilience.AttemptTimeout)
+                    });
                 });
 
             client.AddHttpMessageHandler(ActivatorUtilities.GetServiceOrCreateInstance<SalesforceAuthDelegatingHandler>);
@@ -113,4 +121,8 @@ public static class ServiceCollectionSalesforceClientExtensions
             return services;
         }
     }
+
+    private static bool IsUpload(ResilienceContext context)
+        => context.GetRequestMessage() is { } request
+           && request.Options.TryGetValue(SalesforceRequestOptions.NotReplayable, out var notReplayable) && notReplayable;
 }

@@ -25,9 +25,3 @@ public interface ISalesforceUserContext
     /// </summary>
     ValueTask<SalesforceToken?> GetAccessTokenAsync(CancellationToken cancellationToken) => ValueTask.FromResult<SalesforceToken?>(null);
 }
-
-/// <summary>Request options used to pass the user context from <see cref="SalesforceClient"/> to the authentication handler.</summary>
-public static class SalesforceRequestOptions
-{
-    public static readonly HttpRequestOptionsKey<ISalesforceUserContext> UserContext = new("Salesforce.UserContext");
-}

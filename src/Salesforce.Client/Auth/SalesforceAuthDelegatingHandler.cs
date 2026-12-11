@@ -48,6 +48,13 @@ public class SalesforceAuthDelegatingHandler(
             return response;
         }
 
+        // A streamed upload can't be sent again; drop the rejected token so the next request gets a new one.
+        if (IsNotReplayable(request))
+        {
+            await cache.RemoveAsync(source.CacheKey!, cancellationToken).ConfigureAwait(false);
+            return response;
+        }
+
         // The cached token was most likely revoked or expired early; refresh it and retry once.
         response.Dispose();
 
@@ -88,6 +95,12 @@ public class SalesforceAuthDelegatingHandler(
             return response;
         }
 
+        if (IsNotReplayable(request))
+        {
+            Wait(() => cache.RemoveAsync(source.CacheKey!, cancellationToken).AsTask(), cancellationToken);
+            return response;
+        }
+
         response.Dispose();
 
         token = Wait(() => source.Fetch(cancellationToken), cancellationToken);
@@ -119,6 +132,10 @@ public class SalesforceAuthDelegatingHandler(
             request.RequestUri = new UriBuilder(uri) { Scheme = instance.Scheme, Host = instance.Host, Port = instance.Port }.Uri;
         }
     }
+
+    /// <summary>A streamed upload: its content was consumed, so a retry would send nothing.</summary>
+    private static bool IsNotReplayable(HttpRequestMessage request)
+        => request.Options.TryGetValue(SalesforceRequestOptions.NotReplayable, out var notReplayable) && notReplayable;
 
     private static HttpRequestMessage CloneRequest(HttpRequestMessage request)
     {
