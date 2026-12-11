@@ -7,8 +7,8 @@ namespace Salesforce.EntityFrameworkCore.Query.Internal;
 
 /// <summary>
 /// Compiles an <c>ExecuteUpdate</c> value computed from the record (<c>o =&gt; o.Amount * 1.1m</c>,
-/// <c>c =&gt; c.FirstName + " " + c.LastName</c>, <c>c =&gt; c.Account.Name</c>) into a client-side function of the
-/// fields it reads, which the update queries along with the Ids.
+/// <c>c =&gt; c.FirstName + " " + c.LastName</c>, <c>o =&gt; o.Name.Length</c>) into a client-side function of the
+/// record's fields it reads, which the update queries along with the Ids.
 /// </summary>
 internal static class ComputedValues
 {
@@ -43,13 +43,29 @@ internal static class ComputedValues
 
         public string? Error { get; private set; }
 
+        // A field (o.Name) is an input; a member of a field (o.Name.Length, o.CloseDate.Year) is computed from it.
         protected override Expression VisitMember(MemberExpression node)
-            => IsOnEntity(node) ? Input(node) : base.VisitMember(node);
+            => IsOnEntity(node) && IsField(node) ? Input(node) : base.VisitMember(node);
 
         protected override Expression VisitMethodCall(MethodCallExpression node)
-            => node.Method.DeclaringType == typeof(EF) && node.Method.Name == nameof(EF.Property) && IsOnEntity(node.Arguments[0])
-                ? Input(node)
-                : base.VisitMethodCall(node);
+        {
+            if (node.Method.DeclaringType == typeof(EF) && node.Method.Name == nameof(EF.Property) && IsOnEntity(node.Arguments[0]))
+            {
+                return Input(node);
+            }
+
+            // EF.Functions only mean something in SOQL.
+            if (node.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions) || node.Method.DeclaringType == typeof(DbFunctionsExtensions)
+                || node.Arguments.Any(a => a.Type == typeof(DbFunctions)) || node.Object?.Type == typeof(DbFunctions))
+            {
+                Error ??= $"'{node.Method.Name}' can only be used in a query's SOQL, not to compute a value on the client.";
+                return Expression.Default(node.Type);
+            }
+
+            return base.VisitMethodCall(node);
+        }
+
+        private bool IsField(Expression member) => translator.TranslateField(member) is { IsPlainField: true, Property: not null };
 
         protected override Expression VisitExtension(Expression node)
         {
@@ -69,12 +85,12 @@ internal static class ComputedValues
             }
         }
 
-        /// <summary>A field of the record (or of a parent), read from the queried record.</summary>
+        /// <summary>A field of the record, read from the queried record.</summary>
         private Expression Input(Expression member)
         {
             if (translator.TranslateField(member) is not { IsPlainField: true, Property: not null } field)
             {
-                Error ??= $"'{member}' isn't a field of the record or of one of its parents.";
+                Error ??= $"'{member}' isn't a field of the record.";
                 return Expression.Default(member.Type);
             }
 

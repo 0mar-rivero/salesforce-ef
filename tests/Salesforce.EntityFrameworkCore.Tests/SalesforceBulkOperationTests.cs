@@ -173,6 +173,66 @@ public class SalesforceBulkOperationTests
     }
 
     [Fact]
+    public async Task Members_of_fields_are_computed_on_the_client_in_the_invariant_culture()
+    {
+        ReturnsRecords("""{"Id":"006A","Amount":2.5,"Name":"Big","CloseDate":"2026-12-01"}""");
+        await using var context = CreateContext();
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+        try
+        {
+            await context.Opportunities.ExecuteUpdateAsync(s => s
+                .SetProperty(o => o.Name, o => o.Name!.Length + " / " + o.CloseDate.Year + " / " + o.Amount.ToString()));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = culture;
+        }
+
+        Assert.StartsWith("SELECT Id, Name, CloseDate, Amount FROM Opportunity", Assert.Single(_executedSoql));
+        Assert.Equal("3 / 2026 / 2.5", _updates.Single().Single().Fields["Name"]);
+    }
+
+    [Fact]
+    public void Salesforce_functions_in_values_fail_at_translation()
+    {
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            context.Opportunities.ExecuteUpdate(s => s.SetProperty(o => o.Amount, o => EF.Functions.ConvertCurrency(o.Amount))));
+
+        Assert.Contains("'ConvertCurrency' can only be used in a query's SOQL", exception.InnerException?.Message ?? exception.Message);
+        Assert.Empty(_executedSoql);
+    }
+
+    [Fact]
+    public async Task Records_returned_twice_are_changed_once()
+    {
+        ReturnsRecords("""{"Id":"006A","Name":"a"}""", """{"Id":"006A","Name":"a"}""", """{"Id":"006B","Name":"b"}""");
+        await using var context = CreateContext();
+
+        Assert.Equal(2, await context.Opportunities.ExecuteUpdateAsync(s => s.SetProperty(o => o.Name, o => o.Name + "!")));
+        Assert.Equal(2, await context.Opportunities.ExecuteDeleteAsync());
+
+        Assert.Equal(["006A", "006B"], _updates.Single().Select(r => r.Id));
+        Assert.Equal(["006A", "006B"], _deletes.Single());
+    }
+
+    [Fact]
+    public async Task Any_failing_computation_names_the_record()
+    {
+        ReturnsRecords("""{"Id":"006A","Name":"Big"}""");
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            context.Opportunities.ExecuteUpdateAsync(s => s.SetProperty(o => o.Name, o => o.Name!.Substring(0, 10))));
+
+        Assert.Contains("for record '006A' failed", exception.Message);
+        Assert.IsType<ArgumentOutOfRangeException>(exception.InnerException);
+        Assert.Empty(_updates);
+    }
+
+    [Fact]
     public void Values_from_a_parent_fail_clearly()
     {
         using var context = new ContactContext(new DbContextOptionsBuilder<ContactContext>().UseSalesforce(_client).Options);

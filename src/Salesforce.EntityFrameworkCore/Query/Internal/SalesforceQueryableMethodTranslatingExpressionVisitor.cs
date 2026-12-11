@@ -1056,10 +1056,29 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             ? new SoqlBulkOperationExpression(SoqlBulkOperationKind.Delete, idQuery, [], UsesBulkApi)
             : NotTranslated("ExecuteDelete");
 
+    /// <summary>Whether a setter's value reads a navigation (an entity of the model).</summary>
+    private bool ReadsParent(Expression value)
+    {
+        var finder = new NavigationFinder(QueryCompilationContext.Model);
+        finder.Visit(value);
+        return finder.Found;
+    }
+
+    private sealed class NavigationFinder(IModel model) : ExpressionVisitor
+    {
+        public bool Found { get; private set; }
+
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            Found |= model.FindEntityType(node.Type) != null;
+            return base.VisitMember(node);
+        }
+    }
+
     protected override Expression? TranslateExecuteUpdate(ShapedQueryExpression source, IReadOnlyList<ExecuteUpdateSetter> setters)
     {
         // A value reading a parent (c => c.Account.Name) makes EF Core join the parent into the query itself.
-        if (source.ShaperExpression is not StructuralTypeShaperExpression)
+        if (source.ShaperExpression is not StructuralTypeShaperExpression && setters.Any(s => ReadsParent(s.ValueExpression)))
         {
             AddTranslationErrorDetails(
                 "ExecuteUpdate values can be computed from the record's own fields (o => o.Amount * 2, c => c.AccountId), not from its parents' "
