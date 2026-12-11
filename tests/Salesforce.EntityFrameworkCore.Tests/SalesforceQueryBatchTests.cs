@@ -129,6 +129,14 @@ public class SalesforceQueryBatchTests
         Assert.Empty(_composites);
     }
 
+    [Fact]
+    public async Task The_contexts_client_is_available_for_other_calls()
+    {
+        await using var context = CreateContext();
+
+        Assert.Same(_client, context.Database.GetSalesforceClient());
+    }
+
     private sealed class Counter
     {
         private int _value;

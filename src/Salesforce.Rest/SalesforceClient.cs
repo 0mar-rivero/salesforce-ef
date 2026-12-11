@@ -57,6 +57,27 @@ public interface ISalesforceClient
         string fileName,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Calls an Apex REST endpoint (a class with <c>@RestResource(urlMapping='/orders/*')</c>), e.g.
+    /// <c>CallApexAsync&lt;Order&gt;(HttpMethod.Get, "orders/42")</c>: <c>/services/apexrest/orders/42</c>, with
+    /// <paramref name="body"/> sent as JSON. Returns the JSON response read as <typeparamref name="TResult"/>, or default
+    /// for an empty one.
+    /// </summary>
+    Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Calls an Apex REST endpoint whose response isn't read (see <see cref="CallApexAsync{TResult}"/>).</summary>
+    Task CallApexAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs an invocable action once per input (up to 200 in one call): an autolaunched Flow (<c>custom/flow/My_Flow</c>),
+    /// an <c>@InvocableMethod</c> Apex class (<c>custom/apex/MyClass</c>), or a standard action (<c>standard/chatterPost</c>).
+    /// Returns one result per input, in order; failed inputs don't throw: check <see cref="SalesforceActionResult.IsSuccess"/>.
+    /// </summary>
+    Task<IReadOnlyList<SalesforceActionResult>> InvokeActionAsync(
+        string action,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> inputs,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Creates a record and returns its new Salesforce ID.</summary>
     Task<string> CreateAsync(
         string objectName,
@@ -200,6 +221,70 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
 
     private sealed record SearchResponseDto(
         [property: JsonPropertyName("searchRecords")] IReadOnlyList<JsonElement>? SearchRecords);
+
+    /// <summary>The most inputs one invocable action call takes.</summary>
+    public const int MaxActionInputs = 200;
+
+    public async Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
+    {
+        using var response = await SendApexAsync(method, path, body, cancellationToken).ConfigureAwait(false);
+        var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        return string.IsNullOrWhiteSpace(text) ? default : JsonSerializer.Deserialize<TResult>(text);
+    }
+
+    public async Task CallApexAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
+    {
+        using var _ = await SendApexAsync(method, path, body, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<HttpResponseMessage> SendApexAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(method);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        // Stays under /services/apexrest/: no absolute URL, and no ".." segment in the path (the query string may have dots).
+        var pathOnly = path.Split('?', 2)[0];
+        if (path.Contains("://", StringComparison.Ordinal) || pathOnly.Split('/').Any(segment => segment is ".." or "."))
+        {
+            throw new ArgumentException("The path is relative to /services/apexrest/, e.g. \"orders/42\".", nameof(path));
+        }
+
+        // Apex REST lives beside the versioned data API: /services/apexrest/...
+        using var request = new HttpRequestMessage(method, "/services/apexrest/" + path.TrimStart('/'));
+        if (body != null)
+        {
+            request.Content = JsonContent.Create(body, body.GetType());
+        }
+
+        return await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<SalesforceActionResult>> InvokeActionAsync(
+        string action,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> inputs,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(action);
+        ArgumentNullException.ThrowIfNull(inputs);
+        if (inputs.Count is 0 or > MaxActionInputs)
+        {
+            throw new ArgumentException($"An invocable action takes between 1 and {MaxActionInputs} inputs, but {inputs.Count} were given.", nameof(inputs));
+        }
+
+        var segments = action.Trim('/').Split('/');
+        if (segments.Length is < 2 or > 3 || segments.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException(
+                "The action is its type and name, e.g. \"custom/flow/My_Flow\", \"custom/apex/MyClass\" or \"standard/chatterPost\".", nameof(action));
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "actions/" + string.Join('/', segments.Select(EscapeSegment)))
+        {
+            Content = JsonContent.Create(new Dictionary<string, object> { ["inputs"] = inputs })
+        };
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        return await ReadJsonAsync<List<SalesforceActionResult>>(response, sync: false, cancellationToken).ConfigureAwait(false)
+               ?? throw new InvalidOperationException("Received an empty invocable action response from Salesforce.");
+    }
 
     public async Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)
     {

@@ -27,7 +27,7 @@ public static class LiveSettings
     public const string ExternalIdFieldVariable = "SALESFORCE_LIVE_EXTERNAL_ID_FIELD";
 
     /// <summary>An Account text field marked External ID (e.g. <c>EfLiveExternalId__c</c>), for the upsert tests.</summary>
-    public static string? ExternalIdField => Environment.GetEnvironmentVariable(ExternalIdFieldVariable) is { Length: > 0 } field ? field : null;
+    public static string? ExternalIdField => Environment.GetEnvironmentVariable(ExternalIdFieldVariable) is { Length: > 0 } name ? name : null;
 
     /// <summary>Records created by live tests are named with this prefix, so leftovers are easy to find.</summary>
     public const string RecordPrefix = "efcore-live-";
@@ -240,6 +240,26 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal(account.Name, Assert.IsType<LiveAccount>(Assert.Single(results[0])).Name);
         Assert.InRange(results.Of<LiveUser>().Count, 1, 3);
         Assert.All(Enumerable.Range(2, 5), i => Assert.Empty(results[i]));
+    }
+
+    [LiveFact]
+    public async Task Flows_and_Apex_REST_are_called()
+    {
+        await using var context = CreateContext();
+        var client = context.Database.GetSalesforceClient();
+
+        // A read-only Flow that Developer Edition orgs include: looks a case up by its number.
+        var results = await client.InvokeFlowAsync("SvcCopilotTmpl__GetCaseByCaseNumber",
+            [new Dictionary<string, object?> { ["caseNumber"] = "no such case" }]);
+        var result = Assert.Single(results);
+        Assert.True(result.IsSuccess, string.Join("; ", result.Errors?.Select(e => e.Message) ?? []));
+        Assert.Equal("Finished", result.GetOutput<string>("Flow__InterviewStatus"));
+        Assert.Null(result.GetOutput<System.Text.Json.JsonElement?>("caseRecord"));
+
+        // Apex REST: an unmapped URL is Salesforce's NOT_FOUND, not a 404 page of another path.
+        var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => client.CallApexAsync(HttpMethod.Get, "efcore-live/" + _runName));
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, exception.StatusCode);
+        Assert.Equal("NOT_FOUND", exception.ErrorCode);
     }
 
     [LiveFact]
