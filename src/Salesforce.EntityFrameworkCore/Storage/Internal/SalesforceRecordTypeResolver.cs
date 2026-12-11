@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 using Salesforce.EntityFrameworkCore.Query.Internal;
 
 namespace Salesforce.EntityFrameworkCore.Storage.Internal;

@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Salesforce.Client\Salesforce.Client.csproj" />
+    <ProjectReference Include="..\Salesforce.Rest\Salesforce.Rest.csproj" />
   </ItemGroup>
 
 </Project>

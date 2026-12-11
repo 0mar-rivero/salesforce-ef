@@ -1,6 +1,7 @@
-using Salesforce.Client;
-using Salesforce.Client.Configuration;
+using Salesforce.Rest;
+using Salesforce.Configuration;
 using Salesforce.Client.Sample;
+using Salesforce;
 
 var x = AuthenticationFlowType.ClientCredentials.ToString();
 

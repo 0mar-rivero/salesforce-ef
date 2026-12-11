@@ -3,7 +3,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 using Salesforce.EntityFrameworkCore.Diagnostics.Internal;
 using Salesforce.EntityFrameworkCore.Storage.Internal;
 
@@ -208,10 +209,7 @@ public static class SalesforceDbSetExtensions
             return 0;
         }
 
-        if (set.GetService<ISalesforceClient>() is not ISalesforceBulkClient bulk)
-        {
-            throw new NotSupportedException("The Salesforce client doesn't implement ISalesforceBulkClient, which the Bulk API needs.");
-        }
+        var bulk = set.GetService<SalesforceBulkClientAccessor>().Client;
 
         var context = set.GetService<ICurrentDbContext>().Context;
         var resolver = set.GetService<SalesforceRecordTypeResolver>();

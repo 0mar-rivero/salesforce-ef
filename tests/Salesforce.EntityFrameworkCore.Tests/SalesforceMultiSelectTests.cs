@@ -2,7 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using NSubstitute;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 
 namespace Salesforce.EntityFrameworkCore.Tests;
 

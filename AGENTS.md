@@ -15,13 +15,13 @@ This repository is intended to become an Entity Framework Core provider for Sale
 
 Use separate projects for the Salesforce transport/client layer, the EF Core provider layer, and their tests:
 
-- `Salesforce.Client`
-  - Owns Salesforce authentication, HTTP calls, API versioning, SOQL/SOSL execution, REST/Bulk API integration, pagination, retries, and Salesforce error mapping.
+- `Salesforce.Core`, `Salesforce.Rest`, `Salesforce.Bulk` (and one package per further Salesforce API)
+  - Core owns configuration, authentication, the HTTP pipeline (API versioning, retries, limits, telemetry) and error mapping; each API package owns one Salesforce API (REST, Bulk API 2.0, Pub/Sub, ...) and registers its client on `services.AddSalesforce()`.
   - Should not reference EF Core.
 - `SalesforceEFCore`
   - Owns EF Core provider integration, query translation, type mapping, migrations behavior if supported, change tracking/write behavior, and `DbContextOptionsBuilder` extensions.
-  - May depend on `Salesforce.Client`.
-- `Salesforce.Client.Tests`
+  - May depend on the API packages it uses.
+- `Salesforce.Tests`
   - Unit and integration-style tests for the Salesforce client layer.
   - Prefer mocked HTTP handlers for deterministic behavior.
 - `SalesforceEFCore.Tests`

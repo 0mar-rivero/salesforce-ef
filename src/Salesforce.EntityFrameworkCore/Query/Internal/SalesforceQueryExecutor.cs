@@ -1,4 +1,5 @@
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 using Salesforce.EntityFrameworkCore.Query.Expressions;
 
 namespace Salesforce.EntityFrameworkCore.Query.Internal;

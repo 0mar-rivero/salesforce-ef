@@ -1,5 +1,7 @@
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 
 namespace Salesforce.EntityFrameworkCore.Query.Internal;
 
@@ -20,6 +22,10 @@ public class SalesforceQueryContextFactory : IQueryContextFactory
         _salesforceClient = salesforceClient;
         _queryExecutor = queryExecutor;
         _searchBatch = searchBatch ?? new SalesforceSearchBatch();
+
+        // Checked once per context, at its first query (see SalesforceOptionsExtension.ValidateBulkClient).
+        var options = dependencies.CurrentContext.Context.GetService<IDbContextOptions>();
+        options.FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.ValidateBulkClient(options);
     }
 
     public QueryContext Create() => new SalesforceQueryContext(_dependencies, _salesforceClient, _queryExecutor, _searchBatch);

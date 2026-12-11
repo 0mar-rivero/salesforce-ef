@@ -4,7 +4,8 @@ using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.TestModels.Northwind;
 using Salesforce.EntityFrameworkCore.TestUtilities;
 using Microsoft.Extensions.DependencyInjection;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 using NSubstitute;
 using System.Reflection;
 

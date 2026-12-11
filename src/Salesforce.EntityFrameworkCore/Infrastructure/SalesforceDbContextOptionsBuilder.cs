@@ -51,11 +51,24 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     /// Bulk jobs take seconds to minutes (Salesforce queues them), and aren't atomic: each record succeeds or fails on its
     /// own. A failure throws <see cref="DbUpdateException"/> after the job, reporting what was changed.
     /// </remarks>
-    public virtual SalesforceDbContextOptionsBuilder UseBulkApi(int minimumRecords = 10_000, Salesforce.Client.SalesforceBulkOptions? options = null)
+    public virtual SalesforceDbContextOptionsBuilder UseBulkApi(int minimumRecords = 10_000, Salesforce.Bulk.SalesforceBulkOptions? options = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minimumRecords);
         var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
         ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithBulkApi(minimumRecords, options));
+        return this;
+    }
+
+    /// <summary>
+    /// The Bulk API client of the connection passed to <c>UseSalesforce(client)</c>, for the Bulk API features
+    /// (<c>UseBulkApi</c>, <c>WithBulkApi</c>, <c>BulkInsertAsync</c>). Not needed with <c>UseSalesforce(config)</c> or clients
+    /// registered with <c>AddSalesforce().AddBulkClient()</c>.
+    /// </summary>
+    public virtual SalesforceDbContextOptionsBuilder UseBulkClient(Salesforce.Bulk.ISalesforceBulkClient bulkClient)
+    {
+        ArgumentNullException.ThrowIfNull(bulkClient);
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithBulkClient(bulkClient));
         return this;
     }
 }

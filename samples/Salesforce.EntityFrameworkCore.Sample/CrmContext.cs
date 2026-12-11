@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Salesforce.EntityFrameworkCore;
+using Salesforce;
+using Salesforce.Rest;
 
 namespace Salesforce.EntityFrameworkCore.Sample;
 

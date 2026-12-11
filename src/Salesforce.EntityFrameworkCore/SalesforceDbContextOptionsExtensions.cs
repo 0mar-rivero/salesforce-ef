@@ -1,7 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
-using Salesforce.Client;
-using Salesforce.Client.Configuration;
+using Salesforce.Bulk;
+using Salesforce.Rest;
+using Salesforce.Configuration;
 using Salesforce.EntityFrameworkCore.Infrastructure;
 using Salesforce.EntityFrameworkCore.Infrastructure.Internal;
 

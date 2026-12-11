@@ -1,0 +1,512 @@
+using System.Globalization;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.DependencyInjection;
+using Salesforce.Authentication;
+
+namespace Salesforce.Bulk;
+
+/// <summary>A Bulk API 2.0 ingest operation.</summary>
+public enum SalesforceBulkOperation
+{
+    Insert,
+    Update,
+    Upsert,
+    Delete,
+
+    /// <summary>Deletes records without sending them to the Recycle Bin.</summary>
+    HardDelete
+}
+
+/// <summary>An ingest job: what to do to which object.</summary>
+/// <param name="ExternalIdFieldName">For <see cref="SalesforceBulkOperation.Upsert"/>: the external Id field matching records.</param>
+public sealed record SalesforceBulkJob(string ObjectName, SalesforceBulkOperation Operation, string? ExternalIdFieldName = null);
+
+/// <summary>How a bulk job is run.</summary>
+public sealed record SalesforceBulkOptions
+{
+    /// <summary>Time between checks of the job's state (it doubles up to 10 times this while the job runs).</summary>
+    public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>How long to wait for the job to finish before giving up (the job keeps running in Salesforce).</summary>
+    public TimeSpan Timeout { get; init; } = TimeSpan.FromHours(1);
+}
+
+/// <summary>How bulk jobs write values in their CSV (and how results echo them).</summary>
+public static class SalesforceBulkFormat
+{
+    /// <summary>A value as written in a bulk job's CSV, unquoted: null is empty, dates and times in Salesforce's formats.</summary>
+    public static string Format(object? value)
+        => value switch
+        {
+            null => "",
+            string s => s,
+            bool b => b ? "true" : "false",
+            DateTime dt => (dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+            DateTimeOffset dto => dto.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+            DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            TimeOnly t => t.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + "Z",
+            byte[] bytes => Convert.ToBase64String(bytes),
+            Enum e => e.ToString(),
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => value.ToString() ?? ""
+        };
+}
+
+/// <summary>
+/// A bulk ingest that failed after (possibly) some of its jobs completed: <see cref="PartialResult"/> holds the
+/// records of the jobs that finished, which Salesforce has applied.
+/// </summary>
+public sealed class SalesforceBulkException(string message, SalesforceBulkResult partialResult, Exception innerException)
+    : Exception(message, innerException)
+{
+    public SalesforceBulkResult PartialResult { get; } = partialResult;
+}
+
+/// <summary>A record processed by a bulk job.</summary>
+/// <param name="Id">The record's Id (<c>sf__Id</c>), if it has one.</param>
+/// <param name="Created">Whether an upsert created the record (<c>sf__Created</c>).</param>
+/// <param name="Error">Why the record failed (<c>sf__Error</c>), or null.</param>
+/// <param name="Fields">The record's fields as submitted.</param>
+public sealed record SalesforceBulkRecord(string? Id, bool Created, string? Error, IReadOnlyDictionary<string, string> Fields);
+
+/// <summary>The outcome of a bulk ingest (one or more jobs, for data larger than one job takes).</summary>
+public sealed record SalesforceBulkResult(
+    IReadOnlyList<string> JobIds,
+    IReadOnlyList<SalesforceBulkRecord> Successful,
+    IReadOnlyList<SalesforceBulkRecord> Failed,
+    int Unprocessed);
+
+/// <summary>
+/// Bulk API 2.0 ingest: loads, updates or deletes up to millions of records with a few asynchronous jobs instead of one
+/// API call per 200 records. Jobs aren't atomic: each record succeeds or fails on its own.
+/// </summary>
+public interface ISalesforceBulkClient
+{
+    /// <summary>
+    /// Runs an ingest job over the records (field name → value, as for <see cref="ISalesforceClient.CreateAsync"/>) and
+    /// waits for it to finish. A null value clears the field (<c>#N/A</c>), except for inserts, where it's left out.
+    /// Data larger than one job takes (about 100 MB of CSV) is split into several jobs.
+    /// </summary>
+    Task<SalesforceBulkResult> RunBulkJobAsync(
+        SalesforceBulkJob job,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> records,
+        SalesforceBulkOptions? options = null,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// <see cref="ISalesforceBulkClient"/> over the Bulk API 2.0 REST resources (<c>jobs/ingest</c>). Register it with
+/// <c>services.AddSalesforce().AddBulkClient()</c>.
+/// </summary>
+public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
+{
+    /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
+    public ISalesforceUserContext? UserContext { get; init; }
+
+    private ValueTask<HttpResponseMessage> SendAsync(HttpRequestMessage request, bool sync, CancellationToken cancellationToken)
+        => SalesforceHttp.SendAsync(httpClient, request, UserContext, sync, cancellationToken);
+
+    private static ValueTask<T?> ReadJsonAsync<T>(HttpResponseMessage response, bool sync, CancellationToken cancellationToken)
+        => SalesforceHttp.ReadJsonAsync<T>(response, sync, cancellationToken);
+
+    private static string EscapeSegment(string segment) => SalesforceHttp.EscapeSegment(segment);
+
+    /// <summary>The most CSV (in UTF-8 bytes) sent in one job; Salesforce accepts up to 150 MB, less after base64 expansion.</summary>
+    internal static int MaxBulkJobBytes = 100_000_000;
+
+    public async Task<SalesforceBulkResult> RunBulkJobAsync(
+        SalesforceBulkJob job,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> records,
+        SalesforceBulkOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentException.ThrowIfNullOrWhiteSpace(job.ObjectName);
+        ArgumentNullException.ThrowIfNull(records);
+        options ??= new SalesforceBulkOptions();
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.PollInterval, TimeSpan.Zero, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero, nameof(options));
+
+        var jobIds = new List<string>();
+        var successful = new List<SalesforceBulkRecord>();
+        var failed = new List<SalesforceBulkRecord>();
+        var unprocessed = 0;
+        if (records.Count == 0)
+        {
+            return new SalesforceBulkResult(jobIds, successful, failed, unprocessed);
+        }
+
+        var columns = records.SelectMany(r => r.Keys).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var header = string.Join(",", columns.Select(Csv.Quote)) + "\n";
+        var clearNulls = job.Operation is SalesforceBulkOperation.Update or SalesforceBulkOperation.Upsert;
+
+        foreach (var csv in Csv.Chunks(header, records.Select(r => Csv.Row(columns, r, clearNulls)), MaxBulkJobBytes))
+        {
+            string jobId;
+            try
+            {
+                jobId = await CreateIngestJobAsync(job, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OperationCanceledException && jobIds.Count > 0)
+            {
+                throw Partial(e);
+            }
+
+            jobIds.Add(jobId);
+            try
+            {
+                using (var upload = new HttpRequestMessage(HttpMethod.Put, $"jobs/ingest/{EscapeSegment(jobId)}/batches")
+                       {
+                           Content = new StringContent(csv, Encoding.UTF8, "text/csv")
+                       })
+                {
+                    using var _ = await SendAsync(upload, sync: false, cancellationToken).ConfigureAwait(false);
+                }
+
+                await SetJobStateAsync(jobId, "UploadComplete", CancellationToken.None).ConfigureAwait(false);
+                var info = await WaitForJobAsync(jobId, options, cancellationToken).ConfigureAwait(false);
+                if (info.State is "Failed" or "Aborted" && info.NumberRecordsProcessed == 0)
+                {
+                    throw new InvalidOperationException(
+                        $"The Bulk API job {jobId} ({job.Operation} {job.ObjectName}) {info.State.ToLowerInvariant()}: {info.ErrorMessage}");
+                }
+            }
+            catch (Exception e) when (e is not TimeoutException)
+            {
+                // Best effort: stop the job rather than leave it open (a job that already failed can't be aborted).
+                try
+                {
+                    await SetJobStateAsync(jobId, "Aborted", CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                }
+
+                if (e is OperationCanceledException)
+                {
+                    throw;
+                }
+
+                throw Partial(e);
+            }
+            catch (TimeoutException e)
+            {
+                // The job keeps running: it isn't aborted.
+                throw Partial(e);
+            }
+
+            try
+            {
+                successful.AddRange(await GetJobResultsAsync(jobId, "successfulResults", cancellationToken).ConfigureAwait(false));
+                failed.AddRange(await GetJobResultsAsync(jobId, "failedResults", cancellationToken).ConfigureAwait(false));
+                unprocessed += (await GetJobResultsAsync(jobId, "unprocessedrecords", cancellationToken).ConfigureAwait(false)).Count;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                throw Partial(e);
+            }
+        }
+
+        return new SalesforceBulkResult(jobIds, successful, failed, unprocessed);
+
+        // The jobs that finished before the failure were applied: report them with it.
+        SalesforceBulkException Partial(Exception e)
+            => new($"The bulk {job.Operation.ToString().ToLowerInvariant()} of {job.ObjectName} records failed: {e.Message} "
+                   + (successful.Count + failed.Count > 0
+                       ? $"Earlier jobs ({string.Join(", ", jobIds.Take(jobIds.Count - 1))}) processed {successful.Count + failed.Count} records "
+                         + $"({successful.Count} successfully), which weren't undone."
+                       : "No records were changed by earlier jobs."),
+                new SalesforceBulkResult(jobIds.ToList(), successful.ToList(), failed.ToList(), unprocessed),
+                e);
+    }
+
+    private async Task<string> CreateIngestJobAsync(SalesforceBulkJob job, CancellationToken cancellationToken)
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["object"] = job.ObjectName,
+            ["operation"] = job.Operation switch
+            {
+                SalesforceBulkOperation.Insert => "insert",
+                SalesforceBulkOperation.Update => "update",
+                SalesforceBulkOperation.Upsert => "upsert",
+                SalesforceBulkOperation.Delete => "delete",
+                _ => "hardDelete"
+            },
+            ["contentType"] = "CSV",
+            ["lineEnding"] = "LF",
+            ["columnDelimiter"] = "COMMA"
+        };
+        if (job.Operation == SalesforceBulkOperation.Upsert)
+        {
+            body["externalIdFieldName"] = job.ExternalIdFieldName
+                                          ?? throw new ArgumentException("An upsert job needs ExternalIdFieldName.", nameof(job));
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "jobs/ingest/") { Content = JsonContent.Create(body) };
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        var info = await ReadJsonAsync<BulkJobInfo>(response, sync: false, cancellationToken).ConfigureAwait(false);
+        return info?.Id ?? throw new InvalidOperationException("Salesforce didn't return the new Bulk API job's Id.");
+    }
+
+    private async Task SetJobStateAsync(string jobId, string state, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Patch, $"jobs/ingest/{EscapeSegment(jobId)}/")
+        {
+            Content = JsonContent.Create(new Dictionary<string, string> { ["state"] = state })
+        };
+        using var _ = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<BulkJobInfo> WaitForJobAsync(string jobId, SalesforceBulkOptions options, CancellationToken cancellationToken)
+    {
+        var deadline = DateTimeOffset.UtcNow + options.Timeout;
+        var delay = options.PollInterval;
+        while (true)
+        {
+            using (var request = new HttpRequestMessage(HttpMethod.Get, $"jobs/ingest/{EscapeSegment(jobId)}/"))
+            {
+                using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+                var info = await ReadJsonAsync<BulkJobInfo>(response, sync: false, cancellationToken).ConfigureAwait(false)
+                           ?? throw new InvalidOperationException($"Received an empty state for Bulk API job {jobId}.");
+                if (info.State is "JobComplete" or "Failed" or "Aborted")
+                {
+                    return info;
+                }
+            }
+
+            if (DateTimeOffset.UtcNow + delay > deadline)
+            {
+                throw new TimeoutException(
+                    $"The Bulk API job {jobId} didn't finish within {options.Timeout}. It keeps running in Salesforce; check it in Setup > Bulk Data Load Jobs.");
+            }
+
+            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, options.PollInterval.Ticks * 10));
+        }
+    }
+
+    private async Task<List<SalesforceBulkRecord>> GetJobResultsAsync(string jobId, string kind, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"jobs/ingest/{EscapeSegment(jobId)}/{kind}/");
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+
+        var rows = Csv.Parse(text);
+        if (rows.Count == 0)
+        {
+            return [];
+        }
+
+        var header = rows[0];
+        var results = new List<SalesforceBulkRecord>();
+        foreach (var row in rows.Skip(1))
+        {
+            var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string? id = null, error = null;
+            var created = false;
+            for (var i = 0; i < header.Count && i < row.Count; i++)
+            {
+                switch (header[i])
+                {
+                    case "sf__Id":
+                        id = row[i].Length > 0 ? row[i] : null;
+                        break;
+                    case "sf__Created":
+                        created = string.Equals(row[i], "true", StringComparison.OrdinalIgnoreCase);
+                        break;
+                    case "sf__Error":
+                        error = row[i];
+                        break;
+                    default:
+                        fields[header[i]] = row[i];
+                        break;
+                }
+            }
+
+            results.Add(new SalesforceBulkRecord(id, created, error, fields));
+        }
+
+        return results;
+    }
+
+    private sealed record BulkJobInfo(
+        [property: JsonPropertyName("id")] string? Id,
+        [property: JsonPropertyName("state")] string? State,
+        [property: JsonPropertyName("numberRecordsProcessed")] long NumberRecordsProcessed = 0,
+        [property: JsonPropertyName("numberRecordsFailed")] long NumberRecordsFailed = 0,
+        [property: JsonPropertyName("errorMessage")] string? ErrorMessage = null);
+
+    /// <summary>The CSV Bulk API 2.0 reads and writes (RFC 4180, LF line endings).</summary>
+    internal static class Csv
+    {
+        /// <summary>Clears a field in an update (an empty value leaves it unchanged).</summary>
+        public const string Null = "#N/A";
+
+        public static string Quote(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
+
+        public static string Row(IReadOnlyList<string> columns, IReadOnlyDictionary<string, object?> record, bool clearNulls)
+        {
+            var builder = new StringBuilder();
+            for (var i = 0; i < columns.Count; i++)
+            {
+                if (i > 0)
+                {
+                    builder.Append(',');
+                }
+
+                // A column a record doesn't have is left unchanged; an explicit null is cleared (or left blank on insert).
+                if (!TryGetValue(record, columns[i], out var value))
+                {
+                    continue;
+                }
+
+                builder.Append(value switch
+                {
+                    null => clearNulls ? Null : "",
+                    bool b => b ? "true" : "false",
+                    _ => Quote(SalesforceBulkFormat.Format(value))
+                });
+            }
+
+            // A one-column row with no value would be a blank line, which isn't a record.
+            if (builder.Length == 0)
+            {
+                builder.Append("\"\"");
+            }
+
+            return builder.Append('\n').ToString();
+        }
+
+        private static bool TryGetValue(IReadOnlyDictionary<string, object?> record, string column, out object? value)
+        {
+            if (record.TryGetValue(column, out value))
+            {
+                return true;
+            }
+
+            foreach (var (key, candidate) in record)
+            {
+                if (string.Equals(key, column, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = candidate;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Splits rows into CSV documents of at most <paramref name="maxBytes"/>, each with the header.</summary>
+        public static IEnumerable<string> Chunks(string header, IEnumerable<string> rows, int maxBytes)
+        {
+            var headerBytes = Encoding.UTF8.GetByteCount(header);
+            var builder = new StringBuilder(header);
+            var bytes = headerBytes;
+            var count = 0;
+            foreach (var row in rows)
+            {
+                var rowBytes = Encoding.UTF8.GetByteCount(row);
+                if (count > 0 && bytes + rowBytes > maxBytes)
+                {
+                    yield return builder.ToString();
+                    builder.Clear().Append(header);
+                    bytes = headerBytes;
+                    count = 0;
+                }
+
+                builder.Append(row);
+                bytes += rowBytes;
+                count++;
+            }
+
+            if (count > 0)
+            {
+                yield return builder.ToString();
+            }
+        }
+
+        public static List<List<string>> Parse(string text)
+        {
+            var rows = new List<List<string>>();
+            var row = new List<string>();
+            var field = new StringBuilder();
+            var quoted = false;
+            var any = false;
+            for (var i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (quoted)
+                {
+                    if (c == '"' && i + 1 < text.Length && text[i + 1] == '"')
+                    {
+                        field.Append('"');
+                        i++;
+                    }
+                    else if (c == '"')
+                    {
+                        quoted = false;
+                    }
+                    else
+                    {
+                        field.Append(c);
+                    }
+
+                    continue;
+                }
+
+                switch (c)
+                {
+                    case '"':
+                        quoted = true;
+                        any = true;
+                        break;
+                    case ',':
+                        row.Add(field.ToString());
+                        field.Clear();
+                        any = true;
+                        break;
+                    case '\r':
+                        break;
+                    case '\n':
+                        if (any || field.Length > 0)
+                        {
+                            row.Add(field.ToString());
+                            rows.Add(row);
+                        }
+
+                        row = [];
+                        field.Clear();
+                        any = false;
+                        break;
+                    default:
+                        field.Append(c);
+                        any = true;
+                        break;
+                }
+            }
+
+            if (any || field.Length > 0)
+            {
+                row.Add(field.ToString());
+                rows.Add(row);
+            }
+
+            return rows;
+        }
+    }
+}
+
+/// <summary>Registers <see cref="ISalesforceBulkClient"/>.</summary>
+public static class SalesforceBulkBuilderExtensions
+{
+    /// <summary>Adds <see cref="ISalesforceBulkClient"/> (Bulk API 2.0) to the Salesforce connection.</summary>
+    public static SalesforceBuilder AddBulkClient(this SalesforceBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.AddApiClient<ISalesforceBulkClient>((http, sp) => new SalesforceBulkClient(http) { UserContext = sp.GetService<ISalesforceUserContext>() });
+        return builder;
+    }
+}

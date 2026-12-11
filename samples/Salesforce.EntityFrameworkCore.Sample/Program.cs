@@ -13,14 +13,18 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 using Salesforce.EntityFrameworkCore;
 using Salesforce.EntityFrameworkCore.Sample;
+using Salesforce;
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
-builder.Services.AddSalesforceClient(); // binds the "Salesforce" configuration section
+builder.Services.AddSalesforce()       // binds the "Salesforce" configuration section
+    .AddRestClient()
+    .AddBulkClient();
 builder.Services.AddDbContext<CrmContext>(options => options
     .UseSalesforce()
     // Shows the SOQL each query sends.

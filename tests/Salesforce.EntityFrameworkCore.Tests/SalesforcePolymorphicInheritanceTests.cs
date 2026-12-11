@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using NSubstitute;
-using Salesforce.Client;
+using Salesforce.Bulk;
+using Salesforce.Rest;
 using Salesforce.EntityFrameworkCore.Metadata.Internal;
 
 namespace Salesforce.EntityFrameworkCore.Tests;
