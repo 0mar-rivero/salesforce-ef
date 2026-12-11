@@ -30,14 +30,85 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        // The org's objects are only needed to expand patterns and --all-custom.
+        var org = options.AllCustomObjects || options.Objects.Any(IsPattern)
+            ? await client.DescribeGlobalAsync(cancellationToken).ConfigureAwait(false)
+            : null;
+        var objectNames = SelectObjects(org, options.Objects, options.AllCustomObjects);
+
         var descriptions = new List<SalesforceObjectDescription>();
-        foreach (var objectName in options.Objects.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var objectName in objectNames)
         {
             descriptions.Add(await client.DescribeAsync(objectName, cancellationToken).ConfigureAwait(false));
         }
 
         return Generate(descriptions, options);
     }
+
+    /// <summary>
+    /// The objects to scaffold: names as given, patterns (<c>*</c>, <c>?</c>) expanded over the org's queryable objects,
+    /// every custom object with <paramref name="allCustomObjects"/>, minus what <c>!</c> entries match.
+    /// </summary>
+    public static IReadOnlyList<string> SelectObjects(
+        IReadOnlyList<SalesforceObjectSummary>? org, IReadOnlyList<string> entries, bool allCustomObjects)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        if (org == null && (allCustomObjects || entries.Any(IsPattern)))
+        {
+            throw new ArgumentException("Patterns and allCustomObjects need the org's objects.", nameof(org));
+        }
+
+        var candidates = (org ?? []).Where(o => o.Queryable && !o.DeprecatedAndHidden).ToList();
+        var selected = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string name)
+        {
+            if (seen.Add(name))
+            {
+                selected.Add(name);
+            }
+        }
+
+        foreach (var entry in entries.Select(e => e.Trim()).Where(e => e.Length > 0 && !e.StartsWith('!')))
+        {
+            if (IsPattern(entry))
+            {
+                var pattern = Glob(entry);
+                foreach (var match in candidates.Where(o => pattern.IsMatch(o.Name)).OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    Add(match.Name);
+                }
+            }
+            else
+            {
+                // The org's spelling when it's known; otherwise as given (describing it then reports what's wrong).
+                Add(candidates.FirstOrDefault(o => string.Equals(o.Name, entry, StringComparison.OrdinalIgnoreCase))?.Name ?? entry);
+            }
+        }
+
+        if (allCustomObjects)
+        {
+            foreach (var custom in candidates
+                         .Where(o => o is { Custom: true, CustomSetting: false } && o.Name.EndsWith("__c", StringComparison.OrdinalIgnoreCase))
+                         .OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                Add(custom.Name);
+            }
+        }
+
+        var exclusions = entries.Select(e => e.Trim()).Where(e => e.StartsWith('!') && e.Length > 1).Select(e => Glob(e[1..])).ToList();
+        selected.RemoveAll(name => exclusions.Any(x => x.IsMatch(name)));
+        return selected.Count > 0
+            ? selected
+            : throw new InvalidOperationException(
+                $"No objects to scaffold: {(entries.Count == 0 && !allCustomObjects ? "name some" : "nothing matches " + string.Join(", ", entries))}.");
+    }
+
+    private static bool IsPattern(string entry) => entry.IndexOfAny(['*', '?']) >= 0 && !entry.StartsWith('!');
+
+    private static System.Text.RegularExpressions.Regex Glob(string pattern)
+        => new("^" + System.Text.RegularExpressions.Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".") + "$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>Generates the code from object descriptions.</summary>
     public static IReadOnlyList<ScaffoldedFile> Generate(
@@ -46,8 +117,13 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
     {
         var plan = new ModelPlan(descriptions, options);
         var files = plan.Entities.Select(e => new ScaffoldedFile(e.ClassName + ".cs", GenerateEntity(e, options))).ToList();
+        if (plan.Address is { } address)
+        {
+            files.Add(new ScaffoldedFile(address.ClassName + ".cs", GenerateAddress(address, options)));
+        }
+
         files.Add(new ScaffoldedFile(options.ContextName + ".cs", GenerateContext(plan, options)));
-        return files;
+        return files.Select(f => f with { Content = SalesforceScaffoldedFiles.Stamp(f.Content) }).ToList();
     }
 
     #region Plan
@@ -55,6 +131,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
     private sealed class ModelPlan
     {
         public List<EntityPlan> Entities { get; } = [];
+
+        /// <summary>The complex type of compound address fields, shared by every entity; null when there are none.</summary>
+        public AddressPlan? Address { get; }
 
         public ModelPlan(IReadOnlyList<SalesforceObjectDescription> descriptions, SalesforceScaffoldingOptions options)
         {
@@ -85,10 +164,16 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 }
             }
 
+            // One complex type for every compound address field, named after the classes.
+            if (!options.FlattenAddresses && descriptions.Any(d => d.Fields.Any(f => f.Type == "address")))
+            {
+                Address = new AddressPlan(CSharpNames.Unique("Address", classNames));
+            }
+
             // After all class names are taken, so an enum never takes a class's name.
             foreach (var entity in Entities)
             {
-                entity.PlanProperties(options);
+                entity.PlanProperties(options, Address);
             }
 
             foreach (var entity in Entities)
@@ -119,12 +204,37 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         /// <summary>Derived classes for the object's record types.</summary>
         public List<RecordTypePlan> RecordTypes { get; } = [];
 
+        /// <summary>Compound address fields, as properties of the shared complex type.</summary>
+        public List<CompoundPlan> Compounds { get; } = [];
+
         /// <summary>Statements inside <c>modelBuilder.Entity&lt;T&gt;(b =&gt; { ... })</c>.</summary>
         public List<string> Configuration { get; } = [];
 
-        public void PlanProperties(SalesforceScaffoldingOptions options)
+        public void PlanProperties(SalesforceScaffoldingOptions options, AddressPlan? address)
         {
             MemberNames.Add(ClassName);
+
+            // Compound address fields: one complex property each, whose members are the component fields.
+            var components = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (address != null)
+            {
+                foreach (var compound in Object.Fields.Where(f => f.Type == "address" && IsIncluded(f, options)))
+                {
+                    var parts = Object.Fields
+                        .Where(f => string.Equals(f.CompoundFieldName, compound.Name, StringComparison.OrdinalIgnoreCase) && IsIncluded(f, options))
+                        .Select(f => (Field: f, Member: address.AddMember(CompoundPlan.MemberName(compound.Name, f.Name), f)))
+                        .ToList();
+                    if (parts.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    components.UnionWith(parts.Select(p => p.Field.Name));
+                    Compounds.Add(new CompoundPlan(
+                        CSharpNames.Unique(CSharpNames.Pascal(CSharpNames.StripSuffix(compound.Name)), MemberNames), address.ClassName, compound, parts));
+                }
+            }
+
             var externalIds = Object.Fields.Where(f => f.ExternalId && IsIncluded(f, options)).ToList();
             if (externalIds.Count > 1)
             {
@@ -134,7 +244,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
             foreach (var field in Object.Fields.OrderBy(f => f.Name == "Id" ? 0 : 1))
             {
-                if (!IsIncluded(field, options))
+                if (!IsIncluded(field, options) || components.Contains(field.Name))
                 {
                     continue;
                 }
@@ -363,6 +473,68 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
     private sealed record RecordTypePlan(string ClassName, SalesforceRecordTypeInfo RecordType);
 
+    /// <summary>The generated <c>Address</c> complex type: the members of every scaffolded address, each typed once.</summary>
+    private sealed class AddressPlan(string className)
+    {
+        /// <summary>The usual members first, in an address's order; others after them.</summary>
+        private static readonly string[] Order =
+            ["Street", "City", "State", "StateCode", "PostalCode", "Country", "CountryCode", "Latitude", "Longitude", "GeocodeAccuracy"];
+
+        public string ClassName { get; } = className;
+
+        private readonly Dictionary<string, string> _members = new(StringComparer.Ordinal);
+
+        public IEnumerable<(string Name, string Type)> Members
+            => _members
+                .OrderBy(m => Array.IndexOf(Order, m.Key) is var i and >= 0 ? i : Order.Length)
+                .ThenBy(m => m.Key, StringComparer.Ordinal)
+                .Select(m => (m.Key, m.Value));
+
+        public string AddMember(string name, SalesforceFieldDescription field)
+        {
+            // Every member is nullable: an address can be partly or entirely blank.
+            _members.TryAdd(name, field.Type.ToLowerInvariant() switch
+            {
+                "double" or "currency" or "percent" => "decimal?",
+                "int" => "int?",
+                "boolean" => "bool?",
+                _ => "string?"
+            });
+            return name;
+        }
+    }
+
+    /// <summary>A compound address field (<c>BillingAddress</c>) and its components (<c>BillingCity</c> as <c>City</c>).</summary>
+    private sealed class CompoundPlan(
+        string name, string typeName, SalesforceFieldDescription compound, IReadOnlyList<(SalesforceFieldDescription Field, string Member)> parts)
+    {
+        public string Name { get; } = name;
+        public string TypeName { get; } = typeName;
+        public SalesforceFieldDescription Compound { get; } = compound;
+        public IReadOnlyList<(SalesforceFieldDescription Field, string Member)> Parts { get; } = parts;
+
+        /// <summary>The components' common prefix (<c>Billing</c>, empty for Lead's <c>Address</c>); null for a custom address.</summary>
+        public string? Prefix
+            => Compound.Name.EndsWith("__c", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : Compound.Name.EndsWith("Address", StringComparison.Ordinal) ? Compound.Name[..^"Address".Length] : Compound.Name;
+
+        /// <summary>
+        /// A component's member name: <c>BillingCity</c> → <c>City</c>, a custom address's <c>Home__City__s</c> → <c>City</c>.
+        /// </summary>
+        public static string MemberName(string compoundName, string componentName)
+        {
+            if (componentName.EndsWith("__s", StringComparison.OrdinalIgnoreCase)
+                && componentName.Split("__", StringSplitOptions.RemoveEmptyEntries) is { Length: >= 3 } parts)
+            {
+                return CSharpNames.Pascal(parts[^2]);
+            }
+
+            var prefix = compoundName.EndsWith("Address", StringComparison.Ordinal) ? compoundName[..^"Address".Length] : compoundName;
+            return CSharpNames.Pascal(componentName.StartsWith(prefix, StringComparison.Ordinal) ? componentName[prefix.Length..] : componentName);
+        }
+    }
+
     private sealed class EnumPlan(string name, SalesforceFieldDescription field, bool isFlags)
     {
         public string Name { get; } = name;
@@ -395,7 +567,8 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
     {
         builder.AppendLine("// <auto-generated>")
             .AppendLine("//   Scaffolded from Salesforce metadata by Salesforce.EntityFrameworkCore.Design.")
-            .AppendLine("//   Changes may be lost if the code is regenerated; customize the model in OnModelCreatingPartial.")
+            .AppendLine("//   Regenerating overwrites this file only while it's unedited: customize the model in partial classes")
+            .AppendLine("//   and OnModelCreatingPartial instead.")
             .AppendLine("// </auto-generated>")
             .AppendLine("#nullable enable")
             .AppendLine();
@@ -421,6 +594,12 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             Summary(builder, "    ", property.Field.Label, property.Field.Name);
             var initializer = property.IsKey ? " = null!;" : property.Type == "string[]" ? " = [];" : "";
             builder.AppendLine($"    public {property.Type} {property.Name} {{ get; set; }}{initializer}").AppendLine();
+        }
+
+        foreach (var compound in entity.Compounds)
+        {
+            Summary(builder, "    ", compound.Compound.Label, compound.Compound.Name);
+            builder.AppendLine($"    public {compound.TypeName} {compound.Name} {{ get; set; }} = new();").AppendLine();
         }
 
         foreach (var reference in entity.References)
@@ -517,6 +696,23 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         return builder.ToString();
     }
 
+    private static string GenerateAddress(AddressPlan address, SalesforceScaffoldingOptions options)
+    {
+        var builder = new StringBuilder();
+        Header(builder, options, "System");
+        builder.AppendLine("/// <summary>A compound address field (<c>BillingAddress</c>, <c>MailingAddress</c>, ...): its component fields.</summary>")
+            .AppendLine($"public partial record {address.ClassName}")
+            .AppendLine("{");
+        foreach (var (name, type) in address.Members)
+        {
+            builder.AppendLine($"    public {type} {name} {{ get; set; }}").AppendLine();
+        }
+
+        TrimTrailingBlankLine(builder);
+        builder.AppendLine("}");
+        return builder.ToString();
+    }
+
     private static string GenerateContext(ModelPlan plan, SalesforceScaffoldingOptions options)
     {
         var builder = new StringBuilder();
@@ -532,7 +728,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         builder.AppendLine("    protected override void OnModelCreating(ModelBuilder modelBuilder)").AppendLine("    {");
         foreach (var entity in plan.Entities)
         {
-            var statements = EntityStatements(entity).ToList();
+            var statements = EntityStatements(entity, plan.Address).ToList();
             if (statements.Count == 0)
             {
                 continue;
@@ -565,7 +761,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         return builder.ToString();
     }
 
-    private static IEnumerable<string> EntityStatements(EntityPlan entity)
+    private static IEnumerable<string> EntityStatements(EntityPlan entity, AddressPlan? address)
     {
         if (entity.ClassName != entity.Object.Name)
         {
@@ -580,6 +776,53 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         foreach (var property in entity.Properties.Where(p => p.Configuration.Count > 0))
         {
             yield return $"b.Property(e => e.{property.Name}){string.Concat(property.Configuration)};";
+        }
+
+        foreach (var compound in entity.Compounds)
+        {
+            var lines = new List<string>();
+            if (compound.Prefix is { Length: > 0 } prefix)
+            {
+                lines.Add($"c.HasSalesforceFieldPrefix({CSharpNames.StringLiteral(prefix)});");
+            }
+
+            // Members of other addresses that this one doesn't have.
+            foreach (var (member, _) in address!.Members.Where(m => compound.Parts.All(p => p.Member != m.Name)))
+            {
+                lines.Add($"c.Ignore({CSharpNames.StringLiteral(member)});");
+            }
+
+            foreach (var (field, member) in compound.Parts)
+            {
+                var configuration = new List<string>();
+                if (field.Name != (compound.Prefix ?? "\0") + member)
+                {
+                    configuration.Add($".HasSalesforceFieldName({CSharpNames.StringLiteral(field.Name)})");
+                }
+
+                if (!field.Createable && !field.Updateable)
+                {
+                    configuration.Add(".ValueGeneratedOnAddOrUpdate()");
+                }
+                else if (!field.Createable)
+                {
+                    configuration.Add(".Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore)");
+                }
+                else if (!field.Updateable)
+                {
+                    configuration.Add(".Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore)");
+                }
+
+                if (configuration.Count > 0)
+                {
+                    lines.Add($"c.Property(a => a.{member}){string.Concat(configuration)};");
+                }
+            }
+
+            yield return lines.Count == 0
+                ? $"b.ComplexProperty(e => e.{compound.Name});"
+                : $"b.ComplexProperty(e => e.{compound.Name}, c =>{Environment.NewLine}            {{{Environment.NewLine}"
+                  + string.Concat(lines.Select(l => $"                {l}{Environment.NewLine}")) + "            });";
         }
 
         foreach (var reference in entity.References)

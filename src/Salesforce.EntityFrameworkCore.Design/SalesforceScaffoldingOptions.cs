@@ -3,8 +3,21 @@ namespace Salesforce.EntityFrameworkCore.Design;
 /// <summary>What to scaffold, and how.</summary>
 public sealed class SalesforceScaffoldingOptions
 {
-    /// <summary>API names of the objects to scaffold, e.g. <c>Account</c>, <c>Contact</c>, <c>Invoice__c</c>.</summary>
+    /// <summary>
+    /// API names of the objects to scaffold, e.g. <c>Account</c>, <c>Contact</c>, <c>Invoice__c</c>. Names can be patterns
+    /// (<c>*</c> for any characters, <c>?</c> for one, e.g. <c>Billing_*__c</c>), matched against the org's queryable
+    /// objects, and a name or pattern starting with <c>!</c> excludes what it matches (<c>!*__Share</c>).
+    /// </summary>
     public required IReadOnlyList<string> Objects { get; init; }
+
+    /// <summary>Also scaffold every queryable custom object (<c>__c</c>) of the org, except custom settings.</summary>
+    public bool AllCustomObjects { get; init; }
+
+    /// <summary>
+    /// Map compound address fields (<c>BillingAddress</c>) as their component fields (<c>BillingStreet</c>,
+    /// <c>BillingCity</c>, ...) instead of a property of a generated <c>Address</c> complex type.
+    /// </summary>
+    public bool FlattenAddresses { get; init; }
 
     /// <summary>Namespace of the generated classes.</summary>
     public string Namespace { get; init; } = "SalesforceModels";

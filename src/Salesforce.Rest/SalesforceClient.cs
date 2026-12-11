@@ -18,6 +18,9 @@ public interface ISalesforceClient
     /// <summary>Gets an object's metadata: its fields and child relationships.</summary>
     Task<SalesforceObjectDescription> DescribeAsync(string objectName, CancellationToken cancellationToken = default);
 
+    /// <summary>Lists the org's objects the API user can see (<c>sobjects</c>, the global describe).</summary>
+    Task<IReadOnlyList<SalesforceObjectSummary>> DescribeGlobalAsync(CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Executes a SOSL search (<c>FIND {acme*} IN ALL FIELDS RETURNING Account(Id, Name)</c>) through the <c>search</c>
     /// resource. The result holds every record found (SOSL returns at most 2,000), and is never paged.
@@ -575,6 +578,16 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         return await ReadJsonAsync<SalesforceObjectDescription>(response, sync, cancellationToken).ConfigureAwait(false)
                ?? throw new InvalidOperationException($"Received an empty description of '{objectName}' from Salesforce.");
     }
+
+    public async Task<IReadOnlyList<SalesforceObjectSummary>> DescribeGlobalAsync(CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "sobjects");
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        return (await ReadJsonAsync<GlobalDescribe>(response, sync: false, cancellationToken).ConfigureAwait(false))?.SObjects
+               ?? throw new InvalidOperationException("Received an empty global describe from Salesforce.");
+    }
+
+    private sealed record GlobalDescribe([property: JsonPropertyName("sobjects")] IReadOnlyList<SalesforceObjectSummary> SObjects);
 
     public Task<SalesforceGraphResult> ExecuteGraphAsync(IReadOnlyList<SalesforceCompositeSubrequest> subrequests, CancellationToken cancellationToken = default)
         => ExecuteGraphCoreAsync(subrequests, sync: false, cancellationToken).AsTask();

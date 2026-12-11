@@ -269,6 +269,36 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Scaffolded_model_with_addresses_matches_the_org_and_queries()
+    {
+        await using var connection = CreateContext();
+        var files = await new Salesforce.EntityFrameworkCore.Design.SalesforceScaffolder(connection.Database.GetSalesforceClient())
+            .ScaffoldAsync(new Salesforce.EntityFrameworkCore.Design.SalesforceScaffoldingOptions
+            {
+                // Billing, shipping, mailing, other and a lead's address; patterns expanded from the org.
+                Objects = ["Account", "Contact", "Lea?", "!Lead*Share"],
+                Namespace = "Live.Scaffolded",
+                ContextName = "ScaffoldedContext"
+            });
+        Assert.Contains(files, f => f.FileName == "Address.cs");
+        Assert.Contains(files, f => f.FileName == "Lead.cs");
+
+        var assembly = SalesforceScaffolderTests.Compile(files);
+        var contextType = assembly.GetType("Live.Scaffolded.ScaffoldedContext")!;
+        var optionsBuilder = (DbContextOptionsBuilder)Activator.CreateInstance(typeof(DbContextOptionsBuilder<>).MakeGenericType(contextType))!;
+        optionsBuilder.UseSalesforce(LiveSettings.CreateConfig()).LogTo(output.WriteLine, LogLevel.Information);
+        await using var context = (DbContext)Activator.CreateInstance(contextType, optionsBuilder.Options)!;
+
+        var validation = await context.Database.ValidateSalesforceModelAsync();
+        Assert.True(validation.Issues.Count == 0, validation.ToString());
+
+        // The address members are read as their component fields.
+        var contacts = (IQueryable<object>)contextType.GetProperty("Contacts")!.GetValue(context)!;
+        Assert.Contains("MailingCity", contacts.ToQueryString());
+        _ = await contacts.Take(5).ToListAsync();
+    }
+
+    [LiveFact]
     public async Task Health_check_reads_the_org_limits()
     {
         var config = LiveSettings.CreateConfig();

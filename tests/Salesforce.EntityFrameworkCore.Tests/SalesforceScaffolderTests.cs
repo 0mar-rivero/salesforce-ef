@@ -60,7 +60,15 @@ public class SalesforceScaffolderTests
         new("Birthdate", "date"),
         new("DoNotCall", "boolean", Nillable: false),
         new("AccountId", "reference", RelationshipName: "Account", ReferenceTo: ["Account"]),
-        new("Legacy_Code__c", "string", Createable: true, Updateable: false, Custom: true)
+        new("Legacy_Code__c", "string", Createable: true, Updateable: false, Custom: true),
+        new("MailingAddress", "address", Createable: false, Updateable: false, Label: "Mailing Address"),
+        new("MailingStreet", "textarea", CompoundFieldName: "MailingAddress"),
+        new("MailingCity", "string", CompoundFieldName: "MailingAddress"),
+        new("MailingLatitude", "double", CompoundFieldName: "MailingAddress"),
+        new("MailingGeocodeAccuracy", "picklist", Createable: false, Updateable: false, CompoundFieldName: "MailingAddress"),
+        new("Home_Address__c", "address", Createable: false, Updateable: false, Custom: true),
+        new("Home_Address__Street__s", "textarea", CompoundFieldName: "Home_Address__c", Custom: true),
+        new("Home_Address__City__s", "string", CompoundFieldName: "Home_Address__c", Custom: true)
     ],
     [new("Tasks", "Task", "WhoId")]);
 
@@ -94,23 +102,25 @@ public class SalesforceScaffolderTests
         }
     }
 
-    private Task<IReadOnlyList<ScaffoldedFile>> ScaffoldAsync(bool enums = false, bool recordTypes = false)
+    private Task<IReadOnlyList<ScaffoldedFile>> ScaffoldAsync(bool enums = false, bool recordTypes = false, bool flatAddresses = false)
         => new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions
         {
             Objects = ["Account", "Contact", "Opportunity", "Task"],
             Namespace = "Crm.Models",
             ContextName = "CrmContext",
             PicklistsAsEnums = enums,
-            RecordTypes = recordTypes
+            RecordTypes = recordTypes,
+            FlattenAddresses = flatAddresses
         });
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task Scaffolded_code_compiles_and_matches_the_org(bool enums, bool recordTypes)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public async Task Scaffolded_code_compiles_and_matches_the_org(bool enums, bool recordTypes, bool flatAddresses)
     {
-        var files = await ScaffoldAsync(enums, recordTypes);
+        var files = await ScaffoldAsync(enums, recordTypes, flatAddresses);
 
         await using var context = CreateContext(Compile(files), "Crm.Models.CrmContext");
         var result = await context.Database.ValidateSalesforceModelAsync();
@@ -142,7 +152,7 @@ public class SalesforceScaffolderTests
     {
         var files = await ScaffoldAsync();
 
-        Assert.Equal(["Account.cs", "Contact.cs", "Opportunity.cs", "SalesforceTask.cs", "CrmContext.cs"], files.Select(f => f.FileName));
+        Assert.Equal(["Account.cs", "Contact.cs", "Opportunity.cs", "SalesforceTask.cs", "Address.cs", "CrmContext.cs"], files.Select(f => f.FileName));
     }
 
     [Fact]
@@ -156,8 +166,8 @@ public class SalesforceScaffolderTests
         Assert.Contains("public decimal? AnnualRevenue { get; set; }", account);
         Assert.Contains("public int? NumberOfEmployees { get; set; }", account);
         Assert.Contains("public bool IsDeleted { get; set; }", account);
-        Assert.Contains("public string? BillingCity { get; set; }", account);
-        Assert.DoesNotContain("BillingAddress", account);
+        Assert.Contains("public Address BillingAddress { get; set; } = new();", account);
+        Assert.DoesNotContain("BillingCity", account);
         Assert.Contains("public byte[]? Logo { get; set; }", account);
         Assert.Contains("// Skipped: Anything__c (anyType) isn't supported by the provider.", account);
         Assert.Contains("public string? ExternalKey { get; set; }", account);
@@ -170,6 +180,143 @@ public class SalesforceScaffolderTests
         // User isn't scaffolded: the lookup is kept as an Id, without a navigation.
         Assert.Contains("public string? OwnerId { get; set; }", account);
         Assert.DoesNotContain("Owner {", account);
+    }
+
+    [Fact]
+    public async Task Compound_addresses_are_complex_properties_of_one_Address_type()
+    {
+        var files = await ScaffoldAsync();
+        var address = files.Single(f => f.FileName == "Address.cs").Content;
+        var contact = files.Single(f => f.FileName == "Contact.cs").Content;
+        var context = files.Single(f => f.FileName == "CrmContext.cs").Content;
+
+        // Every member of every address, in an address's order.
+        Assert.Contains("""
+            public partial record Address
+            {
+                public string? Street { get; set; }
+
+                public string? City { get; set; }
+
+                public decimal? Latitude { get; set; }
+
+                public string? GeocodeAccuracy { get; set; }
+            }
+            """.ReplaceLineEndings(), address);
+        Assert.Contains("public Address MailingAddress { get; set; } = new();", contact);
+        Assert.Contains("public Address HomeAddress { get; set; } = new();", contact);
+        Assert.DoesNotContain("MailingCity", contact);
+
+        // Standard addresses by prefix; members they lack ignored; custom addresses' components named.
+        Assert.Contains("""
+                        b.ComplexProperty(e => e.BillingAddress, c =>
+                        {
+                            c.HasSalesforceFieldPrefix("Billing");
+                            c.Ignore("Street");
+                            c.Ignore("Latitude");
+                            c.Ignore("GeocodeAccuracy");
+                        });
+            """.ReplaceLineEndings(), context);
+        Assert.Contains("c.Property(a => a.GeocodeAccuracy).ValueGeneratedOnAddOrUpdate();", context);
+        Assert.Contains("c.Property(a => a.Street).HasSalesforceFieldName(\"Home_Address__Street__s\");", context);
+        Assert.Contains("c.Property(a => a.City).HasSalesforceFieldName(\"Home_Address__City__s\");", context);
+
+        // Members of the complex type are queried as the component fields.
+        await using var compiled = CreateContext(Compile(files), "Crm.Models.CrmContext");
+        var contacts = (IQueryable<object>)compiled.GetType().GetProperty("Contacts")!.GetValue(compiled)!;
+        var soql = contacts.ToQueryString();
+        Assert.All(["MailingStreet", "MailingCity", "MailingLatitude", "MailingGeocodeAccuracy", "Home_Address__Street__s", "Home_Address__City__s"],
+            field => Assert.Matches($@"[ ,]{field}[, ]", soql));
+        Assert.DoesNotContain("MailingAddress", soql);
+    }
+
+    [Fact]
+    public async Task Addresses_can_stay_flat()
+    {
+        var files = await ScaffoldAsync(flatAddresses: true);
+
+        Assert.Contains("public string? BillingCity { get; set; }", files.Single(f => f.FileName == "Account.cs").Content);
+        Assert.DoesNotContain(files, f => f.FileName == "Address.cs");
+    }
+
+    [Fact]
+    public void Objects_are_selected_by_name_pattern_and_custom()
+    {
+        IReadOnlyList<SalesforceObjectSummary> org =
+        [
+            new("Account"), new("AccountShare"), new("AccountHistory"), new("Contact"),
+            new("Invoice__c", Custom: true), new("Invoice_Line__c", Custom: true), new("Invoice__Share", Custom: true),
+            new("Settings__c", Custom: true, CustomSetting: true), new("Hidden__c", Custom: true, Queryable: false),
+            new("Old__c", Custom: true, DeprecatedAndHidden: true), new("Config__mdt", Custom: true)
+        ];
+
+        Assert.Equal(["Account", "AccountHistory", "AccountShare"], SalesforceScaffolder.SelectObjects(org, ["account*"], false));
+        Assert.Equal(["Account", "AccountHistory"], SalesforceScaffolder.SelectObjects(org, ["Account*", "!*Share"], false));
+        Assert.Equal(["Contact", "Invoice_Line__c", "Invoice__c"], SalesforceScaffolder.SelectObjects(org, ["contact"], true));
+        Assert.Equal(["Invoice__c"], SalesforceScaffolder.SelectObjects(org, ["!Invoice_Line__c"], true));
+        Assert.Equal(["Account", "Custom__c"], SalesforceScaffolder.SelectObjects(null, ["Account", "Custom__c", "Account"], false));
+        Assert.Throws<InvalidOperationException>(() => SalesforceScaffolder.SelectObjects(org, ["Nope*"], false));
+    }
+
+    [Fact]
+    public async Task Patterns_are_expanded_from_the_org()
+    {
+        _client.DescribeGlobalAsync(Arg.Any<CancellationToken>()).Returns([new SalesforceObjectSummary("Account"), new SalesforceObjectSummary("Contact")]);
+
+        var files = await new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions { Objects = ["Acc*"] });
+
+        Assert.Contains(files, f => f.FileName == "Account.cs");
+        Assert.DoesNotContain(files, f => f.FileName == "Contact.cs");
+
+        // Plain names need no global describe.
+        _client.ClearReceivedCalls();
+        await new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions { Objects = ["Contact"] });
+        await _client.DidNotReceiveWithAnyArgs().DescribeGlobalAsync(default);
+    }
+
+    [Fact]
+    public async Task Regenerating_replaces_only_files_that_are_still_as_generated()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "efcore-scaffold-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var files = await ScaffoldAsync();
+            Assert.All(await SalesforceScaffoldedFiles.WriteAsync(files, directory), r => Assert.Equal(ScaffoldedFileOutcome.Written, r.Outcome));
+            Assert.All(files, f => Assert.Equal((true, false), SalesforceScaffoldedFiles.Inspect(f.Content)));
+
+            // Edited, hand-written, line endings changed by git, and a file of an object no longer scaffolded.
+            var accountPath = Path.Combine(directory, "Account.cs");
+            await File.WriteAllTextAsync(accountPath, (await File.ReadAllTextAsync(accountPath)).Replace("public string? Name", "public string Name"));
+            await File.WriteAllTextAsync(Path.Combine(directory, "Address.cs"), "public record Address(string Street);");
+            var contactPath = Path.Combine(directory, "Contact.cs");
+            await File.WriteAllTextAsync(contactPath, "\uFEFF" + (await File.ReadAllTextAsync(contactPath)).ReplaceLineEndings("\r\n"));
+            var stale = files.Single(f => f.FileName == "Opportunity.cs");
+            await File.WriteAllTextAsync(Path.Combine(directory, "Old.cs"), stale.Content);
+
+            // The org changed: the context differs.
+            var regenerated = files.Select(f => f.FileName == "CrmContext.cs" ? f with { Content = SalesforceScaffoldedFiles.Stamp(f.Content + "// changed\n") } : f).ToList();
+            var outcomes = (await SalesforceScaffoldedFiles.WriteAsync(regenerated, directory)).ToDictionary(r => Path.GetFileName(r.Path), r => r.Outcome);
+
+            Assert.Equal(ScaffoldedFileOutcome.SkippedEdited, outcomes["Account.cs"]);
+            Assert.Equal(ScaffoldedFileOutcome.SkippedNotGenerated, outcomes["Address.cs"]);
+            // Only line endings and a byte order mark differ: not an edit.
+            Assert.Equal(ScaffoldedFileOutcome.Unchanged, outcomes["Contact.cs"]);
+            Assert.Equal(ScaffoldedFileOutcome.Unchanged, outcomes["Opportunity.cs"]);
+            Assert.Equal(ScaffoldedFileOutcome.Written, outcomes["CrmContext.cs"]);
+            Assert.Equal(ScaffoldedFileOutcome.Stale, outcomes["Old.cs"]);
+            Assert.Contains("public string Name", await File.ReadAllTextAsync(accountPath));
+            Assert.Contains("// changed", await File.ReadAllTextAsync(Path.Combine(directory, "CrmContext.cs")));
+
+            // Forced: everything is replaced.
+            var forced = (await SalesforceScaffoldedFiles.WriteAsync(regenerated, directory, force: true)).ToDictionary(r => Path.GetFileName(r.Path), r => r.Outcome);
+            Assert.Equal(ScaffoldedFileOutcome.Written, forced["Account.cs"]);
+            Assert.Equal(ScaffoldedFileOutcome.Written, forced["Address.cs"]);
+            Assert.Equal(files.Single(f => f.FileName == "Account.cs").Content, await File.ReadAllTextAsync(accountPath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]
@@ -330,7 +477,7 @@ public class SalesforceScaffolderTests
         return (DbContext)Activator.CreateInstance(contextType, optionsBuilder.Options)!;
     }
 
-    private static Assembly Compile(IReadOnlyList<ScaffoldedFile> files)
+    internal static Assembly Compile(IReadOnlyList<ScaffoldedFile> files)
     {
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
