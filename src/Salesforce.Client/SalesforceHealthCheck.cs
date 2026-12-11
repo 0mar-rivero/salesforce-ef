@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
@@ -36,9 +37,10 @@ public sealed class SalesforceHealthCheck(ISalesforceClient client, IOptions<Sal
         };
         var threshold = options.Value.Resilience.ApiUsageWarningThreshold;
         return requests.UsageRatio is { } ratio && ratio >= threshold
-            ? HealthCheckResult.Degraded(
-                $"Salesforce daily API usage is at {requests.Max - requests.Remaining} of {requests.Max} requests ({ratio:P0}).", data: data)
-            : HealthCheckResult.Healthy($"Salesforce is reachable; {requests.Remaining} of {requests.Max} daily API requests remain.", data);
+            ? HealthCheckResult.Degraded(string.Create(CultureInfo.InvariantCulture,
+                $"Salesforce daily API usage is at {requests.Max - requests.Remaining} of {requests.Max} requests ({ratio * 100:0}%)."), data: data)
+            : HealthCheckResult.Healthy(string.Create(CultureInfo.InvariantCulture,
+                $"Salesforce is reachable; {requests.Remaining} of {requests.Max} daily API requests remain."), data);
     }
 }
 
