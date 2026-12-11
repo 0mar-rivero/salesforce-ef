@@ -65,9 +65,11 @@ public class SalesforceDatabase(
 
         CheckUpserts(ordered);
 
-        // Inserts into entities mapped to a record type set its Id (looked up once per object and context).
+        // Inserts (and upserts) into entities mapped to a record type set its Id, looked up once per object and context,
+        // unless every one of them sets RecordTypeId itself.
         var recordTypeIds = new Dictionary<IEntityType, string>();
-        foreach (var entityType in ordered.Where(e => e.EntityState == EntityState.Added).Select(e => e.EntityType).Distinct())
+        foreach (var entityType in ordered.Where(e => e.EntityState == EntityState.Added && FindRecordTypeId(e) == null)
+                     .Select(e => e.EntityType).Distinct())
         {
             if (await recordTypes.FindIdAsync(entityType, async, cancellationToken).ConfigureAwait(false) is { } recordTypeId)
             {
@@ -1007,7 +1009,7 @@ public class SalesforceDatabase(
         switch (entry.EntityState)
         {
             case EntityState.Added when upsertTracker.IsMarked(entry):
-                return CreateUpsert(entry, keyProperty, referenceId, objectPath, keys);
+                return CreateUpsert(entry, keyProperty, referenceId, objectPath, keys, recordTypeIds);
 
             case EntityState.Added:
             {
@@ -1028,12 +1030,7 @@ public class SalesforceDatabase(
                     }
                 }
 
-                // HasSalesforceRecordType: a record of that type, unless the entity sets RecordTypeId itself.
-                if (recordTypeIds.TryGetValue(entityType, out var recordTypeId)
-                    && !fields.Keys.Any(f => string.Equals(f, "RecordTypeId", StringComparison.OrdinalIgnoreCase)))
-                {
-                    fields["RecordTypeId"] = recordTypeId;
-                }
+                AddRecordType(entityType, fields, recordTypeIds);
 
                 // Salesforce fails a whole composite request with JSON_PARSER_ERROR when an insert's body is {}. With a
                 // null field instead, a record missing required fields gets REQUIRED_FIELD_MISSING like any other.
@@ -1101,7 +1098,27 @@ public class SalesforceDatabase(
     /// <c>PATCH sobjects/{Object}/{ExternalIdField}/{value}</c>: updates the record with that external Id, or
     /// creates one. The response carries the record's Id in both cases.
     /// </summary>
-    private static SaveOperation CreateUpsert(IUpdateEntry entry, IProperty keyProperty, string referenceId, string objectPath, KeyResolver keys)
+    /// <summary>HasSalesforceRecordType: a record of that type, unless the entity sets RecordTypeId itself.</summary>
+    private static void AddRecordType(IEntityType entityType, Dictionary<string, object?> fields, IReadOnlyDictionary<IEntityType, string> recordTypeIds)
+    {
+        if (recordTypeIds.TryGetValue(entityType, out var recordTypeId)
+            && !fields.Keys.Any(f => string.Equals(f, "RecordTypeId", StringComparison.OrdinalIgnoreCase)))
+        {
+            fields["RecordTypeId"] = recordTypeId;
+        }
+    }
+
+    /// <summary>The RecordTypeId an entry sets itself, if its entity maps that field.</summary>
+    private static object? FindRecordTypeId(IUpdateEntry entry)
+        => entry.EntityType.GetProperties()
+            .FirstOrDefault(p => string.Equals(p.GetSalesforceFieldName(), "RecordTypeId", StringComparison.OrdinalIgnoreCase))
+            is { } property
+            ? entry.GetCurrentValue(property)
+            : null;
+
+    private static SaveOperation CreateUpsert(
+        IUpdateEntry entry, IProperty keyProperty, string referenceId, string objectPath, KeyResolver keys,
+        IReadOnlyDictionary<IEntityType, string> recordTypeIds)
     {
         var entityType = entry.EntityType;
         var externalId = entityType.FindSalesforceExternalIdProperty()
@@ -1131,6 +1148,9 @@ public class SalesforceDatabase(
                 fields[property.GetSalesforceFieldName()] = value;
             }
         }
+
+        // A record created (or matched) by the upsert is of the entity's record type.
+        AddRecordType(entityType, fields, recordTypeIds);
 
         var url = $"{objectPath}/{Uri.EscapeDataString(externalId.GetSalesforceFieldName())}/{Uri.EscapeDataString(externalIdValue)}";
         var refresh = GetRefreshProperties(entityType, keyProperty, ValueGenerated.OnAdd | ValueGenerated.OnUpdate)

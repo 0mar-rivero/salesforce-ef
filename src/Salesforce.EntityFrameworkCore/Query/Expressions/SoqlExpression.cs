@@ -108,7 +108,11 @@ public sealed record SoqlInParameter(SoqlField Field, SoqlValue Collection) : So
 /// <c>Type != T OR filter</c> when a null field satisfies the comparison, which for a parameter is only known when
 /// the query runs.
 /// </summary>
-public sealed record SoqlPolymorphicComparison(string Path, string Type, SoqlBinary Comparison, SoqlValue Value) : SoqlNode;
+/// <remarks>
+/// With <paramref name="IsRecordType"/>, the same for a field of a parent mapped to a record type: <paramref name="Type"/>
+/// is the record type's developer name, checked with <c>Path.RecordType.DeveloperName</c>.
+/// </remarks>
+public sealed record SoqlPolymorphicComparison(string Path, string Type, SoqlBinary Comparison, SoqlValue Value, bool IsRecordType = false) : SoqlNode;
 
 /// <summary><c>Field IN (...)</c> with pre-formatted literals, used when a long IN list is split into batches.</summary>
 public sealed record SoqlInLiterals(SoqlField Field, IReadOnlyList<string> Literals) : SoqlNode;
@@ -380,8 +384,17 @@ public class SoqlExpression : Expression
         offset = Projection.Count;
         var copy = Copy();
 
-        // A parent mapped to a record type is null when it's of another type (TYPEOF can't select its record type).
-        var recordType = polymorphicType == null ? entityType.GetSalesforceRecordType() : null;
+        // A parent mapped to a record type is null when it's of another type.
+        var recordType = entityType.GetSalesforceRecordType();
+        if (recordType != null && polymorphicType != null)
+        {
+            // TYPEOF branches can't select the parent's record type, so it couldn't be checked.
+            throw new InvalidOperationException(
+                $"'{entityType.DisplayName()}' is mapped to the record type '{recordType}', so it can't be the parent of the "
+                + $"polymorphic relationship '{path}': SOQL can't check a polymorphic parent's record type. Use an entity type "
+                + "without HasSalesforceRecordType in the polymorphic lookup's allowed types.");
+        }
+
         optional |= recordType != null;
         var fields = CreateEntityProjection(entityType, path, optional);
         if (polymorphicType != null)

@@ -77,6 +77,30 @@ public class SalesforceMultiSelectTests
     }
 
     [Fact]
+    public void HasFlag_of_no_flags_is_always_true_as_in_CSharp()
+    {
+        using var context = CreateContext();
+        var none = Channel.None;
+
+        _ = context.Contacts.Where(c => c.Channels.HasFlag(none)).Select(c => c.Id).ToList();
+        _ = context.Contacts.Where(c => !c.Channels.HasFlag(Channel.None)).Select(c => c.Id).ToList();
+
+        Assert.Equal(["SELECT Id FROM Contact WHERE (Id != null)", "SELECT Id FROM Contact WHERE (Id = null)"], _executedSoql);
+    }
+
+    [Fact]
+    public void A_value_with_a_semicolon_fails_instead_of_meaning_several_values()
+    {
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.Where(c => c.Interests.Contains("Golf;Tennis")).ToList());
+
+        Assert.Contains("contains a semicolon", exception.Message);
+        Assert.Empty(_executedSoql);
+    }
+
+    [Fact]
     public void Looking_for_null_fails_clearly()
     {
         using var context = CreateContext();

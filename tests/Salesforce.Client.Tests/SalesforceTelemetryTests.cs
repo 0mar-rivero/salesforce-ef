@@ -23,7 +23,7 @@ public class SalesforceTelemetryTests
             })
             .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new StubHandler(request =>
                 request.RequestUri!.AbsolutePath == "/services/oauth2/token"
-                    ? Json(HttpStatusCode.OK, """{"access_token":"t","instance_url":"https://x","id":"i","token_type":"Bearer","issued_at":"0","signature":"s"}""")
+                    ? Json(HttpStatusCode.OK, $$"""{"access_token":"t","instance_url":"https://{{host}}","id":"i","token_type":"Bearer","issued_at":"0","signature":"s"}""")
                     : respond(request))))
             .BuildServiceProvider();
 

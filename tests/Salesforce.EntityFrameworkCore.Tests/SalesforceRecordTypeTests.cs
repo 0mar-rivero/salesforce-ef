@@ -102,6 +102,58 @@ public class SalesforceRecordTypeTests
     }
 
     [Fact]
+    public void Filters_on_a_parent_of_a_record_type_only_match_parents_of_that_type()
+    {
+        using var context = CreateContext();
+        string? name = null;
+
+        _ = context.Opportunities.Where(o => o.Account!.Name == "Big").Select(o => o.Id).ToList();
+        _ = context.Opportunities.Where(o => o.Account!.Name != "Big").Select(o => o.Id).ToList();
+        _ = context.Opportunities.Where(o => o.Account!.Name == name).Select(o => o.Id).ToList();
+        _ = context.Opportunities.Where(o => o.Account!.Name!.StartsWith("B")).Select(o => o.Id).ToList();
+
+        Assert.Equal(
+        [
+            "SELECT Id FROM Opportunity WHERE ((Account.RecordType.DeveloperName = 'Enterprise') AND (Account.Name = 'Big'))",
+            "SELECT Id FROM Opportunity WHERE ((Account.RecordType.DeveloperName != 'Enterprise') OR (Account.Name != 'Big'))",
+            "SELECT Id FROM Opportunity WHERE ((Account.RecordType.DeveloperName != 'Enterprise') OR (Account.Name = null))",
+            "SELECT Id FROM Opportunity WHERE ((Account.RecordType.DeveloperName = 'Enterprise') AND Account.Name LIKE 'B%')"
+        ], _executedSoql);
+    }
+
+    [Fact]
+    public async Task Upserts_set_the_record_type_and_explicit_ids_need_no_lookup()
+    {
+        await using (var context = CreateContext())
+        {
+            context.Add(new EnterpriseAccount { Name = "Explicit", RecordTypeId = "012SMB" });
+            await context.SaveChangesAsync();
+        }
+
+        Assert.Empty(_executedSoql);
+
+        await using (var context = CreateContext())
+        {
+            context.KeyedAccounts.Upsert(new KeyedEnterpriseAccount { Number = "A-1", Name = "Upserted" });
+            await context.SaveChangesAsync();
+        }
+
+        var upsert = _saves.Last().Single();
+        Assert.Equal("PATCH", upsert.Method);
+        Assert.Equal("012ENT", Assert.IsType<Dictionary<string, object?>>(upsert.Body)["RecordTypeId"]);
+    }
+
+    [Fact]
+    public void A_record_type_entity_can_not_be_a_polymorphic_parent()
+    {
+        using var context = new PolymorphicContext(new DbContextOptionsBuilder<PolymorphicContext>().UseSalesforce(_client).Options);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Tasks.Include(t => t.What).ToList());
+
+        Assert.Contains("can't be the parent of the polymorphic relationship", exception.Message);
+    }
+
+    [Fact]
     public async Task Inserts_set_the_record_type_looked_up_once_per_context()
     {
         await using var context = CreateContext();
@@ -135,7 +187,7 @@ public class SalesforceRecordTypeTests
         _client.DescribeAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => call.Arg<string>() switch
         {
             "Account" => new SalesforceObjectDescription("Account",
-                [new("Id", "id"), new("Name", "string"), new("RecordTypeId", "reference")],
+                [new("Id", "id"), new("Name", "string"), new("RecordTypeId", "reference"), new("Number__c", "string", ExternalId: true)],
                 [new("Contacts", "Contact", "AccountId"), new("Opportunities", "Opportunity", "AccountId")],
                 RecordTypeInfos: [new("Enterprise", "012ENT"), new("Master", "012000000000000AAA", Master: true)]),
             "Contact" => new SalesforceObjectDescription("Contact",
@@ -161,6 +213,7 @@ public class SalesforceRecordTypeTests
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<EnterpriseAccount> EnterpriseAccounts => Set<EnterpriseAccount>();
         public DbSet<Opportunity> Opportunities => Set<Opportunity>();
+        public DbSet<KeyedEnterpriseAccount> KeyedAccounts => Set<KeyedEnterpriseAccount>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -170,6 +223,11 @@ public class SalesforceRecordTypeTests
             modelBuilder.Entity<PartnerContact>().ToSalesforceObject("Contact").HasSalesforceRecordType("Partner");
             modelBuilder.Entity<Opportunity>().HasOne(o => o.Account).WithMany().HasForeignKey(o => o.AccountId);
             modelBuilder.Entity<Lead>().HasSalesforceRecordType("Vendor");
+            modelBuilder.Entity<KeyedEnterpriseAccount>(b =>
+            {
+                b.ToSalesforceObject("Account").HasSalesforceRecordType("Enterprise");
+                b.Property(a => a.Number).HasSalesforceFieldName("Number__c").IsSalesforceExternalId();
+            });
         }
     }
 
@@ -199,6 +257,41 @@ public class SalesforceRecordTypeTests
         public string Id { get; set; } = null!;
         public string? AccountId { get; set; }
         public EnterpriseAccount? Account { get; set; }
+    }
+
+    private class KeyedEnterpriseAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Number { get; set; }
+        public string? Name { get; set; }
+    }
+
+    private class PolymorphicContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<PolyTask> Tasks => Set<PolyTask>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<PolyAccount>().ToSalesforceObject("Account").HasSalesforceRecordType("Enterprise");
+    }
+
+    [SalesforcePolymorphic(typeof(PolyAccount))]
+    public readonly struct PolyWhat
+    {
+        public object? Value { get; }
+        public PolyWhat(PolyAccount value) => Value = value;
+    }
+
+    public class PolyAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+    }
+
+    public class PolyTask
+    {
+        public string Id { get; set; } = null!;
+        public string? WhatId { get; set; }
+        public PolyWhat What { get; set; }
     }
 
     private class Lead

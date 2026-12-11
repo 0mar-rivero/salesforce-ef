@@ -446,6 +446,15 @@ public class SoqlTranslator(
         return null;
     }
 
+    /// <summary>
+    /// <c>What.Type = 'Account'</c> for a polymorphic relationship, or <c>Account.RecordType.DeveloperName = 'Enterprise'</c>
+    /// for a parent mapped to a record type.
+    /// </summary>
+    public static SoqlNode TypeCheck(string path, string type, bool isRecordType, bool equal)
+        => isRecordType
+            ? new SoqlBinary(equal ? "=" : "!=", new SoqlField(path + ".RecordType.DeveloperName", typeof(string), null), new SoqlValue(Expression.Constant(type), null))
+            : PolymorphicTypeCheck(path, type, equal);
+
     /// <summary><c>What.Type = 'Account'</c>: the polymorphic relationship's parent is of this type.</summary>
     public static SoqlNode PolymorphicTypeCheck(string path, string type, bool equal = true)
         => new SoqlBinary(equal ? "=" : "!=", new SoqlField(path + ".Type", typeof(string), null), new SoqlValue(Expression.Constant(type), null));
@@ -457,6 +466,14 @@ public class SoqlTranslator(
     /// </summary>
     private SoqlNode? Polymorphic(SoqlField field, SoqlNode node, bool nullMatches)
     {
+        // A field of a parent mapped to a record type: the same, with the parent's record type.
+        if (field is { PolymorphicType: null, RecordType: { } recordType, RecordTypePath: { } recordTypePath })
+        {
+            return nullMatches
+                ? new SoqlBinary("OR", TypeCheck(recordTypePath, recordType, isRecordType: true, equal: false), node)
+                : new SoqlBinary("AND", TypeCheck(recordTypePath, recordType, isRecordType: true, equal: true), node);
+        }
+
         if (field.PolymorphicType is not { } type)
         {
             return node;
@@ -480,6 +497,13 @@ public class SoqlTranslator(
     /// </summary>
     private SoqlNode? PolymorphicComparison(SoqlField field, SoqlBinary comparison, SoqlNode value)
     {
+        if (field is { PolymorphicType: null, RecordType: { } recordType, RecordTypePath: { } recordTypePath })
+        {
+            return comparison.Operator is ("=" or "!=") && value is SoqlValue recordTypeValue
+                ? new SoqlPolymorphicComparison(recordTypePath, recordType, comparison, recordTypeValue, IsRecordType: true)
+                : Polymorphic(field, comparison, nullMatches: false);
+        }
+
         if (field.PolymorphicType is not { } type || comparison.Operator is not ("=" or "!=") || value is not SoqlValue soqlValue)
         {
             return Polymorphic(field, comparison, nullMatches: false);

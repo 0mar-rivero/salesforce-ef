@@ -138,6 +138,12 @@ public sealed class SalesforceTelemetryHandler(SalesforceClientMetrics metrics, 
             activity.SetTag("http.response.status_code", status);
         }
 
+        // Authentication sends the request to the token's instance, which may differ from the configured domain.
+        if (response?.RequestMessage?.RequestUri?.Host is { Length: > 0 } host)
+        {
+            activity.SetTag("server.address", host);
+        }
+
         if (error != null)
         {
             activity.SetTag("error.type", error);

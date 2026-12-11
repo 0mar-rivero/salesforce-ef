@@ -167,7 +167,13 @@ public static class SalesforceDatabaseFacadeExtensions
 
         var providerType = property.GetTypeMapping().Converter?.ProviderClrType ?? property.ClrType;
         var clrType = Nullable.GetUnderlyingType(providerType) ?? providerType;
-        if (!IsCompatible(field.Type, clrType))
+        if (!IsCompatible(field.Type, clrType) && SalesforceMultiSelect.IsFlagsEnum(clrType))
+        {
+            issues.Add(Error(entityType, property.Name,
+                $"The field '{field.Name}' is of Salesforce type '{field.Type}', but '{clrType.Name}' is a [Flags] enum, which maps "
+                + "to a multi-select picklist (values separated by ';'). Remove [Flags] to map a single-select picklist."));
+        }
+        else if (!IsCompatible(field.Type, clrType))
         {
             issues.Add(Error(entityType, property.Name,
                 $"The field '{field.Name}' is of Salesforce type '{field.Type}', which can't be mapped to '{clrType.Name}'"

@@ -557,8 +557,8 @@ public class SalesforceQuerySqlGenerator
         var nullMatches = node.Comparison.Operator == "=" ? isNull : !isNull;
 
         return nullMatches
-            ? new SoqlBinary("OR", SoqlTranslator.PolymorphicTypeCheck(node.Path, node.Type, equal: false), node.Comparison)
-            : new SoqlBinary("AND", SoqlTranslator.PolymorphicTypeCheck(node.Path, node.Type), node.Comparison);
+            ? new SoqlBinary("OR", SoqlTranslator.TypeCheck(node.Path, node.Type, node.IsRecordType, equal: false), node.Comparison)
+            : new SoqlBinary("AND", SoqlTranslator.TypeCheck(node.Path, node.Type, node.IsRecordType, equal: true), node.Comparison);
     }
 
     private static string GenerateValue(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
@@ -662,15 +662,38 @@ public class SalesforceQuerySqlGenerator
             : throw new InvalidOperationException($"The collection used in Contains() for field '{inParameter.Field.Name}' is not enumerable.");
     }
 
-    private static string GenerateIncludes(SoqlIncludes includes, IReadOnlyDictionary<string, object?>? parameterValues)
+    private string GenerateIncludes(SoqlIncludes includes, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        var values = includes.Values.Select(v => Placeholder(v.Value, parameterValues) ?? ResolveValue(v, parameterValues) switch
+        var values = new List<string>();
+        foreach (var value in includes.Values)
         {
-            // Contains(null) or HasFlag(None): no value to look for.
-            null or "" => throw new InvalidOperationException(
-                $"The value looked for in the multi-select picklist '{includes.Field.Name}' must not be null or empty."),
-            var value => FormatLiteral(value)
-        });
+            if (Placeholder(value.Value, parameterValues) is { } placeholder)
+            {
+                values.Add(placeholder);
+                continue;
+            }
+
+            switch (ResolveValue(value, parameterValues))
+            {
+                // HasFlag(None) is true for every value, as in C#.
+                case Enum flags when SalesforcePicklist.ToStoreValue(flags) == null:
+                    return GeneratePredicate(new SoqlBool(!includes.Excludes), parameterValues);
+
+                case null or "":
+                    throw new InvalidOperationException(
+                        $"The value looked for in the multi-select picklist '{includes.Field.Name}' must not be null or empty.");
+
+                // INCLUDES ('a;b') means both a and b, but no selected value of a collection can contain ';'.
+                case string text when text.Contains(';'):
+                    throw new InvalidOperationException(
+                        $"The value '{text}' looked for in the multi-select picklist '{includes.Field.Name}' contains a semicolon, "
+                        + "which separates values. Look for each value with its own Contains().");
+
+                case var resolved:
+                    values.Add(FormatLiteral(resolved));
+                    break;
+            }
+        }
 
         return $"{includes.Field.Expression} {(includes.Excludes ? "EXCLUDES" : "INCLUDES")} ({string.Join(", ", values)})";
     }
