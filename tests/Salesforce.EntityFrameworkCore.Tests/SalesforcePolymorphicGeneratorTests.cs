@@ -12,7 +12,8 @@ namespace Salesforce.EntityFrameworkCore.Tests;
 /// <summary>The source generator for [SalesforcePolymorphic] partial structs.</summary>
 public partial class SalesforcePolymorphicGeneratorTests
 {
-    private static (string? Source, ImmutableArray<Diagnostic> Diagnostics, ImmutableArray<Diagnostic> CompileErrors) Run(string code)
+    private static (string? Source, ImmutableArray<Diagnostic> Diagnostics, ImmutableArray<Diagnostic> CompileErrors) Run(
+        string code, LanguageVersion languageVersion = LanguageVersion.Preview)
     {
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
@@ -20,12 +21,12 @@ public partial class SalesforcePolymorphicGeneratorTests
             .Distinct()
             .Select(path => MetadataReference.CreateFromFile(path));
         var compilation = CSharpCompilation.Create("Generated",
-            [CSharpSyntaxTree.ParseText(code, new CSharpParseOptions(LanguageVersion.Preview))],
+            [CSharpSyntaxTree.ParseText(code, new CSharpParseOptions(languageVersion))],
             references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 
         var driver = CSharpGeneratorDriver.Create(new PolymorphicGenerator())
-            .WithUpdatedParseOptions(new CSharpParseOptions(LanguageVersion.Preview))
+            .WithUpdatedParseOptions(new CSharpParseOptions(languageVersion))
             .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
         var result = driver.GetRunResult().Results.Single();
         return (result.GeneratedSources.SingleOrDefault().SourceText?.ToString(), diagnostics,
@@ -109,15 +110,89 @@ public partial class SalesforcePolymorphicGeneratorTests
         Assert.Empty(errors);
     }
 
+    [Fact]
+    public void Record_structs_and_keyword_names_are_generated()
+    {
+        var (source, diagnostics, errors) = Run("""
+            using Salesforce.EntityFrameworkCore;
+            public static partial class @class
+            {
+                [SalesforcePolymorphic(typeof(Account), typeof(Opportunity))]
+                public readonly partial record struct @event;
+            }
+            """ + Entities);
+
+        Assert.Empty(diagnostics);
+        Assert.Empty(errors);
+        Assert.Contains("partial class @class", source);
+        Assert.Contains("readonly partial record struct @event", source);
+        Assert.Contains("public @event(global::Account value) => Value = value;", source);
+    }
+
+    [Fact]
+    public void A_user_declared_get_only_Value_is_assigned_by_the_generated_constructors()
+    {
+        var (source, diagnostics, errors) = Run("""
+            using Salesforce.EntityFrameworkCore;
+            [SalesforcePolymorphic(typeof(Account))]
+            public partial struct What { public object? Value { get; } }
+            """ + Entities);
+
+        Assert.Empty(diagnostics);
+        Assert.Empty(errors);
+        Assert.Contains("public What(global::Account value) => Value = value;", source);
+    }
+
     [Theory]
-    [InlineData("[SalesforcePolymorphic(typeof(Account))] public struct What;", "SFEF001", "a constructor taking Account")]
+    [InlineData(LanguageVersion.Preview, true)]
+    [InlineData(LanguageVersion.CSharp14, false)]
+    public void Union_is_added_only_where_the_language_has_unions(LanguageVersion version, bool union)
+    {
+        var (source, _, errors) = Run("""
+            using Salesforce.EntityFrameworkCore;
+            [SalesforcePolymorphic(typeof(Account))]
+            public partial struct What;
+            """ + Entities, version);
+
+        Assert.Empty(errors);
+#if NET11_0_OR_GREATER
+        Assert.Equal(union, source!.Contains("Union]"));
+#else
+        Assert.DoesNotContain("Union]", source);
+        _ = union;
+#endif
+    }
+
+    [Fact]
+    public void Union_is_not_added_when_other_one_argument_constructors_would_become_cases()
+    {
+        var (source, _, errors) = Run("""
+            using Salesforce.EntityFrameworkCore;
+            [SalesforcePolymorphic(typeof(Account))]
+            public partial struct What { public What(string id) { Value = null; } }
+            """ + Entities);
+
+        Assert.Empty(errors);
+        Assert.DoesNotContain("Union]", source);
+    }
+
+    [Theory]
+    [InlineData("[SalesforcePolymorphic(typeof(Account))] public struct What;", "SFEF001", "a public constructor taking Account")]
     [InlineData("public class Outer { [SalesforcePolymorphic(typeof(Account))] public partial struct What; }", "SFEF001", "Value")]
+    [InlineData("[SalesforcePolymorphic(typeof(Account))] public struct What { private readonly object? Value; private What(Account a) { Value = a; } }", "SFEF001", "a public Value property, a public constructor taking Account")]
     [InlineData("[SalesforcePolymorphic(typeof(int))] public partial struct What;", "SFEF002", "'int'")]
+    [InlineData("[SalesforcePolymorphic(typeof(object))] public partial struct What;", "SFEF002", "'object'")]
+    [InlineData("[SalesforcePolymorphic(typeof(Helpers))] public partial struct What;", "SFEF002", "'Helpers'")]
+    [InlineData("[SalesforcePolymorphic(typeof(Base))] public partial struct What;", "SFEF002", "'Base'")]
     [InlineData("[SalesforcePolymorphic(typeof(Account), typeof(Account))] public partial struct What;", "SFEF002", "'Account'")]
     [InlineData("[SalesforcePolymorphic(typeof(Account))] public partial struct What<T>;", "SFEF003", "'What'")]
+    [InlineData("public partial class Repo<T> { [SalesforcePolymorphic(typeof(Account))] public partial struct What; }", "SFEF003", "('Repo')")]
+    [InlineData("[SalesforcePolymorphic] public partial struct What;", "SFEF004", "'What' lists no types")]
+    [InlineData("[SalesforcePolymorphic(typeof(Account))] public partial struct What { private readonly object? _v; public object? Value => _v; }", "SFEF005", "'What'")]
     public void Mistakes_are_reported(string declaration, string id, string message)
     {
-        var (source, diagnostics, _) = Run("using Salesforce.EntityFrameworkCore;\n" + declaration + "\n" + Entities);
+        var (source, diagnostics, _) = Run("using Salesforce.EntityFrameworkCore;\n" + declaration + "\n" + Entities
+            + "\npublic static class Helpers { }\npublic abstract class Base { }");
 
         Assert.Null(source);
         var diagnostic = Assert.Single(diagnostics);

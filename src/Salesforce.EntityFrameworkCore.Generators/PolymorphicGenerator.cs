@@ -26,20 +26,30 @@ public sealed class PolymorphicGenerator : IIncrementalGenerator
 
     internal static readonly DiagnosticDescriptor InvalidType = new(
         "SFEF002", "Polymorphic lookup type must be an entity class",
-        "'{0}' can't be a type of polymorphic lookup '{1}': use entity classes, each once",
+        "'{0}' can't be a type of polymorphic lookup '{1}': use entity classes (not static, abstract or framework types), each once",
         "Salesforce.EntityFrameworkCore", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     internal static readonly DiagnosticDescriptor Generic = new(
         "SFEF003", "Polymorphic struct can't be generic",
-        "'{0}' can't be generic: declare a polymorphic lookup's struct for its concrete types",
+        "'{0}' can't be generic or nested in a generic type ('{1}'): declare a polymorphic lookup's struct for its concrete types",
+        "Salesforce.EntityFrameworkCore", DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    internal static readonly DiagnosticDescriptor NoTypes = new(
+        "SFEF004", "Polymorphic lookup needs its types",
+        "[SalesforcePolymorphic] on '{0}' lists no types: name the entity classes the lookup can point to",
+        "Salesforce.EntityFrameworkCore", DiagnosticSeverity.Error, isEnabledByDefault: true);
+
+    internal static readonly DiagnosticDescriptor ValueNotUsable = new(
+        "SFEF005", "Polymorphic struct's Value can't be generated or set",
+        "'{0}' declares a member named Value that the generated constructors can't assign: make it a public get-only auto-property (or remove it), or write the constructors",
         "Salesforce.EntityFrameworkCore", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         var structs = context.SyntaxProvider.ForAttributeWithMetadataName(
             AttributeName,
-            static (node, _) => node is StructDeclarationSyntax,
-            static (ctx, _) => Plan((INamedTypeSymbol)ctx.TargetSymbol, (StructDeclarationSyntax)ctx.TargetNode, ctx.SemanticModel.Compilation));
+            static (node, _) => node is StructDeclarationSyntax || node.IsKind(SyntaxKind.RecordStructDeclaration),
+            static (ctx, _) => Plan((INamedTypeSymbol)ctx.TargetSymbol, (TypeDeclarationSyntax)ctx.TargetNode, ctx.SemanticModel.Compilation));
 
         context.RegisterSourceOutput(structs, static (spc, plan) =>
         {
@@ -58,14 +68,20 @@ public sealed class PolymorphicGenerator : IIncrementalGenerator
     /// <summary>What to generate for one struct: plain strings, so the pipeline caches by value.</summary>
     private sealed record StructPlan(string HintName, string? Source, EquatableArray<DiagnosticInfo> Diagnostics);
 
-    private static StructPlan Plan(INamedTypeSymbol type, StructDeclarationSyntax syntax, Compilation compilation)
+    private static StructPlan Fail(string hintName, DiagnosticInfo diagnostic) => new(hintName, null, new[] { diagnostic });
+
+    private static StructPlan Plan(INamedTypeSymbol type, TypeDeclarationSyntax syntax, Compilation compilation)
     {
-        var hintName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "").Replace('<', '_').Replace('>', '_') + ".Polymorphic.g.cs";
+        var hintName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "").Replace("@", "").Replace('<', '_').Replace('>', '_') + ".Polymorphic.g.cs";
         var location = LocationInfo.From(syntax.Identifier.GetLocation());
 
-        if (type.IsGenericType)
+        // Generic itself, or nested in a generic type: its cases must be concrete entity types.
+        for (var current = type; current != null; current = current.ContainingType)
         {
-            return new StructPlan(hintName, null, new[] { new DiagnosticInfo(Generic, location, type.Name) });
+            if (current.TypeParameters.Length > 0)
+            {
+                return Fail(hintName, new DiagnosticInfo(Generic, location, type.Name, current.Name));
+            }
         }
 
         var attribute = type.GetAttributes().First(a => a.AttributeClass?.ToDisplayString() == AttributeName);
@@ -73,34 +89,43 @@ public sealed class PolymorphicGenerator : IIncrementalGenerator
             .SelectMany(a => a.Kind == TypedConstantKind.Array ? a.Values : [a])
             .Select(v => v.Value as ITypeSymbol)
             .ToList();
+        if (targets.Count == 0)
+        {
+            return Fail(hintName, new DiagnosticInfo(NoTypes, location, type.Name));
+        }
+
+        // Entity classes: instantiable (not static or abstract), and not a framework base type.
         var diagnostics = targets
             .Select((t, i) => (Type: t, Index: i))
-            .Where(t => t.Type is not INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false or true }
+            .Where(t => t.Type is not INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false, IsAbstract: false, SpecialType: SpecialType.None }
                         || targets.Take(t.Index).Contains(t.Type, SymbolEqualityComparer.Default))
             .Select(t => new DiagnosticInfo(InvalidType, location, t.Type?.ToDisplayString() ?? "null", type.Name))
             .ToList();
-        if (diagnostics.Count > 0 || targets.Count == 0)
+        if (diagnostics.Count > 0)
         {
             return new StructPlan(hintName, null, new EquatableArray<DiagnosticInfo>(diagnostics.ToImmutableArray()));
         }
 
         var names = targets.Select(t => t!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).ToList();
         var members = type.GetMembers();
+
+        // Only what the provider can use: public instance members.
         bool HasConstructor(ITypeSymbol target)
-            => type.InstanceConstructors.Any(c => !c.IsImplicitlyDeclared && c.Parameters.Length == 1
-                                                  && SymbolEqualityComparer.Default.Equals(c.Parameters[0].Type, target));
+            => type.InstanceConstructors.Any(c => !c.IsImplicitlyDeclared && c.DeclaredAccessibility == Accessibility.Public
+                                                  && c.Parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(c.Parameters[0].Type, target));
         bool HasConversion(ITypeSymbol target)
             => members.OfType<IMethodSymbol>().Any(m => m.MethodKind == MethodKind.Conversion && m.Parameters.Length == 1
                                                         && SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, target));
 
-        var needsValue = !members.Any(m => m.Name == "Value");
-        var needsUnion = compilation.GetTypeByMetadataName(UnionAttributeName) != null
-                         && !type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == UnionAttributeName);
+        var valueProperty = members.OfType<IPropertySymbol>()
+            .FirstOrDefault(p => p.Name == "Value" && !p.IsStatic && p.DeclaredAccessibility == Accessibility.Public && p.GetMethod != null);
+        var valueTaken = members.Any(m => m.Name == "Value");
+        var missingConstructors = targets.Where(t => !HasConstructor(t!)).ToList();
+
         // What the provider needs (Value, a constructor per type); conversions are a convenience.
-        var required = (needsValue ? new[] { "Value" } : new string[0])
-            .Concat(targets.Where(t => !HasConstructor(t!)).Select(t => $"a constructor taking {t!.Name}"))
+        var required = (valueProperty == null ? new[] { "a public Value property" } : new string[0])
+            .Concat(missingConstructors.Select(t => $"a public constructor taking {t!.Name}"))
             .ToList();
-        var anyMissing = required.Count > 0 || targets.Any(t => !HasConversion(t!)) || needsUnion;
 
         // A hand-written struct that isn't partial is used as it is, as long as it has what the provider needs.
         if (!IsPartial(type))
@@ -110,7 +135,27 @@ public sealed class PolymorphicGenerator : IIncrementalGenerator
                 : new[] { new DiagnosticInfo(NotPartial, location, type.Name, string.Join(", ", required)) });
         }
 
-        if (!anyMissing)
+        // Value is generated only where the name is free; constructors assign it, so it must be assignable.
+        if (valueProperty == null && valueTaken)
+        {
+            return Fail(hintName, new DiagnosticInfo(ValueNotUsable, location, type.Name));
+        }
+
+        if (valueProperty != null && missingConstructors.Count > 0 && !IsAssignableInConstructor(valueProperty))
+        {
+            return Fail(hintName, new DiagnosticInfo(ValueNotUsable, location, type.Name));
+        }
+
+        // C# 15 unions (.NET 11) for exhaustive switches: when the language has them, and the struct's one-argument
+        // constructors are exactly its types (any other would become a case of the union).
+        var languageVersion = (int)((CSharpParseOptions)syntax.SyntaxTree.Options).LanguageVersion;
+        var needsUnion = compilation.GetTypeByMetadataName(UnionAttributeName) != null
+                         && (languageVersion >= 1500 || languageVersion == (int)LanguageVersion.Preview)
+                         && !type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == UnionAttributeName)
+                         && type.InstanceConstructors.Where(c => !c.IsImplicitlyDeclared && c.Parameters.Length == 1)
+                             .All(c => targets.Contains(c.Parameters[0].Type, SymbolEqualityComparer.Default));
+
+        if (valueProperty != null && missingConstructors.Count == 0 && targets.All(t => HasConversion(t!)) && !needsUnion)
         {
             return new StructPlan(hintName, null, EquatableArray<DiagnosticInfo>.Empty);
         }
@@ -121,7 +166,7 @@ public sealed class PolymorphicGenerator : IIncrementalGenerator
             .AppendLine();
         if (!type.ContainingNamespace.IsGlobalNamespace)
         {
-            builder.AppendLine($"namespace {type.ContainingNamespace.ToDisplayString()};").AppendLine();
+            builder.AppendLine($"namespace {type.ContainingNamespace.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "")};").AppendLine();
         }
 
         var containers = new Stack<INamedTypeSymbol>();
@@ -133,18 +178,18 @@ public sealed class PolymorphicGenerator : IIncrementalGenerator
         var indent = "";
         foreach (var container in containers)
         {
-            builder.AppendLine($"{indent}partial {Keyword(container)} {container.Name}").AppendLine($"{indent}{{");
+            builder.AppendLine($"{indent}partial {Keyword(container)} {Escape(container.Name)}").AppendLine($"{indent}{{");
             indent += "    ";
         }
 
-        // C# 15 unions (.NET 11): the struct becomes a union of its types, for exhaustive switches.
         if (needsUnion)
         {
             builder.AppendLine($"{indent}[global::{UnionAttributeName.Substring(0, UnionAttributeName.Length - "Attribute".Length)}]");
         }
 
-        builder.AppendLine($"{indent}{(type.IsReadOnly ? "readonly " : "")}partial struct {type.Name}").AppendLine($"{indent}{{");
-        if (needsValue)
+        var name = Escape(type.Name);
+        builder.AppendLine($"{indent}{(type.IsReadOnly ? "readonly " : "")}partial {Keyword(type)} {name}").AppendLine($"{indent}{{");
+        if (valueProperty == null)
         {
             builder.AppendLine($"{indent}    /// <summary>The record: {string.Join(", ", targets.Select(t => t!.Name))}, or none.</summary>")
                 .AppendLine($"{indent}    public object? Value {{ get; }}").AppendLine();
@@ -154,7 +199,7 @@ public sealed class PolymorphicGenerator : IIncrementalGenerator
         {
             if (!HasConstructor(targets[i]!))
             {
-                builder.AppendLine($"{indent}    public {type.Name}({names[i]} value) => Value = value;");
+                builder.AppendLine($"{indent}    public {name}({names[i]} value) => Value = value;");
             }
         }
 
@@ -162,7 +207,7 @@ public sealed class PolymorphicGenerator : IIncrementalGenerator
         {
             if (!HasConversion(targets[i]!))
             {
-                builder.AppendLine($"{indent}    public static implicit operator {type.Name}({names[i]} value) => new(value);");
+                builder.AppendLine($"{indent}    public static implicit operator {name}({names[i]} value) => new(value);");
             }
         }
 
@@ -175,6 +220,17 @@ public sealed class PolymorphicGenerator : IIncrementalGenerator
 
         return new StructPlan(hintName, builder.ToString(), EquatableArray<DiagnosticInfo>.Empty);
     }
+
+    /// <summary>A get-only auto-property or one with a setter: constructors can assign it.</summary>
+    private static bool IsAssignableInConstructor(IPropertySymbol property)
+        => property.SetMethod != null
+           || property.ContainingType.GetMembers().OfType<IFieldSymbol>().Any(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, property));
+
+    /// <summary>An identifier as C# source: keywords get an @.</summary>
+    private static string Escape(string name)
+        => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None || SyntaxFacts.GetContextualKeywordKind(name) is SyntaxKind.RecordKeyword
+            ? "@" + name
+            : name;
 
     /// <summary>Whether every declaration of the struct and of its containing types is partial.</summary>
     private static bool IsPartial(INamedTypeSymbol type)

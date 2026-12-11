@@ -8,10 +8,15 @@
                         ReferenceOutputAssembly="false" PrivateAssets="all" />
     </ItemGroup>
 
-    <ItemGroup>
-      <None Include="..\Salesforce.EntityFrameworkCore.Generators\bin\$(Configuration)\netstandard2.0\Salesforce.EntityFrameworkCore.Generators.dll"
-            Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    </ItemGroup>
+    <!-- Packs the generator from wherever its build put it (custom output paths included), as an analyzer. -->
+    <Target Name="PackPolymorphicGenerator" BeforeTargets="_GetPackageFiles">
+      <MSBuild Projects="..\Salesforce.EntityFrameworkCore.Generators\Salesforce.EntityFrameworkCore.Generators.csproj" Targets="GetTargetPath">
+        <Output TaskParameter="TargetOutputs" ItemName="_SalesforceGenerator" />
+      </MSBuild>
+      <ItemGroup>
+        <None Include="@(_SalesforceGenerator)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+      </ItemGroup>
+    </Target>
 
     <ItemGroup>
       <PackageReference Include="Microsoft.EntityFrameworkCore" Version="$(EfCoreVersion)" />
