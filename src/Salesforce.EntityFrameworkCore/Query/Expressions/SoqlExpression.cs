@@ -330,6 +330,16 @@ public class SoqlExpression : Expression
         return copy;
     }
 
+    /// <summary>Read through a Bulk API 2.0 query job (<c>WithBulkApi()</c>).</summary>
+    public bool UsesBulkApi { get; private set; }
+
+    public SoqlExpression WithBulkApi()
+    {
+        var copy = Copy();
+        copy.UsesBulkApi = true;
+        return copy;
+    }
+
     public SoqlExpression WithIncludeDeleted()
     {
         var copy = Copy();

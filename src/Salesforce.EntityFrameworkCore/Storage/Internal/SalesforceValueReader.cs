@@ -162,8 +162,11 @@ public static partial class SalesforceValueReader
 
             if (typeof(IConvertible).IsAssignableFrom(type))
             {
-                // Numbers occasionally arrive as strings.
-                return Convert.ChangeType(text, type, CultureInfo.InvariantCulture);
+                // Numbers occasionally arrive as strings (and always from Bulk API queries), integers with a fractional
+                // part (42.0) as well.
+                return IsInteger(type)
+                    ? Convert.ChangeType(decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture), type, CultureInfo.InvariantCulture)
+                    : Convert.ChangeType(text, type, CultureInfo.InvariantCulture);
             }
         }
 

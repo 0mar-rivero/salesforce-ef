@@ -24,6 +24,10 @@ public static class LiveSettings
     public const string ApiVersionVariable = "SALESFORCE_API_VERSION";
     public const string JwtUsernameVariable = "SALESFORCE_JWT_USERNAME";
     public const string JwtPrivateKeyFileVariable = "SALESFORCE_JWT_PRIVATE_KEY_FILE";
+    public const string ExternalIdFieldVariable = "SALESFORCE_LIVE_EXTERNAL_ID_FIELD";
+
+    /// <summary>An Account text field marked External ID (e.g. <c>EfLiveExternalId__c</c>), for the upsert tests.</summary>
+    public static string? ExternalIdField => Environment.GetEnvironmentVariable(ExternalIdFieldVariable) is { Length: > 0 } field ? field : null;
 
     /// <summary>Records created by live tests are named with this prefix, so leftovers are easy to find.</summary>
     public const string RecordPrefix = "efcore-live-";
@@ -96,6 +100,18 @@ public sealed class LiveJwtFactAttribute : FactAttribute
         if (!LiveSettings.JwtEnabled)
         {
             Skip = $"Live JWT test. Set {LiveSettings.EnabledVariable}=1, {LiveSettings.JwtUsernameVariable} and {LiveSettings.JwtPrivateKeyFileVariable} to run it.";
+        }
+    }
+}
+
+/// <summary>A live test that also needs an Account external Id field.</summary>
+public sealed class LiveExternalIdFactAttribute : FactAttribute
+{
+    public LiveExternalIdFactAttribute()
+    {
+        if (!LiveSettings.Enabled || LiveSettings.ExternalIdField == null)
+        {
+            Skip = $"Live upsert test. Set {LiveSettings.EnabledVariable}=1 and {LiveSettings.ExternalIdFieldVariable} (an Account External ID text field) to run it.";
         }
     }
 }
@@ -351,6 +367,61 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         result.ThrowIfInvalid();
     }
 
+    [LiveExternalIdFact]
+    public async Task Bulk_API_upserts_by_external_Id()
+    {
+        await using var context = new UpsertContext(new DbContextOptionsBuilder<UpsertContext>()
+            .UseSalesforce(LiveSettings.CreateConfig()).LogTo(output.WriteLine, LogLevel.Information).Options);
+        var key = Guid.NewGuid().ToString("N")[..12];
+        var first = Enumerable.Range(0, 3).Select(i => new LiveUpsertAccount { Code = $"{key}-{i}", Name = $"{_runName}-upsert-{i}" }).ToList();
+
+        try
+        {
+            Assert.Equal(3, await context.Accounts.BulkUpsertAsync(first));
+            _createdIds.AddRange(first.Select(a => a.Id));
+
+            // The same external Ids again, plus a new one: two updates and an insert.
+            var second = new[]
+            {
+                new LiveUpsertAccount { Code = $"{key}-0", Name = $"{_runName}-upsert-0b" },
+                new LiveUpsertAccount { Code = $"{key}-1", Name = $"{_runName}-upsert-1b" },
+                new LiveUpsertAccount { Code = $"{key}-3", Name = $"{_runName}-upsert-3" }
+            };
+            Assert.Equal(3, await context.Accounts.BulkUpsertAsync(second));
+            _createdIds.Add(second[2].Id);
+
+            Assert.Equal(first[0].Id, second[0].Id);
+            Assert.Equal(first[1].Id, second[1].Id);
+            var names = await context.Accounts.AsNoTracking().Where(a => a.Code!.StartsWith(key)).ToDictionaryAsync(a => a.Code!, a => a.Name);
+            Assert.Equal(4, names.Count);
+            Assert.Equal($"{_runName}-upsert-0b", names[$"{key}-0"]);
+            Assert.Equal($"{_runName}-upsert-2", names[$"{key}-2"]);
+        }
+        finally
+        {
+            await context.Accounts.Where(a => a.Code!.StartsWith(key)).ExecuteDeleteAsync();
+        }
+    }
+
+    private class UpsertContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LiveUpsertAccount> Accounts => Set<LiveUpsertAccount>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<LiveUpsertAccount>(b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.Property(a => a.Code).HasSalesforceFieldName(LiveSettings.ExternalIdField!).IsSalesforceExternalId();
+            });
+    }
+
+    private class LiveUpsertAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? Code { get; set; }
+    }
+
     /// <remarks>Needs Change Data Capture enabled for Account (Setup, Change Data Capture).</remarks>
     [LiveFact]
     public async Task Change_Data_Capture_streams_typed_changes()
@@ -440,6 +511,12 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             var loaded = await context.Accounts.AsNoTracking().Where(a => a.Name!.StartsWith(_runName + "-bulk-")).ToDictionaryAsync(a => a.Id);
             Assert.All(accounts, a => Assert.Equal(a.Name, loaded[a.Id].Name));
             Assert.Equal("even, \"quoted\"", loaded[accounts[0].Id].Description);
+
+            // Read back through a query job, too.
+            var bulkLoaded = await context.Accounts.AsNoTracking().Where(a => a.Name!.StartsWith(_runName + "-bulk-")).WithBulkApi().ToListAsync();
+            Assert.Equal(loaded.Keys.Order(), bulkLoaded.Select(a => a.Id).Order());
+            Assert.All(bulkLoaded, a => Assert.Equal(loaded[a.Id].Description, a.Description));
+            Assert.All(bulkLoaded, a => Assert.Equal(loaded[a.Id].CreatedDate, a.CreatedDate));
 
             var updated = await context.Accounts.Where(a => a.Name!.StartsWith(_runName + "-bulk-"))
                 .WithBulkApi().ExecuteUpdateAsync(s => s.SetProperty(a => a.Description, (string?)null));

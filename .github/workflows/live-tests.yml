@@ -29,6 +29,8 @@ jobs:
       SALESFORCE_CLIENT_ID: ${{ secrets.SALESFORCE_CLIENT_ID }}
       SALESFORCE_CLIENT_SECRET: ${{ secrets.SALESFORCE_CLIENT_SECRET }}
       SALESFORCE_JWT_USERNAME: ${{ secrets.SALESFORCE_JWT_USERNAME }}
+      # Optional repository variable (not secret): an Account External ID field for the bulk upsert test.
+      SALESFORCE_LIVE_EXTERNAL_ID_FIELD: ${{ vars.SALESFORCE_LIVE_EXTERNAL_ID_FIELD }}
 
     steps:
       - name: Check the org secrets

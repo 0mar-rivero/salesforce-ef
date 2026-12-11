@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using System.Collections;
 using System.Diagnostics;
 using System.Text.Json;
@@ -49,6 +50,12 @@ public class SalesforceQueryingEnumerable<T>(
         private SalesforceQueryResult? _page;
         private IEnumerator<ValueBuffer>? _rows;
         private int _rowCount;
+        private IAsyncEnumerator<IReadOnlyDictionary<string, string?>>? _bulkRows;
+        private string? _bulkText;
+        private Stopwatch? _bulkStopwatch;
+
+        /// <summary>Rows read from a bulk query's results at a time.</summary>
+        private const int BulkChunkSize = 2_000;
 
         public T Current { get; private set; } = default!;
 
@@ -73,6 +80,13 @@ public class SalesforceQueryingEnumerable<T>(
 
         private async ValueTask<bool> MoveNextCoreAsync(bool async)
         {
+            if (_batches == null && _soql.UsesBulkApi)
+            {
+                _queryContext.InitializeStateManager(enumerable._standAloneStateManager);
+                StartBulkQuery();
+                _batches = Enumerable.Empty<SoqlBatch>().GetEnumerator();
+            }
+
             if (_batches == null)
             {
                 _queryContext.InitializeStateManager(enumerable._standAloneStateManager);
@@ -110,6 +124,18 @@ public class SalesforceQueryingEnumerable<T>(
                     _rowCount++;
                     Current = enumerable._shaper(_queryContext, _rows.Current);
                     return true;
+                }
+
+                if (_bulkRows != null)
+                {
+                    var chunk = await ReadBulkChunkAsync(async).ConfigureAwait(false);
+                    if (chunk.Count == 0)
+                    {
+                        return false;
+                    }
+
+                    _rows = (await ReadRowsAsync(chunk, _soql, async).ConfigureAwait(false)).GetEnumerator();
+                    continue;
                 }
 
                 if (_page is { Done: false, NextRecordsUrl: { Length: > 0 } nextRecordsUrl })
@@ -348,12 +374,133 @@ public class SalesforceQueryingEnumerable<T>(
 
         public void Reset() => throw new NotSupportedException();
 
-        public void Dispose() => _rows?.Dispose();
-
-        public ValueTask DisposeAsync()
+        public void Dispose()
         {
-            Dispose();
-            return ValueTask.CompletedTask;
+            _rows?.Dispose();
+            if (_bulkRows != null)
+            {
+                Task.Run(() => _bulkRows.DisposeAsync().AsTask()).GetAwaiter().GetResult();
+                _bulkRows = null;
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _rows?.Dispose();
+            if (_bulkRows != null)
+            {
+                await _bulkRows.DisposeAsync().ConfigureAwait(false);
+                _bulkRows = null;
+            }
+        }
+
+        /// <summary>
+        /// <c>WithBulkApi()</c>: one query job, whose CSV rows are read as the records a REST query returns (relationship
+        /// fields as nested objects, a parent with no values as null).
+        /// </summary>
+        private void StartBulkQuery()
+        {
+            string? unsupported = _soql switch
+            {
+                { IsCount: true } or { CountsRows: true } => "counted (Count, Any)",
+                _ when _soql.IsAggregate => "grouped or aggregated",
+                { Offset: not null } => "paged with Skip (OFFSET)",
+                _ when _soql.Projection.Any(f => f.Subquery != null) => "combined with child relationships (Include of a collection, or a subquery in Select)",
+                _ when _soql.Projection.Any(f => f.PolymorphicType != null) => "combined with polymorphic parents (TYPEOF)",
+                _ when _soql.Projection.Any(f => f.ProviderClrType == typeof(byte[])) => "reading binary (base64) fields",
+                _ => null
+            };
+            if (unsupported != null)
+            {
+                throw new NotSupportedException(
+                    $"A WithBulkApi() query can't be {unsupported}: Bulk API query jobs don't support it. Remove WithBulkApi() to run it through the REST API.");
+            }
+
+            _bulkText = new SalesforceQuerySqlGenerator().Generate(_soql, _queryContext.Parameters);
+            var bulk = _queryContext.Context.GetService<Storage.Internal.SalesforceBulkClientAccessor>().Client;
+            var options = new SalesforceBulkQueryOptions { IncludeDeleted = _soql.IncludeDeleted };
+            if (_queryContext.Context.GetService<Microsoft.EntityFrameworkCore.Infrastructure.IDbContextOptions>()
+                    .FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.BulkOptions is { } bulkOptions)
+            {
+                options = options with { PollInterval = bulkOptions.PollInterval, Timeout = bulkOptions.Timeout };
+            }
+
+            _bulkStopwatch = Stopwatch.StartNew();
+            _bulkRows = bulk.QueryAsync(_bulkText, options, cancellationToken).GetAsyncEnumerator(cancellationToken);
+        }
+
+        private async Task<IReadOnlyList<JsonElement>> ReadBulkChunkAsync(bool async)
+        {
+            var records = new List<JsonElement>();
+            while (records.Count < BulkChunkSize
+                   && (async
+                       ? await _bulkRows!.MoveNextAsync().ConfigureAwait(false)
+                       : Task.Run(() => _bulkRows!.MoveNextAsync().AsTask()).GetAwaiter().GetResult()))
+            {
+                records.Add(ToRecord(_bulkRows!.Current));
+            }
+
+            // Logged once the job has run and its first results are read.
+            if (_bulkStopwatch != null)
+            {
+                var logger = _queryContext.CommandLogger;
+                logger.ExecutedQuery(
+                    "(Bulk API) " + (logger.ShouldLogSensitiveData() ? _bulkText : new SalesforceQuerySqlGenerator().Generate(_soql)),
+                    _bulkStopwatch.Elapsed);
+                _bulkStopwatch = null;
+            }
+
+            return records;
+        }
+
+        internal static JsonElement ToRecord(IReadOnlyDictionary<string, string?> row)
+        {
+            var record = new System.Text.Json.Nodes.JsonObject();
+            foreach (var (column, value) in row)
+            {
+                var target = record;
+                var segments = column.Split('.');
+                for (var i = 0; i < segments.Length - 1; i++)
+                {
+                    if (target[segments[i]] is not System.Text.Json.Nodes.JsonObject nested)
+                    {
+                        target[segments[i]] = nested = new System.Text.Json.Nodes.JsonObject();
+                    }
+
+                    target = nested;
+                }
+
+                target[segments[^1]] = value;
+            }
+
+            NullEmptyParents(record);
+            return JsonSerializer.SerializeToElement(record);
+
+            // REST queries return a missing parent as null, not as an object of nulls.
+            static bool NullEmptyParents(System.Text.Json.Nodes.JsonObject node)
+            {
+                var empty = true;
+                foreach (var (name, value) in node.ToList())
+                {
+                    if (value is System.Text.Json.Nodes.JsonObject nested)
+                    {
+                        if (NullEmptyParents(nested))
+                        {
+                            node[name] = null;
+                        }
+                        else
+                        {
+                            empty = false;
+                        }
+                    }
+                    else if (value != null)
+                    {
+                        empty = false;
+                    }
+                }
+
+                return empty;
+            }
         }
     }
 }
