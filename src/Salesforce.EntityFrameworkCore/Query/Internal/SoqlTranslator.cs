@@ -27,6 +27,9 @@ public class SoqlTranslator(
     Func<Expression, ShapedQueryExpression?>? translateSubquery = null,
     Action<string>? reportError = null)
 {
+    /// <summary>Explains why an expression couldn't be translated (shown with EF Core's translation failure).</summary>
+    public void Report(string message) => reportError?.Invoke(message);
+
     private static readonly MethodInfo StringStartsWith = typeof(string).GetMethod(nameof(string.StartsWith), [typeof(string)])!;
     private static readonly MethodInfo StringEndsWith = typeof(string).GetMethod(nameof(string.EndsWith), [typeof(string)])!;
     private static readonly MethodInfo StringContains = typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])!;
@@ -122,6 +125,11 @@ public class SoqlTranslator(
                 return null;
             }
 
+            // EF.Functions.Distance(s.Location, lat, lon, unit) => DISTANCE(Location__c, GEOLOCATION(lat, lon), 'km')
+            case MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Distance), Method.IsGenericMethod: true } distance
+                when distance.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions):
+                return TranslateDistance(distance);
+
             case MethodCallExpression call when call.TryGetEFPropertyArguments(out var instance, out var name):
                 return StripConvert(instance) is StructuralTypeShaperExpression efShaper
                     ? FromShaper(efShaper, (efShaper.StructuralType as IEntityType)?.FindProperty(name))
@@ -138,6 +146,41 @@ public class SoqlTranslator(
             default:
                 return null;
         }
+    }
+
+    private SoqlFieldReference? TranslateDistance(MethodCallExpression distance)
+    {
+        if (ResolveComplexType(StripConvert(distance.Arguments[1])) is not var (shaper, complexType)
+            || complexType.ComplexProperty.GetSalesforceCompoundFieldName() is not { } compound)
+        {
+            reportError?.Invoke(
+                $"EF.Functions.Distance needs a geolocation (a SalesforceGeolocation property, or a complex property mapped with "
+                + $"HasSalesforceGeolocation or HasSalesforceFieldPrefix) of the queried entity, not '{distance.Arguments[1]}'.");
+            return null;
+        }
+
+        // The geolocation's path (a parent's: Account.Location__c), from one of its members'.
+        var path = complexType.GetProperties().FirstOrDefault() is { } member && FromShaper(shaper, member) is { Field.Name: var memberName }
+                   && memberName.LastIndexOf('.') is var dot and > 0
+            ? memberName[..(dot + 1)]
+            : "";
+
+        var arguments = distance.Arguments.Skip(2).Select(a => TranslateValue(a, null)).ToList();
+        if (arguments.Any(a => a is not SoqlValue))
+        {
+            reportError?.Invoke("EF.Functions.Distance's point and unit must be constants or variables: SOQL's GEOLOCATION takes literals.");
+            return null;
+        }
+
+        return new SoqlFieldReference(
+            new SoqlField($"{path}{compound}, GEOLOCATION({{0}}, {{1}}), {{2}}", typeof(double), null)
+            {
+                Function = "DISTANCE",
+                Arguments = arguments.Cast<SoqlValue>().ToList(),
+                IsOptional = true
+            },
+            -1,
+            false);
     }
 
     /// <summary>For <c>a.BillingAddress</c> (possibly nested), the entity shaper and the complex type.</summary>
@@ -354,6 +397,23 @@ public class SoqlTranslator(
         if (left is { IsOuter: true } || right is { IsOuter: true })
         {
             return TranslateCorrelation(left, right, leftExpression, rightExpression, op);
+        }
+
+        // SOQL compares DISTANCE only with < and >, and only with a value.
+        if (left?.Field is { Function: "DISTANCE" } || right?.Field is { Function: "DISTANCE" })
+        {
+            if (op is not ("<" or ">"))
+            {
+                reportError?.Invoke($"SOQL compares DISTANCE only with < or >, not '{op}'.");
+                return null;
+            }
+
+            if (left != null && right != null
+                || StripConvert(left == null ? leftExpression : rightExpression) is ConstantExpression { Value: null })
+            {
+                reportError?.Invoke("SOQL compares DISTANCE only with a number (a constant or a variable), not with a field or null.");
+                return null;
+            }
         }
 
         if (left is { } leftField && TranslateValue(rightExpression, leftField.Field) is { } rightValue)

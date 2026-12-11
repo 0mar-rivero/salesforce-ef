@@ -207,7 +207,20 @@ public class Invoice
   modelBuilder.Entity<Account>().ComplexProperty(a => a.BillingAddress).HasSalesforceFieldPrefix("Billing"); // BillingStreet, BillingCity, ...
   ```
 
-  Members can be filtered, ordered, projected and saved like other properties (`Where(a => a.BillingAddress.City == "Paris")`). Use `HasSalesforceFieldName` on a member for other names, e.g. geolocation components (`Location__Latitude__s`). Complex properties must be required; collections of complex types aren't supported.
+  Members can be filtered, ordered, projected and saved like other properties (`Where(a => a.BillingAddress.City == "Paris")`). Use `HasSalesforceFieldName` on a member for other names. Complex properties must be required; collections of complex types aren't supported.
+- Geolocation fields map to `SalesforceGeolocation` (`Latitude`, `Longitude`). A property maps to the custom field named after it (`Location` → `Location__Latitude__s`, `Location__Longitude__s`); name another with `ComplexProperty(s => s.Depot).HasSalesforceGeolocation("Depot_Location__c")`. `EF.Functions.Distance` queries distances from a geolocation, or an address, to a point:
+
+  ```csharp
+  public SalesforceGeolocation Location { get; set; } = new();
+
+  var nearby = await context.Stores
+      .Where(s => EF.Functions.Distance(s.Location, lat, lon, SalesforceDistanceUnit.Kilometers) < 20)   // SOQL allows < and >
+      .OrderBy(s => EF.Functions.Distance(s.Location, lat, lon, SalesforceDistanceUnit.Kilometers))
+      .Select(s => new { s.Name, Km = EF.Functions.Distance(s.Location, lat, lon, SalesforceDistanceUnit.Kilometers) })
+      .ToListAsync();
+  ```
+
+  The scaffolder generates custom geolocations as `SalesforceGeolocation` properties (unless addresses are flattened).
 - Models are validated when they're built. Many-to-many navigations, inheritance other than record types, owned/complex types, shadow properties (other than foreign keys), duplicate field mappings and unsupported property types fail immediately, with a message describing the fix.
 
 ### 4. Relationships

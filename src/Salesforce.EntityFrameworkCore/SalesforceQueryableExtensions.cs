@@ -178,6 +178,17 @@ public static class SalesforceSearch
 public static partial class SalesforceDbFunctionsExtensions
 {
     /// <summary>
+    /// The distance from a geolocation (a <see cref="SalesforceGeolocation"/> property, or an address) to a point:
+    /// <c>DISTANCE(Location__c, GEOLOCATION(latitude, longitude), 'km')</c>. Use it in <c>Select</c>, in <c>OrderBy</c>,
+    /// and in <c>Where</c> with <c>&lt;</c> or <c>&gt;</c> (the only comparisons SOQL allows), e.g.
+    /// <c>Where(s =&gt; EF.Functions.Distance(s.Location, lat, lon, SalesforceDistanceUnit.Kilometers) &lt; 20)</c>.
+    /// Null for a blank location.
+    /// </summary>
+    public static double? Distance<TLocation>(this DbFunctions _, TLocation location, double latitude, double longitude, SalesforceDistanceUnit unit)
+        => throw new InvalidOperationException(
+            $"{nameof(Distance)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <summary>
     /// A SOQL date literal such as <c>TODAY</c>, <c>THIS_MONTH</c>, <c>LAST_N_DAYS:30</c> or <c>N_YEARS_AGO:2</c>,
     /// for comparison with a date or datetime field. <c>==</c> matches values within the literal's range, <c>&gt;</c>
     /// values after it and <c>&lt;</c> values before it. For example:

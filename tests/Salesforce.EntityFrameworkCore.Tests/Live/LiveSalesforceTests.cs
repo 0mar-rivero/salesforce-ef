@@ -514,6 +514,66 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
     }
 
+    [LiveOrgSetupFact]
+    public async Task Geolocations_are_saved_and_queried_by_distance()
+    {
+        await using (var services = LiveSettings.CreateServices())
+        {
+            var tooling = services.GetRequiredService<ISalesforceToolingClient>();
+            if (await tooling.FindCustomFieldAsync("Account", "EfLiveLocation__c") == null)
+            {
+                output.WriteLine("Creating Account.EfLiveLocation__c (Geolocation) for the geolocation test.");
+                await tooling.CreateCustomFieldAsync(new Salesforce.Tooling.SalesforceCustomField("Account", "EfLiveLocation__c", "EF Live Location", "Location")
+                {
+                    Scale = 6,
+                    Description = "Used by the Salesforce EF Core provider's live tests.",
+                    Metadata = new Dictionary<string, object?> { ["displayLocationInDecimal"] = true }
+                });
+            }
+
+            await tooling.GrantFieldAccessAsync(LiveSettings.PermissionSet, "Account", "EfLiveLocation__c");
+            await tooling.AssignPermissionSetAsync(LiveSettings.PermissionSet);
+        }
+
+        await using var context = new GeoContext(new DbContextOptionsBuilder<GeoContext>()
+            .UseSalesforce(LiveSettings.CreateConfig()).LogTo(output.WriteLine, LogLevel.Information).Options);
+        var paris = new LiveGeoAccount { Name = $"{_runName}-geo-paris", EfLiveLocation = new SalesforceGeolocation(48.8566, 2.3522) };
+        var lyon = new LiveGeoAccount { Name = $"{_runName}-geo-lyon", EfLiveLocation = new SalesforceGeolocation(45.764, 4.8357) };
+        context.Accounts.AddRange(paris, lyon);
+        await context.SaveChangesAsync();
+        _createdIds.AddRange([paris.Id, lyon.Id]);
+
+        // From London: Paris is about 344 km away, Lyon about 750 km.
+        var (latitude, longitude) = (51.5072, -0.1276);
+        var nearest = await context.Accounts.AsNoTracking()
+            .Where(a => a.Name!.StartsWith(_runName + "-geo-"))
+            .OrderBy(a => EF.Functions.Distance(a.EfLiveLocation, latitude, longitude, SalesforceDistanceUnit.Kilometers))
+            .Select(a => new { a.Name, a.EfLiveLocation, Km = EF.Functions.Distance(a.EfLiveLocation, latitude, longitude, SalesforceDistanceUnit.Kilometers) })
+            .ToListAsync();
+        Assert.Equal([paris.Name, lyon.Name], nearest.Select(n => n.Name));
+        Assert.InRange(nearest[0].Km!.Value, 330, 360);
+        Assert.Equal(48.8566, nearest[0].EfLiveLocation.Latitude);
+
+        var within500 = await context.Accounts.Where(a => a.Name!.StartsWith(_runName + "-geo-")
+                                                          && EF.Functions.Distance(a.EfLiveLocation, latitude, longitude, SalesforceDistanceUnit.Miles) < 310)
+            .Select(a => a.Name).ToListAsync();
+        Assert.Equal([paris.Name], within500);
+    }
+
+    private class GeoContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LiveGeoAccount> Accounts => Set<LiveGeoAccount>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<LiveGeoAccount>().ToSalesforceObject("Account");
+    }
+
+    private class LiveGeoAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public SalesforceGeolocation EfLiveLocation { get; set; } = new();
+    }
+
     private class UpsertContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LiveUpsertAccount> Accounts => Set<LiveUpsertAccount>();

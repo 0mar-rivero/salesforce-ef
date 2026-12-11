@@ -54,6 +54,12 @@ public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Pro
     /// <summary>The parent relationship path checked for <see cref="RecordTypes"/>, e.g. <c>Account</c>.</summary>
     public string? RecordTypePath { get; init; }
 
+    /// <summary>
+    /// Values written into <see cref="Name"/>'s <c>{0}</c>, <c>{1}</c>, ... when the SOQL is generated, e.g. the point
+    /// of <c>DISTANCE(Location__c, GEOLOCATION({0}, {1}), {2})</c>.
+    /// </summary>
+    public IReadOnlyList<SoqlValue>? Arguments { get; init; }
+
     public bool IsPlainField => Function == null && Subquery == null;
 
     /// <summary>Name of the property holding the value in a JSON record.</summary>
