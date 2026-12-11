@@ -129,6 +129,19 @@ public class SalesforceQueryBatchTests
         Assert.Empty(_composites);
     }
 
+    [Fact]
+    public async Task The_contexts_client_is_available_for_other_calls()
+    {
+        await using var context = CreateContext();
+
+        Assert.Same(_client, context.Database.GetSalesforceClient());
+
+        // Another provider: a clear error.
+        await using var other = new DbContext(new DbContextOptionsBuilder().UseInMemoryDatabase("x").Options);
+        var exception = Assert.Throws<InvalidOperationException>(() => other.Database.GetSalesforceClient());
+        Assert.Contains("UseSalesforce", exception.Message);
+    }
+
     private sealed class Counter
     {
         private int _value;

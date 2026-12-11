@@ -518,6 +518,97 @@ public class SalesforceClientTests
         }
     }
 
+    private sealed record Order(string Id, decimal Amount);
+
+    private sealed record OrderResult(string OrderId, string Status);
+
+    [Fact]
+    public async Task Failed_inputs_are_results_even_when_every_input_failed()
+    {
+        // Salesforce answers 400 when no input succeeded, with each input's result.
+        var (client, _) = CreateClient(_ => Json(HttpStatusCode.BadRequest, """
+            [{"actionName":"F","errors":[{"statusCode":"INVALID_INPUT","message":"The flow doesn't have a variable with the name \"x\"","fields":[]}],"isSuccess":false,"outputValues":null}]
+            """), _ => Json(HttpStatusCode.BadRequest, """[{"errorCode":"NOT_FOUND","message":"No flow named F"}]"""));
+
+        var result = Assert.Single(await client.InvokeFlowAsync("F", [new Dictionary<string, object?> { ["x"] = 1 }]));
+        Assert.False(result.IsSuccess);
+        Assert.Equal("INVALID_INPUT", result.Errors!.Single().StatusCode);
+
+        // Other errors still throw.
+        var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => client.InvokeFlowAsync("F", [new Dictionary<string, object?>()]));
+        Assert.Equal("NOT_FOUND", exception.ErrorCode);
+    }
+
+    [Fact]
+    public void Outputs_bind_to_DTOs_whatever_their_case()
+    {
+        var result = JsonSerializer.Deserialize<SalesforceActionResult>("""
+            {"isSuccess":true,"outputValues":{"result":{"orderId":"801A","status":"Approved"}}}
+            """)!;
+
+        Assert.Equal(new OrderResult("801A", "Approved"), result.GetOutput<OrderResult>("result"));
+    }
+
+    [Fact]
+    public async Task Apex_REST_calls_go_to_services_apexrest_with_a_JSON_body()
+    {
+        var (client, handler) = CreateClient(
+            // camelCase, as Apex serializes (and as the body is sent).
+            _ => Json(HttpStatusCode.OK, """{"id":"42","amount":12.5}"""),
+            _ => new HttpResponseMessage(HttpStatusCode.NoContent),
+            _ => Json(HttpStatusCode.NotFound, """[{"errorCode":"NOT_FOUND","message":"Could not find a match for URL"}]"""));
+
+        var order = await client.CallApexAsync<Order>(HttpMethod.Post, "orders/v1?mode=a.b", new { amount = 12.5m });
+        await client.CallApexAsync(HttpMethod.Delete, "/orders/42");
+        var missing = await Assert.ThrowsAsync<SalesforceApiException>(() => client.CallApexAsync<Order>(HttpMethod.Get, "nope"));
+
+        Assert.Equal(new Order("42", 12.5m), order);
+        Assert.Equal("https://example.my.salesforce.com/services/apexrest/orders/v1?mode=a.b", handler.Requests[0].RequestUri!.AbsoluteUri);
+        Assert.Equal("""{"amount":12.5}""", handler.Bodies[0]);
+        Assert.Equal(HttpMethod.Delete, handler.Requests[1].Method);
+        Assert.Equal("https://example.my.salesforce.com/services/apexrest/orders/42", handler.Requests[1].RequestUri!.AbsoluteUri);
+        Assert.Equal("NOT_FOUND", missing.ErrorCode);
+
+        // Only Apex REST: no way out of /services/apexrest/.
+        await Assert.ThrowsAsync<ArgumentException>(() => client.CallApexAsync(HttpMethod.Get, "../data/v67.0/sobjects"));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.CallApexAsync(HttpMethod.Get, "https://evil.example.com/x"));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.CallApexAsync(HttpMethod.Get, @"..\data\v67.0\sobjects"));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.CallApexAsync(HttpMethod.Get, "%2e%2e/data/v67.0/sobjects"));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.CallApexAsync(HttpMethod.Get, "orders/%2E%2E/%2E%2E/data"));
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Invocable_actions_run_once_per_input_and_report_each_result()
+    {
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK, """
+            [{"actionName":"Approve_Order","isSuccess":true,"errors":null,"outputValues":{"approved":true,"note":"ok","Flow__InterviewStatus":"Finished"}},
+             {"actionName":"Approve_Order","isSuccess":false,"errors":[{"statusCode":"FLOW_ELEMENT_ERROR","message":"Order not found","fields":[]}],"outputValues":null}]
+            """));
+
+        var results = await client.InvokeFlowAsync("Approve_Order",
+        [
+            new Dictionary<string, object?> { ["orderId"] = "801A" },
+            new Dictionary<string, object?> { ["orderId"] = "801B" }
+        ]);
+
+        Assert.Equal(BaseAddress + "actions/custom/flow/Approve_Order", handler.Requests.Single().RequestUri!.AbsoluteUri);
+        Assert.Equal("""{"inputs":[{"orderId":"801A"},{"orderId":"801B"}]}""", handler.Bodies.Single());
+        Assert.True(results[0].GetOutput<bool>("approved"));
+        Assert.Equal("ok", results[0].GetOutput<string>("note"));
+        Assert.Null(results[0].GetOutput<string>("missing"));
+        Assert.False(results[1].IsSuccess);
+        Assert.Equal("Order not found", results[1].Errors!.Single().Message);
+
+        await client.InvokeApexActionAsync("OrderActions", [new Dictionary<string, object?>()]);
+        Assert.Equal(BaseAddress + "actions/custom/apex/OrderActions", handler.Requests[1].RequestUri!.AbsoluteUri);
+        await Assert.ThrowsAsync<ArgumentException>(() => client.InvokeActionAsync("chatterPost", [new Dictionary<string, object?>()]));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.InvokeActionAsync("../sobjects/Account", [new Dictionary<string, object?>()]));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.InvokeActionAsync("custom/flow/..", [new Dictionary<string, object?>()]));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.InvokeActionAsync("custom/flow/a%2fb", [new Dictionary<string, object?>()]));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.InvokeFlowAsync("F", []));
+    }
+
     private sealed class StubHandler(params Func<HttpRequestMessage, HttpResponseMessage>[] responses) : HttpMessageHandler
     {
         private int _calls;

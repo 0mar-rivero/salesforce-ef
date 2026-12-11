@@ -49,7 +49,7 @@ public sealed class SalesforceModelValidationResult(IReadOnlyList<SalesforceMode
     public override string ToString() => string.Join(Environment.NewLine, Issues);
 }
 
-public static class SalesforceDatabaseFacadeExtensions
+public static partial class SalesforceDatabaseFacadeExtensions
 {
     /// <summary>
     /// Compares the model with the org's metadata (the describe API) and reports every mismatch at once: missing

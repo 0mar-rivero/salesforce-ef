@@ -521,6 +521,29 @@ await foreach (var change in context.Accounts.SubscribeChangesAsync(cancellation
 
 Long text fields that Salesforce sends as a diff aren't set on the entity; they're listed in `StaleProperties`, to re-read. Entities need a parameterless constructor (it can be private). Change Data Capture must be enabled for the object (Setup → Change Data Capture), and the context registered with `AddDbContext` (or `AddDbContextPool`) in an app that calls `AddPubSubClient()`. Publishing a Platform Event also works by mapping an entity to `My_Event__e` and saving it.
 
+## Apex REST, Flows and invocable actions
+
+What LINQ doesn't cover goes through the REST client: the context's own (same org, same user) with `context.Database.GetSalesforceClient()`, or `ISalesforceClient` from the container.
+
+```csharp
+var client = context.Database.GetSalesforceClient();
+
+// An Apex REST class (@RestResource(urlMapping='/orders/*')): /services/apexrest/orders/42
+var order = await client.CallApexAsync<OrderDto>(HttpMethod.Get, "orders/42");
+await client.CallApexAsync(HttpMethod.Post, "orders", new { accountId, amount = 120m });
+
+// An autolaunched Flow, once per input (up to 200); outputs by variable name.
+var results = await client.InvokeFlowAsync("Approve_Order", [new Dictionary<string, object?> { ["orderId"] = id }]);
+if (!results[0].IsSuccess) { /* results[0].Errors */ }
+var approved = results[0].GetOutput<bool>("approved");
+
+// An @InvocableMethod, or any invocable action.
+await client.InvokeApexActionAsync("OrderActions", inputs);
+await client.InvokeActionAsync("standard/chatterPost", inputs);
+```
+
+Apex REST errors throw `SalesforceApiException`; invocable actions report each input's success or errors in its result, so one bad input doesn't fail the others.
+
 ## Checking the model against the org
 
 Mapping mistakes otherwise only surface when a query or save first uses them. Compare the model with the org's metadata at startup, or in a test against a sandbox:

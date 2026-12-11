@@ -35,6 +35,13 @@ public static class SalesforceTelemetry
     internal static (string Operation, string? Object) Describe(Uri? uri)
     {
         var path = uri?.AbsolutePath ?? "";
+
+        // Apex REST (/services/apexrest/...): the endpoint is the class's own, not an API operation.
+        if (path.StartsWith("/services/apexrest/", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("apexrest", null);
+        }
+
         var start = path.IndexOf("/services/data/", StringComparison.OrdinalIgnoreCase);
         var segments = (start < 0 ? path : path[(start + "/services/data/".Length)..])
             .Split('/', StringSplitOptions.RemoveEmptyEntries)
