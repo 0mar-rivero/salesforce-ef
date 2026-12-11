@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Salesforce.Client.Auth;
 
 namespace Salesforce.Client;
 
@@ -22,6 +23,13 @@ public interface ISalesforceClient
     /// resource. The result holds every record found (SOSL returns at most 2,000), and is never paged.
     /// </summary>
     Task<SalesforceQueryResult> SearchAsync(string sosl, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The org's limits (<c>limits</c> resource), e.g. <c>DailyApiRequests</c>, by name. Reading them doesn't count
+    /// against the daily API request limit.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} doesn't read the org's limits.");
 
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);
@@ -136,6 +144,9 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
     /// </remarks>
     public bool SupportsSynchronousIO { get; init; }
 
+    /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
+    public ISalesforceUserContext? UserContext { get; init; }
+
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.Never
@@ -172,6 +183,14 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
 
     private sealed record SearchResponseDto(
         [property: JsonPropertyName("searchRecords")] IReadOnlyList<JsonElement>? SearchRecords);
+
+    public async Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "limits");
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        return await ReadJsonAsync<Dictionary<string, SalesforceOrgLimit>>(response, sync: false, cancellationToken).ConfigureAwait(false)
+               ?? throw new InvalidOperationException("Received an empty limits response from Salesforce.");
+    }
 
     // nextRecordsUrl is server-relative, e.g. "/services/data/v67.0/query/01gXX-2000".
     public Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default)
@@ -584,6 +603,11 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
     /// </summary>
     private async ValueTask<HttpResponseMessage> SendAsync(HttpRequestMessage request, bool sync, CancellationToken cancellationToken)
     {
+        if (UserContext != null)
+        {
+            request.Options.Set(SalesforceRequestOptions.UserContext, UserContext);
+        }
+
         var response = sync
             ? httpClient.Send(request, cancellationToken)
             : await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);

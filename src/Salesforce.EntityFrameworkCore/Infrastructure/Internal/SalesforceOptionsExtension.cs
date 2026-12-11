@@ -97,6 +97,11 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
                 options.Resilience = copy.Resilience;
                 options.Telemetry = copy.Telemetry;
             });
+
+            // The client lives in EF Core's service provider: forward the application's user context, if any, so calls
+            // still act as the signed-in user.
+            services.TryAddScoped(sp => sp.GetRequiredService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()
+                ?.ApplicationServiceProvider?.GetService<Salesforce.Client.Auth.ISalesforceUserContext>()!);
         }
         else
         {

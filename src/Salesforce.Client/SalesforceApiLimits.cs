@@ -80,3 +80,12 @@ public sealed partial class SalesforceLimitInfoHandler(
         Message = "Salesforce daily API usage is at {Used} of {Max} requests. Requests will be rejected with REQUEST_LIMIT_EXCEEDED once the limit is reached.")]
     private static partial void LogApiUsageHigh(ILogger logger, int used, int max);
 }
+
+/// <summary>One of the org's limits from the <c>limits</c> resource.</summary>
+public sealed record SalesforceOrgLimit(
+    [property: System.Text.Json.Serialization.JsonPropertyName("Max")] long Max,
+    [property: System.Text.Json.Serialization.JsonPropertyName("Remaining")] long Remaining)
+{
+    /// <summary>The fraction used, or <c>null</c> when the maximum is 0.</summary>
+    public double? UsageRatio => Max > 0 ? (double)(Max - Remaining) / Max : null;
+}
