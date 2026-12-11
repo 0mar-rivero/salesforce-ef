@@ -226,6 +226,14 @@ public static class SalesforceModelExtensions
     public static ComplexPropertyBuilder HasSalesforceGeolocation(this ComplexPropertyBuilder builder, string fieldName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fieldName);
+        if (!fieldName.EndsWith("__c", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"'{fieldName}' isn't a custom geolocation field (Name__c). For a standard compound field, name its members with "
+                + "HasSalesforceFieldPrefix or HasSalesforceFieldName.",
+                nameof(fieldName));
+        }
+
         builder.HasPropertyAnnotation(SalesforceAnnotationNames.CompoundField, fieldName);
         return builder;
     }

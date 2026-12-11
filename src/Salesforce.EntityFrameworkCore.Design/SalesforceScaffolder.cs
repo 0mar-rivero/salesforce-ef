@@ -233,8 +233,8 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         /// <summary>Compound address fields, as properties of the shared complex type.</summary>
         public List<CompoundPlan> Compounds { get; } = [];
 
-        /// <summary>Custom geolocation fields, as <c>SalesforceGeolocation</c> properties: (property, field).</summary>
-        public List<(string Name, SalesforceFieldDescription Compound)> Geolocations { get; } = [];
+        /// <summary>Custom geolocation fields, as <c>SalesforceGeolocation</c> properties: (property, field, components).</summary>
+        public List<(string Name, SalesforceFieldDescription Compound, IReadOnlyList<SalesforceFieldDescription> Parts)> Geolocations { get; } = [];
 
         /// <summary>Statements inside <c>modelBuilder.Entity&lt;T&gt;(b =&gt; { ... })</c>.</summary>
         public List<string> Configuration { get; } = [];
@@ -276,18 +276,18 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 {
                     var stem = compound.Name[..^3];
                     var parts = Object.Fields
-                        .Where(f => string.Equals(f.CompoundFieldName, compound.Name, StringComparison.OrdinalIgnoreCase) && IsIncluded(f, options))
-                        .Select(f => f.Name)
+                        .Where(f => string.Equals(f.CompoundFieldName, compound.Name, StringComparison.OrdinalIgnoreCase) && IsIncluded(f, options)
+                                    && (f.Name.Equals(stem + "__Latitude__s", StringComparison.OrdinalIgnoreCase)
+                                        || f.Name.Equals(stem + "__Longitude__s", StringComparison.OrdinalIgnoreCase)))
                         .ToList();
-                    if (!parts.Contains(stem + "__Latitude__s", StringComparer.OrdinalIgnoreCase)
-                        || !parts.Contains(stem + "__Longitude__s", StringComparer.OrdinalIgnoreCase))
+                    if (parts.Count != 2)
                     {
                         continue;
                     }
 
-                    components.UnionWith(parts);
+                    components.UnionWith(parts.Select(p => p.Name));
                     var name = options.UseApiNames ? CSharpNames.Identifier(compound.Name) : CSharpNames.Pascal(CSharpNames.StripSuffix(compound.Name));
-                    Geolocations.Add((CSharpNames.Unique(name, MemberNames), compound));
+                    Geolocations.Add((CSharpNames.Unique(name, MemberNames), compound, parts));
                 }
             }
 
@@ -714,7 +714,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             builder.AppendLine($"    public {compound.TypeName} {compound.Name} {{ get; set; }} = new();").AppendLine();
         }
 
-        foreach (var (name, compound) in entity.Geolocations)
+        foreach (var (name, compound, _) in entity.Geolocations)
         {
             Summary(builder, "    ", compound.Label, compound.Name);
             builder.AppendLine($"    public SalesforceGeolocation {name} {{ get; set; }} = new();").AppendLine();
@@ -901,12 +901,33 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         }
 
         // A geolocation property maps to the field named after it (Location → Location__c); others are named.
-        foreach (var (name, compound) in entity.Geolocations)
+        foreach (var (name, compound, parts) in entity.Geolocations)
         {
             var implied = name.EndsWith("__c", StringComparison.OrdinalIgnoreCase) ? name : name + "__c";
+            var lines = new List<string>();
             if (!string.Equals(implied, compound.Name, StringComparison.Ordinal))
             {
-                yield return $"b.ComplexProperty(e => e.{name}).HasSalesforceGeolocation({CSharpNames.StringLiteral(compound.Name)});";
+                lines.Add($"c.HasSalesforceGeolocation({CSharpNames.StringLiteral(compound.Name)});");
+            }
+
+            // Components the API user can't create or update aren't sent.
+            foreach (var part in parts)
+            {
+                var member = part.Name.EndsWith("__Latitude__s", StringComparison.OrdinalIgnoreCase) ? "Latitude" : "Longitude";
+                var behavior = !part.Createable && !part.Updateable ? ".ValueGeneratedOnAddOrUpdate()"
+                    : !part.Createable ? ".Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore)"
+                    : !part.Updateable ? ".Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore)"
+                    : null;
+                if (behavior != null)
+                {
+                    lines.Add($"c.Property(g => g.{member}){behavior};");
+                }
+            }
+
+            if (lines.Count > 0)
+            {
+                yield return $"b.ComplexProperty(e => e.{name}, c =>{Environment.NewLine}            {{{Environment.NewLine}"
+                             + string.Concat(lines.Select(l => $"                {l}{Environment.NewLine}")) + "            });";
             }
         }
 

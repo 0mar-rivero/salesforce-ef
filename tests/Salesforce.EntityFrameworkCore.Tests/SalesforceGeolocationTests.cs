@@ -98,6 +98,61 @@ public class SalesforceGeolocationTests
     }
 
     [Fact]
+    public async Task Distance_mistakes_fail_clearly()
+    {
+        await using var context = CreateContext();
+
+        var grouped = Assert.Throws<InvalidOperationException>(() => context.Stores
+            .GroupBy(s => EF.Functions.Distance(s.Location, 1.0, 2.0, SalesforceDistanceUnit.Kilometers)).Select(g => g.Key).ToList());
+        Assert.Contains("can't group by DISTANCE", grouped.ToString());
+
+        var projected = Assert.Throws<InvalidOperationException>(() =>
+            context.Stores.Select(s => EF.Functions.Distance(s.Name, 1.0, 2.0, SalesforceDistanceUnit.Kilometers)).ToList());
+        Assert.Contains("needs a geolocation", projected.ToString());
+
+        double? km = null;
+        var nullBound = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            context.Stores.Where(s => EF.Functions.Distance(s.Location, 1.0, 2.0, SalesforceDistanceUnit.Kilometers) < km).ToListAsync());
+        Assert.Contains("compared with null", nullBound.Message);
+
+        var unit = (SalesforceDistanceUnit)2;
+        var badUnit = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            context.Stores.Where(s => EF.Functions.Distance(s.Location, 1.0, 2.0, unit) < 5).ToListAsync());
+        Assert.Contains("isn't a distance unit", badUnit.Message);
+        Assert.Empty(_executedSoql);
+
+        Assert.Throws<ArgumentException>(() => new ModelBuilder().Entity<Store>().ComplexProperty(s => s.Depot).HasSalesforceGeolocation("Depot"));
+
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("fr-FR");
+        try
+        {
+            Assert.Equal("48.8566, 2.3522", new SalesforceGeolocation(48.8566, 2.3522).ToString());
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = culture;
+        }
+    }
+
+    [Fact]
+    public async Task Computed_points_are_logged_as_placeholders()
+    {
+        var log = new List<string>();
+        await using var context = new StoreContext(new DbContextOptionsBuilder<StoreContext>().UseSalesforce(_client)
+            .LogTo(log.Add, Microsoft.Extensions.Logging.LogLevel.Information).Options);
+        var query = EF.CompileAsyncQuery((StoreContext c, double lat) =>
+            c.Stores.Where(s => EF.Functions.Distance(s.Location, lat + 0.5, 2.0, SalesforceDistanceUnit.Kilometers) < 5));
+
+        await foreach (var _ in query(context, 51.0))
+        {
+        }
+
+        Assert.Contains("GEOLOCATION(51.5, 2)", _executedSoql.Single());
+        Assert.Contains(log, l => l.Contains("GEOLOCATION(:", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Geolocations_are_saved_as_their_components()
     {
         await using var context = CreateContext();

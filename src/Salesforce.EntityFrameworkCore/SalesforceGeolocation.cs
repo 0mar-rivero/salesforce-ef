@@ -27,7 +27,8 @@ public sealed class SalesforceGeolocation
     /// <summary>The longitude, from -180 to 180; null when the location is blank.</summary>
     public double? Longitude { get; set; }
 
-    public override string ToString() => Latitude == null && Longitude == null ? "" : $"{Latitude}, {Longitude}";
+    public override string ToString()
+        => Latitude == null && Longitude == null ? "" : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{Latitude}, {Longitude}");
 }
 
 /// <summary>The unit of <c>EF.Functions.Distance</c>.</summary>

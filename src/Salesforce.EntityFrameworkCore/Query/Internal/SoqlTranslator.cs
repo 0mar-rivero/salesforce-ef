@@ -27,6 +27,9 @@ public class SoqlTranslator(
     Func<Expression, ShapedQueryExpression?>? translateSubquery = null,
     Action<string>? reportError = null)
 {
+    /// <summary>Explains why an expression couldn't be translated (shown with EF Core's translation failure).</summary>
+    public void Report(string message) => reportError?.Invoke(message);
+
     private static readonly MethodInfo StringStartsWith = typeof(string).GetMethod(nameof(string.StartsWith), [typeof(string)])!;
     private static readonly MethodInfo StringEndsWith = typeof(string).GetMethod(nameof(string.EndsWith), [typeof(string)])!;
     private static readonly MethodInfo StringContains = typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])!;
@@ -396,11 +399,21 @@ public class SoqlTranslator(
             return TranslateCorrelation(left, right, leftExpression, rightExpression, op);
         }
 
-        // SOQL compares DISTANCE only with < and >.
-        if ((left?.Field ?? right?.Field) is { Function: "DISTANCE" } && op is not ("<" or ">"))
+        // SOQL compares DISTANCE only with < and >, and only with a value.
+        if (left?.Field is { Function: "DISTANCE" } || right?.Field is { Function: "DISTANCE" })
         {
-            reportError?.Invoke($"SOQL compares DISTANCE only with < or >, not '{op}'.");
-            return null;
+            if (op is not ("<" or ">"))
+            {
+                reportError?.Invoke($"SOQL compares DISTANCE only with < or >, not '{op}'.");
+                return null;
+            }
+
+            if (left != null && right != null
+                || StripConvert(left == null ? leftExpression : rightExpression) is ConstantExpression { Value: null })
+            {
+                reportError?.Invoke("SOQL compares DISTANCE only with a number (a constant or a variable), not with a field or null.");
+                return null;
+            }
         }
 
         if (left is { } leftField && TranslateValue(rightExpression, leftField.Field) is { } rightValue)

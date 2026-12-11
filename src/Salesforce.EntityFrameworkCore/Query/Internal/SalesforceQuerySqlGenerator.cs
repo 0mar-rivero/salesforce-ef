@@ -539,15 +539,17 @@ public class SalesforceQuerySqlGenerator
 
     private static string Argument(SoqlValue argument, IReadOnlyDictionary<string, object?>? parameterValues)
     {
-        if (parameterValues == null && argument.Value is QueryParameterExpression parameter)
+        if (Placeholder(argument.Value, parameterValues) is { } placeholder)
         {
-            return ":" + parameter.Name;
+            return placeholder;
         }
 
         return ResolveValue(argument, parameterValues) switch
         {
-            SalesforceDistanceUnit unit => unit == SalesforceDistanceUnit.Miles ? "'mi'" : "'km'",
-            null => throw new InvalidOperationException("EF.Functions.Distance's point can't be null."),
+            SalesforceDistanceUnit.Kilometers => "'km'",
+            SalesforceDistanceUnit.Miles => "'mi'",
+            SalesforceDistanceUnit unit => throw new InvalidOperationException($"'{unit}' isn't a distance unit: use Kilometers or Miles."),
+            null => throw new InvalidOperationException("EF.Functions.Distance's point and unit can't be null."),
             var value => FormatLiteral(value)
         };
     }
@@ -555,6 +557,10 @@ public class SalesforceQuerySqlGenerator
     private string GeneratePredicate(SoqlNode node, IReadOnlyDictionary<string, object?>? parameterValues)
         => node switch
         {
+            // DISTANCE(...) < null: Salesforce would reject it; say why.
+            SoqlBinary { Left: SoqlField { Function: "DISTANCE" }, Right: SoqlValue distance } when parameterValues != null
+                                                                                                    && ResolveValue(distance, parameterValues) == null =>
+                throw new InvalidOperationException("EF.Functions.Distance was compared with null: SOQL compares DISTANCE only with a number."),
             SoqlBinary binary =>
                 $"({GeneratePredicate(binary.Left, parameterValues)} {binary.Operator} {GeneratePredicate(binary.Right, parameterValues)})",
             SoqlNot not => $"(NOT {GeneratePredicate(not.Operand, parameterValues)})",

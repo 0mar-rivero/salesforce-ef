@@ -634,8 +634,8 @@ public class SalesforceScaffolderTests
                 new("Location__Latitude__s", "double", CompoundFieldName: "Location__c"),
                 new("Location__Longitude__s", "double", CompoundFieldName: "Location__c"),
                 new("ns__Depot__c", "location", Label: "Depot"),
-                new("ns__Depot__Latitude__s", "double", CompoundFieldName: "ns__Depot__c"),
-                new("ns__Depot__Longitude__s", "double", CompoundFieldName: "ns__Depot__c")])
+                new("ns__Depot__Latitude__s", "double", Createable: false, Updateable: false, CompoundFieldName: "ns__Depot__c"),
+                new("ns__Depot__Longitude__s", "double", Updateable: false, CompoundFieldName: "ns__Depot__c")])
         ], new SalesforceScaffoldingOptions { Objects = [], UseDataAnnotations = dataAnnotations });
 
         var store = files.Single(f => f.FileName == "Store.cs").Content;
@@ -647,6 +647,11 @@ public class SalesforceScaffolderTests
         Assert.Equal(
             ["Location__Latitude__s", "Location__Longitude__s", "ns__Depot__Latitude__s", "ns__Depot__Longitude__s"],
             entity.GetComplexProperties().SelectMany(c => c.ComplexType.GetProperties()).Select(p => p.GetSalesforceFieldName()).Order());
+
+        // Read-only components aren't sent.
+        var depot = entity.GetComplexProperties().Single(c => c.GetSalesforceCompoundFieldName() == "ns__Depot__c").ComplexType;
+        Assert.Equal(ValueGenerated.OnAddOrUpdate, depot.FindProperty("Latitude")!.ValueGenerated);
+        Assert.Equal(PropertySaveBehavior.Ignore, depot.FindProperty("Longitude")!.GetAfterSaveBehavior());
     }
 
     private DbContext CreateContext(Assembly assembly, string contextTypeName)

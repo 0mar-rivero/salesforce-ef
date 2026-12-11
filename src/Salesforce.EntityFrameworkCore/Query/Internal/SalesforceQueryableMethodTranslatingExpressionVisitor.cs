@@ -347,7 +347,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             if (node is MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Distance) } distanceCall
                 && distanceCall.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions))
             {
-                if (new SoqlTranslator(Soql).TranslateField(distanceCall) is not { Function: "DISTANCE" } distance)
+                if (visitor.Translator(Soql).TranslateField(distanceCall) is not { Function: "DISTANCE" } distance)
                 {
                     Failed = true;
                     return node;
@@ -704,6 +704,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
         if (translator.Resolve(key) is not { IsOuter: false } reference || reference.Field.Subquery != null || reference.Field.IsAggregate)
         {
+            return false;
+        }
+
+        if (reference.Field.Function == "DISTANCE")
+        {
+            translator.Report("SOQL can't group by DISTANCE. Group on the client after AsEnumerable(), or group by a field.");
             return false;
         }
 
