@@ -24,10 +24,80 @@ public interface ISalesforceQueryExecutor
         IReadOnlyDictionary<string, object?> parameterValues,
         CancellationToken cancellationToken)
         => Task.Run(() => ExecuteAsync(batch, parameterValues, cancellationToken), cancellationToken).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Runs several batches together (<c>context.QueryBatchAsync</c>), returning their results in order. By default,
+    /// runs each with <see cref="ExecuteAsync"/>.
+    /// </summary>
+    async Task<IReadOnlyList<SalesforceQueryResult>> ExecuteBatchAsync(
+        IReadOnlyList<(SoqlBatch Batch, IReadOnlyDictionary<string, object?> Parameters)> batches,
+        CancellationToken cancellationToken)
+    {
+        var results = new List<SalesforceQueryResult>(batches.Count);
+        foreach (var (batch, parameters) in batches)
+        {
+            results.Add(await ExecuteAsync(batch, parameters, cancellationToken).ConfigureAwait(false));
+        }
+
+        return results;
+    }
 }
 
 public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQueryExecutor
 {
+    /// <summary>The Composite API's limit on query (and queryAll) subrequests per request.</summary>
+    public const int MaxCompositeQueries = 5;
+
+    /// <summary>Composite requests of up to <see cref="MaxCompositeQueries"/> GET subrequests.</summary>
+    public async Task<IReadOnlyList<SalesforceQueryResult>> ExecuteBatchAsync(
+        IReadOnlyList<(SoqlBatch Batch, IReadOnlyDictionary<string, object?> Parameters)> batches,
+        CancellationToken cancellationToken)
+    {
+        var results = new List<SalesforceQueryResult>(batches.Count);
+        for (var start = 0; start < batches.Count; start += MaxCompositeQueries)
+        {
+            var chunk = batches.Skip(start).Take(MaxCompositeQueries).Select(b => b.Batch).ToList();
+            var subrequests = chunk.Select((b, i) => new SalesforceCompositeSubrequest(
+                "GET",
+                (b.Query.IsSearch ? "search" : b.Query.IncludeDeleted ? "queryAll" : "query") + "?q=" + Uri.EscapeDataString(b.Text),
+                "q" + i)).ToList();
+
+            var responses = await client.ExecuteCompositeAsync(subrequests, allOrNone: false, cancellationToken).ConfigureAwait(false);
+            for (var i = 0; i < chunk.Count; i++)
+            {
+                var response = responses.FirstOrDefault(r => r.ReferenceId == "q" + i)
+                               ?? throw new InvalidOperationException($"The Composite response has no result for query {start + i + 1}.");
+                if (!response.IsSuccess)
+                {
+                    throw new SalesforceApiException((System.Net.HttpStatusCode)response.HttpStatusCode, response.Errors, response.Body.GetRawText());
+                }
+
+                results.Add(ToQueryResult(response.Body, chunk[i].Query.IsSearch));
+            }
+        }
+
+        return results;
+    }
+
+    /// <summary>A query result, or a search result (<c>{"searchRecords": [...]}</c>) as one.</summary>
+    private static SalesforceQueryResult ToQueryResult(System.Text.Json.JsonElement body, bool search)
+    {
+        if (!search)
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<SalesforceQueryResult>(body)
+                   ?? throw new InvalidOperationException("Received an empty query result in the Composite response.");
+        }
+
+        if (body.ValueKind != System.Text.Json.JsonValueKind.Object || !body.TryGetProperty("searchRecords", out var found)
+            || found.ValueKind != System.Text.Json.JsonValueKind.Array)
+        {
+            throw new InvalidOperationException("Received a search result without searchRecords in the Composite response.");
+        }
+
+        var records = found.EnumerateArray().Select(r => r.Clone()).ToList();
+        return new SalesforceQueryResult(records.Count, true, null, records);
+    }
+
     public Task<SalesforceQueryResult> ExecuteAsync(
         SoqlBatch batch,
         IReadOnlyDictionary<string, object?> parameterValues,
