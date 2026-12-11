@@ -212,7 +212,8 @@ public class SalesforcePolymorphicConvention : IEntityTypeAddedConvention, IMode
                 }
             }
 
-            entityType.Builder.HasAnnotation(SalesforcePolymorphicProperty.AnnotationName, properties);
+            // Names, not the objects: annotations of a compiled model are written as code.
+            entityType.Builder.HasAnnotation(SalesforcePolymorphicProperty.AnnotationName, properties.Select(p => p.Property.Name).ToArray());
         }
     }
 }
