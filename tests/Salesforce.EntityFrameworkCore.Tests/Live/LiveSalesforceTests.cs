@@ -942,7 +942,8 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
 
             var later = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions { Filters = [filter], Asynchronous = true });
             Assert.Equal(3, later.Rows.Count);
-            Assert.Contains(await reports.ListReportsAsync(), r => r.Id[..15] == reportId[..15]);
+            var described = await reports.DescribeReportAsync(reportId);
+            Assert.Equal(_runName, described.GetProperty("reportMetadata").GetProperty("name").GetString());
         }
         finally
         {

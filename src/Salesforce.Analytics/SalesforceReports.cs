@@ -105,10 +105,12 @@ public sealed class SalesforceReportResult
 
         // Grand totals and rows are under T!T; a summary report's groups under 0!T, 1!T, ... (and 0_0!T for subgroups).
         Aggregates = Cells(factMap, "T!T", "aggregates");
-        Rows = ReadRows(factMap, "T!T");
         Groupings = body.TryGetProperty("groupingsDown", out var down) && down.TryGetProperty("groupings", out var groups)
             ? Groups(groups, factMap)
             : [];
+
+        // A summary report's rows are under its innermost groups.
+        Rows = Groupings.Count == 0 ? ReadRows(factMap, "T!T") : Leaves(Groupings).SelectMany(g => g.Rows).ToList();
     }
 
     public string ReportId { get; }
@@ -121,7 +123,10 @@ public sealed class SalesforceReportResult
     /// <summary>The aggregates' API names (<c>RowCount</c>, <c>s!SALES</c>, ...), in the order of their values.</summary>
     public IReadOnlyList<string> AggregateNames { get; }
 
-    /// <summary>The detail rows (with <see cref="SalesforceReportRunOptions.IncludeDetails"/>; up to 2,000).</summary>
+    /// <summary>
+    /// The detail rows (with <see cref="SalesforceReportRunOptions.IncludeDetails"/>; up to 2,000): a summary report's are
+    /// its innermost groups' rows, in the groups' order.
+    /// </summary>
     public IReadOnlyList<SalesforceReportRow> Rows { get; }
 
     /// <summary>The grand totals, by <see cref="AggregateNames"/>.</summary>
@@ -168,17 +173,23 @@ public sealed class SalesforceReportResult
             var item = new T();
             foreach (var (property, index) in properties)
             {
+                if (index >= row.Cells.Count)
+                {
+                    continue;
+                }
+
+                var cell = row.Cells[index];
                 try
                 {
-                    var cell = row.Cells[index];
                     property.SetValue(item, Columns[index].IsLookup && property.PropertyType == typeof(string)
                         ? cell.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? null : cell.Label
                         : SalesforceReportValues.Convert(cell.Value, property.PropertyType));
                 }
-                catch (Exception e) when (e is FormatException or InvalidOperationException or JsonException or OverflowException or ArgumentException)
+                catch (Exception e) when (e is FormatException or InvalidOperationException or JsonException or OverflowException or ArgumentException
+                                              or InvalidCastException or NotSupportedException)
                 {
                     throw new InvalidOperationException(
-                        $"The report's '{Columns[index].Name}' value '{row.Cells[index].Label}' can't be read as {property.PropertyType.Name} ({typeof(T).Name}.{property.Name}).", e);
+                        $"The report's '{Columns[index].Name}' value '{cell.Label}' can't be read as {property.PropertyType.Name} ({typeof(T).Name}.{property.Name}).", e);
                 }
             }
 
@@ -224,6 +235,9 @@ public sealed class SalesforceReportResult
             }).ToList()
             : [];
 
+    private static IEnumerable<SalesforceReportGrouping> Leaves(IEnumerable<SalesforceReportGrouping> groupings)
+        => groupings.SelectMany(g => g.Groupings.Count == 0 ? [g] : Leaves(g.Groupings));
+
     private static SalesforceReportCell Cell(JsonElement cell)
         => new(Text(cell, "label"), cell.TryGetProperty("value", out var value) ? value.Clone() : default);
 }
@@ -242,9 +256,16 @@ internal static class SalesforceReportValues
     public static object? Convert(JsonElement value, Type type)
     {
         var target = Nullable.GetUnderlyingType(type) ?? type;
-        if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined || value.ValueKind == JsonValueKind.String && value.GetString() is "" or "-")
+        object? Empty() => type.IsValueType && Nullable.GetUnderlyingType(type) == null ? Activator.CreateInstance(type) : null;
+        if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
         {
-            return type.IsValueType && Nullable.GetUnderlyingType(type) == null ? Activator.CreateInstance(type) : null;
+            return Empty();
+        }
+
+        // Text is as written ("-" included); for other types, a blank or "-" is no value.
+        if (target != typeof(string) && value.ValueKind == JsonValueKind.String && value.GetString() is "" or "-")
+        {
+            return Empty();
         }
 
         // Currency: {"amount": 12.5, "currency": "USD"}; lookups: their Id as the value.
@@ -328,6 +349,15 @@ public sealed class SalesforceReportsClient(HttpClient httpClient) : ISalesforce
 
     private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken, bool noRetry = false)
     {
+        var result = await SendOrEmptyAsync(method, path, body, cancellationToken, noRetry).ConfigureAwait(false);
+        return method == HttpMethod.Delete || method == HttpMethod.Get && path == "analytics/reports" || result.ValueKind == JsonValueKind.Object
+            ? result
+            : throw new InvalidOperationException(
+                $"Salesforce's response to {method} {path} was {(result.ValueKind == JsonValueKind.Undefined ? "empty" : "not a JSON object")}.");
+    }
+
+    private async Task<JsonElement> SendOrEmptyAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken, bool noRetry)
+    {
         using var request = new HttpRequestMessage(method, path);
         if (body != null)
         {
@@ -351,7 +381,9 @@ public sealed class SalesforceReportsClient(HttpClient httpClient) : ISalesforce
     }
 
     public async Task<IReadOnlyList<SalesforceReportSummary>> ListReportsAsync(CancellationToken cancellationToken = default)
-        => (await SendAsync(HttpMethod.Get, "analytics/reports", null, cancellationToken).ConfigureAwait(false)).Deserialize<List<SalesforceReportSummary>>() ?? [];
+        => await SendAsync(HttpMethod.Get, "analytics/reports", null, cancellationToken).ConfigureAwait(false) is { ValueKind: JsonValueKind.Array } list
+            ? list.Deserialize<List<SalesforceReportSummary>>() ?? []
+            : [];
 
     public Task<JsonElement> DescribeReportAsync(string reportId, CancellationToken cancellationToken = default)
         => SendAsync(HttpMethod.Get, $"analytics/reports/{SalesforceHttp.EscapeSegment(reportId)}/describe", null, cancellationToken);
@@ -359,6 +391,7 @@ public sealed class SalesforceReportsClient(HttpClient httpClient) : ISalesforce
     public async Task<SalesforceReportResult> RunReportAsync(string reportId, SalesforceReportRunOptions? options = null, CancellationToken cancellationToken = default)
     {
         options ??= new SalesforceReportRunOptions();
+        ArgumentNullException.ThrowIfNull(options.Filters, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.PollInterval, TimeSpan.Zero, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero, nameof(options));
         var id = SalesforceHttp.EscapeSegment(reportId);
@@ -373,11 +406,19 @@ public sealed class SalesforceReportsClient(HttpClient httpClient) : ISalesforce
             var filters = describe.GetProperty("reportMetadata").TryGetProperty("reportFilters", out var existing) && existing.ValueKind == JsonValueKind.Array
                 ? existing.EnumerateArray().Select(f => (object)f.Clone()).ToList()
                 : [];
+            var own = filters.Count;
             filters.AddRange(options.Filters);
             metadata["reportFilters"] = filters;
             if (options.BooleanFilter != null)
             {
                 metadata["reportBooleanFilter"] = options.BooleanFilter;
+            }
+            else if (describe.GetProperty("reportMetadata").TryGetProperty("reportBooleanFilter", out var logic)
+                     && logic.ValueKind == JsonValueKind.String && logic.GetString() is { Length: > 0 } existingLogic && options.Filters.Count > 0)
+            {
+                // The report's own logic, and this run's filters too.
+                metadata["reportBooleanFilter"] = $"({existingLogic}) AND "
+                                                  + string.Join(" AND ", Enumerable.Range(own + 1, options.Filters.Count));
             }
 
             body = new Dictionary<string, object?> { ["reportMetadata"] = metadata };
@@ -413,12 +454,14 @@ public sealed class SalesforceReportsClient(HttpClient httpClient) : ISalesforce
                     + (attributes.TryGetProperty("errorMessage", out var error) && error.GetString() is { } message ? $": {message}" : "."));
             }
 
-            if (DateTimeOffset.UtcNow + delay > deadline)
+            // The whole timeout is used: a last check at the deadline.
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
             {
                 throw new TimeoutException($"The asynchronous run {instanceId} of report {reportId} didn't finish within {options.Timeout}.");
             }
 
-            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(delay < remaining ? delay : remaining, cancellationToken).ConfigureAwait(false);
             delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, options.PollInterval.Ticks * 10));
         }
     }

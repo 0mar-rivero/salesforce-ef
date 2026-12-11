@@ -114,6 +114,84 @@ public class ReportsTests
         Assert.Equal("Hot", result.Groupings[0].Groupings.Single().Label);
         Assert.Equal(1, result.Groupings[0].Groupings.Single().Aggregates[0].As<int>());
         Assert.Equal(3, result.Aggregates[0].As<int>());
+
+        // The rows are the innermost groups' (T!T has none in a summary report).
+        Assert.Equal(["A", "C"], result.Rows.Select(r => r.Cells[0].Label));
+    }
+
+    [Fact]
+    public async Task Run_filters_keep_the_report_s_own_filter_logic()
+    {
+        _respond = request => request.Method == HttpMethod.Get
+            ? Json("""{"reportMetadata":{"id":"00O1","reportBooleanFilter":"1 OR 2","reportFilters":[{"column":"TYPE","operator":"equals","value":"A"},{"column":"TYPE","operator":"equals","value":"B"}]}}""")
+            : Json(TabularRun);
+
+        await CreateClient().RunReportAsync("00O1", new SalesforceReportRunOptions { Filters = [new("ACCOUNT.NAME", "startsWith", "Ac"), new("INDUSTRY", "equals", "Media")] });
+
+        var metadata = JsonDocument.Parse(_requests[1].Body!).RootElement.GetProperty("reportMetadata");
+        Assert.Equal("(1 OR 2) AND 3 AND 4", metadata.GetProperty("reportBooleanFilter").GetString());
+    }
+
+    private sealed class OddRow
+    {
+        [SalesforceReportColumn("ACCOUNT.NAME")]
+        public Guid Key { get; set; }
+    }
+
+    private sealed class TextRow
+    {
+        [SalesforceReportColumn("TYPE")]
+        public string? Type { get; set; }
+
+        [SalesforceReportColumn("EMPLOYEES")]
+        public int? Employees { get; set; }
+    }
+
+    [Fact]
+    public async Task Rows_keep_text_as_written_skip_missing_cells_and_explain_bad_conversions()
+    {
+        _respond = _ => Json(TabularRun
+            .Replace("""{"label":"Customer - Direct","value":"Customer - Direct"}""", """{"label":"-","value":"-"}""")
+            .Replace(""",{"label":"12/2/2026","value":"2026-12-02"},{"label":"-","value":null}]""", "]"));
+        var result = await CreateClient().RunReportAsync("00O1");
+
+        var rows = result.RowsAs<TextRow>();
+        Assert.Equal("-", rows[0].Type);
+        Assert.Equal(10, rows[0].Employees);
+        Assert.Null(rows[1].Employees);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => result.RowsAs<OddRow>());
+        Assert.Contains("can't be read as Guid (OddRow.Key)", exception.Message);
+    }
+
+    [Fact]
+    public async Task Asynchronous_runs_check_once_more_at_the_deadline()
+    {
+        var checks = 0;
+        _respond = request => request.Method == HttpMethod.Post
+            ? Json("""{"id":"0LG1"}""")
+            : ++checks < 2
+                ? Json("""{"attributes":{"id":"0LG1","status":"Running"}}""")
+                : Json(TabularRun.Replace("\"type\":\"Report\"", "\"type\":\"Report\",\"status\":\"Success\""));
+
+        var result = await CreateClient().RunReportAsync("00O1", new SalesforceReportRunOptions
+        {
+            Asynchronous = true, PollInterval = TimeSpan.FromHours(1), Timeout = TimeSpan.FromMilliseconds(200)
+        });
+
+        Assert.Equal(2, result.Rows.Count);
+    }
+
+    [Fact]
+    public async Task Bad_options_and_empty_responses_fail_clearly()
+    {
+        _respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("") };
+        var reports = CreateClient();
+
+        Assert.Empty(await reports.ListReportsAsync());
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CreateReportAsync(new { name = "x" }));
+        Assert.Contains("was empty", exception.Message);
+        await Assert.ThrowsAsync<ArgumentNullException>(() => reports.RunReportAsync("00O1", new SalesforceReportRunOptions { Filters = null! }));
     }
 
     [Fact]
