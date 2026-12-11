@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Sussman.EntityFrameworkCore.Salesforce.PubSub</PackageId>
+    <Description>Change Data Capture for the Sussman.EntityFrameworkCore.Salesforce provider: subscribe to an entity's record changes as typed changes (context.Accounts.SubscribeChangesAsync()).</Description>
+    <NoWarn>$(NoWarn);EF1001</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Salesforce.EntityFrameworkCore.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Salesforce.EntityFrameworkCore\Salesforce.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\Salesforce.PubSub\Salesforce.PubSub.csproj" />
+  </ItemGroup>
+
+</Project>
