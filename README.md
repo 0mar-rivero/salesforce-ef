@@ -703,7 +703,7 @@ var dashboard = await reports.RefreshDashboardAsync(dashboardId);   // runs its 
 foreach (var component in dashboard.Components)
 {
     Console.WriteLine(component.Result is { } result
-        ? $"{component.Header}: {result.Aggregates[0].As<decimal>()}"
+        ? $"{component.Header}: {result.Aggregates.FirstOrDefault()?.As<decimal>()}"
         : $"{component.Header}: no data ({component.Status.ErrorMessage})");
 }
 ```

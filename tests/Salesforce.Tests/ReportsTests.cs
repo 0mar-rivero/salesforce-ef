@@ -299,21 +299,59 @@ public class ReportsTests
     [Fact]
     public async Task Refreshes_wait_until_no_component_is_running()
     {
+        // The first check (before the refresh) and one after it still show the old refresh, idle: not done yet.
         var checks = 0;
         _respond = request => request.Method == HttpMethod.Put
             ? Json("""{"statusUrl":"/services/data/v67.0/analytics/dashboards/01Z1/status"}""", HttpStatusCode.Created)
             : request.RequestUri!.AbsolutePath.EndsWith("/status", StringComparison.Ordinal)
-                ? Json(++checks < 3
-                    ? """{"componentStatus":[{"componentId":"01a1","refreshStatus":"RUNNING"},{"componentId":"01a2","refreshStatus":"IDLE"}]}"""
-                    : """{"componentStatus":[{"componentId":"01a1","refreshStatus":"IDLE"},{"componentId":"01a2","refreshStatus":"IDLE"}]}""")
+                ? Json(++checks switch
+                {
+                    <= 2 => """{"componentStatus":[{"componentId":"01a1","refreshStatus":"IDLE","refreshDate":"2026-12-01T00:00:00Z"}]}""",
+                    3 => """{"componentStatus":[{"componentId":"01a1","refreshStatus":"RUNNING","refreshDate":"2026-12-01T00:00:00Z"}]}""",
+                    _ => """{"componentStatus":[{"componentId":"01a1","refreshStatus":"IDLE","refreshDate":"2026-12-13T10:00:00Z"}]}"""
+                })
                 : Json(DashboardResult);
 
         var dashboard = await CreateClient().RefreshDashboardAsync("01Z1", new SalesforceDashboardRefreshOptions { PollInterval = TimeSpan.FromMilliseconds(1) });
 
         Assert.Equal(2, dashboard.Components.Count);
-        Assert.Equal(HttpMethod.Put, _requests[0].Method);
-        Assert.Equal(3, checks);
+        Assert.Equal([HttpMethod.Get, HttpMethod.Put], _requests.Take(2).Select(r => r.Method));
+        Assert.Equal(4, checks);
         Assert.Equal("/services/data/v67.0/analytics/dashboards/01Z1", _requests.Last().Url);
+    }
+
+    [Fact]
+    public async Task A_refresh_without_a_running_status_waits_for_new_refresh_dates()
+    {
+        var checks = 0;
+        _respond = request => request.Method == HttpMethod.Put
+            ? Json("""{"statusUrl":"x"}""", HttpStatusCode.Created)
+            : request.RequestUri!.AbsolutePath.EndsWith("/status", StringComparison.Ordinal)
+                ? Json(++checks <= 2
+                    ? """{"componentStatus":[{"componentId":"01a1","refreshStatus":"IDLE","refreshDate":"2026-12-01T00:00:00Z"}]}"""
+                    : """{"componentStatus":[{"componentId":"01a1","refreshStatus":"IDLE","refreshDate":"2026-12-13T10:00:00Z"}]}""")
+                : Json(DashboardResult);
+
+        await CreateClient().RefreshDashboardAsync("01Z1", new SalesforceDashboardRefreshOptions { PollInterval = TimeSpan.FromMilliseconds(1) });
+
+        Assert.Equal(3, checks);
+    }
+
+    [Fact]
+    public async Task Component_results_with_null_parts_and_odd_indexes_are_read()
+    {
+        _respond = _ => Json("""
+            {"componentData":[{"componentId":"01a1","reportResult":{"groupingsDown":null,"factMap":{"T!T":null},"allData":null},"status":null}],
+             "dashboardMetadata":{"id":"01Z1","components":[
+               {"componentData":1.5,"id":"01a1","header":"Odd","type":"Report","properties":{"visualizationType":"Donut"}}]}}
+            """);
+
+        var component = (await CreateClient().GetDashboardAsync("01Z1")).Components.Single();
+
+        Assert.NotNull(component.Result);
+        Assert.Empty(component.Result!.Aggregates);
+        Assert.False(component.Result.AllRows);
+        Assert.Equal("Donut", component.VisualizationType);
     }
 
     [Fact]

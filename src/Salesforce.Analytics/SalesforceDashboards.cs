@@ -31,9 +31,11 @@ public sealed record SalesforceDashboardRefreshOptions
 public sealed record SalesforceDashboardComponentStatus(string? DataStatus, string? RefreshStatus, DateTimeOffset? RefreshDate, string? ErrorMessage);
 
 /// <summary>A dashboard component: a chart, table or metric over a report.</summary>
+/// <param name="Type">What the component shows data from, e.g. <c>Report</c>.</param>
+/// <param name="VisualizationType">How it shows it, e.g. <c>Bar</c>, <c>Donut</c>, <c>Metric</c>, <c>FlexTable</c> (when given).</param>
 public sealed record SalesforceDashboardComponent(
     string Id, string? Header, string? Title, string? Footer, string? Type, string? ReportId,
-    SalesforceReportResult? Result, SalesforceDashboardComponentStatus Status);
+    SalesforceReportResult? Result, SalesforceDashboardComponentStatus Status, string? VisualizationType = null);
 
 /// <summary>A dashboard with its components' latest data.</summary>
 public sealed class SalesforceDashboardResult
@@ -55,7 +57,7 @@ public sealed class SalesforceDashboardResult
 
                 // The component's data: by its index into componentData, or by its Id.
                 var entry = component.TryGetProperty("componentData", out var index) && index.ValueKind == JsonValueKind.Number
-                            && index.GetInt32() is var i && i >= 0 && i < data.Count
+                            && index.TryGetInt32(out var i) && i >= 0 && i < data.Count
                     ? data[i]
                     : data.FirstOrDefault(x => Text(x, "componentId") == id);
                 var result = entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("reportResult", out var report)
@@ -67,7 +69,8 @@ public sealed class SalesforceDashboardResult
                     : new SalesforceDashboardComponentStatus(null, null, null, null);
                 return new SalesforceDashboardComponent(
                     id, Text(component, "header"), Text(component, "title"), Text(component, "footer"), Text(component, "type"), Text(component, "reportId"),
-                    result, status);
+                    result, status,
+                    component.TryGetProperty("properties", out var properties) ? Text(properties, "visualizationType") : null);
             })
             .ToList();
     }
@@ -120,18 +123,25 @@ public sealed partial class SalesforceReportsClient
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero, nameof(options));
         var id = SalesforceHttp.EscapeSegment(dashboardId);
 
+        // Each component's last refresh, to tell this refresh's results from earlier ones: Salesforce queues refreshes, so
+        // right after the request every component can still be idle with its old data.
+        var before = options.WaitForCompletion ? Statuses(await StatusAsync(id, cancellationToken).ConfigureAwait(false)) : [];
+
         // Refreshing runs every component's report again: not resent on its own.
         await SendAsync(HttpMethod.Put, $"analytics/dashboards/{id}", null, cancellationToken, noRetry: true).ConfigureAwait(false);
         if (options.WaitForCompletion)
         {
             var deadline = DateTimeOffset.UtcNow + options.Timeout;
             var delay = options.PollInterval;
+            var sawRunning = false;
             while (true)
             {
-                var status = await SendAsync(HttpMethod.Get, $"analytics/dashboards/{id}/status", null, cancellationToken).ConfigureAwait(false);
-                var running = status.TryGetProperty("componentStatus", out var components) && components.ValueKind == JsonValueKind.Array
-                              && components.EnumerateArray().Any(c => SalesforceDashboardResult.Text(c, "refreshStatus") == "RUNNING");
-                if (!running)
+                var statuses = Statuses(await StatusAsync(id, cancellationToken).ConfigureAwait(false));
+                var running = statuses.Values.Any(s => s.Running);
+                sawRunning |= running;
+
+                // Done: nothing runs, and the refresh ran (seen running, or every component's refresh date moved on).
+                if (!running && (sawRunning || statuses.Values.All(s => !before.TryGetValue(s.Id, out var earlier) || s.RefreshDate != earlier.RefreshDate)))
                 {
                     break;
                 }
@@ -149,6 +159,19 @@ public sealed partial class SalesforceReportsClient
 
         return await GetDashboardAsync(dashboardId, cancellationToken).ConfigureAwait(false);
     }
+
+    private Task<JsonElement> StatusAsync(string escapedId, CancellationToken cancellationToken)
+        => SendAsync(HttpMethod.Get, $"analytics/dashboards/{escapedId}/status", null, cancellationToken);
+
+    /// <summary>Each component's refresh: whether it's running, and when it last refreshed.</summary>
+    private static Dictionary<string, (string Id, bool Running, string? RefreshDate)> Statuses(JsonElement status)
+        => (status.ValueKind == JsonValueKind.Object && status.TryGetProperty("componentStatus", out var components) && components.ValueKind == JsonValueKind.Array
+                ? components.EnumerateArray()
+                : default)
+            .Select(c => (Id: SalesforceDashboardResult.Text(c, "componentId") ?? "", Running: SalesforceDashboardResult.Text(c, "refreshStatus") == "RUNNING",
+                RefreshDate: SalesforceDashboardResult.Text(c, "refreshDate")))
+            .GroupBy(c => c.Id)
+            .ToDictionary(g => g.Key, g => g.First());
 
     public async Task<string> CreateDashboardAsync(string name, string folderId, CancellationToken cancellationToken = default)
     {

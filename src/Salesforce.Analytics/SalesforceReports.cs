@@ -86,29 +86,29 @@ public sealed class SalesforceReportResult
     {
         Raw = body;
         // A dashboard component's result may leave parts out.
-        var metadata = body.TryGetProperty("reportMetadata", out var m) && m.ValueKind == JsonValueKind.Object ? m : EmptyObject;
-        var extended = body.TryGetProperty("reportExtendedMetadata", out var e) && e.ValueKind == JsonValueKind.Object ? e : EmptyObject;
-        ReportId = metadata.TryGetProperty("id", out var id) ? id.GetString() ?? "" : "";
-        Name = metadata.TryGetProperty("name", out var name) ? name.GetString() : null;
+        var metadata = Get(body, "reportMetadata", out var m) && m.ValueKind == JsonValueKind.Object ? m : EmptyObject;
+        var extended = Get(body, "reportExtendedMetadata", out var e) && e.ValueKind == JsonValueKind.Object ? e : EmptyObject;
+        ReportId = Text(metadata, "id") ?? "";
+        Name = Text(metadata, "name");
 
-        var columnInfo = extended.TryGetProperty("detailColumnInfo", out var info) && info.ValueKind == JsonValueKind.Object ? info : default;
-        Columns = (metadata.TryGetProperty("detailColumns", out var detail) && detail.ValueKind == JsonValueKind.Array ? detail.EnumerateArray() : default)
+        var columnInfo = Get(extended, "detailColumnInfo", out var info) && info.ValueKind == JsonValueKind.Object ? info : default;
+        Columns = (Get(metadata, "detailColumns", out var detail) && detail.ValueKind == JsonValueKind.Array ? detail.EnumerateArray() : default)
             .Select(c => c.GetString()!)
-            .Select(c => columnInfo.ValueKind == JsonValueKind.Object && columnInfo.TryGetProperty(c, out var column)
+            .Select(c => columnInfo.ValueKind == JsonValueKind.Object && Get(columnInfo, c, out var column)
                 ? new SalesforceReportColumn(c, Text(column, "label"), Text(column, "dataType"), Text(column, "entityColumnName"),
-                    column.TryGetProperty("isLookup", out var lookup) && lookup.ValueKind == JsonValueKind.True)
+                    Get(column, "isLookup", out var lookup) && lookup.ValueKind == JsonValueKind.True)
                 : new SalesforceReportColumn(c, null, null, null))
             .ToList();
-        AggregateNames = (metadata.TryGetProperty("aggregates", out var aggregates) && aggregates.ValueKind == JsonValueKind.Array ? aggregates.EnumerateArray() : default)
+        AggregateNames = (Get(metadata, "aggregates", out var aggregates) && aggregates.ValueKind == JsonValueKind.Array ? aggregates.EnumerateArray() : default)
             .Select(a => a.GetString()!).ToList();
 
-        var factMap = body.TryGetProperty("factMap", out var facts) ? facts : default;
-        HasExceededRowLimit = body.TryGetProperty("hasExceededTabularRowLimit", out var exceeded) && exceeded.ValueKind == JsonValueKind.True;
-        AllRows = body.TryGetProperty("allData", out var all) && all.ValueKind != JsonValueKind.False;
+        var factMap = Get(body, "factMap", out var facts) ? facts : default;
+        HasExceededRowLimit = Get(body, "hasExceededTabularRowLimit", out var exceeded) && exceeded.ValueKind == JsonValueKind.True;
+        AllRows = Get(body, "allData", out var all) && all.ValueKind == JsonValueKind.True;
 
         // Grand totals and rows are under T!T; a summary report's groups under 0!T, 1!T, ... (and 0_0!T for subgroups).
         Aggregates = Cells(factMap, "T!T", "aggregates");
-        Groupings = body.TryGetProperty("groupingsDown", out var down) && down.TryGetProperty("groupings", out var groups)
+        Groupings = Get(body, "groupingsDown", out var down) && Get(down, "groupings", out var groups)
             ? Groups(groups, factMap)
             : [];
 
@@ -209,20 +209,27 @@ public sealed class SalesforceReportResult
 
     private static string Normalize(string? name) => new((name ?? "").Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
 
+    /// <summary>A property of an object; false for anything else (a part a result leaves null).</summary>
+    private static bool Get(JsonElement element, string name, out JsonElement value)
+    {
+        value = default;
+        return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out value);
+    }
+
     private static string? Text(JsonElement element, string name)
-        => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        => Get(element, name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static List<SalesforceReportCell> Cells(JsonElement factMap, string key, string property)
-        => factMap.ValueKind == JsonValueKind.Object && factMap.TryGetProperty(key, out var fact) && fact.TryGetProperty(property, out var cells)
+        => factMap.ValueKind == JsonValueKind.Object && Get(factMap, key, out var fact) && Get(fact, property, out var cells)
            && cells.ValueKind == JsonValueKind.Array
             ? cells.EnumerateArray().Select(Cell).ToList()
             : [];
 
     private static List<SalesforceReportRow> ReadRows(JsonElement factMap, string key)
-        => factMap.ValueKind == JsonValueKind.Object && factMap.TryGetProperty(key, out var fact) && fact.TryGetProperty("rows", out var rows)
+        => factMap.ValueKind == JsonValueKind.Object && Get(factMap, key, out var fact) && Get(fact, "rows", out var rows)
            && rows.ValueKind == JsonValueKind.Array
             ? rows.EnumerateArray()
-                .Select(r => new SalesforceReportRow(r.TryGetProperty("dataCells", out var cells) ? cells.EnumerateArray().Select(Cell).ToList() : []))
+                .Select(r => new SalesforceReportRow(Get(r, "dataCells", out var cells) && cells.ValueKind == JsonValueKind.Array ? cells.EnumerateArray().Select(Cell).ToList() : []))
                 .ToList()
             : [];
 
@@ -232,9 +239,9 @@ public sealed class SalesforceReportResult
             {
                 var key = Text(g, "key") ?? "";
                 return new SalesforceReportGrouping(
-                    key, Text(g, "label"), g.TryGetProperty("value", out var value) ? value.Clone() : default,
+                    key, Text(g, "label"), Get(g, "value", out var value) ? value.Clone() : default,
                     Cells(factMap, key + "!T", "aggregates"), ReadRows(factMap, key + "!T"),
-                    g.TryGetProperty("groupings", out var sub) ? Groups(sub, factMap) : []);
+                    Get(g, "groupings", out var sub) ? Groups(sub, factMap) : []);
             }).ToList()
             : [];
 
@@ -242,7 +249,7 @@ public sealed class SalesforceReportResult
         => groupings.SelectMany(g => g.Groupings.Count == 0 ? [g] : Leaves(g.Groupings));
 
     private static SalesforceReportCell Cell(JsonElement cell)
-        => new(Text(cell, "label"), cell.TryGetProperty("value", out var value) ? value.Clone() : default);
+        => new(Text(cell, "label"), Get(cell, "value", out var value) ? value.Clone() : default);
 }
 
 /// <summary>Maps a property of a row class to a report column (<see cref="SalesforceReportResult.RowsAs{T}"/>).</summary>

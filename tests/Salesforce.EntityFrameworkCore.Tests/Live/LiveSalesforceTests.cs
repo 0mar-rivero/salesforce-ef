@@ -1062,7 +1062,15 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
         finally
         {
-            await reports.DeleteDashboardAsync(id);
+            // Not hiding the test's own failure.
+            try
+            {
+                await reports.DeleteDashboardAsync(id);
+            }
+            catch (Exception e)
+            {
+                output.WriteLine($"Deleting dashboard {id} failed: {e.Message}");
+            }
         }
 
         var existing = (await client.ExecuteSoqlAsync($"SELECT Id FROM Dashboard WHERE Id != '{id}' LIMIT 1")).Records
