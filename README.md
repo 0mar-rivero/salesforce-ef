@@ -326,6 +326,7 @@ Supported LINQ, translated to SOQL:
 | `StartsWith`, `EndsWith`, `Contains` on strings | `LIKE` (wildcards in values are escaped) |
 | `list.Contains(e.Field)` | `IN (...)`; long lists are split into several queries (see below) |
 | `e.Interests.Contains("Golf")`, `e.Interests.HasFlag(Interest.Golf)` on multi-select picklists | `INCLUDES ('Golf')`; negated: `EXCLUDES` |
+| `values.Any(v => e.Interests.Contains(v))`, `e.Interests.Contains("Golf") \|\| e.Interests.Contains("Chess")` | `INCLUDES ('Golf', 'Chess')` (any of them); negated (or `!Contains(a) && !Contains(b)`): `EXCLUDES ('Golf', 'Chess')` |
 | `OrderBy` / `ThenBy` (and descending) | `ORDER BY` |
 | `Take` / `Skip` | `LIMIT` / `OFFSET` |
 | `Select` of members / anonymous types | only the fields used are selected; `Where`/`OrderBy` can follow the `Select` |

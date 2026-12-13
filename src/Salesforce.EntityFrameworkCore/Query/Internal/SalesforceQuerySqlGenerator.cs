@@ -163,6 +163,15 @@ public class SalesforceQuerySqlGenerator
         return (find, builder.Append(')').ToString());
     }
 
+    private static bool ContainsIncludes(SoqlNode node)
+        => node switch
+        {
+            SoqlIncludes => true,
+            SoqlBinary binary => ContainsIncludes(binary.Left) || ContainsIncludes(binary.Right),
+            SoqlNot not => ContainsIncludes(not.Operand),
+            _ => false
+        };
+
     private static bool ContainsSemiJoin(SoqlNode node)
         => node switch
         {
@@ -371,7 +380,11 @@ public class SalesforceQuerySqlGenerator
             $"The SOQL query is {length:N0} characters long once URL-encoded, more than the {maxEncodedLength:N0} that fit in a "
             + "Salesforce REST request. Long Contains() lists are split into several queries automatically, but only when the "
             + "query has no OrderBy, Take/Skip or aggregates, and the Contains() filter is combined with other filters using &&. "
-            + "Otherwise, split the list and run several queries.");
+            + "Otherwise, split the list and run several queries."
+            + (soql.Predicate != null && ContainsIncludes(soql.Predicate)
+                ? " A multi-select picklist's INCLUDES of many values can't be split (a record with several of them would be read twice): "
+                  + "look for fewer values per query."
+                : ""));
     }
 
     private static int EncodedLength(string text) => Uri.EscapeDataString(text).Length;
@@ -730,29 +743,48 @@ public class SalesforceQuerySqlGenerator
                 continue;
             }
 
-            switch (ResolveValue(value, parameterValues))
+            // A collection (values.Any(v => c.Interests.Contains(v))) stands for each of its values; its null and empty
+            // values can't match, so they're left out.
+            var resolved = ResolveValue(value, parameterValues);
+            var fromCollection = value.Value.Type != typeof(string) && typeof(System.Collections.IEnumerable).IsAssignableFrom(value.Value.Type);
+            if (fromCollection && resolved == null)
             {
-                // HasFlag(None) is true for every value, as in C#.
-                case Enum flags when SalesforcePicklist.ToStoreValue(flags) == null:
-                    return GeneratePredicate(new SoqlBool(!includes.Excludes), parameterValues);
+                throw new InvalidOperationException(
+                    $"The collection whose values are looked for in the multi-select picklist '{includes.Field.Name}' (values.Any(...)) is null.");
+            }
 
-                case null or "":
-                    throw new InvalidOperationException(
-                        $"The value looked for in the multi-select picklist '{includes.Field.Name}' must not be null or empty.");
+            foreach (var item in resolved is System.Collections.IEnumerable items and not string ? items.Cast<object?>() : [resolved])
+            {
+                switch (item)
+                {
+                    case null or "" when fromCollection:
+                        continue;
 
-                // INCLUDES ('a;b') means both a and b, but no selected value of a collection can contain ';'.
-                case string text when text.Contains(';'):
-                    throw new InvalidOperationException(
-                        $"The value '{text}' looked for in the multi-select picklist '{includes.Field.Name}' contains a semicolon, "
-                        + "which separates values. Look for each value with its own Contains().");
+                    // HasFlag(None) is true for every value, as in C#.
+                    case Enum flags when SalesforcePicklist.ToStoreValue(flags) == null:
+                        return GeneratePredicate(new SoqlBool(!includes.Excludes), parameterValues);
 
-                case var resolved:
-                    values.Add(FormatLiteral(resolved));
-                    break;
+                    case null or "":
+                        throw new InvalidOperationException(
+                            $"The value looked for in the multi-select picklist '{includes.Field.Name}' must not be null or empty.");
+
+                    // INCLUDES ('a;b') means both a and b, but no selected value of a collection can contain ';'.
+                    case string text when text.Contains(';'):
+                        throw new InvalidOperationException(
+                            $"The value '{text}' looked for in the multi-select picklist '{includes.Field.Name}' contains a semicolon, "
+                            + "which separates values. To require several values, combine them: Contains(\"a\") && Contains(\"b\").");
+
+                    default:
+                        values.Add(FormatLiteral(item));
+                        break;
+                }
             }
         }
 
-        return $"{includes.Field.Expression} {(includes.Excludes ? "EXCLUDES" : "INCLUDES")} ({string.Join(", ", values)})";
+        // No values (an empty collection): INCLUDES none is never true, EXCLUDES none always.
+        return values.Count == 0
+            ? GeneratePredicate(new SoqlBool(includes.Excludes), parameterValues)
+            : $"{includes.Field.Expression} {(includes.Excludes ? "EXCLUDES" : "INCLUDES")} ({string.Join(", ", values)})";
     }
 
     private static string GenerateIn(SoqlField field, IReadOnlyList<string> literals)
