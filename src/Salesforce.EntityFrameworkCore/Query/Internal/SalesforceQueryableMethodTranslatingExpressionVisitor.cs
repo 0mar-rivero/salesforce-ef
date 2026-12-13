@@ -1112,19 +1112,38 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         => shaper switch
         {
             StructuralTypeShaperExpression entity => entity,
-            NewExpression { Arguments: [var outer, ..] } joined when joined.Type.Name.StartsWith("TransparentIdentifier", StringComparison.Ordinal)
-                => UpdatedEntity(outer),
+            NewExpression { Arguments: [var outer, ..] } joined when IsJoin(joined) => UpdatedEntity(outer),
             _ => null
         };
+
+    private static bool IsJoin(NewExpression expression) => expression.Type.Name.StartsWith("TransparentIdentifier", StringComparison.Ordinal);
+
+    /// <summary>The parts of the update's (possibly nested) join: the record, its parents, and the joins between them.</summary>
+    private static IEnumerable<Expression> JoinParts(Expression shaper)
+    {
+        yield return shaper;
+        if (shaper is NewExpression joined && IsJoin(joined))
+        {
+            foreach (var part in joined.Arguments.SelectMany(JoinParts))
+            {
+                yield return part;
+            }
+        }
+    }
 
     protected override Expression? TranslateExecuteUpdate(ShapedQueryExpression source, IReadOnlyList<ExecuteUpdateSetter> setters)
     {
         // A value reading a parent (c => c.Account.Name) makes EF Core join the parent in: the record is the join's outer side.
         if (UpdatedEntity(source.ShaperExpression) is not { } entity)
         {
-            AddTranslationErrorDetails("ExecuteUpdate needs a query of entities (with their parents' fields at most).");
+            AddTranslationErrorDetails(
+                $"ExecuteUpdate needs a query of the entities it updates; this one produces '{source.ShaperExpression.Type.Name}'. "
+                + "Remove the Select or Join before ExecuteUpdate (values can read the record's and its parents' fields).");
             return NotTranslated("ExecuteUpdate");
         }
+
+        var joinParts = JoinParts(source.ShaperExpression).ToList();
+        var parents = joinParts.Where(p => p is StructuralTypeShaperExpression && p != entity).ToList();
 
         if (!TryGetBulkSource(source.UpdateShaperExpression(entity), out var idQuery))
         {
@@ -1137,11 +1156,17 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
         foreach (var setter in setters)
         {
-            // A lambda over the record (c => c.LastName) or over the join EF Core made for a parent (t => t.Inner.Name).
-            Expression Apply(LambdaExpression lambda)
-                => Body(lambda, lambda.Parameters[0].Type == source.ShaperExpression.Type ? source.ShaperExpression : entity);
+            // A lambda over the record (c => c.LastName), or over a join EF Core made for parents (t => t.Inner.Name).
+            Expression? Apply(LambdaExpression lambda)
+                => joinParts.FirstOrDefault(p => p.Type == lambda.Parameters[0].Type) is { } part ? Body(lambda, part) : null;
 
-            var target = Apply(setter.PropertySelector);
+            if (Apply(setter.PropertySelector) is not { } target
+                || (setter.ValueExpression is LambdaExpression valueLambda && Apply(valueLambda) == null))
+            {
+                AddTranslationErrorDetails($"ExecuteUpdate can't relate '{setter.PropertySelector}' or its value to the updated records.");
+                return NotTranslated("ExecuteUpdate");
+            }
+
             if (translator.TranslateField(target) is not { IsPlainField: true, Property: { } property } field
                 || field.Name.Contains('.')
                 || property.IsPrimaryKey()
@@ -1152,7 +1177,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 return NotTranslated("ExecuteUpdate");
             }
 
-            var value = setter.ValueExpression is LambdaExpression lambda ? Apply(lambda) : setter.ValueExpression;
+            var value = setter.ValueExpression is LambdaExpression lambda ? Apply(lambda)! : setter.ValueExpression;
             var stripped = SoqlTranslator.StripConvert(value);
             if (stripped is ConstantExpression or QueryParameterExpression)
             {
@@ -1162,7 +1187,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
             // Computed from the record (o => o.Amount * 2): SOQL can't, so the fields it reads are queried with the Ids and
             // the value is computed for each record on the client.
-            if (ComputedValues.TryCompile(value, translator, entity, setter.ValueExpression.ToString(), out var computed, out var error))
+            if (ComputedValues.TryCompile(value, translator, entity, parents, setter.ValueExpression.ToString(), out var computed, out var error))
             {
                 bulkSetters.Add(new SoqlBulkSetter(field, property, value) { Computed = computed });
                 continue;
@@ -1173,10 +1198,22 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         }
 
         // The Ids, and the fields computed values read.
-        var inputs = bulkSetters.Where(s => s.Computed != null).SelectMany(s => s.Computed!.Inputs)
-            .Where(f => !string.Equals(f.Name, idQuery.Projection[0].Name, StringComparison.OrdinalIgnoreCase))
-            .DistinctBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        var inputs = new List<SoqlField>();
+        foreach (var input in bulkSetters.Where(s => s.Computed != null).SelectMany(s => s.Computed!.Inputs))
+        {
+            if (!string.Equals(input.Name, idQuery.Projection[0].Name, StringComparison.OrdinalIgnoreCase)
+                && !inputs.Any(f => ComputedValues.SameInput(f, input)))
+            {
+                inputs.Add(input);
+            }
+
+            // A parent mapped to record types is read only when it's of one: its record type is checked with it.
+            if (input.RecordTypePath is { } path
+                && !inputs.Any(f => f.RecordTypePath == path && f.Name.EndsWith(".RecordType.DeveloperName", StringComparison.Ordinal)))
+            {
+                inputs.Add(new SoqlField(path + ".RecordType.DeveloperName", typeof(string), null) { IsOptional = true, RecordTypePath = path });
+            }
+        }
         if (inputs.Count > 0)
         {
             idQuery = idQuery.WithProjection([idQuery.Projection[0], .. inputs], []);

@@ -253,6 +253,71 @@ public class SalesforceBulkOperationTests
     }
 
     [Fact]
+    public async Task Values_can_read_grandparents_and_non_nullable_parent_fields()
+    {
+        ReturnsRecords(
+            """{"Id":"003A","Account":{"attributes":{"type":"Account"},"Name":"Acme","NumberOfEmployees":500,"Owner":{"attributes":{"type":"User"},"Name":"Ann"}}}""",
+            """{"Id":"003B","Account":null}""");
+        await using var context = new ContactContext(new DbContextOptionsBuilder<ContactContext>().UseSalesforce(_client).Options);
+
+        await context.Contacts.Where(c => c.Account!.Name != "Globex").ExecuteUpdateAsync(s => s
+            .SetProperty(c => c.Title, c => c.Account!.Owner!.Name)
+            .SetProperty(c => c.LastName, c => c.Account!.NumberOfEmployees > 100 ? "Big" : "Small"));
+
+        Assert.StartsWith("SELECT Id, Account.Owner.Name, Account.NumberOfEmployees FROM Contact", Assert.Single(_executedSoql));
+        var records = _updates.Single().ToDictionary(r => r.Id, r => r.Fields);
+        Assert.Equal("Ann", records["003A"]["Title"]);
+        Assert.Equal("Big", records["003A"]["LastName"]);
+        Assert.Null(records["003B"]["Title"]);
+        Assert.Equal("Small", records["003B"]["LastName"]);
+    }
+
+    [Fact]
+    public async Task A_record_type_parent_is_read_with_its_record_type()
+    {
+        ReturnsRecords(
+            """{"Id":"003A","Account":{"attributes":{"type":"Account"},"Name":"Acme","RecordType":{"DeveloperName":"Business"}}}""",
+            """{"Id":"003B","Account":{"attributes":{"type":"Account"},"Name":"Person","RecordType":{"DeveloperName":"PersonAccount"}}}""");
+        await using var context = new BusinessContactContext(new DbContextOptionsBuilder<BusinessContactContext>().UseSalesforce(_client).Options);
+
+        await context.Contacts.ExecuteUpdateAsync(s => s.SetProperty(c => c.Title, c => c.Account!.Name));
+
+        Assert.StartsWith("SELECT Id, Account.Name, Account.RecordType.DeveloperName FROM Contact", Assert.Single(_executedSoql));
+        var records = _updates.Single().ToDictionary(r => r.Id, r => r.Fields);
+        Assert.Equal("Acme", records["003A"]["Title"]);
+        Assert.Null(records["003B"]["Title"]);
+    }
+
+    [Fact]
+    public void Values_using_a_whole_parent_fail_clearly()
+    {
+        using var context = new ContactContext(new DbContextOptionsBuilder<ContactContext>().UseSalesforce(_client).Options);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Contacts.ExecuteUpdate(s => s
+            .SetProperty(c => c.Title, c => c.Account == null ? "none" : c.Account.Name)));
+
+        Assert.Contains("uses a parent itself", exception.InnerException?.Message ?? exception.Message);
+        Assert.Empty(_executedSoql);
+    }
+
+    private class BusinessContactContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Contact> Contacts => Set<Contact>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Contact>().HasOne(c => c.Account).WithMany().HasForeignKey(c => c.AccountId);
+            modelBuilder.Entity<ParentAccount>(b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.HasSalesforceRecordType("Business");
+                b.Ignore(a => a.Owner);
+                b.Ignore(a => a.OwnerId);
+            });
+        }
+    }
+
+    [Fact]
     public void A_parent_s_fields_can_t_be_set()
     {
         using var context = new ContactContext(new DbContextOptionsBuilder<ContactContext>().UseSalesforce(_client).Options);
@@ -269,7 +334,15 @@ public class SalesforceBulkOperationTests
         public DbSet<Contact> Contacts => Set<Contact>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
-            => modelBuilder.Entity<Contact>().HasOne(c => c.Account).WithMany().HasForeignKey(c => c.AccountId);
+        {
+            modelBuilder.Entity<Contact>().HasOne(c => c.Account).WithMany().HasForeignKey(c => c.AccountId);
+            modelBuilder.Entity<ParentAccount>(b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.HasOne(a => a.Owner).WithMany().HasForeignKey(a => a.OwnerId);
+            });
+            modelBuilder.Entity<ParentUser>().ToSalesforceObject("User");
+        }
     }
 
     private class Contact
@@ -282,6 +355,15 @@ public class SalesforceBulkOperationTests
     }
 
     private class ParentAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public int NumberOfEmployees { get; set; }
+        public string? OwnerId { get; set; }
+        public ParentUser? Owner { get; set; }
+    }
+
+    private class ParentUser
     {
         public string Id { get; set; } = null!;
         public string? Name { get; set; }

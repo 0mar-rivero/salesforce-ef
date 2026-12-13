@@ -13,12 +13,12 @@ namespace Salesforce.EntityFrameworkCore.Query.Internal;
 internal static class ComputedValues
 {
     public static bool TryCompile(
-        Expression value, SoqlTranslator translator, Expression entity, string description,
+        Expression value, SoqlTranslator translator, Expression entity, IReadOnlyCollection<Expression> parents, string description,
         out SoqlComputedValue computed, out string error)
     {
         var inputs = Expression.Parameter(typeof(object?[]), "inputs");
         var parameters = Expression.Parameter(typeof(IReadOnlyDictionary<string, object?>), "parameters");
-        var rewriter = new Rewriter(translator, entity, inputs, parameters);
+        var rewriter = new Rewriter(translator, entity, parents, inputs, parameters);
         var body = rewriter.Visit(value);
 
         if (rewriter.Error != null)
@@ -36,7 +36,13 @@ internal static class ComputedValues
         return true;
     }
 
-    private sealed class Rewriter(SoqlTranslator translator, Expression entity, ParameterExpression inputs, ParameterExpression parameters)
+    /// <summary>The same field read through the same parent type.</summary>
+    public static bool SameInput(SoqlField a, SoqlField b)
+        => string.Equals(a.Name, b.Name, StringComparison.OrdinalIgnoreCase) && a.PolymorphicType == b.PolymorphicType;
+
+    /// <param name="parents">The parents joined into the update's query (c.Account): their fields can be read too.</param>
+    private sealed class Rewriter(
+        SoqlTranslator translator, Expression entity, IReadOnlyCollection<Expression> parents, ParameterExpression inputs, ParameterExpression parameters)
         : ExpressionVisitor
     {
         public List<SoqlField> Fields { get; } = [];
@@ -79,6 +85,9 @@ internal static class ComputedValues
                 case var _ when node == entity:
                     Error ??= "it uses the record itself, not one of its fields.";
                     return Expression.Default(node.Type);
+                case var _ when parents.Contains(node):
+                    Error ??= "it uses a parent itself, not one of its fields: compare the foreign key (c.AccountId == null), not the parent (c.Account == null).";
+                    return Expression.Default(node.Type);
                 default:
                     Error ??= $"it uses '{node}', which can't be computed on the client.";
                     return Expression.Default(node.Type);
@@ -94,14 +103,20 @@ internal static class ComputedValues
                 return Expression.Default(member.Type);
             }
 
-            var index = Fields.FindIndex(f => string.Equals(f.Name, field.Name, StringComparison.OrdinalIgnoreCase));
+            // The same field of different polymorphic parents (What.Name of an Account, of an Opportunity) are different inputs.
+            var index = Fields.FindIndex(f => SameInput(f, field));
             if (index < 0)
             {
                 index = Fields.Count;
                 Fields.Add(field);
             }
 
-            return Expression.Convert(Expression.ArrayIndex(inputs, Expression.Constant(index)), member.Type);
+            var input = Expression.ArrayIndex(inputs, Expression.Constant(index));
+
+            // A missing parent's field is null: for a non-nullable type, its default (as reading the entity gives).
+            return member.Type.IsValueType && Nullable.GetUnderlyingType(member.Type) == null && field.Name.Contains('.', StringComparison.Ordinal)
+                ? Expression.Condition(Expression.Equal(input, Expression.Constant(null)), Expression.Default(member.Type), Expression.Convert(input, member.Type))
+                : Expression.Convert(input, member.Type);
         }
 
         /// <summary>A member access (or EF.Property) whose chain starts at the record.</summary>
@@ -112,7 +127,7 @@ internal static class ComputedValues
                 switch (expression)
                 {
                     // The record, or a parent joined in (c.Account): its fields are read through the relationship.
-                    case var e when e == entity || e is StructuralTypeShaperExpression:
+                    case var e when e == entity || parents.Contains(e):
                         return true;
                     case MemberExpression { Expression: { } inner }:
                         expression = inner;
