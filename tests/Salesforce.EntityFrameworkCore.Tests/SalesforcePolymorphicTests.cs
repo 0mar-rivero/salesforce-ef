@@ -148,6 +148,25 @@ public class SalesforcePolymorphicTests
     }
 
     [Fact]
+    public void What_SOQL_can_t_do_with_polymorphic_fields_fails_clearly()
+    {
+        using var context = CreateContext();
+
+        void Fails(Action query, string message) => Assert.Contains(message, Assert.Throws<InvalidOperationException>(query).ToString());
+
+        Fails(() => context.Tasks.Select(t => (t.What.Value as Account)!.Name).Distinct().ToList(), "can't make values of the polymorphic relationship 'What' distinct");
+        Fails(() => context.Tasks.Select(t => ((Opportunity)t.What.Value!).Amount).Sum(), "can't apply SUM to a field of the polymorphic relationship 'What'");
+        Fails(() => context.Tasks.GroupBy(t => t.Subject).Select(g => g.Max(t => (t.What.Value as Account)!.Name)).ToList(),
+            "can't apply MAX to a field of the polymorphic relationship 'What'");
+        Fails(() => context.Tasks.Select(t => EF.Functions.ConvertCurrency(((Opportunity)t.What.Value!).Amount)).ToList(),
+            "can't apply convertCurrency to a field of the polymorphic relationship 'What'");
+        Fails(() => context.Tasks.Select(t => t.What.Value is Account ? "account" : "other").ToList(), "the polymorphic parent isn't loaded there");
+        Fails(() => context.Tasks.Select(t => new { Won = ((Opportunity)t.What.Value!).IsWon }).GroupBy(x => x.Won).Select(g => g.Key).ToList(),
+            "can't group by a field of the polymorphic relationship 'What'");
+        Assert.Empty(_executedSoql);
+    }
+
+    [Fact]
     public void Polymorphic_fields_compose_with_entities_and_filters()
     {
         Returns(TaskOnAccount);

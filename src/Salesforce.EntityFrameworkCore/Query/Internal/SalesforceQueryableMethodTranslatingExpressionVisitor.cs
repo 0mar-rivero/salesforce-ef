@@ -348,8 +348,18 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             // null when the parent is of another type (or there's none).
             if (resolved is { IsOuter: false, Field: { IsPlainField: true, PolymorphicType: not null } polymorphic })
             {
+                // TYPEOF can't select the record type a parent's class is chosen by.
+                if (polymorphic.Property is { } discriminator && Metadata.Internal.SalesforceRecordTypes.IsDiscriminator(discriminator))
+                {
+                    visitor.AddTranslationErrorDetails(
+                        $"A polymorphic parent's record type ('{discriminator.Name}') can't be projected through TYPEOF. Project a field of the parent instead.");
+                    Failed = true;
+                    return node;
+                }
+
                 var existing = Soql.Projection.ToList().FindIndex(f =>
-                    string.Equals(f.Name, polymorphic.Name, StringComparison.OrdinalIgnoreCase) && f.PolymorphicType == polymorphic.PolymorphicType);
+                    f is { IsPlainField: true, Alias: null }
+                    && string.Equals(f.Name, polymorphic.Name, StringComparison.OrdinalIgnoreCase) && f.PolymorphicType == polymorphic.PolymorphicType);
                 if (existing < 0)
                 {
                     existing = Soql.Projection.Count;
@@ -359,6 +369,17 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 // Other parent types are routine here: a non-nullable member reads as its default for them.
                 var read = CreateRead(Soql, Soql.Projection[existing], existing, MakeNullable(node.Type));
                 return read.Type == node.Type ? read : Expression.Coalesce(read, Expression.Default(node.Type));
+            }
+
+            // What.Value left for the client: in a projection, the parent is never loaded (Include doesn't apply), so it'd be empty.
+            if (node is MemberExpression { Member.Name: "Value", Expression: { } polymorphicValue }
+                && Attribute.IsDefined(polymorphicValue.Type, typeof(SalesforcePolymorphicAttribute)))
+            {
+                visitor.AddTranslationErrorDetails(
+                    $"'{node}' can't be evaluated in a projection: the polymorphic parent isn't loaded there. Project its fields "
+                    + "((t.What.Value as Account).Name), its Id (t.WhatId), or load the entities with Include(t => t.What) and use What.Value afterwards.");
+                Failed = true;
+                return node;
             }
 
             // EF.Functions.Highlight(a.Name) in a search: Name, read from highlight.Name (WITH HIGHLIGHT)
@@ -409,6 +430,13 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             {
                 if (new SoqlTranslator(Soql).TranslateField(call.Arguments[1]) is not { IsPlainField: true } currencyField)
                 {
+                    Failed = true;
+                    return node;
+                }
+
+                if (currencyField.PolymorphicType != null)
+                {
+                    visitor.AddTranslationErrorDetails(PolymorphicFunction("convertCurrency", currencyField));
                     Failed = true;
                     return node;
                 }
@@ -873,6 +901,13 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                         return node;
                     }
 
+                    if (field.PolymorphicType != null)
+                    {
+                        translator.Report(PolymorphicFunction(method.Name.ToUpperInvariant(), field));
+                        Failed = true;
+                        return node;
+                    }
+
                     var function = method.Name switch
                     {
                         nameof(Enumerable.Sum) => "SUM",
@@ -975,6 +1010,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        if (field.PolymorphicType != null)
+        {
+            AddTranslationErrorDetails(PolymorphicFunction(function, field));
+            return null;
+        }
+
         var item = field with
         {
             Function = function,
@@ -1029,6 +1070,14 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         if (!IsPlainProjection(source.ShaperExpression)
             || reads.HasOtherShapers || reads.Indexes.Count == 0 || reads.Indexes.Any(i => !soql.Projection[i].IsPlainField))
         {
+            return null;
+        }
+
+        if (reads.Indexes.Select(i => soql.Projection[i]).FirstOrDefault(f => f.PolymorphicType != null) is { } polymorphicKey)
+        {
+            AddTranslationErrorDetails(
+                $"SOQL can't make values of the polymorphic relationship '{polymorphicKey.PolymorphicPath}' distinct (TYPEOF isn't allowed in GROUP BY). "
+                + "Call Distinct on the client after AsEnumerable().");
             return null;
         }
 
@@ -1129,6 +1178,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         => TryGetBulkSource(source, out var idQuery)
             ? new SoqlBulkOperationExpression(SoqlBulkOperationKind.Delete, idQuery, [], UsesBulkApi)
             : NotTranslated("ExecuteDelete");
+
+    private static string PolymorphicFunction(string function, SoqlField field)
+        => $"SOQL can't apply {function} to a field of the polymorphic relationship '{field.PolymorphicPath}' (TYPEOF selects only plain fields). "
+           + "Compute it on the client after AsEnumerable(), or filter by the parent's type and query that object.";
 
     /// <summary>
     /// The updated entity's shaper: the source's, or, when a value reads a parent (<c>c =&gt; c.Account.Name</c>) and
