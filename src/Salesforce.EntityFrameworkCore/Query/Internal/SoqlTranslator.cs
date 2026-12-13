@@ -134,6 +134,10 @@ public class SoqlTranslator(
                 reportError?.Invoke(HighlightOnlyInResults);
                 return null;
 
+            // A projected read defaulted when null (a polymorphic parent's non-nullable member): the field it reads.
+            case BinaryExpression { NodeType: ExpressionType.Coalesce, Right: DefaultExpression } coalesce:
+                return Resolve(coalesce.Left);
+
             // EF.Functions.Distance(s.Location, lat, lon, unit) => DISTANCE(Location__c, GEOLOCATION(lat, lon), 'km')
             case MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Distance), Method.IsGenericMethod: true } distance
                 when distance.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions):
