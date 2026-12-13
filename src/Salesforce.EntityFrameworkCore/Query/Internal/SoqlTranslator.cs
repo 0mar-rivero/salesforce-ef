@@ -531,6 +531,18 @@ public class SoqlTranslator(
             return Polymorphic(anyField, new SoqlIncludes(anyField, [new SoqlValue(values, null)], Excludes: false), nullMatches: false);
         }
 
+        // Nearly that: say what's needed instead of a generic failure.
+        if (method is { Name: nameof(Enumerable.Any) } && method.DeclaringType == typeof(Enumerable)
+            && call.Arguments is [_, LambdaExpression { Parameters: [var nearItem], Body: MethodCallExpression nearContains }]
+            && MultiSelectContains(nearContains) is var (nearCollection, nearLooked) && StripConvert(nearLooked) == nearItem
+            && TranslateField(StripSpanConversion(nearCollection)) is { } nearField && SalesforceMultiSelect.IsStringCollection(nearField.ProviderClrType))
+        {
+            reportError?.Invoke(
+                $"values.Any(v => ...{nearField.Name}.Contains(v)) needs a variable (or constant) collection of values: compute it before the "
+                + "query, e.g. var values = list.Where(...).ToList().");
+            return null;
+        }
+
         // a.Name.StartsWith("x") / EndsWith / Contains
         if (method == StringStartsWith || method == StringEndsWith || method == StringContains)
         {

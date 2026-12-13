@@ -163,6 +163,15 @@ public class SalesforceQuerySqlGenerator
         return (find, builder.Append(')').ToString());
     }
 
+    private static bool ContainsIncludes(SoqlNode node)
+        => node switch
+        {
+            SoqlIncludes => true,
+            SoqlBinary binary => ContainsIncludes(binary.Left) || ContainsIncludes(binary.Right),
+            SoqlNot not => ContainsIncludes(not.Operand),
+            _ => false
+        };
+
     private static bool ContainsSemiJoin(SoqlNode node)
         => node switch
         {
@@ -371,7 +380,11 @@ public class SalesforceQuerySqlGenerator
             $"The SOQL query is {length:N0} characters long once URL-encoded, more than the {maxEncodedLength:N0} that fit in a "
             + "Salesforce REST request. Long Contains() lists are split into several queries automatically, but only when the "
             + "query has no OrderBy, Take/Skip or aggregates, and the Contains() filter is combined with other filters using &&. "
-            + "Otherwise, split the list and run several queries.");
+            + "Otherwise, split the list and run several queries."
+            + (soql.Predicate != null && ContainsIncludes(soql.Predicate)
+                ? " A multi-select picklist's INCLUDES of many values can't be split (a record with several of them would be read twice): "
+                  + "look for fewer values per query."
+                : ""));
     }
 
     private static int EncodedLength(string text) => Uri.EscapeDataString(text).Length;
@@ -730,12 +743,23 @@ public class SalesforceQuerySqlGenerator
                 continue;
             }
 
-            // A collection (values.Any(v => c.Interests.Contains(v))) stands for each of its values.
+            // A collection (values.Any(v => c.Interests.Contains(v))) stands for each of its values; its null and empty
+            // values can't match, so they're left out.
             var resolved = ResolveValue(value, parameterValues);
+            var fromCollection = value.Value.Type != typeof(string) && typeof(System.Collections.IEnumerable).IsAssignableFrom(value.Value.Type);
+            if (fromCollection && resolved == null)
+            {
+                throw new InvalidOperationException(
+                    $"The collection whose values are looked for in the multi-select picklist '{includes.Field.Name}' (values.Any(...)) is null.");
+            }
+
             foreach (var item in resolved is System.Collections.IEnumerable items and not string ? items.Cast<object?>() : [resolved])
             {
                 switch (item)
                 {
+                    case null or "" when fromCollection:
+                        continue;
+
                     // HasFlag(None) is true for every value, as in C#.
                     case Enum flags when SalesforcePicklist.ToStoreValue(flags) == null:
                         return GeneratePredicate(new SoqlBool(!includes.Excludes), parameterValues);
@@ -748,7 +772,7 @@ public class SalesforceQuerySqlGenerator
                     case string text when text.Contains(';'):
                         throw new InvalidOperationException(
                             $"The value '{text}' looked for in the multi-select picklist '{includes.Field.Name}' contains a semicolon, "
-                            + "which separates values. Look for each value with its own Contains().");
+                            + "which separates values. To require several values, combine them: Contains(\"a\") && Contains(\"b\").");
 
                     default:
                         values.Add(FormatLiteral(item));

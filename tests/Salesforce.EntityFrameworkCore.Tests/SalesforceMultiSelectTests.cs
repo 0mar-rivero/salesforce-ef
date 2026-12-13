@@ -80,6 +80,25 @@ public class SalesforceMultiSelectTests
     }
 
     [Fact]
+    public void Any_skips_blank_values_and_explains_what_it_can_t_do()
+    {
+        using var context = CreateContext();
+        var withBlanks = new List<string?> { "English", null, "" };
+        List<string>? missing = null;
+        var many = Enumerable.Range(0, 20_000).Select(i => "Language" + i).ToList();
+
+        _ = context.Contacts.Where(c => withBlanks.Any(l => c.Languages.Contains(l!))).Select(c => c.Id).ToList();
+        Assert.Equal("SELECT Id FROM Contact WHERE Languages__c INCLUDES ('English')", _executedSoql.Single());
+
+        Assert.Contains("collection whose values are looked for", Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.Where(c => missing!.Any(l => c.Languages.Contains(l))).ToList()).Message);
+        Assert.Contains("can't be split", Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.Where(c => many.Any(l => c.Languages.Contains(l))).ToList()).Message);
+        Assert.Contains("needs a variable (or constant) collection", Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.Where(c => many.Where(l => l != "").Any(l => c.Languages.Contains(l))).ToList()).ToString());
+    }
+
+    [Fact]
     public void HasFlag_on_a_flags_enum_becomes_INCLUDES_of_all_its_values()
     {
         using var context = CreateContext();
