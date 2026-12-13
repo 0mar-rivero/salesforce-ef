@@ -233,14 +233,34 @@ public class SalesforceBulkOperationTests
     }
 
     [Fact]
-    public void Values_from_a_parent_fail_clearly()
+    public async Task Values_can_read_a_parent_s_fields()
+    {
+        ReturnsRecords(
+            """{"Id":"003A","LastName":"Smith","Account":{"attributes":{"type":"Account"},"Name":"Acme"}}""",
+            """{"Id":"003B","LastName":"Jones","Account":null}""");
+        await using var context = new ContactContext(new DbContextOptionsBuilder<ContactContext>().UseSalesforce(_client).Options);
+
+        var updated = await context.Contacts.Where(c => c.LastName != null).ExecuteUpdateAsync(s => s
+            .SetProperty(c => c.LastName, c => c.LastName + " (" + c.Account!.Name + ")")
+            .SetProperty(c => c.Title, "Buyer"));
+
+        Assert.Equal(2, updated);
+        Assert.StartsWith("SELECT Id, LastName, Account.Name FROM Contact WHERE", Assert.Single(_executedSoql));
+        var records = _updates.Single().ToDictionary(r => r.Id, r => r.Fields);
+        Assert.Equal("Smith (Acme)", records["003A"]["LastName"]);
+        Assert.Equal("Jones ()", records["003B"]["LastName"]);
+        Assert.All(records.Values, f => Assert.Equal("Buyer", f["Title"]));
+    }
+
+    [Fact]
+    public void A_parent_s_fields_can_t_be_set()
     {
         using var context = new ContactContext(new DbContextOptionsBuilder<ContactContext>().UseSalesforce(_client).Options);
 
         var exception = Assert.Throws<InvalidOperationException>(() =>
-            context.Contacts.ExecuteUpdate(s => s.SetProperty(c => c.LastName, c => c.Account!.Name)));
+            context.Contacts.ExecuteUpdate(s => s.SetProperty(c => c.Account!.Name, "x")));
 
-        Assert.Contains("not from its parents'", exception.InnerException?.Message ?? exception.Message);
+        Assert.Contains("writable fields of the queried object", exception.InnerException?.Message ?? exception.Message);
         Assert.Empty(_executedSoql);
     }
 
@@ -256,6 +276,7 @@ public class SalesforceBulkOperationTests
     {
         public string Id { get; set; } = null!;
         public string? LastName { get; set; }
+        public string? Title { get; set; }
         public string? AccountId { get; set; }
         public ParentAccount? Account { get; set; }
     }

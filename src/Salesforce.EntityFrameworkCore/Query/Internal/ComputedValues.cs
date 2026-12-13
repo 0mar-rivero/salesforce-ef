@@ -7,8 +7,8 @@ namespace Salesforce.EntityFrameworkCore.Query.Internal;
 
 /// <summary>
 /// Compiles an <c>ExecuteUpdate</c> value computed from the record (<c>o =&gt; o.Amount * 1.1m</c>,
-/// <c>c =&gt; c.FirstName + " " + c.LastName</c>, <c>o =&gt; o.Name.Length</c>) into a client-side function of the
-/// record's fields it reads, which the update queries along with the Ids.
+/// <c>c =&gt; c.FirstName + " " + c.LastName</c>, <c>o =&gt; o.Name.Length</c>, <c>c =&gt; c.Account.Name</c>) into a
+/// client-side function of the fields it reads (the record's and its parents'), which the update queries with the Ids.
 /// </summary>
 internal static class ComputedValues
 {
@@ -85,12 +85,12 @@ internal static class ComputedValues
             }
         }
 
-        /// <summary>A field of the record, read from the queried record.</summary>
+        /// <summary>A field of the record or of a parent, read from the queried record.</summary>
         private Expression Input(Expression member)
         {
             if (translator.TranslateField(member) is not { IsPlainField: true, Property: not null } field)
             {
-                Error ??= $"'{member}' isn't a field of the record.";
+                Error ??= $"'{member}' isn't a field of the record or of one of its parents.";
                 return Expression.Default(member.Type);
             }
 
@@ -111,7 +111,8 @@ internal static class ComputedValues
             {
                 switch (expression)
                 {
-                    case var e when e == entity:
+                    // The record, or a parent joined in (c.Account): its fields are read through the relationship.
+                    case var e when e == entity || e is StructuralTypeShaperExpression:
                         return true;
                     case MemberExpression { Expression: { } inner }:
                         expression = inner;

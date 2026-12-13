@@ -1104,36 +1104,29 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             ? new SoqlBulkOperationExpression(SoqlBulkOperationKind.Delete, idQuery, [], UsesBulkApi)
             : NotTranslated("ExecuteDelete");
 
-    /// <summary>Whether a setter's value reads a navigation (an entity of the model).</summary>
-    private bool ReadsParent(Expression value)
-    {
-        var finder = new NavigationFinder(QueryCompilationContext.Model);
-        finder.Visit(value);
-        return finder.Found;
-    }
-
-    private sealed class NavigationFinder(IModel model) : ExpressionVisitor
-    {
-        public bool Found { get; private set; }
-
-        protected override Expression VisitMember(MemberExpression node)
+    /// <summary>
+    /// The updated entity's shaper: the source's, or, when a value reads a parent (<c>c =&gt; c.Account.Name</c>) and
+    /// EF Core joined the parent in, the outermost side of the join (<c>new TransparentIdentifier(contact, account)</c>).
+    /// </summary>
+    private static StructuralTypeShaperExpression? UpdatedEntity(Expression shaper)
+        => shaper switch
         {
-            Found |= model.FindEntityType(node.Type) != null;
-            return base.VisitMember(node);
-        }
-    }
+            StructuralTypeShaperExpression entity => entity,
+            NewExpression { Arguments: [var outer, ..] } joined when joined.Type.Name.StartsWith("TransparentIdentifier", StringComparison.Ordinal)
+                => UpdatedEntity(outer),
+            _ => null
+        };
 
     protected override Expression? TranslateExecuteUpdate(ShapedQueryExpression source, IReadOnlyList<ExecuteUpdateSetter> setters)
     {
-        // A value reading a parent (c => c.Account.Name) makes EF Core join the parent into the query itself.
-        if (source.ShaperExpression is not StructuralTypeShaperExpression && setters.Any(s => ReadsParent(s.ValueExpression)))
+        // A value reading a parent (c => c.Account.Name) makes EF Core join the parent in: the record is the join's outer side.
+        if (UpdatedEntity(source.ShaperExpression) is not { } entity)
         {
-            AddTranslationErrorDetails(
-                "ExecuteUpdate values can be computed from the record's own fields (o => o.Amount * 2, c => c.AccountId), not from its parents' "
-                + "(c => c.Account.Name). Load the entities with their parents and change them instead.");
+            AddTranslationErrorDetails("ExecuteUpdate needs a query of entities (with their parents' fields at most).");
+            return NotTranslated("ExecuteUpdate");
         }
 
-        if (!TryGetBulkSource(source, out var idQuery))
+        if (!TryGetBulkSource(source.UpdateShaperExpression(entity), out var idQuery))
         {
             return NotTranslated("ExecuteUpdate");
         }
@@ -1144,7 +1137,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
         foreach (var setter in setters)
         {
-            var target = Body(setter.PropertySelector, source.ShaperExpression);
+            // A lambda over the record (c => c.LastName) or over the join EF Core made for a parent (t => t.Inner.Name).
+            Expression Apply(LambdaExpression lambda)
+                => Body(lambda, lambda.Parameters[0].Type == source.ShaperExpression.Type ? source.ShaperExpression : entity);
+
+            var target = Apply(setter.PropertySelector);
             if (translator.TranslateField(target) is not { IsPlainField: true, Property: { } property } field
                 || field.Name.Contains('.')
                 || property.IsPrimaryKey()
@@ -1155,7 +1152,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 return NotTranslated("ExecuteUpdate");
             }
 
-            var value = setter.ValueExpression is LambdaExpression lambda ? Body(lambda, source.ShaperExpression) : setter.ValueExpression;
+            var value = setter.ValueExpression is LambdaExpression lambda ? Apply(lambda) : setter.ValueExpression;
             var stripped = SoqlTranslator.StripConvert(value);
             if (stripped is ConstantExpression or QueryParameterExpression)
             {
@@ -1165,7 +1162,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
             // Computed from the record (o => o.Amount * 2): SOQL can't, so the fields it reads are queried with the Ids and
             // the value is computed for each record on the client.
-            if (ComputedValues.TryCompile(value, translator, source.ShaperExpression, setter.ValueExpression.ToString(), out var computed, out var error))
+            if (ComputedValues.TryCompile(value, translator, entity, setter.ValueExpression.ToString(), out var computed, out var error))
             {
                 bulkSetters.Add(new SoqlBulkSetter(field, property, value) { Computed = computed });
                 continue;
