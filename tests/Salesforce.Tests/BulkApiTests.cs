@@ -321,6 +321,120 @@ public class BulkApiTests
         Assert.Equal(["003A", "003B", "003C"], rows);
     }
 
+    /// <summary>Returns one character per read: every quote, doubled quote and line break falls on a read boundary.</summary>
+    private sealed class OneCharReader(string text) : TextReader
+    {
+        private int _position;
+
+        public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_position >= text.Length || buffer.Length == 0)
+            {
+                return ValueTask.FromResult(0);
+            }
+
+            buffer.Span[0] = text[_position++];
+            return ValueTask.FromResult(1);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CSV_is_parsed_the_same_however_it_arrives(bool oneCharacterAtATime)
+    {
+        const string text = "\"Id\",\"Name\",\"Notes\"\r\n"
+                            + "\"003A\",\"Ada, \"\"the first\"\"\",\"line one\nline two\"\r\n"
+                            + "\"003B\",,\"\"\"\"\n"
+                            + "\"003C\",Grace,\",\"";
+        var rows = new List<List<string>>();
+        await foreach (var row in SalesforceBulkClient.Csv.ReadAsync(oneCharacterAtATime ? new OneCharReader(text) : new StringReader(text), CancellationToken.None))
+        {
+            rows.Add(row);
+        }
+
+        Assert.Equal(4, rows.Count);
+        Assert.Equal(["003A", "Ada, \"the first\"", "line one\nline two"], rows[1]);
+        Assert.Equal(["003B", "", "\""], rows[2]);
+        Assert.Equal(["003C", "Grace", ","], rows[3]);
+        Assert.Equal(rows, SalesforceBulkClient.Csv.Parse(text));
+    }
+
+    /// <summary>A response stream that breaks (as a dropped connection does) after some bytes.</summary>
+    private sealed class BreakingStream(byte[] content, int breakAfter) : MemoryStream(content)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position >= breakAfter)
+            {
+                throw new IOException("The response ended prematurely.");
+            }
+
+            // Small reads, so the break comes after some rows were yielded.
+            return base.ReadAsync(buffer[..Math.Min(buffer.Length, Math.Max(1, breakAfter - (int)Position))], cancellationToken);
+        }
+    }
+
+    private Func<HttpRequestMessage, HttpResponseMessage?> ResultsJob(Func<int, HttpContent> page)
+    {
+        var job = QueryJob();
+        var pages = 0;
+        return request => request.RequestUri!.AbsolutePath.EndsWith("/results", StringComparison.Ordinal)
+            ? WithLocator(new HttpResponseMessage(HttpStatusCode.OK) { Content = page(pages++) }, "null")
+            : job(request);
+    }
+
+    private async Task<List<string?>> ReadIdsAsync(string column = "Id")
+    {
+        await using var services = BuildServices();
+        var bulk = services.GetRequiredService<ISalesforceBulkClient>();
+        var values = new List<string?>();
+        await foreach (var row in bulk.QueryAsync("SELECT Id FROM Contact", new SalesforceBulkQueryOptions { PollInterval = TimeSpan.FromMilliseconds(1) }))
+        {
+            values.Add(row[column]);
+        }
+
+        return values;
+    }
+
+    [Fact]
+    public async Task A_page_that_breaks_off_is_read_again_from_where_it_broke()
+    {
+        var bytes = Encoding.UTF8.GetBytes("\"Id\"\n\"003A\"\n\"003B\"\n\"003C\"\n");
+        _override = ResultsJob(attempt => new StreamContent(attempt == 0 ? new BreakingStream(bytes, bytes.Length - 8) : new MemoryStream(bytes)));
+
+        Assert.Equal(["003A", "003B", "003C"], await ReadIdsAsync());
+        Assert.Equal(2, _requests.Count(r => r.Path.EndsWith("/results", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task A_page_that_keeps_breaking_off_fails_saying_what_was_read()
+    {
+        var bytes = Encoding.UTF8.GetBytes("\"Id\"\n\"003A\"\n\"003B\"\n\"003C\"\n");
+        // Breaks before the last line ends: two records were complete.
+        _override = ResultsJob(_ => new StreamContent(new BreakingStream(bytes, bytes.Length - 1)));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => ReadIdsAsync());
+
+        Assert.Contains("broke off after 2 records of a page, 3 times", exception.Message);
+        Assert.IsType<IOException>(exception.InnerException);
+    }
+
+    [Fact]
+    public async Task One_column_nulls_and_declared_charsets_are_read()
+    {
+        _override = ResultsJob(_ => new StringContent("\"Description\"\n\"a\"\n\n\"b\"\n", Encoding.UTF8, "text/csv"));
+        Assert.Equal(["a", null, "b"], await ReadIdsAsync("Description"));
+
+        _requests.Clear();
+        _polls = 0;
+        _override = ResultsJob(_ => new ByteArrayContent(Encoding.Latin1.GetBytes("Name\nZoë\n"))
+        {
+            Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/csv") { CharSet = "ISO-8859-1" } }
+        });
+        Assert.Equal(["Zoë"], await ReadIdsAsync("Name"));
+    }
+
     [Fact]
     public async Task A_failed_query_job_reports_why()
     {

@@ -157,8 +157,32 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
     public ISalesforceUserContext? UserContext { get; init; }
 
-    private ValueTask<HttpResponseMessage> SendAsync(HttpRequestMessage request, bool sync, CancellationToken cancellationToken)
-        => SalesforceHttp.SendAsync(httpClient, request, UserContext, sync, cancellationToken);
+    private ValueTask<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, bool sync, CancellationToken cancellationToken,
+        HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead)
+        => SalesforceHttp.SendAsync(httpClient, request, UserContext, sync, cancellationToken, completionOption);
+
+    /// <summary>A response's text as its <c>Content-Type</c> charset says (UTF-8 when it doesn't).</summary>
+    private static async Task<StreamReader> ReaderAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var encoding = Encoding.UTF8;
+        if (response.Content.Headers.ContentType?.CharSet is { Length: > 0 } charset)
+        {
+            try
+            {
+                encoding = Encoding.GetEncoding(charset.Trim('"'));
+            }
+            catch (ArgumentException)
+            {
+                // An unknown charset: Salesforce writes UTF-8.
+            }
+        }
+
+        return new StreamReader(await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), encoding);
+    }
+
+    /// <summary>How many times a page whose stream broke while being read is requested again.</summary>
+    internal const int PageReadAttempts = 3;
 
     private static ValueTask<T?> ReadJsonAsync<T>(HttpResponseMessage response, bool sync, CancellationToken cancellationToken)
         => SalesforceHttp.ReadJsonAsync<T>(response, sync, cancellationToken);
@@ -340,30 +364,80 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
         {
             var path = $"jobs/query/{EscapeSegment(jobId)}/results?maxRecords={options.PageSize}"
                        + (locator == null ? "" : "&locator=" + Uri.EscapeDataString(locator));
-            List<List<string>> rows;
-            using (var request = new HttpRequestMessage(HttpMethod.Get, path))
+
+            // Each page is parsed as it arrives, so records are yielded without holding the page in memory. A consumer
+            // that takes long leaves the connection idle, which a server or proxy may drop: the page is then read again
+            // (a locator keeps returning the same page) from where it broke off.
+            var yielded = 0;
+            for (var attempt = 1; ; attempt++)
             {
-                using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
-                locator = response.Headers.TryGetValues("Sforce-Locator", out var values) ? values.FirstOrDefault() : null;
-                if (locator is "null" or "")
+                using var request = new HttpRequestMessage(HttpMethod.Get, path);
+                using var response = await SendAsync(request, sync: false, cancellationToken, HttpCompletionOption.ResponseHeadersRead)
+                    .ConfigureAwait(false);
+                var next = response.Headers.TryGetValues("Sforce-Locator", out var values) ? values.FirstOrDefault() : null;
+                using var reader = await ReaderAsync(response, cancellationToken).ConfigureAwait(false);
+                await using var rows = Csv.ReadAsync(reader, cancellationToken).GetAsyncEnumerator(cancellationToken);
+
+                List<string>? header = null;
+                var seen = 0;
+                Exception? broken = null;
+                while (true)
                 {
-                    locator = null;
+                    bool moved;
+                    try
+                    {
+                        moved = await rows.MoveNextAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (e is IOException or HttpRequestException && !cancellationToken.IsCancellationRequested)
+                    {
+                        broken = e;
+                        break;
+                    }
+
+                    if (!moved)
+                    {
+                        break;
+                    }
+
+                    if (header == null)
+                    {
+                        header = rows.Current;
+                    }
+                    else if (seen++ >= yielded)
+                    {
+                        yielded++;
+                        yield return Record(header, rows.Current);
+                    }
                 }
 
-                rows = Csv.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
-            }
+                if (broken == null)
+                {
+                    locator = next is "null" or "" ? null : next;
+                    break;
+                }
 
-            if (rows.Count == 0)
-            {
-                continue;
-            }
-
-            foreach (var record in Records(rows))
-            {
-                yield return record;
+                if (attempt >= PageReadAttempts)
+                {
+                    throw new InvalidOperationException(
+                        $"Reading the results of Bulk API query job {jobId} broke off after {yielded} record{(yielded == 1 ? "" : "s")} of a page, {attempt} times: "
+                        + $"{broken.Message} Records already read were returned; the job's results stay available for a while.",
+                        broken);
+                }
             }
         }
         while (locator != null);
+    }
+
+    private static Dictionary<string, string?> Record(List<string> header, List<string> row)
+    {
+        var record = new Dictionary<string, string?>(header.Count, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < header.Count; i++)
+        {
+            // Bulk query results don't distinguish an empty text from no value; Salesforce stores neither.
+            record[header[i]] = i < row.Count && row[i].Length > 0 ? row[i] : null;
+        }
+
+        return record;
     }
 
     private static IEnumerable<IReadOnlyDictionary<string, string?>> Records(List<List<string>> rows)
@@ -376,14 +450,7 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
         var header = rows[0];
         foreach (var row in rows.Skip(1))
         {
-            var record = new Dictionary<string, string?>(header.Count, StringComparer.OrdinalIgnoreCase);
-            for (var i = 0; i < header.Count; i++)
-            {
-                // Bulk query results don't distinguish an empty text from no value; Salesforce stores neither.
-                record[header[i]] = i < row.Count && row[i].Length > 0 ? row[i] : null;
-            }
-
-            yield return record;
+            yield return Record(header, row);
         }
     }
 
@@ -469,7 +536,14 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, Relative(url));
             using var response = await SendAsync(request, sync: false, downloads.Token).ConfigureAwait(false);
-            return Csv.Parse(await response.Content.ReadAsStringAsync(downloads.Token).ConfigureAwait(false));
+            using var reader = await ReaderAsync(response, downloads.Token).ConfigureAwait(false);
+            var rows = new List<List<string>>();
+            await foreach (var row in Csv.ReadAsync(reader, downloads.Token).ConfigureAwait(false))
+            {
+                rows.Add(row);
+            }
+
+            return rows;
         }
 
         try
@@ -751,71 +825,129 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
 
         public static List<List<string>> Parse(string text)
         {
+            var parser = new Parser();
             var rows = new List<List<string>>();
-            var row = new List<string>();
-            var field = new StringBuilder();
-            var quoted = false;
-            var any = false;
-            for (var i = 0; i < text.Length; i++)
+            parser.Feed(text, rows);
+            if (parser.Finish() is { } last)
             {
-                var c = text[i];
-                if (quoted)
-                {
-                    if (c == '"' && i + 1 < text.Length && text[i + 1] == '"')
-                    {
-                        field.Append('"');
-                        i++;
-                    }
-                    else if (c == '"')
-                    {
-                        quoted = false;
-                    }
-                    else
-                    {
-                        field.Append(c);
-                    }
-
-                    continue;
-                }
-
-                switch (c)
-                {
-                    case '"':
-                        quoted = true;
-                        any = true;
-                        break;
-                    case ',':
-                        row.Add(field.ToString());
-                        field.Clear();
-                        any = true;
-                        break;
-                    case '\r':
-                        break;
-                    case '\n':
-                        if (any || field.Length > 0)
-                        {
-                            row.Add(field.ToString());
-                            rows.Add(row);
-                        }
-
-                        row = [];
-                        field.Clear();
-                        any = false;
-                        break;
-                    default:
-                        field.Append(c);
-                        any = true;
-                        break;
-                }
-            }
-
-            if (any || field.Length > 0)
-            {
-                row.Add(field.ToString());
-                rows.Add(row);
+                rows.Add(last);
             }
 
             return rows;
+        }
+
+        /// <summary>
+        /// The rows of CSV text as it's read: a row is yielded once complete, so a large result never needs to be held
+        /// in memory whole. Quoted fields may contain commas, line breaks and doubled quotes (<c>""</c>), split across
+        /// reads or not.
+        /// </summary>
+        public static async IAsyncEnumerable<List<string>> ReadAsync(TextReader reader, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            var buffer = new char[16 * 1024];
+            var parser = new Parser();
+            var completed = new List<List<string>>();
+            int read;
+            while ((read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                parser.Feed(buffer.AsSpan(0, read), completed);
+                foreach (var row in completed)
+                {
+                    yield return row;
+                }
+
+                completed.Clear();
+            }
+
+            if (parser.Finish() is { } last)
+            {
+                yield return last;
+            }
+        }
+
+        /// <summary>A CSV parser fed text in pieces of any size.</summary>
+        private sealed class Parser
+        {
+            private List<string> _row = [];
+            private readonly StringBuilder _field = new();
+            private bool _quoted;
+            private bool _quotePending; // inside quotes, a quote that may be the first of a doubled one
+            private bool _any;
+
+            /// <summary>Parses <paramref name="text"/>, adding the rows it completes to <paramref name="completed"/>.</summary>
+            public void Feed(ReadOnlySpan<char> text, List<List<string>> completed)
+            {
+                foreach (var c in text)
+                {
+                    if (_quotePending)
+                    {
+                        _quotePending = false;
+                        if (c == '"')
+                        {
+                            _field.Append('"');
+                            continue;
+                        }
+
+                        // The quotes closed; this character is outside them.
+                        _quoted = false;
+                    }
+                    else if (_quoted)
+                    {
+                        if (c == '"')
+                        {
+                            _quotePending = true;
+                        }
+                        else
+                        {
+                            _field.Append(c);
+                        }
+
+                        continue;
+                    }
+
+                    switch (c)
+                    {
+                        case '"':
+                            _quoted = true;
+                            _any = true;
+                            break;
+                        case ',':
+                            _row.Add(_field.ToString());
+                            _field.Clear();
+                            _any = true;
+                            break;
+                        case '\r':
+                            break;
+                        case '\n':
+                            // An empty line is a row too: one blank value (a one-column result's null).
+                            _row.Add(_field.ToString());
+                            completed.Add(_row);
+                            _row = [];
+                            _field.Clear();
+                            _any = false;
+                            break;
+                        default:
+                            _field.Append(c);
+                            _any = true;
+                            break;
+                    }
+                }
+            }
+
+            /// <summary>The last row, when the text doesn't end with a line break.</summary>
+            public List<string>? Finish()
+            {
+                if (!_any && _field.Length == 0)
+                {
+                    return null;
+                }
+
+                _row.Add(_field.ToString());
+                var row = _row;
+                _row = [];
+                _field.Clear();
+                _any = false;
+                return row;
+            }
         }
     }
 }
