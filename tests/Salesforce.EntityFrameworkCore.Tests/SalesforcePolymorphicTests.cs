@@ -110,6 +110,60 @@ public class SalesforcePolymorphicTests
     }
 
     [Fact]
+    public void Projections_read_a_polymorphic_parent_s_fields_through_TYPEOF()
+    {
+        using var context = CreateContext();
+
+        var rows = context.Tasks
+            .Select(t => new
+            {
+                t.Subject,
+                Account = (t.What.Value as Account)!.Name,
+                Opportunity = ((Opportunity)t.What.Value!).Name,
+                ((Opportunity)t.What.Value!).Amount,
+                Won = ((Opportunity)t.What.Value!).IsWon
+            })
+            .ToList();
+
+        // The same field of each type is its own TYPEOF branch; other types (and no parent) read as null.
+        Assert.Equal(
+            "SELECT Subject, TYPEOF What WHEN Account THEN Name WHEN Opportunity THEN Name, Amount, IsWon END FROM Task",
+            _executedSoql.Single());
+        Assert.Equal([("Call", "Acme", null), ("Quote", null, "Big deal"), ("Note", null, null)],
+            rows.Select(r => (r.Subject, r.Account, r.Opportunity)));
+        Assert.Equal([null, 500m, null], rows.Select(r => r.Amount));
+        Assert.Equal([false, false, false], rows.Select(r => r.Won));
+    }
+
+    [Fact]
+    public void Grouping_by_a_polymorphic_parent_s_field_fails_clearly()
+    {
+        using var context = CreateContext();
+
+        var exception = Assert.Throws<InvalidOperationException>(() => context.Tasks
+            .GroupBy(t => (t.What.Value as Account)!.Name).Select(g => new { g.Key, Count = g.Count() }).ToList());
+
+        Assert.Contains("can't group by a field of the polymorphic relationship 'What'", exception.ToString());
+        Assert.Empty(_executedSoql);
+    }
+
+    [Fact]
+    public void Polymorphic_fields_compose_with_entities_and_filters()
+    {
+        Returns(TaskOnAccount);
+        using var context = CreateContext();
+
+        var row = context.Tasks.Where(t => t.What.Value is Account)
+            .Select(t => new { Task = t, Account = (t.What.Value as Account)!.Name })
+            .Single();
+
+        Assert.Contains("TYPEOF What WHEN Account THEN Name END", _executedSoql.Single());
+        Assert.EndsWith("FROM Task WHERE (What.Type = 'Account') LIMIT 2", _executedSoql.Single());
+        Assert.Equal(("Call", "Acme"), (row.Task.Subject, row.Account));
+        Assert.Equal("Acme", context.Tasks.Select(t => (t.What.Value as Account)!.Name).First());
+    }
+
+    [Fact]
     public void Filters_check_the_parent_type()
     {
         using var context = CreateContext();

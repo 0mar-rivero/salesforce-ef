@@ -338,9 +338,27 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 return node;
             }
 
-            if (new SoqlTranslator(Soql).Resolve(node) is { IsOuter: false, Index: >= 0, Field.IsPlainField: true } reference)
+            var resolved = new SoqlTranslator(Soql).Resolve(node);
+            if (resolved is { IsOuter: false, Index: >= 0, Field.IsPlainField: true } reference)
             {
                 return CreateRead(Soql, reference.Field, reference.Index, node.Type);
+            }
+
+            // A polymorphic parent's field ((t.What.Value as Account).Name): selected inside TYPEOF What WHEN Account, and
+            // null when the parent is of another type (or there's none).
+            if (resolved is { IsOuter: false, Field: { IsPlainField: true, PolymorphicType: not null } polymorphic })
+            {
+                var existing = Soql.Projection.ToList().FindIndex(f =>
+                    string.Equals(f.Name, polymorphic.Name, StringComparison.OrdinalIgnoreCase) && f.PolymorphicType == polymorphic.PolymorphicType);
+                if (existing < 0)
+                {
+                    existing = Soql.Projection.Count;
+                    Soql = Soql.WithProjection([..Soql.Projection, polymorphic], Soql.Blocks);
+                }
+
+                // Other parent types are routine here: a non-nullable member reads as its default for them.
+                var read = CreateRead(Soql, Soql.Projection[existing], existing, MakeNullable(node.Type));
+                return read.Type == node.Type ? read : Expression.Coalesce(read, Expression.Default(node.Type));
             }
 
             // EF.Functions.Highlight(a.Name) in a search: Name, read from highlight.Name (WITH HIGHLIGHT)
@@ -730,6 +748,14 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
         if (translator.Resolve(key) is not { IsOuter: false } reference || reference.Field.Subquery != null || reference.Field.IsAggregate)
         {
+            return false;
+        }
+
+        if (reference.Field.PolymorphicType != null)
+        {
+            translator.Report(
+                $"SOQL can't group by a field of the polymorphic relationship '{reference.Field.PolymorphicPath}' (TYPEOF isn't allowed in GROUP BY). "
+                + "Group on the client after AsEnumerable(), or group by the parent's type and Id.");
             return false;
         }
 

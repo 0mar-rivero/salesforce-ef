@@ -1035,6 +1035,67 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Polymorphic_parents_fields_are_projected_through_TYPEOF()
+    {
+        var account = await CreateAccountAsync("typeof");
+        await using (var services = LiveSettings.CreateServices())
+        {
+            // Deleted with its Account.
+            await services.GetRequiredService<ISalesforceClient>().CreateAsync("Task",
+                new Dictionary<string, object?> { ["Subject"] = _runName + "-typeof", ["WhatId"] = account.Id });
+        }
+
+        await using var context = new PolymorphicContext(new DbContextOptionsBuilder<PolymorphicContext>()
+            .UseSalesforce(LiveSettings.CreateConfig()).LogTo(output.WriteLine, LogLevel.Information).Options);
+        var row = await context.Tasks.Where(t => t.WhatId == account.Id)
+            .Select(t => new { t.Subject, Account = (t.What.Value as PolyAccount)!.Name, Deal = (t.What.Value as PolyOpportunity)!.Name, Won = ((PolyOpportunity)t.What.Value!).IsWon })
+            .SingleAsync();
+
+        Assert.Equal((_runName + "-typeof", account.Name, (string?)null, false), (row.Subject, row.Account, row.Deal, row.Won));
+    }
+
+    private class PolymorphicContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<PolyTask> Tasks => Set<PolyTask>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<PolyTask>().ToSalesforceObject("Task");
+            modelBuilder.Entity<PolyAccount>().ToSalesforceObject("Account");
+            modelBuilder.Entity<PolyOpportunity>().ToSalesforceObject("Opportunity");
+        }
+    }
+
+    [SalesforcePolymorphic(typeof(PolyAccount), typeof(PolyOpportunity))]
+    public readonly struct PolyWhat
+    {
+        public object? Value { get; }
+        public PolyWhat(PolyAccount value) => Value = value;
+        public PolyWhat(PolyOpportunity value) => Value = value;
+    }
+
+    public class PolyTask
+    {
+        public string Id { get; set; } = null!;
+        public string? Subject { get; set; }
+        public string? WhatId { get; set; }
+        public PolyWhat What { get; set; }
+    }
+
+    public class PolyAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+    }
+
+    public class PolyOpportunity
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public bool IsWon { get; set; }
+    }
+
+    [LiveFact]
     public async Task Dashboards_are_created_refreshed_and_read()
     {
         await using var services = LiveSettings.CreateServices();
