@@ -266,6 +266,110 @@ public class ReportsTests
         Assert.Equal((HttpMethod.Delete, "/services/data/v67.0/analytics/reports/00O9"), (_requests[2].Method, _requests[2].Url));
     }
 
+    private const string DashboardResult = """
+        {"attributes":{"dashboardId":"01Z1","type":"Dashboard"},
+         "componentData":[
+           {"componentId":"01a2","reportResult":null,"status":{"componentDataStatus":"NO_DATA","errorMessage":"The source report is based on a report type that is inaccessible.","refreshDate":null,"refreshStatus":"IDLE"}},
+           {"componentId":"01a1","reportResult":{"reportMetadata":{"id":"00O1","name":"Accounts","detailColumns":[],"aggregates":["RowCount"]},
+              "factMap":{"T!T":{"aggregates":[{"label":"7","value":7}]}}},
+            "status":{"componentDataStatus":"DATA","refreshDate":"2026-12-13T10:00:00Z","refreshStatus":"IDLE"}}],
+         "dashboardMetadata":{"id":"01Z1","name":"Pipeline","folderId":"00l1","runningUser":{"displayName":"Ann","id":"005A"},
+           "components":[
+             {"componentData":1,"header":"Accounts","id":"01a1","reportId":"00O1","type":"Report"},
+             {"componentData":0,"header":"Exercises","id":"01a2","reportId":"00O2","type":"Report"}]}}
+        """;
+
+    [Fact]
+    public async Task Dashboards_read_each_component_s_data_and_status()
+    {
+        _respond = _ => Json(DashboardResult);
+
+        var dashboard = await CreateClient().GetDashboardAsync("01Z1");
+
+        Assert.Equal("/services/data/v67.0/analytics/dashboards/01Z1", _requests.Single().Url);
+        Assert.Equal(("Pipeline", "00l1", "Ann"), (dashboard.Name, dashboard.FolderId, dashboard.RunningUser));
+        Assert.Equal(["Accounts", "Exercises"], dashboard.Components.Select(c => c.Header));
+        var accounts = dashboard.Components[0];
+        Assert.Equal(7, accounts.Result!.Aggregates.Single().As<int>());
+        Assert.Equal(("DATA", new DateTimeOffset(2026, 12, 13, 10, 0, 0, TimeSpan.Zero)), (accounts.Status.DataStatus, accounts.Status.RefreshDate));
+        Assert.Null(dashboard.Components[1].Result);
+        Assert.Contains("inaccessible", dashboard.Components[1].Status.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Refreshes_wait_until_no_component_is_running()
+    {
+        // The first check (before the refresh) and one after it still show the old refresh, idle: not done yet.
+        var checks = 0;
+        _respond = request => request.Method == HttpMethod.Put
+            ? Json("""{"statusUrl":"/services/data/v67.0/analytics/dashboards/01Z1/status"}""", HttpStatusCode.Created)
+            : request.RequestUri!.AbsolutePath.EndsWith("/status", StringComparison.Ordinal)
+                ? Json(++checks switch
+                {
+                    <= 2 => """{"componentStatus":[{"componentId":"01a1","refreshStatus":"IDLE","refreshDate":"2026-12-01T00:00:00Z"}]}""",
+                    3 => """{"componentStatus":[{"componentId":"01a1","refreshStatus":"RUNNING","refreshDate":"2026-12-01T00:00:00Z"}]}""",
+                    _ => """{"componentStatus":[{"componentId":"01a1","refreshStatus":"IDLE","refreshDate":"2026-12-13T10:00:00Z"}]}"""
+                })
+                : Json(DashboardResult);
+
+        var dashboard = await CreateClient().RefreshDashboardAsync("01Z1", new SalesforceDashboardRefreshOptions { PollInterval = TimeSpan.FromMilliseconds(1) });
+
+        Assert.Equal(2, dashboard.Components.Count);
+        Assert.Equal([HttpMethod.Get, HttpMethod.Put], _requests.Take(2).Select(r => r.Method));
+        Assert.Equal(4, checks);
+        Assert.Equal("/services/data/v67.0/analytics/dashboards/01Z1", _requests.Last().Url);
+    }
+
+    [Fact]
+    public async Task A_refresh_without_a_running_status_waits_for_new_refresh_dates()
+    {
+        var checks = 0;
+        _respond = request => request.Method == HttpMethod.Put
+            ? Json("""{"statusUrl":"x"}""", HttpStatusCode.Created)
+            : request.RequestUri!.AbsolutePath.EndsWith("/status", StringComparison.Ordinal)
+                ? Json(++checks <= 2
+                    ? """{"componentStatus":[{"componentId":"01a1","refreshStatus":"IDLE","refreshDate":"2026-12-01T00:00:00Z"}]}"""
+                    : """{"componentStatus":[{"componentId":"01a1","refreshStatus":"IDLE","refreshDate":"2026-12-13T10:00:00Z"}]}""")
+                : Json(DashboardResult);
+
+        await CreateClient().RefreshDashboardAsync("01Z1", new SalesforceDashboardRefreshOptions { PollInterval = TimeSpan.FromMilliseconds(1) });
+
+        Assert.Equal(3, checks);
+    }
+
+    [Fact]
+    public async Task Component_results_with_null_parts_and_odd_indexes_are_read()
+    {
+        _respond = _ => Json("""
+            {"componentData":[{"componentId":"01a1","reportResult":{"groupingsDown":null,"factMap":{"T!T":null},"allData":null},"status":null}],
+             "dashboardMetadata":{"id":"01Z1","components":[
+               {"componentData":1.5,"id":"01a1","header":"Odd","type":"Report","properties":{"visualizationType":"Donut"}}]}}
+            """);
+
+        var component = (await CreateClient().GetDashboardAsync("01Z1")).Components.Single();
+
+        Assert.NotNull(component.Result);
+        Assert.Empty(component.Result!.Aggregates);
+        Assert.False(component.Result.AllRows);
+        Assert.Equal("Donut", component.VisualizationType);
+    }
+
+    [Fact]
+    public async Task Dashboards_are_listed_created_and_deleted()
+    {
+        _respond = request => request.Method == HttpMethod.Delete ? new HttpResponseMessage(HttpStatusCode.NoContent)
+            : request.Method == HttpMethod.Post ? Json("""{"attributes":{"dashboardId":"01Z9"},"id":"01Z9","name":"New","components":[]}""")
+            : Json("""[{"id":"01Z1","name":"Pipeline","statusUrl":"/services/data/v67.0/analytics/dashboards/01Z1/status"}]""");
+        var reports = CreateClient();
+
+        Assert.Equal("Pipeline", (await reports.ListDashboardsAsync()).Single().Name);
+        Assert.Equal("01Z9", await reports.CreateDashboardAsync("New", "00l1"));
+        await reports.DeleteDashboardAsync("01Z9");
+
+        Assert.Equal("""{"name":"New","folderId":"00l1"}""", _requests[1].Body);
+        Assert.Equal((HttpMethod.Delete, "/services/data/v67.0/analytics/dashboards/01Z9"), (_requests[2].Method, _requests[2].Url));
+    }
+
     [Fact]
     public void The_client_registers_on_the_Salesforce_connection()
     {

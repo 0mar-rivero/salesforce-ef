@@ -1035,6 +1035,56 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Dashboards_are_created_refreshed_and_read()
+    {
+        await using var services = LiveSettings.CreateServices();
+        var client = services.GetRequiredService<ISalesforceClient>();
+        var reports = services.GetRequiredService<ISalesforceReportsClient>();
+
+        // A dashboard needs a folder; the org's own dashboards show what components read like.
+        var folder = (await client.ExecuteSoqlAsync("SELECT Id FROM Folder WHERE Type = 'Dashboard' LIMIT 1")).Records.Select(r => r.GetProperty("Id").GetString()).FirstOrDefault();
+        if (folder == null)
+        {
+            output.WriteLine("The org has no dashboard folder: nothing to create a dashboard in.");
+            return;
+        }
+
+        var id = await reports.CreateDashboardAsync(_runName, folder);
+        try
+        {
+            var created = await reports.GetDashboardAsync(id);
+            Assert.Equal((_runName, folder), (created.Name, created.FolderId));
+            Assert.Empty(created.Components);
+
+            var refreshed = await reports.RefreshDashboardAsync(id);
+            Assert.Equal(id[..15], refreshed.Id[..15]);
+            Assert.Equal(_runName, (await reports.DescribeDashboardAsync(id)).GetProperty("name").GetString());
+        }
+        finally
+        {
+            // Not hiding the test's own failure.
+            try
+            {
+                await reports.DeleteDashboardAsync(id);
+            }
+            catch (Exception e)
+            {
+                output.WriteLine($"Deleting dashboard {id} failed: {e.Message}");
+            }
+        }
+
+        var existing = (await client.ExecuteSoqlAsync($"SELECT Id FROM Dashboard WHERE Id != '{id}' LIMIT 1")).Records
+            .Select(r => r.GetProperty("Id").GetString()!).FirstOrDefault();
+        if (existing != null)
+        {
+            var dashboard = await reports.GetDashboardAsync(existing);
+            Assert.All(dashboard.Components, c => Assert.False(string.IsNullOrEmpty(c.Id)));
+            Assert.All(dashboard.Components, c => Assert.True(c.Result != null || c.Status.DataStatus != null));
+            output.WriteLine($"{dashboard.Name}: {string.Join(", ", dashboard.Components.Select(c => $"{c.Header} ({c.Status.DataStatus})"))}");
+        }
+    }
+
+    [LiveFact]
     public async Task ExecuteUpdate_computes_values_from_each_record()
     {
         await using var context = CreateContext();

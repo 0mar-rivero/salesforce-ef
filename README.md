@@ -11,7 +11,7 @@ This is a pet project for building an Entity Framework Core provider for Salesfo
 | `Sussman.Salesforce.Rest` | `Salesforce.Rest` | The REST API client: SOQL and SOSL, records, Composite and Collections APIs, describe, limits, files; and a health check. |
 | `Sussman.Salesforce.Bulk` | `Salesforce.Bulk` | The Bulk API 2.0 client: ingest jobs for millions of records. |
 | `Sussman.Salesforce.Tooling` | `Salesforce.Tooling` | The Tooling API client: tooling queries and records (custom fields, Apex classes), enabling Change Data Capture, field access through permission sets, anonymous Apex. |
-| `Sussman.Salesforce.Analytics` | `Salesforce.Analytics` | The Reports and Dashboards API client: list, create and run reports (with filters, synchronously or asynchronously), and read their rows, groups and totals, or map rows onto your own classes. |
+| `Sussman.Salesforce.Analytics` | `Salesforce.Analytics` | The Reports and Dashboards API client: list, create and run reports (with filters, synchronously or asynchronously), and read their rows, groups and totals, or map rows onto your own classes; refresh and read dashboards. |
 | `Sussman.Salesforce.PubSub` | `Salesforce.PubSub` | The Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events, publish Platform Events. |
 | `Sussman.EntityFrameworkCore.Salesforce.PubSub` | `Salesforce.EntityFrameworkCore` | Change Data Capture as typed entity changes: `context.Accounts.SubscribeChangesAsync()`. |
 
@@ -696,7 +696,19 @@ class PipelineRow
 }
 ```
 
-`CreateReportAsync` takes a report's metadata (`reportFormat`, `reportType`, `detailColumns`, `reportFilters`, ...) and `DeleteReportAsync` removes it. A run returns up to 2,000 detail rows (`HasExceededRowLimit` says when there were more); query the records with SOQL or the Bulk API for all of them.
+Dashboards are read the same way: each component with its report's data, or why it has none.
+
+```csharp
+var dashboard = await reports.RefreshDashboardAsync(dashboardId);   // runs its reports again, waits for them
+foreach (var component in dashboard.Components)
+{
+    Console.WriteLine(component.Result is { } result
+        ? $"{component.Header}: {result.Aggregates.FirstOrDefault()?.As<decimal>()}"
+        : $"{component.Header}: no data ({component.Status.ErrorMessage})");
+}
+```
+
+`GetDashboardAsync` reads the data as of the last refresh, `ListDashboardsAsync` the recently viewed dashboards, and `CreateDashboardAsync` (a name and a dashboard folder) and `DeleteDashboardAsync` manage them. `CreateReportAsync` takes a report's metadata (`reportFormat`, `reportType`, `detailColumns`, `reportFilters`, ...) and `DeleteReportAsync` removes it. A run returns up to 2,000 detail rows (`HasExceededRowLimit` says when there were more); query the records with SOQL or the Bulk API for all of them.
 
 ## Checking the model against the org
 
