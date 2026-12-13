@@ -1059,6 +1059,13 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         var names = await context.Contacts.AsNoTracking().Where(c => c.Account!.Name!.StartsWith(_runName + "-computed-"))
             .Select(c => c.LastName).ToListAsync();
         Assert.Equal(accounts.Select(a => $"c{a.Name![^1]}@{a.Id}-x!").Order(), names.Order());
+
+        // From a parent's field: EF Core joins Account in, and its Name is read with the Ids.
+        Assert.Equal(3, await context.Contacts.Where(c => c.Account!.Name!.StartsWith(_runName + "-computed-"))
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.LastName, c => c.Account!.Name)));
+        var parentNames = await context.Contacts.AsNoTracking().Where(c => c.Account!.Name!.StartsWith(_runName + "-computed-"))
+            .Select(c => new { c.LastName, Account = c.Account!.Name }).ToListAsync();
+        Assert.All(parentNames, n => Assert.Equal(n.Account, n.LastName));
     }
 
     [LiveFact]
