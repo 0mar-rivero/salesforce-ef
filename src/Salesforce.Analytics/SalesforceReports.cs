@@ -80,11 +80,14 @@ public sealed record SalesforceReportGrouping(
 /// <summary>The result of a report run.</summary>
 public sealed class SalesforceReportResult
 {
+    private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement;
+
     internal SalesforceReportResult(JsonElement body)
     {
         Raw = body;
-        var metadata = body.GetProperty("reportMetadata");
-        var extended = body.GetProperty("reportExtendedMetadata");
+        // A dashboard component's result may leave parts out.
+        var metadata = body.TryGetProperty("reportMetadata", out var m) && m.ValueKind == JsonValueKind.Object ? m : EmptyObject;
+        var extended = body.TryGetProperty("reportExtendedMetadata", out var e) && e.ValueKind == JsonValueKind.Object ? e : EmptyObject;
         ReportId = metadata.TryGetProperty("id", out var id) ? id.GetString() ?? "" : "";
         Name = metadata.TryGetProperty("name", out var name) ? name.GetString() : null;
 
@@ -337,10 +340,35 @@ public interface ISalesforceReportsClient
 
     /// <summary>Deletes a report.</summary>
     Task DeleteReportAsync(string reportId, CancellationToken cancellationToken = default);
+
+    /// <summary>The dashboards the user recently viewed (the API's list).</summary>
+    Task<IReadOnlyList<SalesforceDashboardSummary>> ListDashboardsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>A dashboard's metadata (components, layout, filters, running user), as JSON.</summary>
+    Task<JsonElement> DescribeDashboardAsync(string dashboardId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// A dashboard's components with their latest data (each a report result, or why it has none), as of its last
+    /// refresh.
+    /// </summary>
+    Task<SalesforceDashboardResult> GetDashboardAsync(string dashboardId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Refreshes a dashboard (its components' reports run again) and, unless <paramref name="options"/> say not to
+    /// wait, returns its data once every component finished refreshing.
+    /// </summary>
+    Task<SalesforceDashboardResult> RefreshDashboardAsync(
+        string dashboardId, SalesforceDashboardRefreshOptions? options = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Creates an empty dashboard in a dashboard folder and returns its Id.</summary>
+    Task<string> CreateDashboardAsync(string name, string folderId, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes a dashboard.</summary>
+    Task DeleteDashboardAsync(string dashboardId, CancellationToken cancellationToken = default);
 }
 
 /// <summary><see cref="ISalesforceReportsClient"/> over the REST API's analytics resources.</summary>
-public sealed class SalesforceReportsClient(HttpClient httpClient) : ISalesforceReportsClient
+public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISalesforceReportsClient
 {
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
     public ISalesforceUserContext? UserContext { get; init; }
@@ -350,7 +378,8 @@ public sealed class SalesforceReportsClient(HttpClient httpClient) : ISalesforce
     private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken, bool noRetry = false)
     {
         var result = await SendOrEmptyAsync(method, path, body, cancellationToken, noRetry).ConfigureAwait(false);
-        return method == HttpMethod.Delete || method == HttpMethod.Get && path == "analytics/reports" || result.ValueKind == JsonValueKind.Object
+        return method == HttpMethod.Delete || method == HttpMethod.Get && path is "analytics/reports" or "analytics/dashboards"
+                                           || result.ValueKind == JsonValueKind.Object
             ? result
             : throw new InvalidOperationException(
                 $"Salesforce's response to {method} {path} was {(result.ValueKind == JsonValueKind.Undefined ? "empty" : "not a JSON object")}.");
