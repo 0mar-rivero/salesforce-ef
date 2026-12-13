@@ -1130,6 +1130,11 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             Assert.Equal(["Energy", "Media"], result.Groupings.Select(g => g.Label));
             Assert.Equal((1, 1, 2, 1), (Count("Energy", "Prospect"), Count("Energy", "Customer - Direct"), Count("Energy", null), Count("Media", "Prospect")));
             Assert.Equal(3, result.Cell(null, null).Aggregates[0].As<int>());
+
+            // With details: the rows are at the crossings.
+            var detailed = await reports.RunReportAsync(reportId);
+            Assert.Equal(3, detailed.Rows.Count);
+            Assert.Equal(2, detailed.Groupings.Single(g => g.Label == "Energy").Rows.Count);
         }
         finally
         {

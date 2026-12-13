@@ -393,6 +393,32 @@ public class ReportsTests
         Assert.Equal(2, result.Cell(null, prospect).Aggregates[0].As<int>());
         Assert.Equal(2, prospect.Aggregates[0].As<int>());
         Assert.Equal(3, result.Cell(null, null).Aggregates[0].As<int>());
+
+        Assert.Throws<ArgumentException>(() => result.Cell(prospect, energy));
+    }
+
+    [Fact]
+    public async Task A_matrix_report_s_rows_come_from_its_crossings()
+    {
+        _respond = _ => Json("""
+            {"reportMetadata":{"id":"00O3","aggregates":["RowCount"],"detailColumns":["ACCOUNT.NAME"]},"reportExtendedMetadata":{},
+             "groupingsDown":{"groupings":[{"groupings":[],"key":"0","label":"Energy","value":"Energy"},{"groupings":[],"key":"1","label":"Media","value":"Media"}]},
+             "groupingsAcross":{"groupings":[{"groupings":[],"key":"0","label":"Prospect","value":"Prospect"},{"groupings":[],"key":"1","label":"Customer","value":"Customer"}]},
+             "factMap":{"0!0":{"aggregates":[],"rows":[{"dataCells":[{"label":"A","value":"001A"}]}]},"0!1":{"aggregates":[],"rows":[{"dataCells":[{"label":"B","value":"001B"}]}]},
+               "1!0":{"aggregates":[],"rows":[{"dataCells":[{"label":"C","value":"001C"}]}]},
+               "0!T":{"aggregates":[],"rows":[]},"1!T":{"aggregates":[],"rows":[]},"T!0":{"aggregates":[],"rows":[]},"T!1":{"aggregates":[],"rows":[]},"T!T":{"aggregates":[],"rows":[]}}}
+            """);
+
+        var result = await CreateClient().RunReportAsync("00O3");
+
+        Assert.Equal(["A", "B", "C"], result.Rows.Select(r => r.Cells[0].Label));
+        Assert.Equal(["A", "B"], result.Groupings[0].Rows.Select(r => r.Cells[0].Label));
+        Assert.Equal(["A", "C"], result.GroupingsAcross[0].Rows.Select(r => r.Cells[0].Label));
+        Assert.Equal(["B"], result.Cell(result.Groupings[0], result.GroupingsAcross[1]).Rows.Select(r => r.Cells[0].Label));
+
+        // A crossing the results leave out, and a group of another report.
+        Assert.Contains("no cell '1!1'", Assert.Throws<KeyNotFoundException>(() => result.Cell(result.Groupings[1], result.GroupingsAcross[1])).Message);
+        Assert.Throws<ArgumentException>(() => result.Cell(new SalesforceReportGrouping("0", "Energy", default, [], [], []), null));
     }
 
     [Fact]

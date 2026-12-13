@@ -108,7 +108,7 @@ public sealed record SalesforceReportGroupingSpec([property: JsonPropertyName("n
 
 /// <summary>
 /// A new report's metadata for <see cref="ISalesforceReportsClient.CreateReportAsync"/>: what isn't set is left to
-/// Salesforce's defaults.
+/// Salesforce's defaults. It's written for the API, not read back (describe a report for its metadata).
 /// </summary>
 /// <param name="Name">The report's name.</param>
 /// <param name="ReportType">The report type's API name, e.g. <c>AccountList</c> or <c>Opportunity</c>.</param>
@@ -119,11 +119,12 @@ public sealed record SalesforceReportMetadata(
     [JsonIgnore]
     public SalesforceReportFormat Format { get; init; } = SalesforceReportFormat.Tabular;
 
-    [JsonPropertyName("reportFormat")]
-    public string ReportFormat => Format.ToString().ToUpperInvariant();
+    // The API's shapes of Format and ReportType.
+    [JsonInclude, JsonPropertyName("reportFormat")]
+    private string ReportFormatName => Format.ToString().ToUpperInvariant();
 
-    [JsonPropertyName("reportType")]
-    public IReadOnlyDictionary<string, string> ReportTypeReference => new Dictionary<string, string> { ["type"] = ReportType };
+    [JsonInclude, JsonPropertyName("reportType")]
+    private IReadOnlyDictionary<string, string> ReportTypeReference => new Dictionary<string, string> { ["type"] = ReportType };
 
     /// <summary>
     /// The detail rows' columns, e.g. <c>ACCOUNT.NAME</c>. Left out, the report type's default columns, which mustn't
@@ -197,9 +198,34 @@ public sealed class SalesforceReportResult
             : [];
         _factMap = factMap;
 
-        // A summary report's rows are under its innermost groups.
-        Rows = Groupings.Count == 0 ? ReadRows(factMap, "T!T") : Leaves(Groupings).SelectMany(g => g.Rows).ToList();
+        if (GroupingsAcross.Count > 0)
+        {
+            // A matrix report's rows are only at its crossings (0!0, 0!1, ...): each group's are those of its crossings.
+            var acrossLeaves = Leaves(GroupingsAcross).Select(g => g.Key).ToList();
+            var downLeaves = Groupings.Count == 0 ? ["T"] : Leaves(Groupings).Select(g => g.Key).ToList();
+            Groupings = WithRows(Groupings, key => acrossLeaves.SelectMany(a => ReadRows(factMap, key + "!" + a)));
+            GroupingsAcross = WithRows(GroupingsAcross, key => downLeaves.SelectMany(d => ReadRows(factMap, d + "!" + key)));
+            Rows = downLeaves.SelectMany(d => acrossLeaves.SelectMany(a => ReadRows(factMap, d + "!" + a))).ToList();
+        }
+        else
+        {
+            // A summary report's rows are under its innermost groups.
+            Rows = Groupings.Count == 0 ? ReadRows(factMap, "T!T") : Leaves(Groupings).SelectMany(g => g.Rows).ToList();
+        }
     }
+
+    /// <summary>The groups with their rows: an innermost group's from <paramref name="rows"/>, an outer one's from its groups.</summary>
+    private static List<SalesforceReportGrouping> WithRows(IEnumerable<SalesforceReportGrouping> groups, Func<string, IEnumerable<SalesforceReportRow>> rows)
+        => groups.Select(g =>
+        {
+            if (g.Groupings.Count == 0)
+            {
+                return g with { Rows = rows(g.Key).ToList() };
+            }
+
+            var inner = WithRows(g.Groupings, rows);
+            return g with { Groupings = inner, Rows = inner.SelectMany(i => i.Rows).ToList() };
+        }).ToList();
 
     public string ReportId { get; }
 
@@ -235,9 +261,29 @@ public sealed class SalesforceReportResult
     /// </summary>
     public SalesforceReportMatrixCell Cell(SalesforceReportGrouping? down, SalesforceReportGrouping? across)
     {
+        // Each from its own axis of this result: both are groupings, so they're easily swapped.
+        if (down != null && !All(Groupings).Contains(down))
+        {
+            throw new ArgumentException($"The group '{down.Label}' isn't one of this report's groups down (Groupings).", nameof(down));
+        }
+
+        if (across != null && !All(GroupingsAcross).Contains(across))
+        {
+            throw new ArgumentException($"The group '{across.Label}' isn't one of this report's groups across (GroupingsAcross).", nameof(across));
+        }
+
         var key = (down?.Key ?? "T") + "!" + (across?.Key ?? "T");
+        if (!Get(_factMap, key, out _))
+        {
+            throw new KeyNotFoundException(
+                $"The report's results have no cell '{key}'" + (GroupingsAcross.Count == 0 ? ": it isn't a matrix report (no groups across)." : "."));
+        }
+
         return new SalesforceReportMatrixCell(Cells(_factMap, key, "aggregates"), ReadRows(_factMap, key));
     }
+
+    private static IEnumerable<SalesforceReportGrouping> All(IEnumerable<SalesforceReportGrouping> groups)
+        => groups.SelectMany(g => All(g.Groupings).Prepend(g));
 
     /// <summary>More detail rows matched than a run returns (2,000): narrow the filters, or use a SOQL or Bulk API query.</summary>
     public bool HasExceededRowLimit { get; }
