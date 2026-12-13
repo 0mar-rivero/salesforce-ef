@@ -730,29 +730,37 @@ public class SalesforceQuerySqlGenerator
                 continue;
             }
 
-            switch (ResolveValue(value, parameterValues))
+            // A collection (values.Any(v => c.Interests.Contains(v))) stands for each of its values.
+            var resolved = ResolveValue(value, parameterValues);
+            foreach (var item in resolved is System.Collections.IEnumerable items and not string ? items.Cast<object?>() : [resolved])
             {
-                // HasFlag(None) is true for every value, as in C#.
-                case Enum flags when SalesforcePicklist.ToStoreValue(flags) == null:
-                    return GeneratePredicate(new SoqlBool(!includes.Excludes), parameterValues);
+                switch (item)
+                {
+                    // HasFlag(None) is true for every value, as in C#.
+                    case Enum flags when SalesforcePicklist.ToStoreValue(flags) == null:
+                        return GeneratePredicate(new SoqlBool(!includes.Excludes), parameterValues);
 
-                case null or "":
-                    throw new InvalidOperationException(
-                        $"The value looked for in the multi-select picklist '{includes.Field.Name}' must not be null or empty.");
+                    case null or "":
+                        throw new InvalidOperationException(
+                            $"The value looked for in the multi-select picklist '{includes.Field.Name}' must not be null or empty.");
 
-                // INCLUDES ('a;b') means both a and b, but no selected value of a collection can contain ';'.
-                case string text when text.Contains(';'):
-                    throw new InvalidOperationException(
-                        $"The value '{text}' looked for in the multi-select picklist '{includes.Field.Name}' contains a semicolon, "
-                        + "which separates values. Look for each value with its own Contains().");
+                    // INCLUDES ('a;b') means both a and b, but no selected value of a collection can contain ';'.
+                    case string text when text.Contains(';'):
+                        throw new InvalidOperationException(
+                            $"The value '{text}' looked for in the multi-select picklist '{includes.Field.Name}' contains a semicolon, "
+                            + "which separates values. Look for each value with its own Contains().");
 
-                case var resolved:
-                    values.Add(FormatLiteral(resolved));
-                    break;
+                    default:
+                        values.Add(FormatLiteral(item));
+                        break;
+                }
             }
         }
 
-        return $"{includes.Field.Expression} {(includes.Excludes ? "EXCLUDES" : "INCLUDES")} ({string.Join(", ", values)})";
+        // No values (an empty collection): INCLUDES none is never true, EXCLUDES none always.
+        return values.Count == 0
+            ? GeneratePredicate(new SoqlBool(includes.Excludes), parameterValues)
+            : $"{includes.Field.Expression} {(includes.Excludes ? "EXCLUDES" : "INCLUDES")} ({string.Join(", ", values)})";
     }
 
     private static string GenerateIn(SoqlField field, IReadOnlyList<string> literals)

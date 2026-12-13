@@ -30,6 +30,20 @@ public class SoqlTranslator(
     private const string HighlightOnlyInResults =
         "EF.Functions.Highlight can only be selected (in the Select of a Search() query): filter and order by the field itself.";
 
+    /// <summary>The collection and the value of a Contains call (<c>c.Interests.Contains(v)</c>, as an instance or extension method).</summary>
+    private static (Expression Collection, Expression Item)? MultiSelectContains(MethodCallExpression call)
+        => call.Method.Name != nameof(Enumerable.Contains)
+            ? null
+            : call switch
+            {
+                { Object: null, Arguments.Count: 2 } => (call.Arguments[0], call.Arguments[1]),
+                { Object: not null, Arguments.Count: 1 } => (call.Object, call.Arguments[0]),
+                _ => null
+            };
+
+    private static bool SameField(SoqlField a, SoqlField b)
+        => a.IsPlainField && b.IsPlainField && string.Equals(a.Name, b.Name, StringComparison.OrdinalIgnoreCase) && a.PolymorphicType == b.PolymorphicType;
+
     /// <summary>Explains why an expression couldn't be translated (shown with EF Core's translation failure).</summary>
     public void Report(string message) => reportError?.Invoke(message);
 
@@ -362,6 +376,11 @@ public class SoqlTranslator(
                 {
                     (SoqlBool l, _) => l.Value == isAnd ? right : l,
                     (_, SoqlBool r) => r.Value == isAnd ? left : r,
+
+                    // A multi-select picklist's INCLUDES ('a') OR INCLUDES ('b') is INCLUDES ('a', 'b'), and EXCLUDES ('a')
+                    // AND EXCLUDES ('b') is EXCLUDES ('a', 'b').
+                    (SoqlIncludes l, SoqlIncludes r) when l.Excludes == r.Excludes && l.Excludes == isAnd && SameField(l.Field, r.Field)
+                        => l with { Values = [..l.Values, ..r.Values] },
                     _ => new SoqlBinary(isAnd ? "AND" : "OR", left, right)
                 };
             }
@@ -499,6 +518,18 @@ public class SoqlTranslator(
     private SoqlNode? TranslateMethodCall(MethodCallExpression call)
     {
         var method = call.Method;
+
+        // values.Any(v => c.Interests.Contains(v)) over a variable's values => Interests INCLUDES ('a', 'b', ...)
+        if (method is { Name: nameof(Enumerable.Any), DeclaringType: var anyType } && anyType == typeof(Enumerable)
+            && call.Arguments is [var source, LambdaExpression { Parameters: [var anyItem], Body: MethodCallExpression contains }]
+            && StripConvert(source) is (QueryParameterExpression or ConstantExpression) and var values
+            && MultiSelectContains(contains) is var (multiSelectCollection, looked)
+            && StripConvert(looked) == anyItem
+            && TranslateField(StripSpanConversion(multiSelectCollection)) is { } anyField
+            && SalesforceMultiSelect.IsStringCollection(anyField.ProviderClrType))
+        {
+            return Polymorphic(anyField, new SoqlIncludes(anyField, [new SoqlValue(values, null)], Excludes: false), nullMatches: false);
+        }
 
         // a.Name.StartsWith("x") / EndsWith / Contains
         if (method == StringStartsWith || method == StringEndsWith || method == StringContains)

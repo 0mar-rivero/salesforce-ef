@@ -51,7 +51,31 @@ public class SalesforceMultiSelectTests
         [
             "SELECT Id FROM Contact WHERE Interests__c INCLUDES ('Golf')",
             "SELECT Id FROM Contact WHERE Interests__c EXCLUDES ('Tennis')",
-            @"SELECT Id FROM Contact WHERE (Languages__c INCLUDES ('English') OR Languages__c INCLUDES ('O\'Brien'))"
+            @"SELECT Id FROM Contact WHERE Languages__c INCLUDES ('English', 'O\'Brien')"
+        ], _executedSoql);
+    }
+
+    [Fact]
+    public void Any_of_a_variable_s_values_is_one_INCLUDES_and_EXCLUDES_merge_too()
+    {
+        using var context = CreateContext();
+        var languages = new List<string> { "English", "O'Brien" };
+        var none = Array.Empty<string>();
+
+        _ = context.Contacts.Where(c => languages.Any(l => c.Languages.Contains(l))).Select(c => c.Id).ToList();
+        _ = context.Contacts.Where(c => !languages.Any(l => c.Interests.Contains(l))).Select(c => c.Id).ToList();
+        _ = context.Contacts.Where(c => !c.Interests.Contains("Golf") && !c.Interests.Contains("Chess")).Select(c => c.Id).ToList();
+        _ = context.Contacts.Where(c => none.Any(l => c.Interests.Contains(l))).Select(c => c.Id).ToList();
+        languages.Add("French");
+        _ = context.Contacts.Where(c => languages.Any(l => c.Languages.Contains(l))).Select(c => c.Id).ToList();
+
+        Assert.Equal(
+        [
+            @"SELECT Id FROM Contact WHERE Languages__c INCLUDES ('English', 'O\'Brien')",
+            @"SELECT Id FROM Contact WHERE Interests__c EXCLUDES ('English', 'O\'Brien')",
+            "SELECT Id FROM Contact WHERE Interests__c EXCLUDES ('Golf', 'Chess')",
+            "SELECT Id FROM Contact WHERE (Id = null)",
+            @"SELECT Id FROM Contact WHERE Languages__c INCLUDES ('English', 'O\'Brien', 'French')"
         ], _executedSoql);
     }
 
