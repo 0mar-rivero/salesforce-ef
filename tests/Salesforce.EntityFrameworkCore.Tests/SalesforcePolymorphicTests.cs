@@ -393,6 +393,91 @@ public class SalesforcePolymorphicTests
         Assert.All(new object[] { account, onAccount, elsewhere }, e => Assert.Equal(EntityState.Detached, context.Entry(e).State));
     }
 
+    [Fact]
+    public async Task ForeignKey_on_the_lookup_names_its_foreign_key_property()
+    {
+        Returns("""{"Id":"a0A1","RegardingRecordId":"001A","Regarding__r":{"attributes":{"type":"Account"},"Id":"001A","Name":"Acme"}}""");
+        await using var context = new NamedKeyContext(new DbContextOptionsBuilder<NamedKeyContext>().UseSalesforce(_client).Options);
+
+        Assert.Equal(
+            [("RegardingRecordId", nameof(Account)), ("RegardingRecordId", nameof(Opportunity))],
+            context.Model.FindEntityType(typeof(Visit))!.GetForeignKeys()
+                .Select(fk => (fk.Properties.Single().Name, fk.PrincipalEntityType.ClrType.Name)).OrderBy(x => x.Item2));
+
+        var visit = (await context.Visits.Include(v => v.Regarding).ToListAsync()).Single();
+
+        // The relationship comes from the field (Regarding__c → Regarding__r), not from the property's name.
+        Assert.StartsWith("SELECT Id, Regarding__c, TYPEOF Regarding__r WHEN Account THEN Id, Name WHEN Opportunity", _executedSoql.Single());
+        Assert.Equal("Account Acme", Describe(visit.Regarding));
+
+        // Setting the lookup sets the named foreign key.
+        visit.Regarding = new Opportunity { Id = "006B" };
+        context.Attach((Opportunity)visit.Regarding.Value!);
+        await context.SaveChangesAsync();
+        Assert.Equal("006B", visit.RegardingRecordId);
+        Assert.Equal("006B", ((Dictionary<string, object?>)_saves.Single().Single().Body!)["Regarding__c"]);
+    }
+
+    [Fact]
+    public void ForeignKey_on_the_foreign_key_names_the_lookup()
+    {
+        using var context = new NamedKeyContext(new DbContextOptionsBuilder<NamedKeyContext>().UseSalesforce(_client).Options);
+
+        Assert.Equal(
+            ["ParentRecordId", "ParentRecordId"],
+            context.Model.FindEntityType(typeof(Attachment))!.GetForeignKeys().Select(fk => fk.Properties.Single().Name));
+    }
+
+    [Fact]
+    public void A_ForeignKey_naming_a_missing_property_fails_clearly()
+    {
+        using var context = new MissingKeyContext(new DbContextOptionsBuilder<MissingKeyContext>().UseSalesforce(_client).Options);
+
+        var error = Assert.Throws<InvalidOperationException>(() => context.Model);
+        Assert.Contains("needs a string property 'Nope'", error.Message);
+    }
+
+    private class NamedKeyContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Visit> Visits => Set<Visit>();
+        public DbSet<Attachment> Attachments => Set<Attachment>();
+    }
+
+    private class MissingKeyContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<BrokenVisit> Visits => Set<BrokenVisit>();
+    }
+
+    [SalesforceObject("Visit__c")]
+    public class Visit
+    {
+        public string Id { get; set; } = null!;
+
+        [SalesforceField("Regarding__c")]
+        public string? RegardingRecordId { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.ForeignKey(nameof(RegardingRecordId))]
+        public TaskWhat Regarding { get; set; }
+    }
+
+    public class Attachment
+    {
+        public string Id { get; set; } = null!;
+
+        [System.ComponentModel.DataAnnotations.Schema.ForeignKey(nameof(Parent))]
+        public string? ParentRecordId { get; set; }
+
+        public TaskWhat Parent { get; set; }
+    }
+
+    public class BrokenVisit
+    {
+        public string Id { get; set; } = null!;
+
+        [System.ComponentModel.DataAnnotations.Schema.ForeignKey("Nope")]
+        public TaskWhat Regarding { get; set; }
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<SalesforceTask> Tasks => Set<SalesforceTask>();

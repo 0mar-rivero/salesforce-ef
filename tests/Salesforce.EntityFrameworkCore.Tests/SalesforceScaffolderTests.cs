@@ -585,24 +585,59 @@ public class SalesforceScaffolderTests
     }
 
     [Fact]
-    public void A_polymorphic_lookup_without_a_free_property_name_is_listed_as_skipped()
+    public async Task A_polymorphic_lookup_whose_name_is_taken_is_paired_by_ForeignKey()
     {
-        // A plain field already takes the name "What": the lookup's Id is mapped, its parent property isn't.
+        // A plain field already takes the name "What"; a custom lookup (Regarding__c) has no "Id" name to pair with.
         var files = SalesforceScaffolder.Generate(
         [
             new SalesforceObjectDescription("Note__c",
             [
                 IdField,
                 new("What__c", "string"),
-                new("WhatId", "reference", RelationshipName: "What", ReferenceTo: ["Account", "Contact"])
+                new("WhatId", "reference", RelationshipName: "What", ReferenceTo: ["Account", "Contact"]),
+                new("Regarding__c", "reference", RelationshipName: "Regarding__r", ReferenceTo: ["Account", "Contact"])
             ]),
             Account, Contact
-        ], new SalesforceScaffoldingOptions { Objects = [] });
+        ], new SalesforceScaffoldingOptions { Objects = [], ContextName = "NotesContext" });
 
         var note = files.Single(f => f.FileName == "Note.cs").Content;
-        Assert.Contains("public string? WhatId { get; set; }", note);
-        Assert.Contains("// Skipped: WhatId (polymorphic lookup): no property name 'What' available", note);
-        Compile(files);
+        Assert.Contains("[global::System.ComponentModel.DataAnnotations.Schema.ForeignKey(nameof(WhatId))]", note);
+        Assert.Contains("public NoteWhatRecord WhatRecord { get; set; }", note);
+        Assert.Contains("public string? RegardingId { get; set; }", note);
+        Assert.Contains("public NoteRegarding Regarding { get; set; }", note);
+        Assert.DoesNotContain("nameof(RegardingId)", note);
+        Assert.DoesNotContain("Skipped", note);
+
+        await using var context = CreateContext(Compile(files), "SalesforceModels.NotesContext");
+        var notes = (IQueryable<object>)context.GetType().GetProperty("Notes")!.GetValue(context)!;
+        var soql = notes.Include("WhatRecord").Include("Regarding").ToQueryString();
+        Assert.Contains("TYPEOF What WHEN Account THEN", soql);
+        Assert.Contains("TYPEOF Regarding__r WHEN Account THEN", soql);
+    }
+
+    [Fact]
+    public async Task With_API_names_a_custom_polymorphic_lookup_is_paired_by_ForeignKey()
+    {
+        // Regarding__c and its relationship Regarding__r: no "Id" name to pair the lookup with.
+        var files = SalesforceScaffolder.Generate(
+        [
+            new SalesforceObjectDescription("Note__c",
+            [
+                IdField,
+                new("Regarding__c", "reference", RelationshipName: "Regarding__r", ReferenceTo: ["Account", "Contact"])
+            ]),
+            Account, Contact
+        ], new SalesforceScaffoldingOptions { Objects = [], UseApiNames = true, ContextName = "ApiNotesContext" });
+
+        var note = files.Single(f => f.FileName == "Note__c.cs").Content;
+        Assert.Contains("public string? Regarding__c { get; set; }", note);
+        Assert.Contains("[global::System.ComponentModel.DataAnnotations.Schema.ForeignKey(nameof(Regarding__c))]", note);
+        Assert.Contains(" Regarding__r { get; set; }", note);
+        Assert.DoesNotContain("Skipped", note);
+
+        await using var context = CreateContext(Compile(files), "SalesforceModels.ApiNotesContext");
+        var notes = (IQueryable<object>)context.GetType().GetProperty("Notes__c")!.GetValue(context)!;
+        Assert.Contains("TYPEOF Regarding__r WHEN Account THEN", notes.Include("Regarding__r").ToQueryString());
     }
 
         [Fact]

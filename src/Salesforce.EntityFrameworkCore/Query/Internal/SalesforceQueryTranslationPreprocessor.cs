@@ -34,11 +34,19 @@ public class SalesforceQueryTranslationPreprocessor(
         private static readonly System.Reflection.MethodInfo TagWith
             = typeof(EntityFrameworkQueryableExtensions).GetMethod(nameof(EntityFrameworkQueryableExtensions.TagWith))!;
 
-        // The entity type of a query, also when it's typed more loosely (IQueryable<object>).
+        // The entity type of a query, also when it's typed more loosely (IQueryable<object>): the DbSet's, under operators
+        // that keep their source's elements (Include("What").Include("Who") on an IQueryable<object>).
         private static Type? ElementType(Expression source)
-            => source.Type.GetInterfaces().Append(source.Type)
+        {
+            var type = source.Type.GetInterfaces().Append(source.Type)
                 .FirstOrDefault(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IQueryable<>))
                 ?.GetGenericArguments()[0];
+            return type == typeof(object)
+                   && source is MethodCallExpression { Arguments: [var inner, ..] } call
+                   && call.Method.ReturnType == call.Method.GetParameters()[0].ParameterType
+                ? ElementType(inner)
+                : type;
+        }
 
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {

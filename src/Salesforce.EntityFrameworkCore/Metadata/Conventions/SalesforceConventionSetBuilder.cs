@@ -214,7 +214,8 @@ public class SalesforcePolymorphicConvention : IEntityTypeAddedConvention, IMode
                 {
                     throw new InvalidOperationException(
                         $"The polymorphic lookup '{entityType.DisplayName()}.{polymorphic.Property.Name}' needs a string property "
-                        + $"'{polymorphic.ForeignKeyPropertyName}' holding the parent's Id (the lookup field, e.g. WhatId).");
+                        + $"'{polymorphic.ForeignKeyPropertyName}' holding the parent's Id (the lookup field, e.g. WhatId). To use another "
+                        + "property, name it with [ForeignKey(nameof(...))] on the lookup.");
                 }
 
                 foreach (var type in polymorphic.Types)

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.ComponentModel.DataAnnotations.Schema;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore.Metadata;
 
@@ -118,6 +119,35 @@ public sealed class SalesforcePolymorphicProperty
 
         return constructors.Count == 0
             ? null
-            : new SalesforcePolymorphicProperty(property, property.Name + "Id", value, constructors);
+            : new SalesforcePolymorphicProperty(property, ForeignKeyName(property), value, constructors);
+    }
+
+    /// <summary>
+    /// The foreign key property's name: from <c>[ForeignKey]</c> on the lookup (<c>[ForeignKey(nameof(ParentRecordId))]</c>) or on
+    /// the foreign key (<c>[ForeignKey(nameof(Parent))]</c>), else the lookup's name plus <c>Id</c> (<c>What</c> → <c>WhatId</c>).
+    /// </summary>
+    private static string ForeignKeyName(PropertyInfo property)
+    {
+        if (property.GetCustomAttribute<ForeignKeyAttribute>() is { } attribute)
+        {
+            return attribute.Name.Contains(',', StringComparison.Ordinal)
+                ? throw new InvalidOperationException(
+                    $"[ForeignKey(\"{attribute.Name}\")] on the polymorphic lookup '{property.DeclaringType?.Name}.{property.Name}' names several "
+                    + "properties; a lookup's foreign key is one string property holding the parent's Id.")
+                : attribute.Name.Trim();
+        }
+
+        var pointing = property.DeclaringType!
+            .GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            .Where(p => p != property && p.GetCustomAttribute<ForeignKeyAttribute>()?.Name.Trim() == property.Name)
+            .ToList();
+        return pointing switch
+        {
+            [] => property.Name + "Id",
+            [var foreignKey] => foreignKey.Name,
+            _ => throw new InvalidOperationException(
+                $"Several properties ({string.Join(", ", pointing.Select(p => p.Name))}) are marked [ForeignKey(\"{property.Name}\")] for the "
+                + $"polymorphic lookup '{property.DeclaringType?.Name}.{property.Name}'; mark the one holding the parent's Id."),
+        };
     }
 }
