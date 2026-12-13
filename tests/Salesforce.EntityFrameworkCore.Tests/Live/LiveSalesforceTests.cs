@@ -1096,6 +1096,48 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Matrix_reports_from_typed_metadata_read_their_cells()
+    {
+        await using var context = CreateContext();
+        var accounts = new[] { ("Energy", "Prospect"), ("Energy", "Customer - Direct"), ("Media", "Prospect") }
+            .Select((a, i) => (Account: new LiveAccount { Name = $"{_runName}-matrix-{i}" }, Industry: a.Item1, Type: a.Item2)).ToList();
+        context.Accounts.AddRange(accounts.Select(a => a.Account));
+        await context.SaveChangesAsync();
+        _createdIds.AddRange(accounts.Select(a => a.Account.Id));
+
+        await using var services = LiveSettings.CreateServices();
+        await services.GetRequiredService<ISalesforceClient>().UpdateRecordsAsync(
+            accounts.Select(a => new SalesforceRecord("Account", a.Account.Id,
+                new Dictionary<string, object?> { ["Industry"] = a.Industry, ["Type"] = a.Type })).ToList(),
+            true);
+        var reports = services.GetRequiredService<ISalesforceReportsClient>();
+        var reportId = await reports.CreateReportAsync(new SalesforceReportMetadata(_runName, "AccountList")
+        {
+            Format = SalesforceReportFormat.Matrix,
+            DetailColumns = ["ACCOUNT.NAME"],
+            GroupingsDown = [new("INDUSTRY")],
+            GroupingsAcross = [new("TYPE")],
+            Aggregates = ["RowCount"],
+            Filters = [new("ACCOUNT.NAME", "startsWith", _runName + "-matrix-")]
+        });
+        try
+        {
+            var result = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions { IncludeDetails = false });
+            int Count(string industry, string? type)
+                => result.Cell(result.Groupings.Single(g => g.Label == industry), type == null ? null : result.GroupingsAcross.Single(g => g.Label == type))
+                    .Aggregates[0].As<int>();
+
+            Assert.Equal(["Energy", "Media"], result.Groupings.Select(g => g.Label));
+            Assert.Equal((1, 1, 2, 1), (Count("Energy", "Prospect"), Count("Energy", "Customer - Direct"), Count("Energy", null), Count("Media", "Prospect")));
+            Assert.Equal(3, result.Cell(null, null).Aggregates[0].As<int>());
+        }
+        finally
+        {
+            await reports.DeleteReportAsync(reportId);
+        }
+    }
+
+    [LiveFact]
     public async Task Dashboards_are_created_refreshed_and_read()
     {
         await using var services = LiveSettings.CreateServices();

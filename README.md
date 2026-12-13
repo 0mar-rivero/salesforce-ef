@@ -698,6 +698,23 @@ class PipelineRow
 }
 ```
 
+A matrix report's cells are read by their group down and across (a null group is the total):
+
+```csharp
+var id = await reports.CreateReportAsync(new SalesforceReportMetadata("Accounts by industry and type", "AccountList")
+{
+    Format = SalesforceReportFormat.Matrix,
+    DetailColumns = ["ACCOUNT.NAME"],
+    GroupingsDown = [new("INDUSTRY")],
+    GroupingsAcross = [new("TYPE")],
+    Aggregates = ["RowCount"]
+});
+var matrix = await reports.RunReportAsync(id);
+foreach (var industry in matrix.Groupings)
+foreach (var type in matrix.GroupingsAcross)
+    Console.WriteLine($"{industry.Label} / {type.Label}: {matrix.Cell(industry, type).Aggregates[0].As<int>()}");
+```
+
 Dashboards are read the same way: each component with its report's data, or why it has none.
 
 ```csharp

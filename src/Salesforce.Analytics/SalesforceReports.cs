@@ -77,6 +77,87 @@ public sealed record SalesforceReportGrouping(
     string Key, string? Label, JsonElement Value, IReadOnlyList<SalesforceReportCell> Aggregates, IReadOnlyList<SalesforceReportRow> Rows,
     IReadOnlyList<SalesforceReportGrouping> Groupings);
 
+/// <summary>A matrix report's cell: its aggregates (by <see cref="SalesforceReportResult.AggregateNames"/>) and detail rows.</summary>
+public sealed record SalesforceReportMatrixCell(IReadOnlyList<SalesforceReportCell> Aggregates, IReadOnlyList<SalesforceReportRow> Rows);
+
+/// <summary>A report's format.</summary>
+public enum SalesforceReportFormat
+{
+    /// <summary>Rows, no groups.</summary>
+    Tabular,
+
+    /// <summary>Rows grouped down.</summary>
+    Summary,
+
+    /// <summary>Groups down and across, with a cell for each pair.</summary>
+    Matrix
+}
+
+/// <summary>A report's grouping: a column to group by.</summary>
+/// <param name="Name">The column's API name, e.g. <c>INDUSTRY</c>.</param>
+public sealed record SalesforceReportGroupingSpec([property: JsonPropertyName("name")] string Name)
+{
+    /// <summary><c>Asc</c> or <c>Desc</c>.</summary>
+    [JsonPropertyName("sortOrder")]
+    public string SortOrder { get; init; } = "Asc";
+
+    /// <summary>For a date column: <c>Day</c>, <c>Week</c>, <c>Month</c>, <c>Quarter</c>, <c>Year</c>, ...; <c>None</c> otherwise.</summary>
+    [JsonPropertyName("dateGranularity")]
+    public string DateGranularity { get; init; } = "None";
+}
+
+/// <summary>
+/// A new report's metadata for <see cref="ISalesforceReportsClient.CreateReportAsync"/>: what isn't set is left to
+/// Salesforce's defaults.
+/// </summary>
+/// <param name="Name">The report's name.</param>
+/// <param name="ReportType">The report type's API name, e.g. <c>AccountList</c> or <c>Opportunity</c>.</param>
+public sealed record SalesforceReportMetadata(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonIgnore] string ReportType)
+{
+    [JsonIgnore]
+    public SalesforceReportFormat Format { get; init; } = SalesforceReportFormat.Tabular;
+
+    [JsonPropertyName("reportFormat")]
+    public string ReportFormat => Format.ToString().ToUpperInvariant();
+
+    [JsonPropertyName("reportType")]
+    public IReadOnlyDictionary<string, string> ReportTypeReference => new Dictionary<string, string> { ["type"] = ReportType };
+
+    /// <summary>
+    /// The detail rows' columns, e.g. <c>ACCOUNT.NAME</c>. Left out, the report type's default columns, which mustn't
+    /// include the columns grouped by: for a grouped report, give them (an empty list for none).
+    /// </summary>
+    [JsonPropertyName("detailColumns"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? DetailColumns { get; init; }
+
+    [JsonPropertyName("groupingsDown"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SalesforceReportGroupingSpec>? GroupingsDown { get; init; }
+
+    /// <summary>A matrix report's columns.</summary>
+    [JsonPropertyName("groupingsAcross"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SalesforceReportGroupingSpec>? GroupingsAcross { get; init; }
+
+    /// <summary>The aggregates, e.g. <c>RowCount</c>, <c>s!AMOUNT</c> (sum), <c>a!AMOUNT</c> (average).</summary>
+    [JsonPropertyName("aggregates"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Aggregates { get; init; }
+
+    [JsonPropertyName("reportFilters"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SalesforceReportFilter>? Filters { get; init; }
+
+    /// <summary>How the filters combine, e.g. <c>1 AND (2 OR 3)</c>.</summary>
+    [JsonPropertyName("reportBooleanFilter"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BooleanFilter { get; init; }
+
+    /// <summary>The folder to save it in (the user's private reports by default).</summary>
+    [JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FolderId { get; init; }
+
+    [JsonPropertyName("description"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Description { get; init; }
+}
+
 /// <summary>The result of a report run.</summary>
 public sealed class SalesforceReportResult
 {
@@ -109,8 +190,12 @@ public sealed class SalesforceReportResult
         // Grand totals and rows are under T!T; a summary report's groups under 0!T, 1!T, ... (and 0_0!T for subgroups).
         Aggregates = Cells(factMap, "T!T", "aggregates");
         Groupings = Get(body, "groupingsDown", out var down) && Get(down, "groupings", out var groups)
-            ? Groups(groups, factMap)
+            ? Groups(groups, factMap, key => key + "!T")
             : [];
+        GroupingsAcross = Get(body, "groupingsAcross", out var across) && Get(across, "groupings", out var columns)
+            ? Groups(columns, factMap, key => "T!" + key)
+            : [];
+        _factMap = factMap;
 
         // A summary report's rows are under its innermost groups.
         Rows = Groupings.Count == 0 ? ReadRows(factMap, "T!T") : Leaves(Groupings).SelectMany(g => g.Rows).ToList();
@@ -137,6 +222,22 @@ public sealed class SalesforceReportResult
 
     /// <summary>A summary or matrix report's groups down, with their aggregates and rows.</summary>
     public IReadOnlyList<SalesforceReportGrouping> Groupings { get; }
+
+    /// <summary>A matrix report's groups across (its columns), with their totals.</summary>
+    public IReadOnlyList<SalesforceReportGrouping> GroupingsAcross { get; }
+
+    private readonly JsonElement _factMap;
+
+    /// <summary>
+    /// A matrix report's cell: the aggregates (and rows) of a group down and a group across, e.g. Energy accounts of type
+    /// Prospect. A null group stands for the total, so <c>Cell(energy, null)</c> is Energy's row total and
+    /// <c>Cell(null, null)</c> the grand total.
+    /// </summary>
+    public SalesforceReportMatrixCell Cell(SalesforceReportGrouping? down, SalesforceReportGrouping? across)
+    {
+        var key = (down?.Key ?? "T") + "!" + (across?.Key ?? "T");
+        return new SalesforceReportMatrixCell(Cells(_factMap, key, "aggregates"), ReadRows(_factMap, key));
+    }
 
     /// <summary>More detail rows matched than a run returns (2,000): narrow the filters, or use a SOQL or Bulk API query.</summary>
     public bool HasExceededRowLimit { get; }
@@ -233,15 +334,16 @@ public sealed class SalesforceReportResult
                 .ToList()
             : [];
 
-    private static List<SalesforceReportGrouping> Groups(JsonElement groupings, JsonElement factMap)
+    /// <param name="factKey">A group's key in the fact map: <c>0!T</c> for a group down, <c>T!0</c> for one across.</param>
+    private static List<SalesforceReportGrouping> Groups(JsonElement groupings, JsonElement factMap, Func<string, string> factKey)
         => groupings.ValueKind == JsonValueKind.Array
             ? groupings.EnumerateArray().Select(g =>
             {
                 var key = Text(g, "key") ?? "";
                 return new SalesforceReportGrouping(
                     key, Text(g, "label"), Get(g, "value", out var value) ? value.Clone() : default,
-                    Cells(factMap, key + "!T", "aggregates"), ReadRows(factMap, key + "!T"),
-                    Get(g, "groupings", out var sub) ? Groups(sub, factMap) : []);
+                    Cells(factMap, factKey(key), "aggregates"), ReadRows(factMap, factKey(key)),
+                    Get(g, "groupings", out var sub) ? Groups(sub, factMap, factKey) : []);
             }).ToList()
             : [];
 
@@ -340,8 +442,9 @@ public interface ISalesforceReportsClient
     Task<SalesforceReportResult> RunReportAsync(string reportId, SalesforceReportRunOptions? options = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Creates a report from its <c>reportMetadata</c> (name, <c>reportFormat</c>, <c>reportType</c>, <c>detailColumns</c>,
-    /// <c>groupingsDown</c>, <c>aggregates</c>, <c>reportFilters</c>, ...) and returns its Id.
+    /// Creates a report from its <c>reportMetadata</c> and returns its Id: a <see cref="SalesforceReportMetadata"/>, or any
+    /// object serialized as written (name, <c>reportFormat</c>, <c>reportType</c>, <c>detailColumns</c>, <c>groupingsDown</c>,
+    /// <c>aggregates</c>, <c>reportFilters</c>, ...).
     /// </summary>
     Task<string> CreateReportAsync(object reportMetadata, CancellationToken cancellationToken = default);
 

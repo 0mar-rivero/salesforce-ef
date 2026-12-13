@@ -371,6 +371,50 @@ public class ReportsTests
     }
 
     [Fact]
+    public async Task Matrix_reports_read_cells_by_group_down_and_across()
+    {
+        _respond = _ => Json("""
+            {"reportMetadata":{"id":"00O3","aggregates":["RowCount"],"detailColumns":[]},"reportExtendedMetadata":{},
+             "groupingsDown":{"groupings":[{"groupings":[],"key":"0","label":"Energy","value":"Energy"},{"groupings":[],"key":"1","label":"Media","value":"Media"}]},
+             "groupingsAcross":{"groupings":[{"groupings":[],"key":"0","label":"Prospect","value":"Prospect"},{"groupings":[],"key":"1","label":"Customer - Direct","value":"Customer - Direct"}]},
+             "factMap":{"0!0":{"aggregates":[{"label":"1","value":1}]},"0!1":{"aggregates":[{"label":"1","value":1}]},"1!0":{"aggregates":[{"label":"1","value":1}]},
+               "1!1":{"aggregates":[{"label":"0","value":0}]},"0!T":{"aggregates":[{"label":"2","value":2}]},"1!T":{"aggregates":[{"label":"1","value":1}]},
+               "T!0":{"aggregates":[{"label":"2","value":2}]},"T!1":{"aggregates":[{"label":"1","value":1}]},"T!T":{"aggregates":[{"label":"3","value":3}]}}}
+            """);
+
+        var result = await CreateClient().RunReportAsync("00O3");
+
+        var (energy, media) = (result.Groupings[0], result.Groupings[1]);
+        var (prospect, customer) = (result.GroupingsAcross[0], result.GroupingsAcross[1]);
+        Assert.Equal(["Prospect", "Customer - Direct"], result.GroupingsAcross.Select(g => g.Label));
+        Assert.Equal(1, result.Cell(energy, customer).Aggregates[0].As<int>());
+        Assert.Equal(0, result.Cell(media, customer).Aggregates[0].As<int>());
+        Assert.Equal(2, result.Cell(energy, null).Aggregates[0].As<int>());
+        Assert.Equal(2, result.Cell(null, prospect).Aggregates[0].As<int>());
+        Assert.Equal(2, prospect.Aggregates[0].As<int>());
+        Assert.Equal(3, result.Cell(null, null).Aggregates[0].As<int>());
+    }
+
+    [Fact]
+    public async Task Typed_metadata_is_sent_with_the_API_s_names_leaving_out_what_isn_t_set()
+    {
+        _respond = _ => Json("""{"reportMetadata":{"id":"00O9"}}""");
+
+        await CreateClient().CreateReportAsync(new SalesforceReportMetadata("Pipeline", "AccountList")
+        {
+            Format = SalesforceReportFormat.Matrix,
+            GroupingsDown = [new("INDUSTRY")],
+            GroupingsAcross = [new("TYPE") { SortOrder = "Desc" }],
+            Aggregates = ["RowCount"],
+            Filters = [new("ACCOUNT.NAME", "startsWith", "Ac")]
+        });
+
+        Assert.Equal(
+            """{"reportMetadata":{"name":"Pipeline","reportFormat":"MATRIX","reportType":{"type":"AccountList"},"groupingsDown":[{"name":"INDUSTRY","sortOrder":"Asc","dateGranularity":"None"}],"groupingsAcross":[{"name":"TYPE","sortOrder":"Desc","dateGranularity":"None"}],"aggregates":["RowCount"],"reportFilters":[{"column":"ACCOUNT.NAME","operator":"startsWith","value":"Ac"}]}}""",
+            _requests.Single().Body);
+    }
+
+    [Fact]
     public void The_client_registers_on_the_Salesforce_connection()
     {
         var services = new ServiceCollection();
