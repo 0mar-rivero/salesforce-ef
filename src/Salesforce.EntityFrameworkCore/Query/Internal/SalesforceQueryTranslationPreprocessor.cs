@@ -38,15 +38,18 @@ public class SalesforceQueryTranslationPreprocessor(
         // that keep their source's elements (Include("What").Include("Who") on an IQueryable<object>).
         private static Type? ElementType(Expression source)
         {
-            var type = source.Type.GetInterfaces().Append(source.Type)
-                .FirstOrDefault(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IQueryable<>))
-                ?.GetGenericArguments()[0];
+            var type = QueryableElementType(source.Type);
             return type == typeof(object)
                    && source is MethodCallExpression { Arguments: [var inner, ..] } call
-                   && call.Method.ReturnType == call.Method.GetParameters()[0].ParameterType
+                   && QueryableElementType(call.Method.GetParameters()[0].ParameterType) == typeof(object)
                 ? ElementType(inner)
                 : type;
         }
+
+        private static Type? QueryableElementType(Type type)
+            => type.GetInterfaces().Append(type)
+                .FirstOrDefault(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IQueryable<>))
+                ?.GetGenericArguments()[0];
 
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {

@@ -435,6 +435,87 @@ public class SalesforcePolymorphicTests
 
         var error = Assert.Throws<InvalidOperationException>(() => context.Model);
         Assert.Contains("needs a string property 'Nope'", error.Message);
+        Assert.Contains("It's named by [ForeignKey]", error.Message);
+    }
+
+    [Fact]
+    public void ForeignKey_on_a_derived_type_names_a_base_type_s_lookup()
+    {
+        using var context = new DerivedKeyContext(new DbContextOptionsBuilder<DerivedKeyContext>().UseSalesforce(_client).Options);
+
+        Assert.Equal(["LinkedRecordId", "LinkedRecordId"], context.Model.FindEntityType(typeof(DerivedVisit))!.GetForeignKeys().Select(fk => fk.Properties.Single().Name));
+    }
+
+    [Fact]
+    public void ForeignKey_attributes_naming_different_properties_fail_clearly()
+    {
+        using var context = new ConflictingKeyContext(new DbContextOptionsBuilder<ConflictingKeyContext>().UseSalesforce(_client).Options);
+
+        var error = Assert.Throws<InvalidOperationException>(() => context.Model);
+        Assert.Contains("is marked [ForeignKey(\"RegardingId\")], but 'RegardingRecordId' is marked [ForeignKey(\"Regarding\")]", error.Message);
+    }
+
+    [Fact]
+    public void A_polymorphic_lookup_s_relationship_name_can_be_configured_on_its_foreign_key()
+    {
+        using var context = new RelationshipNameContext(new DbContextOptionsBuilder<RelationshipNameContext>().UseSalesforce(_client).Options);
+
+        Assert.StartsWith("SELECT Id, Regarding__c, TYPEOF Related_Record__r WHEN Account THEN", context.Visits.Include(v => v.Regarding).ToQueryString());
+    }
+
+    [Fact]
+    public void String_includes_of_a_loosely_typed_query_find_the_entity_type_under_other_operators()
+    {
+        using var context = new NamedKeyContext(new DbContextOptionsBuilder<NamedKeyContext>().UseSalesforce(_client).Options);
+        IQueryable<object> visits = context.Visits;
+
+        var soql = visits.OrderBy(v => ((Visit)v).Id).Include("Regarding").ToQueryString();
+
+        Assert.Contains("TYPEOF Regarding__r WHEN Account THEN", soql);
+    }
+
+    private class DerivedKeyContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<DerivedVisit> Visits => Set<DerivedVisit>();
+    }
+
+    private class ConflictingKeyContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<ConflictingVisit> Visits => Set<ConflictingVisit>();
+    }
+
+    private class RelationshipNameContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Visit> Visits => Set<Visit>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Visit>().Property(v => v.RegardingRecordId).HasSalesforceRelationshipName("Related_Record__r");
+    }
+
+    /// <summary>The lookup on a base class, its foreign key on the derived entity type.</summary>
+    public abstract class VisitBase
+    {
+        public string Id { get; set; } = null!;
+
+        public TaskWhat Linked { get; set; }
+    }
+
+    public class DerivedVisit : VisitBase
+    {
+        [System.ComponentModel.DataAnnotations.Schema.ForeignKey(nameof(Linked))]
+        public string? LinkedRecordId { get; set; }
+    }
+
+    public class ConflictingVisit
+    {
+        public string Id { get; set; } = null!;
+        public string? RegardingId { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.ForeignKey(nameof(Regarding))]
+        public string? RegardingRecordId { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.ForeignKey(nameof(RegardingId))]
+        public TaskWhat Regarding { get; set; }
     }
 
     private class NamedKeyContext(DbContextOptions options) : DbContext(options)

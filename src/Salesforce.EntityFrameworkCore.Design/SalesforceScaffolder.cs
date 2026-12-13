@@ -995,6 +995,16 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             }
         }
 
+        // A polymorphic lookup has no navigation: its relationship name goes on its foreign key.
+        foreach (var polymorphic in entity.Polymorphic)
+        {
+            if (polymorphic.ForeignKey.Field.RelationshipName is { } relationshipName
+                && !string.Equals(InferredParentRelationship(polymorphic.ForeignKey.Field.Name), relationshipName, StringComparison.OrdinalIgnoreCase))
+            {
+                yield return $"b.Property(e => e.{polymorphic.ForeignKey.Name}).HasSalesforceRelationshipName({CSharpNames.StringLiteral(relationshipName)});";
+            }
+        }
+
         // Children through a polymorphic lookup (Account.Tasks through Task.What): configured from this side, since the
         // child's side is a union property rather than a navigation.
         foreach (var collection in entity.Collections.Where(c => c.IsPolymorphic))

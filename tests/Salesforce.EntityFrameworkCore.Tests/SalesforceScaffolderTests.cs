@@ -624,10 +624,16 @@ public class SalesforceScaffolderTests
             new SalesforceObjectDescription("Note__c",
             [
                 IdField,
-                new("Regarding__c", "reference", RelationshipName: "Regarding__r", ReferenceTo: ["Account", "Contact"])
+                new("Regarding__c", "reference", RelationshipName: "Regarding__r", ReferenceTo: ["Account", "Contact"]),
+                new("Linked__c", "reference", RelationshipName: "Linked_Record__r", ReferenceTo: ["Account", "Contact"])
             ]),
             Account, Contact
         ], new SalesforceScaffoldingOptions { Objects = [], UseApiNames = true, ContextName = "ApiNotesContext" });
+
+        // A relationship name that isn't the field's (Linked__c → Linked_Record__r) is configured on the foreign key.
+        var context = files.Single(f => f.FileName == "ApiNotesContext.cs").Content;
+        Assert.Contains("b.Property(e => e.Linked__c).HasSalesforceRelationshipName(\"Linked_Record__r\");", context);
+        Assert.DoesNotContain("e.Regarding__c).HasSalesforceRelationshipName", context);
 
         var note = files.Single(f => f.FileName == "Note__c.cs").Content;
         Assert.Contains("public string? Regarding__c { get; set; }", note);
@@ -635,9 +641,10 @@ public class SalesforceScaffolderTests
         Assert.Contains(" Regarding__r { get; set; }", note);
         Assert.DoesNotContain("Skipped", note);
 
-        await using var context = CreateContext(Compile(files), "SalesforceModels.ApiNotesContext");
-        var notes = (IQueryable<object>)context.GetType().GetProperty("Notes__c")!.GetValue(context)!;
+        await using var compiled = CreateContext(Compile(files), "SalesforceModels.ApiNotesContext");
+        var notes = (IQueryable<object>)compiled.GetType().GetProperty("Notes__c")!.GetValue(compiled)!;
         Assert.Contains("TYPEOF Regarding__r WHEN Account THEN", notes.Include("Regarding__r").ToQueryString());
+        Assert.Contains("TYPEOF Linked_Record__r WHEN Account THEN", notes.Include("Linked_Record__r").ToQueryString());
     }
 
         [Fact]

@@ -128,26 +128,42 @@ public sealed class SalesforcePolymorphicProperty
     /// </summary>
     private static string ForeignKeyName(PropertyInfo property)
     {
-        if (property.GetCustomAttribute<ForeignKeyAttribute>() is { } attribute)
+        var lookup = $"{property.ReflectedType?.Name}.{property.Name}";
+
+        // Properties marked [ForeignKey("What")], declared on the entity type or any of its base types (private ones too).
+        var pointing = new List<string>();
+        for (var type = property.ReflectedType; type != null && type != typeof(object); type = type.BaseType)
         {
-            return attribute.Name.Contains(',', StringComparison.Ordinal)
-                ? throw new InvalidOperationException(
-                    $"[ForeignKey(\"{attribute.Name}\")] on the polymorphic lookup '{property.DeclaringType?.Name}.{property.Name}' names several "
-                    + "properties; a lookup's foreign key is one string property holding the parent's Id.")
-                : attribute.Name.Trim();
+            pointing.AddRange(type.GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+                .Where(p => p.Name != property.Name && p.GetCustomAttribute<ForeignKeyAttribute>()?.Name.Trim() == property.Name)
+                .Select(p => p.Name)
+                .Where(name => !pointing.Contains(name)));
         }
 
-        var pointing = property.DeclaringType!
-            .GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-            .Where(p => p != property && p.GetCustomAttribute<ForeignKeyAttribute>()?.Name.Trim() == property.Name)
-            .ToList();
-        return pointing switch
+        if (pointing.Count > 1)
         {
-            [] => property.Name + "Id",
-            [var foreignKey] => foreignKey.Name,
-            _ => throw new InvalidOperationException(
-                $"Several properties ({string.Join(", ", pointing.Select(p => p.Name))}) are marked [ForeignKey(\"{property.Name}\")] for the "
-                + $"polymorphic lookup '{property.DeclaringType?.Name}.{property.Name}'; mark the one holding the parent's Id."),
-        };
+            throw new InvalidOperationException(
+                $"Several properties ({string.Join(", ", pointing)}) are marked [ForeignKey(\"{property.Name}\")] for the polymorphic lookup "
+                + $"'{lookup}'; mark the one holding the parent's Id.");
+        }
+
+        if (property.GetCustomAttribute<ForeignKeyAttribute>() is { } attribute)
+        {
+            var name = attribute.Name.Trim();
+            if (name.Contains(',', StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"[ForeignKey(\"{attribute.Name}\")] on the polymorphic lookup '{lookup}' names several properties; a lookup's foreign key is one "
+                    + "string property holding the parent's Id.");
+            }
+
+            return pointing is [var other] && other != name
+                ? throw new InvalidOperationException(
+                    $"The polymorphic lookup '{lookup}' is marked [ForeignKey(\"{name}\")], but '{other}' is marked [ForeignKey(\"{property.Name}\")]; "
+                    + "keep the one that names the property holding the parent's Id.")
+                : name;
+        }
+
+        return pointing is [var foreignKey] ? foreignKey : property.Name + "Id";
     }
 }
