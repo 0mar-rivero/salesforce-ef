@@ -31,14 +31,18 @@ public sealed class SalesforceDotnetEfDesignTimeServices : IDesignTimeServices
 /// Connection string keys: <c>DomainUrl</c> and <c>ClientId</c>, and <c>Username</c> and <c>PrivateKeyFile</c> for the JWT
 /// bearer flow; the client credentials flow's secret is read from <c>SALESFORCE_CLIENT_SECRET</c>, never from the
 /// connection string. Options: <c>ApiVersion</c>, <c>AllCustom</c>, <c>Enums</c>, <c>RecordTypes</c>,
-/// <c>FlatAddresses</c>, <c>ConcurrencyTokens</c> (<c>true</c>/<c>false</c>). Regenerating keeps edited files (see
-/// <see cref="SalesforceScaffoldedFiles"/>), unless <c>--force</c>.
+/// <c>FlatAddresses</c>, <c>ConcurrencyTokens</c>, <c>Merge</c> (<c>true</c>/<c>false</c>). Regenerating keeps edited
+/// files (see <see cref="SalesforceScaffoldedFiles"/>), unless <c>--force</c>; with <c>Merge=true</c>, the new code is merged
+/// into them.
 /// </remarks>
 public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffolder
 {
     private readonly Func<SalesforceConfig, (ISalesforceClient Client, IDisposable Owner)> _createClient;
     private readonly IOperationReporter? _reporter;
     private readonly IDesignTimeConnectionStringResolver? _connectionStrings;
+
+    // Merge=true in the connection string: the new code is merged into edited files when they're saved.
+    private bool _merge;
 
     /// <summary>For the EF Core tools: connection strings by name (<c>Name=ConnectionStrings:Salesforce</c>) and messages.</summary>
     public SalesforceReverseEngineerScaffolder(IOperationReporter reporter, IDesignTimeConnectionStringResolver connectionStrings)
@@ -94,6 +98,7 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
         }
 
         var allCustom = Flag("AllCustom", false);
+        _merge = Flag("Merge", false);
         var objects = databaseOptions.Tables.ToList();
         if (objects.Count == 0 && !allCustom)
         {
@@ -193,17 +198,28 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
         var files = new[] { scaffoldedModel.ContextFile! }.Concat(scaffoldedModel.AdditionalFiles)
             .Select(f => new ScaffoldedFile(f.Path, f.Code))
             .ToList();
-        IReadOnlyList<(string Path, ScaffoldedFileOutcome Outcome)> results;
+        IReadOnlyList<ScaffoldedFileResult> results;
         try
         {
-            results = SalesforceScaffoldedFiles.WriteAsync(files, directory, force: overwriteFiles).GetAwaiter().GetResult();
+            results = SalesforceScaffoldedFiles.WriteWithDetailsAsync(files, directory, overwriteFiles, writePartially: false, _merge, CancellationToken.None)
+                .GetAwaiter().GetResult();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             throw new OperationException($"Writing the files failed ({e.GetType().Name}): {e.Message}", e);
         }
 
-        foreach (var (path, _) in results.Where(r => r.Outcome == ScaffoldedFileOutcome.Stale))
+        foreach (var result in results.Where(r => r.Outcome == ScaffoldedFileOutcome.Merged))
+        {
+            _reporter?.WriteInformation($"Merged {result.Path}: added {string.Join(", ", result.Added)}.");
+        }
+
+        foreach (var result in results.Where(r => r.NotRegenerated.Count > 0 && r.Outcome is ScaffoldedFileOutcome.Merged or ScaffoldedFileOutcome.Unchanged))
+        {
+            _reporter?.WriteWarning($"{result.Path} has members the new code doesn't (kept; remove them if their fields are gone): {string.Join(", ", result.NotRegenerated)}.");
+        }
+
+        foreach (var (path, _, _, _) in results.Where(r => r.Outcome == ScaffoldedFileOutcome.Stale))
         {
             _reporter?.WriteWarning($"{path} was generated for this context earlier but not by this run (its object isn't scaffolded any more, or the context moved): delete it if it's not needed.");
         }
@@ -213,7 +229,11 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
         {
             throw new OperationException(
                 "Nothing was written: these files were edited since they were generated, or weren't generated, and regenerating only "
-                + "part of the model may not compile. Use --force to overwrite them:" + Environment.NewLine
+                + "part of the model may not compile. "
+                + (_merge
+                    ? "They couldn't be merged (they don't parse, or weren't generated): use --force to overwrite them:"
+                    : "Add Merge=true to the connection string to merge the new code into them, or use --force to overwrite them:")
+                + Environment.NewLine
                 + string.Join(Environment.NewLine, kept.Select(k => "  " + k.Path)));
         }
 

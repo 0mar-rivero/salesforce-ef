@@ -147,4 +147,37 @@ public class SalesforceDotnetEfScaffoldingTests
             Directory.Delete(directory, recursive: true);
         }
     }
+
+    [Fact]
+    public void Merge_in_the_connection_string_merges_the_new_code_into_edited_files()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "efcore-dotnet-ef-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var scaffolder = Scaffolder();
+            scaffolder.Save(Scaffold(scaffolder), directory, overwriteFiles: false);
+            var accountPath = Path.Combine(directory, "Account.cs");
+            File.WriteAllText(accountPath, File.ReadAllText(accountPath).Replace("    public string? Name { get; set; }", "    public string? Name { get; set; }\n\n    public string Display => Name ?? \"(none)\";"));
+
+            // The org gained a field.
+            _client.DescribeAsync("Account", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription("Account",
+            [
+                new("Id", "id", Nillable: false, Createable: false, Updateable: false),
+                new("Name", "string", Nillable: false),
+                new("Phone", "phone"),
+                new("BillingAddress", "address", Createable: false, Updateable: false),
+                new("BillingCity", "string", CompoundFieldName: "BillingAddress")
+            ]));
+            scaffolder.Save(Scaffold(scaffolder, Connection + ";Merge=true"), directory, overwriteFiles: false);
+
+            var account = File.ReadAllText(accountPath);
+            Assert.Contains("public string Display => Name ?? \"(none)\";", account);
+            Assert.Contains("public string? Phone { get; set; }", account);
+            _reporter.Received().WriteInformation(Arg.Is<string>(m => m.Contains("Merged") && m.Contains("Account.Phone")));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 }

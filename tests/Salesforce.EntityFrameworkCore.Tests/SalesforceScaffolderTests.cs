@@ -403,6 +403,204 @@ public class SalesforceScaffolderTests
         }
     }
 
+    private static SalesforceObjectDescription Invoice(bool changed) => new("Invoice__c",
+    [
+        IdField, .. SystemFields,
+        new("Name", "string", Nillable: false, Label: "Invoice Number"),
+        new("Amount__c", "currency", Custom: true),
+        new("Status__c", "picklist", Custom: true, PicklistValues: changed ? [new("Open"), new("Paid"), new("Overdue")] : [new("Open"), new("Paid")]),
+        .. changed
+            ? new SalesforceFieldDescription[]
+            {
+                new("Due_Date__c", "date", Custom: true),
+                new("Customer__c", "reference", RelationshipName: "Customer__r", ReferenceTo: ["Customer__c"], Custom: true)
+            }
+            : [new("Notes__c", "textarea", Custom: true)]
+    ]);
+
+    private static readonly SalesforceObjectDescription Customer = new("Customer__c", [IdField, .. SystemFields, new("Name", "string", Nillable: false)]);
+
+    private static readonly SalesforceObjectDescription Payment = new("Payment__c",
+        [IdField, .. SystemFields, new("Name", "string", Nillable: false), new("Paid_On__c", "date", Custom: true)]);
+
+    private static IReadOnlyList<ScaffoldedFile> Billing(bool changed)
+        => SalesforceScaffolder.Generate(changed ? [Invoice(true), Customer, Payment] : [Invoice(false), Customer],
+            new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true, ContextName = "BillingContext", Namespace = "Billing" });
+
+    [Fact]
+    public async Task Merging_adds_the_org_s_changes_to_edited_files_and_keeps_the_edits()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "efcore-scaffold-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await SalesforceScaffoldedFiles.WriteAsync(Billing(false), directory);
+
+            // Edited: a property's type, a method, an enum's last value without its comma, and a configuration line.
+            var invoicePath = Path.Combine(directory, "Invoice.cs");
+            await File.WriteAllTextAsync(invoicePath, (await File.ReadAllTextAsync(invoicePath))
+                .Replace("public decimal? Amount { get; set; }", "public decimal Amount { get; set; }")
+                .Replace("    public string? Notes { get; set; }", "    public string? Notes { get; set; }\n\n    public bool IsLarge() => Amount > 1000m;\n\n    public string Label => Name + \" \" + Amount;")
+                .Replace("    Paid,", "    Paid"));
+            var contextPath = Path.Combine(directory, "BillingContext.cs");
+            await File.WriteAllTextAsync(contextPath, (await File.ReadAllTextAsync(contextPath))
+                .Replace("            b.Property(e => e.Status).HasSalesforceFieldName(\"Status__c\");",
+                    "            b.Property(e => e.Status).HasSalesforceFieldName(\"Status__c\");\n            b.Property(e => e.Name).HasMaxLength(80);"));
+
+            // The org changed: a date and a lookup on invoices, a picklist value, a new object, a field gone.
+            var regenerated = Billing(true);
+            var results = (await SalesforceScaffoldedFiles.WriteWithDetailsAsync(regenerated, directory, false, false, merge: true, CancellationToken.None))
+                .ToDictionary(r => Path.GetFileName(r.Path));
+
+            Assert.Equal(ScaffoldedFileOutcome.Merged, results["Invoice.cs"].Outcome);
+            Assert.Equal(ScaffoldedFileOutcome.Merged, results["BillingContext.cs"].Outcome);
+            Assert.Equal(ScaffoldedFileOutcome.Written, results["Payment.cs"].Outcome);
+            Assert.Equal(["Invoice.DueDate", "Invoice.CustomerId", "Invoice.Customer", "InvoiceStatus.Overdue"], results["Invoice.cs"].Added);
+            Assert.Equal(["Invoice.Notes"], results["Invoice.cs"].NotRegenerated);
+            Assert.Equal(
+                ["BillingContext.Payments", "Invoice.DueDate configuration", "Invoice.CustomerId configuration", "Invoice.Customer configuration", "Payment configuration"],
+                results["BillingContext.cs"].Added);
+
+            var invoice = await File.ReadAllTextAsync(invoicePath);
+            Assert.Contains("public decimal Amount { get; set; }", invoice);
+            Assert.Contains("public bool IsLarge() => Amount > 1000m;", invoice);
+            Assert.Contains("public string? Notes { get; set; }", invoice);
+            Assert.Contains("public DateOnly? DueDate { get; set; }", invoice);
+            Assert.Contains("    Paid,\n    Overdue,".ReplaceLineEndings(), invoice.ReplaceLineEndings());
+            var context = await File.ReadAllTextAsync(contextPath);
+            Assert.Contains("b.Property(e => e.Name).HasMaxLength(80);", context);
+            Assert.Contains("b.HasOne(e => e.Customer).WithMany().HasForeignKey(e => e.CustomerId);", context);
+            Assert.Contains("modelBuilder.Entity<Payment>(b =>", context);
+            Assert.True(context.IndexOf("modelBuilder.Entity<Payment>", StringComparison.Ordinal) < context.IndexOf("OnModelCreatingPartial(modelBuilder);", StringComparison.Ordinal));
+
+            // Still edited (not overwritten by the next run without merge), and it compiles into a working model.
+            Assert.Equal((true, true), SalesforceScaffoldedFiles.Inspect(invoice));
+            var merged = Directory.GetFiles(directory).Select(f => new ScaffoldedFile(Path.GetFileName(f), File.ReadAllText(f))).ToList();
+            await using var compiled = CreateContext(Compile(merged), "Billing.BillingContext");
+            var invoices = (IQueryable<object>)compiled.GetType().GetProperty("Invoices")!.GetValue(compiled)!;
+            var soql = invoices.Include("Customer").ToQueryString();
+            Assert.Contains("Due_Date__c", soql);
+            Assert.Contains("Customer__r.", soql);
+
+            // Merging again adds nothing.
+            var again = await SalesforceScaffoldedFiles.WriteWithDetailsAsync(regenerated, directory, false, false, merge: true, CancellationToken.None);
+            Assert.All(again.Where(r => r.Path.EndsWith("Invoice.cs") || r.Path.EndsWith("BillingContext.cs")), r => Assert.Equal(ScaffoldedFileOutcome.Unchanged, r.Outcome));
+            Assert.Equal(invoice, await File.ReadAllTextAsync(invoicePath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Merged_flags_values_get_bits_of_their_own()
+    {
+        IReadOnlyList<ScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
+            [new SalesforceObjectDescription("Lead", [IdField, new("Regions__c", "multipicklist", Custom: true, PicklistValues: values.Select(v => new SalesforcePicklistValue(v)).ToList())])],
+            new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true, ContextName = "LeadsContext" });
+        var directory = Path.Combine(Path.GetTempPath(), "efcore-scaffold-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await SalesforceScaffoldedFiles.WriteAsync(Generate("A", "B"), directory);
+            var leadPath = Path.Combine(directory, "Lead.cs");
+            await File.WriteAllTextAsync(leadPath, (await File.ReadAllTextAsync(leadPath)).Replace("public partial class Lead\n{", "public partial class Lead\n{\n    // mine").Replace("public partial class Lead\r\n{", "public partial class Lead\r\n{\r\n    // mine"));
+
+            // The org removed A and added C: generated, C takes B's bit and B takes A's.
+            await SalesforceScaffoldedFiles.WriteAsync(Generate("B", "C"), directory, false, false, merge: true);
+
+            var lead = await File.ReadAllTextAsync(leadPath);
+            Assert.Contains("A = 1L << 0,", lead);
+            Assert.Contains("B = 1L << 1,", lead);
+            Assert.Contains("C = 1L << 2,", lead);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Merging_configures_what_the_context_doesn_t_yet_and_keeps_edited_lines()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "efcore-scaffold-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await SalesforceScaffoldedFiles.WriteAsync(Billing(false), directory);
+            var contextPath = Path.Combine(directory, "BillingContext.cs");
+            await File.WriteAllTextAsync(contextPath, (await File.ReadAllTextAsync(contextPath))
+                .Replace("b.Property(e => e.Status).HasSalesforceFieldName(\"Status__c\");", "b.Property(e => e.Status).HasSalesforceFieldName(\"Status__c\").IsRequired();"));
+
+            // An earlier run wrote the entities (--keep-edited) but kept the edited context: its members are on disk already.
+            await SalesforceScaffoldedFiles.WriteAsync(Billing(true), directory, writePartially: true);
+            Assert.Contains("DueDate", await File.ReadAllTextAsync(Path.Combine(directory, "Invoice.cs")));
+
+            await SalesforceScaffoldedFiles.WriteAsync(Billing(true), directory, false, false, merge: true);
+
+            var context = await File.ReadAllTextAsync(contextPath);
+            Assert.Contains("b.Property(e => e.DueDate).HasSalesforceFieldName(\"Due_Date__c\");", context);
+            Assert.Contains("b.HasOne(e => e.Customer).WithMany().HasForeignKey(e => e.CustomerId);", context);
+
+            // The edited line is the only one for Status.
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(context, @"e => e\.Status\)"));
+            Assert.Contains(".IsRequired();", context);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Members_moved_to_a_partial_class_aren_t_merged_back()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "efcore-scaffold-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await SalesforceScaffoldedFiles.WriteAsync(Billing(false), directory);
+            var invoicePath = Path.Combine(directory, "Invoice.cs");
+            await File.WriteAllTextAsync(invoicePath, (await File.ReadAllTextAsync(invoicePath)).Replace("public decimal? Amount", "public decimal Amount"));
+            await File.WriteAllTextAsync(Path.Combine(directory, "InvoiceExtensions.cs"),
+                "using System;\n\nnamespace Billing;\n\npublic partial class Invoice\n{\n    public DateOnly? DueDate { get; set; }\n}\n");
+
+            var results = (await SalesforceScaffoldedFiles.WriteWithDetailsAsync(Billing(true), directory, false, false, merge: true, CancellationToken.None))
+                .ToDictionary(r => Path.GetFileName(r.Path));
+
+            Assert.DoesNotContain("Invoice.DueDate", results["Invoice.cs"].Added);
+            Assert.Contains("Invoice.CustomerId", results["Invoice.cs"].Added);
+            var merged = Directory.GetFiles(directory).Select(f => new ScaffoldedFile(Path.GetFileName(f), File.ReadAllText(f))).ToList();
+            await using var compiled = CreateContext(Compile(merged), "Billing.BillingContext");
+            var invoices = (IQueryable<object>)compiled.GetType().GetProperty("Invoices")!.GetValue(compiled)!;
+            Assert.Contains("Due_Date__c", invoices.ToQueryString());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task An_edited_file_that_doesn_t_parse_is_kept_as_it_is()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "efcore-scaffold-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await SalesforceScaffoldedFiles.WriteAsync(Billing(false), directory);
+            var invoicePath = Path.Combine(directory, "Invoice.cs");
+            var broken = (await File.ReadAllTextAsync(invoicePath)).Replace("public string? Notes { get; set; }", "public string? Notes { get; set; ");
+            await File.WriteAllTextAsync(invoicePath, broken);
+
+            var results = (await SalesforceScaffoldedFiles.WriteAsync(Billing(true), directory, false, false, merge: true)).ToDictionary(r => Path.GetFileName(r.Path), r => r.Outcome);
+
+            Assert.Equal(ScaffoldedFileOutcome.SkippedEdited, results["Invoice.cs"]);
+            Assert.Equal(ScaffoldedFileOutcome.NotWritten, results["BillingContext.cs"]);
+            Assert.Equal(broken, await File.ReadAllTextAsync(invoicePath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Files_of_older_versions_and_other_contexts_are_recognized()
     {

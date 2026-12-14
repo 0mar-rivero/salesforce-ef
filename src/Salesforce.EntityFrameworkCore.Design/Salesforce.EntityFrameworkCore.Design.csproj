@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Salesforce.EntityFrameworkCore.Tests" />
+    <InternalsVisibleTo Include="salesforce-ef" />
   </ItemGroup>
 
   <ItemGroup>
