@@ -189,13 +189,20 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     {
         lock (Org.Lock)
         {
+            var snapshot = Org.Snapshot();
             try
             {
                 return Task.FromResult(write());
             }
             catch (InMemorySaveException e)
             {
+                Org.Restore(snapshot);
                 return Task.FromException<T>(new SalesforceApiException((System.Net.HttpStatusCode)e.Status, [new SalesforceError(e.ErrorCode, e.Message)], null));
+            }
+            catch
+            {
+                Org.Restore(snapshot);
+                throw;
             }
         }
     }
@@ -215,6 +222,12 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
                 catch (InMemorySaveException e)
                 {
                     results.Add(new SalesforceRecordResult(null, false, [new SalesforceError(e.ErrorCode, e.Message)]));
+                }
+                catch
+                {
+                    // Not Salesforce's failure (a rule that throws): nothing of the request stays.
+                    Org.Restore(snapshot);
+                    throw;
                 }
             }
 
@@ -258,6 +271,11 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
                 {
                     failed = true;
                     responses.Add(Error(request.ReferenceId, e.Status, e.ErrorCode, e.Message));
+                }
+                catch
+                {
+                    Org.Restore(snapshot);
+                    throw;
                 }
             }
 
@@ -334,7 +352,12 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
         switch (matches.Count)
         {
             case 0:
-                fields[externalIdField] = externalIdValue;
+                // The body's value keeps its type (a number); the URL's text otherwise.
+                if (!fields.ContainsKey(externalIdField) || fields[externalIdField] == null)
+                {
+                    fields[externalIdField] = externalIdValue;
+                }
+
                 return (Org.Insert(objectName, fields), true);
             case 1:
                 return (Org.Update(objectName, matches[0].Id, fields, ifUnmodifiedSince), false);

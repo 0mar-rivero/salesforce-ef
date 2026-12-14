@@ -149,6 +149,41 @@ public class InMemoryOrgTests
     }
 
     [Fact]
+    public async Task Failed_requests_leave_nothing_behind_and_don_t_move_the_clock()
+    {
+        // A rule reading a field the record doesn't have sees null.
+        _org.AddValidationRule("Contact", c => c["Email"] is null ? "Email is required" : null);
+        var client = _org.Client;
+
+        await Assert.ThrowsAsync<Salesforce.SalesforceApiException>(() => client.CreateAsync("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe" }));
+        var id = await client.CreateAsync("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        Assert.Equal("2026-06-15T12:00:01.000+0000", _org.Find(id)!["CreatedDate"]);
+
+        // A rule that throws (not a save failure) still rolls the request back.
+        _org.AddValidationRule("Lead", _ => throw new InvalidOperationException("broken rule"));
+        await using var context = CreateContext();
+        context.Accounts.Add(new Account { Name = "Rolled back" });
+        context.Add(new Lead { LastName = "X" });
+        await Assert.ThrowsAnyAsync<Exception>(() => context.SaveChangesAsync());
+        Assert.DoesNotContain(_org.Records("Account"), r => (string?)r["Name"] == "Rolled back");
+
+        // Audit fields can't be written, whatever their case.
+        await client.UpdateAsync("Account", id, new Dictionary<string, object?> { ["createdDate"] = "2000-01-01T00:00:00.000+0000" });
+        Assert.Equal("2026-06-15T12:00:01.000+0000", _org.Find(id)!["CreatedDate"]);
+    }
+
+    [Fact]
+    public async Task NEXT_N_DAYS_starts_tomorrow_as_in_Salesforce()
+    {
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Today", ["CloseDate"] = "2026-06-15" });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Tomorrow", ["CloseDate"] = "2026-06-16" });
+        await using var context = CreateContext();
+
+        Assert.Equal(["Tomorrow"], await context.Opportunities.Where(o => o.CloseDate == EF.Functions.DateLiteral("NEXT_N_DAYS:7")).Select(o => o.Name).ToListAsync());
+        Assert.Equal(["Today"], await context.Opportunities.Where(o => o.CloseDate == EF.Functions.DateLiteral("TODAY")).Select(o => o.Name).ToListAsync());
+    }
+
+    [Fact]
     public async Task What_the_org_doesn_t_model_fails_clearly()
     {
         await using var context = CreateContext();
@@ -163,6 +198,8 @@ public class InMemoryOrgTests
     {
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<Contact> Contacts => Set<Contact>();
+        public DbSet<Opportunity> Opportunities => Set<Opportunity>();
+        public DbSet<Lead> Leads => Set<Lead>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -188,6 +225,19 @@ public class InMemoryOrgTests
     }
 
     private class PartnerAccount : Account;
+
+    private class Opportunity
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public DateTime? CloseDate { get; set; }
+    }
+
+    private class Lead
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+    }
 
     private class Contact
     {

@@ -270,7 +270,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 "LAST_YEAR" => (year.AddYears(-1), year),
                 "NEXT_YEAR" => (year.AddYears(1), year.AddYears(2)),
                 "LAST_N_DAYS" => (today.AddDays(-n), today.AddDays(1)),
-                "NEXT_N_DAYS" => (today, today.AddDays(n + 1)),
+                "NEXT_N_DAYS" => (today.AddDays(1), today.AddDays(n + 1)),
                 "N_DAYS_AGO" => (today.AddDays(-n), today.AddDays(-n + 1)),
                 "LAST_N_MONTHS" => (month.AddMonths(-n), month),
                 "NEXT_N_MONTHS" => (month.AddMonths(1), month.AddMonths(n + 1)),

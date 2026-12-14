@@ -49,14 +49,17 @@ public sealed class InMemorySalesforceOrg
     /// <summary>The org as an <see cref="ISalesforceClient"/> (used by <c>UseSalesforceInMemory</c>).</summary>
     public ISalesforceClient Client { get; }
 
-    /// <summary>The org's clock: the time of the last write (UTC, whole seconds).</summary>
+    /// <summary>
+    /// The org's clock (UTC, whole seconds): the current time (or the last write's, if later), or for a fixed start, the
+    /// last write's. Date literals (<c>TODAY</c>, <c>THIS_MONTH</c>) are evaluated on it.
+    /// </summary>
     public DateTime Now
     {
         get
         {
             lock (_lock)
             {
-                return _now;
+                return _realTime && Truncate(DateTime.UtcNow) is var now && now > _now ? now : _now;
             }
         }
     }
@@ -88,8 +91,8 @@ public sealed class InMemorySalesforceOrg
 
     /// <summary>
     /// Adds a rule that saves of <paramref name="objectName"/> must pass, like a validation rule: it gets the record's fields
-    /// after the change, and returns the error message to fail the save with (<c>FIELD_CUSTOM_VALIDATION_EXCEPTION</c>), or
-    /// null. E.g. <c>org.AddValidationRule("Account", a =&gt; a["Name"] is null ? "Name is required" : null)</c>.
+    /// after the change (a field it doesn't have reads as null), and returns the error message to fail the save with
+    /// (<c>FIELD_CUSTOM_VALIDATION_EXCEPTION</c>), or null. E.g. <c>org.AddValidationRule("Account", a =&gt; a["Name"] is null ? "Name is required" : null)</c>.
     /// </summary>
     public void AddValidationRule(string objectName, Func<IReadOnlyDictionary<string, object?>, string?> rule)
     {
@@ -194,24 +197,21 @@ public sealed class InMemorySalesforceOrg
 
     internal Record Insert(string objectName, Dictionary<string, JsonNode?> fields, bool validate = true)
     {
-        var timestamp = Tick();
-        var id = fields.TryGetValue("Id", out var given) && given?.GetValue<string>() is { Length: > 0 } explicitId ? explicitId : NewId(objectName);
-        if (_byId.ContainsKey(id))
+        var id = fields.TryGetValue("Id", out var given) && given is JsonValue value && value.GetValueKind() == JsonValueKind.String
+                                                                     && value.GetValue<string>() is { Length: > 0 } explicitId
+            ? explicitId
+            : null;
+        if (id != null && _byId.ContainsKey(id))
         {
             throw new InMemorySaveException(400, "DUPLICATE_VALUE", $"duplicate value found: Id duplicates value on record with id: {id}");
         }
 
-        var record = new Record(objectName, id);
-        record.Fields["Id"] = id;
-        record.Fields["CreatedDate"] = timestamp;
-        record.Fields["LastModifiedDate"] = timestamp;
-        record.Fields["SystemModstamp"] = timestamp;
-        record.Fields["IsDeleted"] = false;
-        foreach (var (key, value) in fields)
+        var record = new Record(objectName, id ?? "pending");
+        foreach (var (key, field) in fields)
         {
-            if (!string.Equals(key, "Id", StringComparison.OrdinalIgnoreCase))
+            if (!AuditFields.Contains(key))
             {
-                record.Fields[key] = value?.DeepClone();
+                record.Fields[key] = field?.DeepClone();
             }
         }
 
@@ -220,13 +220,22 @@ public sealed class InMemorySalesforceOrg
             Validate(record);
         }
 
+        // Only a record that's saved takes an Id and a time.
+        var timestamp = Tick();
+        record = Rename(record, id ?? NewId(objectName));
+        record.Fields["Id"] = record.Id;
+        record.Fields["CreatedDate"] = timestamp;
+        record.Fields["LastModifiedDate"] = timestamp;
+        record.Fields["SystemModstamp"] = timestamp;
+        record.Fields["IsDeleted"] = false;
+
         if (!_objects.TryGetValue(objectName, out var records))
         {
             _objects[objectName] = records = new Dictionary<string, Record>(StringComparer.Ordinal);
         }
 
-        records[id] = record;
-        _byId[id] = record;
+        records[record.Id] = record;
+        _byId[record.Id] = record;
         return record;
     }
 
@@ -238,7 +247,7 @@ public sealed class InMemorySalesforceOrg
         var updated = record.Clone();
         foreach (var (key, value) in fields)
         {
-            if (key is not ("Id" or "CreatedDate" or "LastModifiedDate" or "SystemModstamp" or "IsDeleted"))
+            if (!AuditFields.Contains(key))
             {
                 updated.Fields[key] = value?.DeepClone();
             }
@@ -272,6 +281,23 @@ public sealed class InMemorySalesforceOrg
             ? record
             : throw new InMemorySaveException(404, "NOT_FOUND", "The requested resource does not exist");
 
+    /// <summary>Fields Salesforce sets itself, whatever a request sends (in any case).</summary>
+    private static readonly HashSet<string> AuditFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Id", "CreatedDate", "LastModifiedDate", "SystemModstamp", "IsDeleted"
+    };
+
+    private static Record Rename(Record record, string id)
+    {
+        var renamed = new Record(record.ObjectName, id);
+        foreach (var (key, value) in record.Fields)
+        {
+            renamed.Fields[key] = value;
+        }
+
+        return renamed;
+    }
+
     private static void CheckUnmodified(Record record, string? ifUnmodifiedSince)
     {
         if (ifUnmodifiedSince == null)
@@ -293,7 +319,8 @@ public sealed class InMemorySalesforceOrg
             return;
         }
 
-        var fields = record.Snapshot();
+        // A field the record doesn't have reads as null, as in a formula.
+        var fields = new NullForMissing(record.Snapshot());
         foreach (var rule in rules)
         {
             if (rule(fields) is { } message)
@@ -364,6 +391,19 @@ public sealed class InMemorySalesforceOrg
             JsonValueKind.Number => node.GetValue<decimal>(),
             _ => node.ToJsonString()
         };
+}
+
+/// <summary>A record's fields, where a field it doesn't have reads as null.</summary>
+internal sealed class NullForMissing(IReadOnlyDictionary<string, object?> fields) : IReadOnlyDictionary<string, object?>
+{
+    public object? this[string key] => fields.TryGetValue(key, out var value) ? value : null;
+    public IEnumerable<string> Keys => fields.Keys;
+    public IEnumerable<object?> Values => fields.Values;
+    public int Count => fields.Count;
+    public bool ContainsKey(string key) => fields.ContainsKey(key);
+    public bool TryGetValue(string key, out object? value) => fields.TryGetValue(key, out value);
+    public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() => fields.GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 }
 
 /// <summary>A save the in-memory org refuses, as Salesforce would: the HTTP status and error.</summary>
