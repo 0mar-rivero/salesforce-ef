@@ -47,7 +47,7 @@ public class GraphQLTests
             """);
         var graphql = services.GetRequiredService<ISalesforceGraphQLClient>();
 
-        var response = await graphql.ExecuteAsync("query accounts($First: Int) { uiapi { query { Account(first: $First) { ... } } } }", new { First = 1 });
+        var response = await graphql.ExecuteAsync("query accounts($First: Int) { uiapi { query { Account(first: $First) { ... } } } }", new Dictionary<string, object?> { ["First"] = 1 });
 
         using (var sent = JsonDocument.Parse(_body!))
         {

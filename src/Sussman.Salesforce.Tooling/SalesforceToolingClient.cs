@@ -50,7 +50,7 @@ public sealed record SalesforceAnonymousApexResult(
     [property: JsonPropertyName("column")] int Column = -1);
 
 /// <summary><see cref="ISalesforceToolingClient"/> over the REST endpoints of the Tooling API.</summary>
-public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforceToolingClient
+public sealed partial class SalesforceToolingClient(HttpClient httpClient) : ISalesforceToolingClient
 {
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
     public ISalesforceUserContext? UserContext { get; init; }
@@ -70,7 +70,7 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, next);
             using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
-            var page = await SalesforceHttp.ReadJsonAsync<QueryPage>(response, sync: false, cancellationToken).ConfigureAwait(false)
+            var page = await SalesforceHttp.ReadJsonAsync<QueryPage>(response, sync: false, Read, cancellationToken).ConfigureAwait(false)
                        ?? throw new InvalidOperationException("Received an empty tooling query result from Salesforce.");
             records.AddRange(page.Records ?? throw new InvalidOperationException("A tooling query result had no records."));
             next = page is { Done: false, NextRecordsUrl: { Length: > 0 } url } ? url : null;
@@ -84,10 +84,10 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
         ArgumentNullException.ThrowIfNull(record);
         using var request = new HttpRequestMessage(HttpMethod.Post, $"tooling/sobjects/{SalesforceHttp.EscapeSegment(type)}/")
         {
-            Content = JsonContent.Create(record, record.GetType(), options: AsWritten)
+            Content = JsonContent.Create(record, AsWritten.GetTypeInfo(record.GetType()))
         };
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
-        var created = await SalesforceHttp.ReadJsonAsync<CreateResult>(response, sync: false, cancellationToken).ConfigureAwait(false);
+        var created = await SalesforceHttp.ReadJsonAsync<CreateResult>(response, sync: false, Read, cancellationToken).ConfigureAwait(false);
         return created?.Id ?? throw new InvalidOperationException($"Salesforce didn't return the new {type}'s Id.");
     }
 
@@ -96,7 +96,7 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
         ArgumentNullException.ThrowIfNull(fields);
         using var request = new HttpRequestMessage(HttpMethod.Patch, $"tooling/sobjects/{SalesforceHttp.EscapeSegment(type)}/{SalesforceHttp.EscapeSegment(id)}")
         {
-            Content = JsonContent.Create(fields, fields.GetType(), options: AsWritten)
+            Content = JsonContent.Create(fields, AsWritten.GetTypeInfo(fields.GetType()))
         };
         using var _ = await SendAsync(request, cancellationToken).ConfigureAwait(false);
     }
@@ -115,7 +115,7 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
         // A GET that runs code: never resent, even after a timeout.
         request.Options.Set(SalesforceRequestOptions.NoRetry, true);
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
-        return await SalesforceHttp.ReadJsonAsync<SalesforceAnonymousApexResult>(response, sync: false, cancellationToken).ConfigureAwait(false)
+        return await SalesforceHttp.ReadJsonAsync<SalesforceAnonymousApexResult>(response, sync: false, Read, cancellationToken).ConfigureAwait(false)
                ?? throw new InvalidOperationException("Received an empty anonymous Apex result from Salesforce.");
     }
 
@@ -158,7 +158,7 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
         if (body != null)
         {
             // Content as given (multipart deployments), otherwise JSON.
-            request.Content = body as HttpContent ?? JsonContent.Create(body, body.GetType(), options: AsWritten);
+            request.Content = body as HttpContent ?? JsonContent.Create(body, AsWritten.GetTypeInfo(body.GetType()));
         }
 
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
@@ -173,7 +173,15 @@ public sealed class SalesforceToolingClient(HttpClient httpClient) : ISalesforce
     }
 
     /// <summary>Field names as written (<c>FullName</c>, <c>Metadata</c>): no camel-casing.</summary>
-    private static readonly JsonSerializerOptions AsWritten = new();
+    // Source-generated metadata (trimmed and Native AOT apps); records and fields as written (Tooling names are PascalCase).
+    internal static readonly JsonSerializerOptions AsWritten = SalesforceJson.Options(ToolingJsonContext.Default);
+    internal static readonly JsonSerializerOptions Read = SalesforceJson.Options(ToolingJsonContext.Default, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+    [JsonSerializable(typeof(QueryPage))]
+    [JsonSerializable(typeof(CreateResult))]
+    [JsonSerializable(typeof(SalesforceAnonymousApexResult))]
+    [JsonSerializable(typeof(List<SalesforceDeployFailure>))]
+    private sealed partial class ToolingJsonContext : JsonSerializerContext;
 
     private sealed record QueryPage(
         [property: JsonPropertyName("done")] bool Done,

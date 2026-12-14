@@ -22,8 +22,7 @@ public static class SalesforceServiceCollectionExtensions
         public SalesforceBuilder AddSalesforce(string configSectionName = "Salesforce")
         {
             services.AddOptions<SalesforceConfig>()
-                .BindConfiguration(configSectionName)
-                .ValidateDataAnnotations();
+                .BindConfiguration(configSectionName);
 
             return services.AddSalesforceCore();
         }
@@ -34,8 +33,7 @@ public static class SalesforceServiceCollectionExtensions
             ArgumentNullException.ThrowIfNull(configure);
 
             services.AddOptions<SalesforceConfig>()
-                .Configure(configure)
-                .ValidateDataAnnotations();
+                .Configure(configure);
 
             return services.AddSalesforceCore();
         }
@@ -56,6 +54,7 @@ public static class SalesforceServiceCollectionExtensions
             services.TryAddKeyedScoped<ISalesforceAuthenticator, JwtBearerAuthenticator>(nameof(AuthenticationFlowType.JwtBearer));
 
             services.AddHybridCache();
+            services.TryAddSingleton<Microsoft.Extensions.Caching.Hybrid.IHybridCacheSerializer<Sussman.Salesforce.Authentication.SalesforceToken>, SalesforceJson.TokenSerializer>();
             services.TryAddScoped<ISalesforceTokenProvider, SalesforceTokenProvider>();
             services.TryAddSingleton<SalesforceApiLimits>();
             services.TryAddSingleton(sp => new SalesforceClientMetrics(

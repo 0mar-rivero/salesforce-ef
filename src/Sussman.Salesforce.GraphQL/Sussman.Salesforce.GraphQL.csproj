@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Sussman.Salesforce.GraphQL</PackageId>
+    <IsAotCompatible>true</IsAotCompatible>
     <Description>A Salesforce GraphQL API client: queries of several objects, their parents and children, filters, ordering, paging and aggregates in one request, with the results' records flattened.</Description>
   </PropertyGroup>
 

@@ -83,7 +83,9 @@ public static class SalesforceMetadataDeployExtensions
         }
 
         using var content = new MultipartFormDataContent();
-        content.Add(new StringContent(JsonSerializer.Serialize(new { deployOptions }), Encoding.UTF8, "application/json"), "json");
+        content.Add(new StringContent(
+            JsonSerializer.Serialize(new Dictionary<string, object?> { ["deployOptions"] = deployOptions }, SalesforceToolingClient.AsWritten.Info<Dictionary<string, object?>>()),
+            Encoding.UTF8, "application/json"), "json");
         var file = new ByteArrayContent(zipStream.ToArray());
         file.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
         content.Add(file, "file", "deploy.zip");
@@ -110,7 +112,7 @@ public static class SalesforceMetadataDeployExtensions
             {
                 var failures = result.TryGetProperty("details", out var details) && details.ValueKind == JsonValueKind.Object
                                && details.TryGetProperty("componentFailures", out var componentFailures) && componentFailures.ValueKind == JsonValueKind.Array
-                    ? componentFailures.Deserialize<List<SalesforceDeployFailure>>() ?? []
+                    ? componentFailures.Deserialize(SalesforceToolingClient.AsWritten.Info<List<SalesforceDeployFailure>>()) ?? []
                     : [];
                 // Apex test failures and coverage warnings (with a test level) fail a deployment too.
                 if (result.TryGetProperty("details", out var testDetails) && testDetails.ValueKind == JsonValueKind.Object

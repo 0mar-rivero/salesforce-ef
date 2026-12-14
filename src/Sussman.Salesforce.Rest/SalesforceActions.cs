@@ -13,11 +13,9 @@ public sealed record SalesforceActionResult(
     /// <summary>An output value (a Flow's output variable, an action's result field) read as <typeparamref name="T"/>; default if absent.</summary>
     public T? GetOutput<T>(string name)
         => OutputValues != null && OutputValues.TryGetValue(name, out var value) && value.ValueKind != JsonValueKind.Null
-            ? value.Deserialize<T>(WebJson)
+            // Case-insensitive, as Apex-defined types and records are usually cased differently from C# properties.
+            ? value.Deserialize(SalesforceClient.WebJson.Info<T>())
             : default;
-
-    // Case-insensitive, as Apex-defined types and records are usually cased differently from C# properties.
-    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 }
 
 /// <summary>Why an invocable action failed for one input.</summary>

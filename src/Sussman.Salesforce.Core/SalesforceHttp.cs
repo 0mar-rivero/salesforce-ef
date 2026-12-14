@@ -45,17 +45,18 @@ internal static class SalesforceHttp
         return response;
     }
 
-    /// <summary>Reads a JSON response body.</summary>
-    public static async ValueTask<T?> ReadJsonAsync<T>(HttpResponseMessage response, bool sync, CancellationToken cancellationToken)
+    /// <summary>Reads a JSON response body, with <paramref name="options"/>' metadata (a client package's: see <see cref="SalesforceJson"/>).</summary>
+    public static async ValueTask<T?> ReadJsonAsync<T>(HttpResponseMessage response, bool sync, JsonSerializerOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(response);
+        var info = options.Info<T>();
         if (!sync)
         {
-            return await response.Content.ReadFromJsonAsync<T>(cancellationToken).ConfigureAwait(false);
+            return await response.Content.ReadFromJsonAsync(info, cancellationToken).ConfigureAwait(false);
         }
 
         using var stream = response.Content.ReadAsStream(cancellationToken);
-        return JsonSerializer.Deserialize<T>(stream);
+        return JsonSerializer.Deserialize(stream, info);
     }
 
     /// <summary>Escapes one URL path segment (an object name, a record Id), which must not be blank.</summary>

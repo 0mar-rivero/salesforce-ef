@@ -76,7 +76,7 @@ public class JwtBearerAuthenticator(
             ["sub"] = username,
             ["aud"] = audience,
             ["exp"] = now.Add(AssertionLifetime).ToUnixTimeSeconds()
-        }));
+        }, SalesforceJson.Write.Info<Dictionary<string, object>>()));
 
         using var rsa = RSA.Create();
         try

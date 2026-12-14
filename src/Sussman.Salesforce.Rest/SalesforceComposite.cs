@@ -34,7 +34,7 @@ public sealed record SalesforceCompositeSubresponse(
     /// <summary>Errors returned for a failed operation.</summary>
     public IReadOnlyList<SalesforceError> Errors
         => !IsSuccess && Body.ValueKind == JsonValueKind.Array
-            ? Body.Deserialize<List<SalesforceError>>() ?? []
+            ? Body.Deserialize(SalesforceJson.Write.Info<List<SalesforceError>>()) ?? []
             : [];
 
     /// <summary>

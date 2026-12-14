@@ -29,7 +29,7 @@ public static class SalesforceKeyedServiceCollectionExtensions
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(configSectionName);
             var builder = services.AddKeyedSalesforceCore(key);
-            builder.Services.AddOptions<SalesforceConfig>().BindConfiguration(configSectionName).ValidateDataAnnotations();
+            builder.Services.AddOptions<SalesforceConfig>().BindConfiguration(configSectionName);
             return builder;
         }
 
@@ -38,7 +38,7 @@ public static class SalesforceKeyedServiceCollectionExtensions
         {
             ArgumentNullException.ThrowIfNull(configure);
             var builder = services.AddKeyedSalesforceCore(key);
-            builder.Services.AddOptions<SalesforceConfig>().Configure(configure).ValidateDataAnnotations();
+            builder.Services.AddOptions<SalesforceConfig>().Configure(configure);
             return builder;
         }
 

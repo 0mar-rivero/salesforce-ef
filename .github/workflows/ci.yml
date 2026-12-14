@@ -69,6 +69,15 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
+      # The API clients as trimmed and Native AOT apps run them: their JSON from source-generated metadata alone, with
+      # reflection-based serialization off. (After packing: this rebuilds the test project with the switch.)
+      - name: Client tests without reflection-based JSON
+        run: >
+          dotnet test tests/Sussman.Salesforce.Tests --configuration Release
+          -p:JsonSerializerIsReflectionEnabledByDefault=false
+          --logger "trx;LogFilePrefix=no-reflection"
+          --results-directory TestResults
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4

@@ -45,8 +45,8 @@ public class ToolingTests
         _respond = request => request.Method == HttpMethod.Post ? Json("""{"id":"01p1","success":true}""") : new HttpResponseMessage(HttpStatusCode.NoContent);
         var tooling = CreateClient();
 
-        var id = await tooling.CreateAsync("ApexClass", new { Name = "Echo", Body = "public class Echo {}" });
-        await tooling.UpdateAsync("ApexClass", id, new { Body = "public class Echo { }" });
+        var id = await tooling.CreateAsync("ApexClass", new Dictionary<string, object?> { ["Name"] = "Echo", ["Body"] = "public class Echo {}" });
+        await tooling.UpdateAsync("ApexClass", id, new Dictionary<string, object?> { ["Body"] = "public class Echo { }" });
         await tooling.DeleteAsync("ApexClass", id);
 
         Assert.Equal("01p1", id);

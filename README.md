@@ -1137,6 +1137,22 @@ builder.EnrichSalesforceDbContext<ReportingContext>();
 
 The reference passes the connection string `Flow=ClientCredentials;DomainUrl="...";ClientId="...";ClientSecret="..."` (`ConnectionStrings:salesforce`); outside an AppHost, set it yourself (the JWT bearer flow: `Flow=JwtBearer;Username=...;PrivateKeyFile=...`), or leave it out and use the `Salesforce` configuration section as without Aspire. Its values apply over that section, which keeps the other settings (resilience, API version). `AddSalesforceClient("salesforce")` (`Sussman.Aspire.Salesforce`) does the same for the API clients without EF Core and returns the builder for more of them (`.AddBulkClient()`, `.AddPubSubClient()`). Both register the `salesforce` health check and add the clients' traces and metrics to OpenTelemetry; turn either off with `Aspire:Salesforce:DisableHealthChecks`, `DisableTracing` or `DisableMetrics` (or the `configureSettings` callback). `AddSalesforceClient` and `AddSalesforceDbContext` are over the app's default connection: further calls with its name reuse it (with one health check), and another name fails. Other connections go beside it with the `Keyed` methods, each with its own `salesforce-{name}` check. `samples/Sussman.Aspire.Salesforce.AppHost.Sample` runs the web API sample this way.
 
+## Trimming and Native AOT
+
+The API clients (`Sussman.Salesforce.*`: Core, REST, Bulk, Pub/Sub, Tooling, GraphQL, Analytics) are trimming- and Native AOT-compatible (`IsAotCompatible`). Their JSON comes from source-generated metadata, so a trimmed or AOT app (a worker, a function) can use them without reflection. The EF Core provider isn't, as EF Core itself isn't.
+
+- **Your own types:** where the clients take or return your types, they use reflection only where it's enabled (not in a trimmed or AOT app). This covers an Apex REST body or result (`CallApexAsync<T>`), an action's output (`GetOutput<T>`), a GraphQL variables object, a Tooling record, and report rows. In a trimmed or AOT app, pass and read JSON instead:
+
+  ```csharp
+  var body = JsonContent.Create(order, MyJsonContext.Default.Order);          // your source-generated metadata
+  var result = await client.CallApexAsync<JsonElement>(HttpMethod.Post, "orders", body);
+  var created = result.Deserialize(MyJsonContext.Default.OrderResult);
+  ```
+
+  Dictionaries of values, `JsonElement` and `JsonNode` work everywhere, as do report rows (`RowsAs<T>` keeps `T`'s properties).
+- **Build warnings:** HybridCache, which caches tokens, reports trim warnings of its own default serializer. The clients register a source-generated one for their tokens, so those warnings don't affect them.
+- **CI:** the client tests also run with reflection-based JSON off, as these apps run them.
+
 ## Logging and diagnostics
 
 The provider logs through EF Core's logging (`LogTo`, `ILoggerFactory`, diagnostic listeners):
