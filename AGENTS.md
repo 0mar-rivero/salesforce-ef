@@ -7,7 +7,7 @@ This repository is intended to become an Entity Framework Core provider for Sale
 ## Current State
 
 - Solution file: `salesforce-ef.slnx`
-- Current project: `SalesforceEFCore`
+- Projects: the API clients `Sussman.Salesforce.*`, the provider `Sussman.EntityFrameworkCore.Salesforce` (and `.Design`, `.Tool`, `.PubSub`, `.Testing`), the Aspire integrations `Sussman.Aspire.*.Salesforce`, the tests `Sussman.Salesforce.Tests` and `Sussman.EntityFrameworkCore.Salesforce.Tests`. Package IDs, assemblies and namespaces match; extension methods on EF Core, DI and hosting types go in the conventional `Microsoft.*` (and `Aspire.Hosting`) namespaces.
 - Target framework: `net10.0`
 - Nullable reference types and implicit usings are enabled.
 
@@ -15,23 +15,23 @@ This repository is intended to become an Entity Framework Core provider for Sale
 
 Use separate projects for the Salesforce transport/client layer, the EF Core provider layer, and their tests:
 
-- `Salesforce.Core`, `Salesforce.Rest`, `Salesforce.Bulk`, `Salesforce.PubSub`, `Salesforce.Tooling`, `Salesforce.Analytics` (and one package per further Salesforce API)
+- `Sussman.Salesforce.Core`, `Sussman.Salesforce.Rest`, `Sussman.Salesforce.Bulk`, `Sussman.Salesforce.PubSub`, `Sussman.Salesforce.Tooling`, `Sussman.Salesforce.Analytics` (and one package per further Salesforce API)
   - Core owns configuration, authentication, the HTTP pipeline (API versioning, retries, limits, telemetry) and error mapping; each API package owns one Salesforce API (REST, Bulk API 2.0, Pub/Sub, ...) and registers its client on `services.AddSalesforce()`.
   - Should not reference EF Core.
-- `SalesforceEFCore`
+- `Sussman.EntityFrameworkCore.Salesforce`
   - Owns EF Core provider integration, query translation, type mapping, migrations behavior if supported, change tracking/write behavior, and `DbContextOptionsBuilder` extensions.
   - May depend on the API packages it uses.
-- `Salesforce.Tests`
+- `Sussman.Salesforce.Tests`
   - Unit and integration-style tests for the Salesforce client layer.
   - Prefer mocked HTTP handlers for deterministic behavior.
-- `SalesforceEFCore.Tests`
+- `Sussman.EntityFrameworkCore.Salesforce.Tests`
   - Provider tests for model building, query translation, generated SOQL, type mapping, and save behavior.
 
 Consider adding these later if the project grows:
 
-- `SalesforceEFCore.Abstractions`
+- `Sussman.EntityFrameworkCore.Salesforce.Abstractions`
   - Only if shared public contracts become necessary and are stable enough to justify a separate package.
-- `SalesforceEFCore.Design`
+- `Sussman.EntityFrameworkCore.Salesforce.Design`
   - Only if EF Core design-time services are needed for tooling integration.
 - `samples/`
   - Small runnable examples showing connection setup, entity configuration, querying, and writes.
@@ -51,7 +51,7 @@ Consider adding these later if the project grows:
 - Use mocked `HttpMessageHandler` or equivalent test infrastructure for API tests.
 - **Specification Tests**: Use the EF Core specification test suite for long-term compatibility. 
     - Base classes are in `Microsoft.EntityFrameworkCore.Specification.Tests`.
-    - Infrastructure is in `tests/Salesforce.EntityFrameworkCore.Tests/TestUtilities`.
+    - Infrastructure is in `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/TestUtilities`.
     - Implement new test classes by inheriting from `*QueryTestBase` and using `NorthwindQuerySalesforceFixture`.
     - Note: Navigations are currently ignored in `OnModelCreating` to focus on flat entity queries.
 - Put live Salesforce tests behind an explicit opt-in environment variable and document required environment variables before adding them.

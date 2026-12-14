@@ -16,10 +16,7 @@ The consumer key and secret come from a Connected App (or External Client App) w
 
 ```csharp
 // Program.cs
-using Microsoft.EntityFrameworkCore;
-using Salesforce;
-using Salesforce.EntityFrameworkCore;
-using Salesforce.Rest;
+using Microsoft.EntityFrameworkCore;   // UseSalesforce; AddSalesforce is in Microsoft.Extensions.DependencyInjection
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSalesforce().AddRestClient();          // the "Salesforce" configuration section
@@ -63,21 +60,31 @@ Classes map to objects by name and properties to fields (`Industry`, or `HasSale
 
 | Package | Namespace | Contents |
 | --- | --- | --- |
-| `Sussman.EntityFrameworkCore.Salesforce` | `Salesforce.EntityFrameworkCore` | The EF Core provider: translates LINQ to SOQL and saves changes through the sObject REST API (and the Bulk API). |
-| `Sussman.EntityFrameworkCore.Salesforce.Design` | `Salesforce.EntityFrameworkCore.Design` | Scaffolding entities and a `DbContext` from the org's metadata. |
+| `Sussman.EntityFrameworkCore.Salesforce` | `Sussman.EntityFrameworkCore.Salesforce` | The EF Core provider: translates LINQ to SOQL and saves changes through the sObject REST API (and the Bulk API). |
+| `Sussman.EntityFrameworkCore.Salesforce.Design` | `Sussman.EntityFrameworkCore.Salesforce.Design` | Scaffolding entities and a `DbContext` from the org's metadata. |
 | `Sussman.EntityFrameworkCore.Salesforce.Tool` | | The `salesforce-ef` command-line tool for scaffolding. |
-| `Sussman.Salesforce.Core` | `Salesforce`, `Salesforce.Authentication`, `Salesforce.Configuration` | What every API client shares: configuration, authentication (client credentials, JWT bearer, the signed-in user), the HTTP pipeline (retries, timeouts, API limits, tracing and metrics) and errors. |
-| `Sussman.Salesforce.Rest` | `Salesforce.Rest` | The REST API client: SOQL and SOSL, records, Composite and Collections APIs, describe, limits, files; and a health check. |
-| `Sussman.Salesforce.Bulk` | `Salesforce.Bulk` | The Bulk API 2.0 client: ingest jobs for millions of records. |
-| `Sussman.Salesforce.Tooling` | `Salesforce.Tooling` | The Tooling API client: tooling queries and records (custom fields, Apex classes), enabling Change Data Capture, field access through permission sets, anonymous Apex. |
-| `Sussman.Salesforce.GraphQL` | `Salesforce.GraphQL` | The GraphQL API client: queries of several objects with parents, children, filters, paging and aggregates in one request, with the records flattened. |
-| `Sussman.Salesforce.Analytics` | `Salesforce.Analytics` | The Reports and Dashboards API client: list, create and run reports (with filters, synchronously or asynchronously), and read their rows, groups and totals, or map rows onto your own classes; refresh and read dashboards. |
-| `Sussman.Salesforce.PubSub` | `Salesforce.PubSub` | The Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events, publish Platform Events. |
-| `Sussman.EntityFrameworkCore.Salesforce.PubSub` | `Salesforce.EntityFrameworkCore` | Change Data Capture as typed entity changes: `context.Accounts.SubscribeChangesAsync()`. |
-| `Sussman.EntityFrameworkCore.Salesforce.Testing` | `Salesforce.EntityFrameworkCore.Testing` | An in-memory org for tests: `options.UseSalesforceInMemory(org)` runs the same queries and saves against seeded records. |
-| `Sussman.Aspire.Salesforce` | `Salesforce.Aspire` | The .NET Aspire client integration: `builder.AddSalesforceClient("salesforce")` registers the API clients from the connection string, with a health check, tracing and metrics. |
-| `Sussman.Aspire.EntityFrameworkCore.Salesforce` | `Salesforce.EntityFrameworkCore.Aspire` | The same for the provider: `builder.AddSalesforceDbContext<CrmContext>("salesforce")`. |
-| `Sussman.Aspire.Hosting.Salesforce` | `Salesforce.Aspire.Hosting` | The AppHost resource: `builder.AddSalesforce("salesforce")`, the org's connection as parameters, for projects to reference. |
+| `Sussman.Salesforce.Core` | `Sussman.Salesforce`, `Sussman.Salesforce.Authentication`, `Sussman.Salesforce.Configuration` | What every API client shares: configuration, authentication (client credentials, JWT bearer, the signed-in user), the HTTP pipeline (retries, timeouts, API limits, tracing and metrics) and errors. |
+| `Sussman.Salesforce.Rest` | `Sussman.Salesforce.Rest` | The REST API client: SOQL and SOSL, records, Composite and Collections APIs, describe, limits, files; and a health check. |
+| `Sussman.Salesforce.Bulk` | `Sussman.Salesforce.Bulk` | The Bulk API 2.0 client: ingest jobs for millions of records. |
+| `Sussman.Salesforce.Tooling` | `Sussman.Salesforce.Tooling` | The Tooling API client: tooling queries and records (custom fields, Apex classes), enabling Change Data Capture, field access through permission sets, anonymous Apex. |
+| `Sussman.Salesforce.GraphQL` | `Sussman.Salesforce.GraphQL` | The GraphQL API client: queries of several objects with parents, children, filters, paging and aggregates in one request, with the records flattened. |
+| `Sussman.Salesforce.Analytics` | `Sussman.Salesforce.Analytics` | The Reports and Dashboards API client: list, create and run reports (with filters, synchronously or asynchronously), and read their rows, groups and totals, or map rows onto your own classes; refresh and read dashboards. |
+| `Sussman.Salesforce.PubSub` | `Sussman.Salesforce.PubSub` | The Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events, publish Platform Events. |
+| `Sussman.EntityFrameworkCore.Salesforce.PubSub` | `Sussman.EntityFrameworkCore.Salesforce` | Change Data Capture as typed entity changes: `context.Accounts.SubscribeChangesAsync()`. |
+| `Sussman.EntityFrameworkCore.Salesforce.Testing` | `Sussman.EntityFrameworkCore.Salesforce.Testing` | An in-memory org for tests: `options.UseSalesforceInMemory(org)` runs the same queries and saves against seeded records. |
+| `Sussman.Aspire.Salesforce` | `Sussman.Aspire.Salesforce` | The .NET Aspire client integration: `builder.AddSalesforceClient("salesforce")` registers the API clients from the connection string, with a health check, tracing and metrics. |
+| `Sussman.Aspire.EntityFrameworkCore.Salesforce` | `Sussman.Aspire.EntityFrameworkCore.Salesforce` | The same for the provider: `builder.AddSalesforceDbContext<CrmContext>("salesforce")`. |
+| `Sussman.Aspire.Hosting.Salesforce` | `Sussman.Aspire.Hosting.Salesforce` | The AppHost resource: `builder.AddSalesforce("salesforce")`, the org's connection as parameters, for projects to reference. |
+
+Package IDs, assemblies and namespaces match (`Sussman.*`). As is usual for EF Core providers and Aspire integrations, the entry points are in the namespaces you already import:
+- **`Microsoft.EntityFrameworkCore`:** `UseSalesforce`, the model configuration (`ToSalesforceObject`, `HasSalesforceFieldName`, ...), `EF.Functions`, and the query and `DatabaseFacade` extensions.
+- **`Microsoft.Extensions.DependencyInjection`:** `AddSalesforce`, `AddRestClient` and the other clients, and the health check.
+- **`Microsoft.Extensions.Hosting`:** the Aspire client integrations.
+- **`Aspire.Hosting`:** the AppHost resource.
+
+The types (configuration, clients, results) are in the `Sussman.*` namespaces above.
+
+**Breaking change before the first release:** code built from this repository earlier used `Salesforce.*` namespaces (`Salesforce.EntityFrameworkCore`, `Salesforce.Rest`, ...). Switch them to the `Sussman.*` ones in the table, and drop the usings that only brought in the entry points: those now come with `Microsoft.EntityFrameworkCore` and `Microsoft.Extensions.DependencyInjection`. The `dotnet ef dbcontext scaffold` provider argument is `Sussman.EntityFrameworkCore.Salesforce`.
 
 None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection:
 
@@ -189,10 +196,10 @@ salesforce-ef scaffold --objects Account,Contact,Opportunity,Task,Invoice__c --o
 salesforce-ef scaffold --objects "Account,Billing_*__c,!*__Share" --all-custom --output Models
 ```
 
-Or with the EF Core tools, in a project that references `Sussman.EntityFrameworkCore.Salesforce.Design` and `Microsoft.EntityFrameworkCore.Design`: the provider is the assembly `Salesforce.EntityFrameworkCore`, the objects are the `--table` values (patterns too), and the connection string names the org (the secret is still read from `SALESFORCE_CLIENT_SECRET`):
+Or with the EF Core tools, in a project that references `Sussman.EntityFrameworkCore.Salesforce.Design` and `Microsoft.EntityFrameworkCore.Design`: the provider is the assembly `Sussman.EntityFrameworkCore.Salesforce`, the objects are the `--table` values (patterns too), and the connection string names the org (the secret is still read from `SALESFORCE_CLIENT_SECRET`):
 
 ```powershell
-dotnet ef dbcontext scaffold "DomainUrl=https://acme.my.salesforce.com;ClientId=..." Salesforce.EntityFrameworkCore `
+dotnet ef dbcontext scaffold "DomainUrl=https://acme.my.salesforce.com;ClientId=..." Sussman.EntityFrameworkCore.Salesforce `
     --table Account --table Contact --table "Invoice*__c" -o Models -c CrmContext --namespace Crm.Models
 ```
 
@@ -381,7 +388,7 @@ Saving a parent and its new children in one `SaveChanges` works: the children re
 
 ### 5. Samples
 
-`samples/Salesforce.EntityFrameworkCore.Sample` is a runnable console app over Account, Contact and Opportunity: configuration from user secrets, the org check, includes, aggregates and filtering through relationships. With `--write` it also creates, updates and bulk-deletes its own records (use a sandbox). `samples/Salesforce.Client.Sample` uses the REST client on its own. `samples/Salesforce.EntityFrameworkCore.Events.Sample` is a hosted app that prints Account changes (Change Data Capture, optionally through a managed subscription) and receives and publishes a Platform Event; `--setup` enables Change Data Capture and deploys the event. `samples/Salesforce.EntityFrameworkCore.WebApi.Sample` is a small ASP.NET Core API over Accounts and their Contacts: paging and search, an account with its contacts in one query, creates, updates checked for concurrency (409 on a conflicting change), deletes, a health check, the org check at startup, and Salesforce's failures as HTTP problems (409, 422 for a rejected record, 503 when the API allocation is used up). `samples/Salesforce.Aspire.AppHost.Sample` runs it from a .NET Aspire AppHost, with the org as a resource.
+`samples/Sussman.EntityFrameworkCore.Salesforce.Sample` is a runnable console app over Account, Contact and Opportunity: configuration from user secrets, the org check, includes, aggregates and filtering through relationships. With `--write` it also creates, updates and bulk-deletes its own records (use a sandbox). `samples/Sussman.Salesforce.Client.Sample` uses the REST client on its own. `samples/Sussman.EntityFrameworkCore.Salesforce.Events.Sample` is a hosted app that prints Account changes (Change Data Capture, optionally through a managed subscription) and receives and publishes a Platform Event; `--setup` enables Change Data Capture and deploys the event. `samples/Sussman.EntityFrameworkCore.Salesforce.WebApi.Sample` is a small ASP.NET Core API over Accounts and their Contacts: paging and search, an account with its contacts in one query, creates, updates checked for concurrency (409 on a conflicting change), deletes, a health check, the org check at startup, and Salesforce's failures as HTTP problems (409, 422 for a rejected record, 503 when the API allocation is used up). `samples/Sussman.Aspire.Salesforce.AppHost.Sample` runs it from a .NET Aspire AppHost, with the org as a resource.
 
 ## Querying
 
@@ -984,17 +991,17 @@ Queries cover filters, ordering and paging, projections (parent paths, child col
 In an Aspire AppHost, the org is a resource whose connection projects reference:
 
 ```csharp
-// AppHost (Sussman.Aspire.Hosting.Salesforce; using Salesforce.Aspire.Hosting;)
+// AppHost (Sussman.Aspire.Hosting.Salesforce; AddSalesforce is in Aspire.Hosting)
 var salesforce = builder.AddSalesforce("salesforce");   // parameters salesforce-domain-url, -client-id, -client-secret (secret)
 builder.AddDotnetProject("api", "../Api/Api.csproj").WithReference(salesforce);
 ```
 
 ```csharp
-// The project (Sussman.Aspire.EntityFrameworkCore.Salesforce; using Salesforce.EntityFrameworkCore.Aspire;)
+// The project (Sussman.Aspire.EntityFrameworkCore.Salesforce; AddSalesforceDbContext is in Microsoft.Extensions.Hosting)
 builder.AddSalesforceDbContext<CrmContext>("salesforce", configureSalesforce: s => s.UseBulkApi());
 ```
 
-The reference passes the connection string `Flow=ClientCredentials;DomainUrl="...";ClientId="...";ClientSecret="..."` (`ConnectionStrings:salesforce`); outside an AppHost, set it yourself (the JWT bearer flow: `Flow=JwtBearer;Username=...;PrivateKeyFile=...`), or leave it out and use the `Salesforce` configuration section as without Aspire. Its values apply over that section, which keeps the other settings (resilience, API version). `AddSalesforceClient("salesforce")` (`Sussman.Aspire.Salesforce`) does the same for the API clients without EF Core and returns the builder for more of them (`.AddBulkClient()`, `.AddPubSubClient()`). Both register the `salesforce` health check and add the clients' traces and metrics to OpenTelemetry; turn either off with `Aspire:Salesforce:DisableHealthChecks`, `DisableTracing` or `DisableMetrics` (or the `configureSettings` callback). An app has one Salesforce connection: further clients and contexts reuse it (with one health check), and a second connection name fails. `samples/Salesforce.Aspire.AppHost.Sample` runs the web API sample this way.
+The reference passes the connection string `Flow=ClientCredentials;DomainUrl="...";ClientId="...";ClientSecret="..."` (`ConnectionStrings:salesforce`); outside an AppHost, set it yourself (the JWT bearer flow: `Flow=JwtBearer;Username=...;PrivateKeyFile=...`), or leave it out and use the `Salesforce` configuration section as without Aspire. Its values apply over that section, which keeps the other settings (resilience, API version). `AddSalesforceClient("salesforce")` (`Sussman.Aspire.Salesforce`) does the same for the API clients without EF Core and returns the builder for more of them (`.AddBulkClient()`, `.AddPubSubClient()`). Both register the `salesforce` health check and add the clients' traces and metrics to OpenTelemetry; turn either off with `Aspire:Salesforce:DisableHealthChecks`, `DisableTracing` or `DisableMetrics` (or the `configureSettings` callback). An app has one Salesforce connection: further clients and contexts reuse it (with one health check), and a second connection name fails. `samples/Sussman.Aspire.Salesforce.AppHost.Sample` runs the web API sample this way.
 
 ## Logging and diagnostics
 
@@ -1049,13 +1056,13 @@ dotnet build salesforce-ef.slnx
 
 ### Benchmarks
 
-`benchmarks/Salesforce.Benchmarks` (BenchmarkDotNet) measures the provider's and clients' own work with responses served from memory:
+`benchmarks/Sussman.Salesforce.Benchmarks` (BenchmarkDotNet) measures the provider's and clients' own work with responses served from memory:
 - LINQ queries materialized as tracked entities, untracked entities and projections
 - reading Bulk API query results
 - decoding and encoding Pub/Sub events
 
 ```powershell
-dotnet run -c Release --project benchmarks/Salesforce.Benchmarks -- --filter '*'
+dotnet run -c Release --project benchmarks/Sussman.Salesforce.Benchmarks -- --filter '*'
 ```
 
 ### Running Tests
@@ -1066,21 +1073,21 @@ Tests use a mocked Salesforce client or mocked HTTP handlers; no org is needed.
 dotnet test salesforce-ef.slnx
 ```
 
-The EF Core specification tests (`Salesforce.EntityFrameworkCore.Query.Northwind*`) answer queries from the Northwind test data through an in-memory SOQL evaluator (`InMemorySoqlExecutor`), so they check results, not just translation. Many use LINQ that SOQL can't express (the fixture also ignores Northwind's navigations, whose int and composite keys don't fit Salesforce relationships), so they're expected to fail. `tests/Salesforce.EntityFrameworkCore.Tests/SpecificationTestBaseline.<framework>.txt` lists them, one baseline per EF Core version (the .NET 10 build runs EF Core 10's suite, the .NET 11 build EF Core 11's).
+The EF Core specification tests (`Sussman.EntityFrameworkCore.Salesforce.Query.Northwind*`) answer queries from the Northwind test data through an in-memory SOQL evaluator (`InMemorySoqlExecutor`), so they check results, not just translation. Many use LINQ that SOQL can't express (the fixture also ignores Northwind's navigations, whose int and composite keys don't fit Salesforce relationships), so they're expected to fail. `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/SpecificationTestBaseline.<framework>.txt` lists them, one baseline per EF Core version (the .NET 10 build runs EF Core 10's suite, the .NET 11 build EF Core 11's).
 
 CI (`.github/workflows/ci.yml`) runs on every push to `master`/`initial` and on pull requests:
 
 - the unit tests, which must all pass:
 
   ```powershell
-  dotnet test salesforce-ef.slnx --filter "FullyQualifiedName!~Salesforce.EntityFrameworkCore.Query."
+  dotnet test salesforce-ef.slnx --filter "FullyQualifiedName!~Sussman.EntityFrameworkCore.Salesforce.Query."
   ```
 
 - the specification tests, compared with the baseline by `eng/check-spec-baseline.py`. It fails on a test that newly fails (a regression) and on a baseline test that now passes (so the baseline keeps up with improvements). After a change that makes tests pass, regenerate the baseline with the commands at the top of the baseline file.
 
 ### Live tests
 
-Tests in `tests/Salesforce.EntityFrameworkCore.Tests/Live` run against a real org and are skipped unless enabled. They create, update and delete `Account` and `Contact` records named `efcore-live-*` and clean them up afterwards. **Use a sandbox or developer org.**
+Tests in `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/Live` run against a real org and are skipped unless enabled. They create, update and delete `Account` and `Contact` records named `efcore-live-*` and clean them up afterwards. **Use a sandbox or developer org.**
 
 | Variable | |
 | --- | --- |

@@ -1,0 +1,215 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Sussman.Salesforce;
+
+/// <summary>
+/// A single error entry returned by the Salesforce REST API.
+/// </summary>
+public record SalesforceError(
+    [property: JsonPropertyName("errorCode")] string? ErrorCode,
+    [property: JsonPropertyName("message")] string? Message,
+    [property: JsonPropertyName("fields")] IReadOnlyList<string>? Fields = null);
+
+/// <summary>
+/// Thrown when the Salesforce REST API returns a non-success status code.
+/// </summary>
+public class SalesforceApiException : Exception
+{
+    public SalesforceApiException(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody)
+        : base(BuildMessage(statusCode, errors, rawBody))
+    {
+        StatusCode = statusCode;
+        Errors = errors;
+        RawBody = rawBody;
+    }
+
+    /// <summary>The same failure, with <paramref name="hint"/> (what to check) at the end of the message.</summary>
+    internal SalesforceApiException(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody, string hint, Exception? innerException)
+        : base(BuildMessage(statusCode, errors, rawBody) + " " + hint, innerException)
+    {
+        StatusCode = statusCode;
+        Errors = errors;
+        RawBody = rawBody;
+    }
+
+    public HttpStatusCode StatusCode { get; }
+
+    public IReadOnlyList<SalesforceError> Errors { get; }
+
+    /// <summary>The first error code returned, e.g. <c>INVALID_FIELD</c> or <c>MALFORMED_QUERY</c>.</summary>
+    public string? ErrorCode => Errors.Count > 0 ? Errors[0].ErrorCode : null;
+
+    public string? RawBody { get; }
+
+    internal static async Task<SalesforceApiException> FromResponseAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        var body = response.Content is null
+            ? null
+            : await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+
+        return new SalesforceApiException(response.StatusCode, ParseErrors(body), body);
+    }
+
+    internal static SalesforceApiException FromResponse(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        string? body = null;
+        if (response.Content is not null)
+        {
+            using var reader = new StreamReader(response.Content.ReadAsStream(cancellationToken));
+            body = reader.ReadToEnd();
+        }
+
+        return new SalesforceApiException(response.StatusCode, ParseErrors(body), body);
+    }
+
+    internal static IReadOnlyList<SalesforceError> ParseErrors(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return [];
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+
+            // REST API errors: [{ "message": "...", "errorCode": "..." }]
+            if (root.ValueKind == JsonValueKind.Array)
+            {
+                return Entries(root);
+            }
+
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                // OAuth errors: { "error": "invalid_client", "error_description": "..." }
+                if (root.TryGetProperty("error", out var error))
+                {
+                    var description = root.TryGetProperty("error_description", out var d) ? d.GetString() : null;
+                    return [new SalesforceError(error.GetString(), description)];
+                }
+
+                // DML results: { "id": null, "success": false, "errors": [...] }
+                if (root.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array)
+                {
+                    return Entries(errors);
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Not JSON (e.g. an HTML error page from a proxy). The raw body is still surfaced.
+        }
+
+        return [];
+    }
+
+    /// <summary>An array's error entries (skipping others, such as nulls), with nested details as the message of those without one.</summary>
+    private static List<SalesforceError> Entries(JsonElement array)
+        => array.EnumerateArray()
+            .Where(entry => entry.ValueKind == JsonValueKind.Object)
+            .Select(entry => entry.Deserialize<SalesforceError>() is { } parsed
+                ? parsed with { Message = string.IsNullOrEmpty(parsed.Message) ? Details(entry) ?? parsed.Message : parsed.Message }
+                : null)
+            .OfType<SalesforceError>()
+            .ToList();
+
+    /// <summary>
+    /// An error without a message, whose details are nested instead (the Analytics API's
+    /// <c>{"dashboardErrors":{"components":{"0":{"properties":{"groupings":{"0":{"name":"Select a sort order."}}}}}}}</c>):
+    /// each text as <c>path: text</c> (<c>dashboardErrors.components.0.properties.groupings.0.name: Select a sort order.</c>).
+    /// </summary>
+    private static string? Details(JsonElement entry)
+    {
+        if (entry.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var details = new List<string>();
+        foreach (var property in entry.EnumerateObject().Where(p => p.Name is not ("errorCode" or "message" or "fields")))
+        {
+            Collect(property.Value, property.Name, details);
+        }
+
+        return details.Count == 0 ? null : string.Join("; ", details);
+
+        static void Collect(JsonElement value, string path, List<string> details)
+        {
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.String when value.GetString() is { Length: > 0 } text:
+                    details.Add($"{path}: {text}");
+                    break;
+                case JsonValueKind.Object:
+                    foreach (var property in value.EnumerateObject())
+                    {
+                        Collect(property.Value, path + "." + property.Name, details);
+                    }
+
+                    break;
+                case JsonValueKind.Array:
+                    var index = 0;
+                    foreach (var item in value.EnumerateArray())
+                    {
+                        Collect(item, $"{path}.{index++}", details);
+                    }
+
+                    break;
+            }
+        }
+    }
+
+    /// <summary>What to check for the errors a first setup or a busy org runs into.</summary>
+    private static readonly Dictionary<string, string> Hints = new(StringComparer.Ordinal)
+    {
+        ["invalid_client"] = "Check the connected app's consumer key and secret (Authentication:ClientId and ClientSecret).",
+        ["invalid_client_id"] = "Check the connected app's consumer key (Authentication:ClientId).",
+        ["invalid_grant"] = "Salesforce's description says what failed. Commonly: for the client credentials flow, the connected app "
+                            + "needs the flow enabled and a Run As user; for the JWT bearer flow, the user must be pre-authorized for "
+                            + "the app (profile or permission set) and the key must match the app's certificate; a refresh token may "
+                            + "have expired or been revoked.",
+        ["unsupported_grant_type"] = "Enable this OAuth flow in the connected app's settings.",
+        ["API_DISABLED_FOR_ORG"] = "API access isn't enabled for the org's edition, or the user lacks the API Enabled permission.",
+        ["INVALID_REPLICATION_DATE"] = "Salesforce lists changes of the last 30 days only (deletions while in the Recycle Bin): "
+                                       + "for an older sync, read all the records again and resume from now.",
+        ["INVALID_FIELD"] = "Check that the field exists on the object in this org and that the user can see it (field-level security).",
+        ["INVALID_TYPE"] = "Check that the object exists in this org and that the user can see it.",
+    };
+
+    // REQUEST_LIMIT_EXCEEDED is two limits: the 24 hours' request allocation (TotalRequests), and the requests running 20
+    // seconds or longer at once (ConcurrentPerOrgLongTxn), which clears as they finish.
+    private static string? Hint(SalesforceError error)
+        => error.ErrorCode == "REQUEST_LIMIT_EXCEEDED"
+            ? error.Message?.Contains("Concurrent", StringComparison.OrdinalIgnoreCase) == true
+                ? "Too many long-running requests (20 seconds or more) run in the org at once; retry shortly."
+                : "The org's API request allocation for the last 24 hours is used up; requests work again as it frees up "
+                  + "(GetLimitsAsync shows the usage)."
+            : error.ErrorCode is { } code ? Hints.GetValueOrDefault(code) : null;
+
+    private static string BuildMessage(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody)
+    {
+        if (errors.Count > 0)
+        {
+            var details = string.Join("; ", errors.Select(e =>
+                e.Fields is { Count: > 0 }
+                    ? $"{e.ErrorCode}: {e.Message} (fields: {string.Join(", ", e.Fields)})"
+                    : $"{e.ErrorCode}: {e.Message}"));
+
+            var hints = errors.Select(Hint).OfType<string>().Distinct().ToList();
+            return $"Salesforce API request failed with status {(int)statusCode} ({statusCode}). {details}"
+                   + string.Concat(hints.Select(h => " " + h));
+        }
+
+        return string.IsNullOrWhiteSpace(rawBody)
+            ? $"Salesforce API request failed with status {(int)statusCode} ({statusCode})."
+            : $"Salesforce API request failed with status {(int)statusCode} ({statusCode}). Response: {Truncate(rawBody, 500)}";
+    }
+
+    private static string Truncate(string value, int length)
+        => value.Length <= length ? value : value[..length] + "...";
+}

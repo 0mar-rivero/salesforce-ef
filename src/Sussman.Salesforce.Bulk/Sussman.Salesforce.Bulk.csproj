@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Sussman.Salesforce.Bulk</PackageId>
+    <Description>A Salesforce Bulk API 2.0 client: ingest jobs (insert, update, upsert, delete) and query jobs for millions of records.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sussman.Salesforce.Core\Sussman.Salesforce.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sussman.Salesforce.Tests" />
+  </ItemGroup>
+
+</Project>

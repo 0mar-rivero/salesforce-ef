@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Sussman.Salesforce.GraphQL</PackageId>
+    <Description>A Salesforce GraphQL API client: queries of several objects, their parents and children, filters, ordering, paging and aggregates in one request, with the results' records flattened.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sussman.Salesforce.Core\Sussman.Salesforce.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sussman.Salesforce.Tests" />
+  </ItemGroup>
+
+</Project>

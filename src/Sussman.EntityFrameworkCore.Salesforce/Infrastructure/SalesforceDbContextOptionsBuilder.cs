@@ -1,0 +1,117 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal;
+
+namespace Sussman.EntityFrameworkCore.Salesforce.Infrastructure;
+
+/// <summary>Salesforce-specific options, configured through <c>UseSalesforce(..., options => ...)</c>.</summary>
+public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBuilder)
+{
+    protected virtual DbContextOptionsBuilder OptionsBuilder { get; } = optionsBuilder;
+
+    /// <summary>
+    /// Whether large saves that aren't sent as one composite graph (over 500 operations, with concurrency-checked changes
+    /// or binary content, or with graphs turned off) send inserts, and updates and deletes without a concurrency token,
+    /// through sObject Collections: 200 records per request instead of 25. On by default.
+    /// </summary>
+    /// <remarks>
+    /// Each request is all-or-nothing either way; neither mode makes a save spanning several requests atomic. Saves that
+    /// fit one graph are sent as one, unless <see cref="UseCompositeGraphForLargeSaves"/> is turned off. Upserts,
+    /// concurrency-checked changes and replaced records use composite requests.
+    /// </remarks>
+    public virtual SalesforceDbContextOptionsBuilder UseSObjectCollectionsForLargeSaves(bool enabled = true)
+        => Update(extension => extension.WithSObjectCollections(enabled));
+
+    /// <summary>
+    /// Uses the application's Salesforce connection registered under <paramref name="key"/>
+    /// (<c>services.AddKeyedSalesforce(key, ...).AddRestClient()</c>), e.g. one context per org:
+    /// <c>AddDbContext&lt;EuContext&gt;(o =&gt; o.UseSalesforce(s =&gt; s.UseConnection("eu")))</c>. Its bulk client is the
+    /// connection's too.
+    /// </summary>
+    public virtual SalesforceDbContextOptionsBuilder UseConnection(object key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return Update(extension => extension.WithConnectionKey(key));
+    }
+
+    private SalesforceDbContextOptionsBuilder Update(Func<SalesforceOptionsExtension, SalesforceOptionsExtension> update)
+    {
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(update(extension));
+        return this;
+    }
+
+    /// <summary>
+    /// Whether saves that don't fit one composite request (25 operations) go out as Composite Graphs, which Salesforce
+    /// applies all-or-nothing for up to 500 operations each. By default, a save that fits one graph is sent as one (so it's
+    /// atomic) and larger ones through sObject Collections; <c>true</c> sends larger saves as several graphs too (each
+    /// atomic, not together), and <c>false</c> never uses graphs.
+    /// </summary>
+    /// <remarks>
+    /// Not in a graph by default, as Salesforce doesn't take them there or limits them: concurrency-checked updates and
+    /// deletes (conditional requests), chains of more than 15 records referencing each other (a deep hierarchy of new
+    /// records), binary content, and API versions before 50.0. Asked for with <c>true</c>, the first two fail the save
+    /// before anything is sent. <c>UseBulkApi(n)</c> takes precedence over the default when one of its jobs would run.
+    /// </remarks>
+    /// <remarks>
+    /// Store-generated values (e.g. <c>LastModifiedDate</c>) are read back after the graph commits, in separate
+    /// requests. Requires API version 50.0 or later.
+    /// </remarks>
+    public virtual SalesforceDbContextOptionsBuilder UseCompositeGraphForLargeSaves(bool enabled = true)
+    {
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithCompositeGraph(enabled));
+        return this;
+    }
+
+    /// <summary>
+    /// Saves binary (<c>byte[]</c>) content of at least <paramref name="minimumBytes"/> in multipart requests of its own
+    /// (a ContentVersion's <c>VersionData</c>, an Attachment's <c>Body</c>) instead of as base64 inside composite requests:
+    /// the file is sent as it is (a third smaller, files up to 2 GB instead of what fits in a JSON request).
+    /// </summary>
+    /// <remarks>
+    /// Each such record is saved in a request of its own, so a save with one isn't atomic as a whole: the records before
+    /// it may be saved when it fails. Records with more than one binary property set, upserts, replaced records and
+    /// concurrency-checked updates stay in composite requests. A ContentVersion's content can't be replaced: add a new
+    /// ContentVersion of its ContentDocumentId.
+    /// </remarks>
+    public virtual SalesforceDbContextOptionsBuilder UseMultipartUploadsForBinaryContent(int minimumBytes = 1024 * 1024)
+    {
+        // An empty file isn't a file to Salesforce: empty content stays in composite requests.
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minimumBytes);
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithMultipartBinaryThreshold(minimumBytes));
+        return this;
+    }
+
+    /// <summary>
+    /// Runs <c>ExecuteUpdate</c>/<c>ExecuteDelete</c> over at least <paramref name="minimumRecords"/> records as Bulk API
+    /// 2.0 jobs instead of sObject Collections calls (200 records each): a few jobs instead of thousands of API calls.
+    /// Smaller operations, and queries marked with <c>WithBulkApi()</c>, are unaffected by the threshold (the latter always
+    /// use the Bulk API).
+    /// </summary>
+    /// <remarks>
+    /// Bulk jobs take seconds to minutes (Salesforce queues them), and aren't atomic: each record succeeds or fails on its
+    /// own. A failure throws <see cref="DbUpdateException"/> after the job, reporting what was changed.
+    /// </remarks>
+    public virtual SalesforceDbContextOptionsBuilder UseBulkApi(int minimumRecords = 10_000, Sussman.Salesforce.Bulk.SalesforceBulkOptions? options = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minimumRecords);
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithBulkApi(minimumRecords, options));
+        return this;
+    }
+
+    /// <summary>
+    /// The Bulk API client of the connection passed to <c>UseSalesforce(client)</c>, for the Bulk API features
+    /// (<c>UseBulkApi</c>, <c>WithBulkApi</c>, <c>BulkInsertAsync</c>). Not needed with <c>UseSalesforce(config)</c> or clients
+    /// registered with <c>AddSalesforce().AddBulkClient()</c>.
+    /// </summary>
+    public virtual SalesforceDbContextOptionsBuilder UseBulkClient(Sussman.Salesforce.Bulk.ISalesforceBulkClient bulkClient)
+    {
+        ArgumentNullException.ThrowIfNull(bulkClient);
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithBulkClient(bulkClient));
+        return this;
+    }
+}

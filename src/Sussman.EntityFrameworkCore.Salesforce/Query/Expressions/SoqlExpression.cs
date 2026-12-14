@@ -1,0 +1,565 @@
+using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Query;
+using Sussman.Salesforce;
+using Microsoft.EntityFrameworkCore;
+
+namespace Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+
+/// <summary>Base type of the translated SOQL predicate tree.</summary>
+public abstract record SoqlNode;
+
+/// <summary>
+/// A selectable item: a field (e.g. <c>Name</c>, <c>Account.Name</c>), a function over a field
+/// (<c>CALENDAR_YEAR(CreatedDate)</c>, <c>SUM(Amount)</c>), or a child relationship subquery.
+/// </summary>
+/// <param name="Name">The field path. For a subquery column, the child relationship name.</param>
+/// <param name="ProviderClrType">The CLR type values are read as (after value conversion).</param>
+/// <param name="Property">The mapped property, if the item is a plain field.</param>
+public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Property) : SoqlNode
+{
+    /// <summary>A SOQL function applied to the field, e.g. <c>CALENDAR_YEAR</c> or <c>SUM</c>.</summary>
+    public string? Function { get; init; }
+
+    /// <summary>Whether <see cref="Function"/> is an aggregate (only valid in SELECT, HAVING and ORDER BY of grouped queries).</summary>
+    public bool IsAggregate { get; init; }
+
+    /// <summary>Alias in the SELECT list; results are read by alias when set.</summary>
+    public string? Alias { get; init; }
+
+    /// <summary>Read through an optional (left-joined) parent relationship, so it may be null for any type.</summary>
+    public bool IsOptional { get; init; }
+
+    /// <summary>For a child relationship subquery column: the subquery.</summary>
+    public SoqlExpression? Subquery { get; init; }
+
+    /// <summary>
+    /// For a field of a parent reached through a polymorphic relationship (e.g. <c>What</c> on Task, which can be an
+    /// Account or an Opportunity): the parent object this field belongs to. The field is selected inside
+    /// <c>TYPEOF {PolymorphicPath} WHEN {PolymorphicType} THEN ... END</c> and is null for parents of other types.
+    /// </summary>
+    public string? PolymorphicType { get; init; }
+
+    /// <summary>The polymorphic relationship path, e.g. <c>What</c>.</summary>
+    public string? PolymorphicPath { get; init; }
+
+    /// <summary>The field's name relative to the polymorphic relationship, e.g. <c>Name</c> for <c>What.Name</c>.</summary>
+    public string PolymorphicLeaf => PolymorphicPath == null ? Name : Name[(PolymorphicPath.Length + 1)..];
+
+    /// <summary>
+    /// For a field of a parent mapped to record types (<c>HasSalesforceRecordType</c>, or a derived type of a record type
+    /// hierarchy): their developer names. The field reads as null when the parent at <see cref="RecordTypePath"/> is of
+    /// another record type, so such a parent isn't loaded as this entity.
+    /// </summary>
+    public IReadOnlyList<string>? RecordTypes { get; init; }
+
+    /// <summary>The parent relationship path checked for <see cref="RecordTypes"/>, e.g. <c>Account</c>.</summary>
+    public string? RecordTypePath { get; init; }
+
+    /// <summary>
+    /// Values written into <see cref="Name"/>'s <c>{0}</c>, <c>{1}</c>, ... when the SOQL is generated, e.g. the point
+    /// of <c>DISTANCE(Location__c, GEOLOCATION({0}, {1}), {2})</c>.
+    /// </summary>
+    public IReadOnlyList<SoqlValue>? Arguments { get; init; }
+
+    public bool IsPlainField => Function == null && Subquery == null;
+
+    /// <summary>Name of the property holding the value in a JSON record.</summary>
+    public string ResultName => Alias ?? Name;
+
+    /// <summary>The field as written in WHERE, GROUP BY, HAVING and ORDER BY.</summary>
+    public string Expression => Function == null ? Name : $"{Function}({Name})";
+}
+
+/// <summary>
+/// A value: a <see cref="ConstantExpression"/> or a query parameter resolved when the query executes.
+/// <paramref name="Property"/> is the property it is compared to, used to apply value converters.
+/// </summary>
+public sealed record SoqlValue(Expression Value, IProperty? Property) : SoqlNode
+{
+    /// <summary>Type the value must be rendered as, when it differs from the CLR value (e.g. a date for DAY_ONLY).</summary>
+    public Type? TargetType { get; init; }
+}
+
+/// <summary>A comparison (<c>=</c>, <c>!=</c>, <c>&lt;</c>, ...) or logical (<c>AND</c>, <c>OR</c>) operation.</summary>
+public sealed record SoqlBinary(string Operator, SoqlNode Left, SoqlNode Right) : SoqlNode;
+
+public sealed record SoqlNot(SoqlNode Operand) : SoqlNode;
+
+/// <summary>A constant condition. SOQL has no boolean literals, so it renders as an always true/false Id test.</summary>
+public sealed record SoqlBool(bool Value) : SoqlNode;
+
+public enum SoqlLikeKind
+{
+    StartsWith,
+    EndsWith,
+    Contains,
+
+    /// <summary>A pattern as written, with its % and _ wildcards (<c>EF.Functions.Like</c>).</summary>
+    Pattern
+}
+
+public sealed record SoqlLike(SoqlField Field, SoqlValue Pattern, SoqlLikeKind Kind) : SoqlNode;
+
+/// <summary><c>Field IN (...)</c>; <paramref name="Values"/> holds the values (constants or parameters).</summary>
+public sealed record SoqlIn(SoqlField Field, IReadOnlyList<SoqlValue> Values) : SoqlNode;
+
+/// <summary>
+/// <c>Field INCLUDES ('a;b')</c> on a multi-select picklist: the field has all of a value's selections (several values
+/// are ORed). <c>EXCLUDES</c> when <paramref name="Excludes"/>.
+/// </summary>
+public sealed record SoqlIncludes(SoqlField Field, IReadOnlyList<SoqlValue> Values, bool Excludes) : SoqlNode;
+
+/// <summary><c>Field IN :collection</c> where the collection is a query parameter.</summary>
+public sealed record SoqlInParameter(SoqlField Field, SoqlValue Collection) : SoqlNode;
+
+/// <summary>
+/// <c>field = value</c> or <c>field != value</c> on a field of a polymorphic parent (<c>t.WhatAccount.Name</c>). For
+/// parents of other types the field is null in EF Core, so this becomes <c>Type = T AND filter</c>, or
+/// <c>Type != T OR filter</c> when a null field satisfies the comparison, which for a parameter is only known when
+/// the query runs.
+/// </summary>
+/// <remarks>
+/// With <paramref name="RecordTypes"/>, the same for a field of a parent mapped to record types (<paramref name="Type"/>
+/// unused), checked with <c>Path.RecordType.DeveloperName</c>.
+/// </remarks>
+public sealed record SoqlPolymorphicComparison(
+    string Path, string Type, SoqlBinary Comparison, SoqlValue Value, IReadOnlyList<string>? RecordTypes = null) : SoqlNode;
+
+/// <summary><c>Field IN (...)</c> with pre-formatted literals, used when a long IN list is split into batches.</summary>
+public sealed record SoqlInLiterals(SoqlField Field, IReadOnlyList<string> Literals) : SoqlNode;
+
+/// <summary>A SOQL date literal such as <c>TODAY</c> or <c>LAST_N_DAYS:30</c>, validated when rendered.</summary>
+public sealed record SoqlDateLiteral(Expression Literal) : SoqlNode;
+
+/// <summary>A boolean parameter used as a whole condition (<c>Where(c =&gt; flag)</c>): always true or always false.</summary>
+public sealed record SoqlBoolParameter(QueryParameterExpression Parameter) : SoqlNode;
+
+/// <summary>A currency literal such as <c>USD5000</c>: an amount in a given currency, validated when rendered.</summary>
+public sealed record SoqlCurrencyLiteral(Expression IsoCode, Expression Amount) : SoqlNode;
+
+/// <summary>
+/// A semi-join (<c>Field IN (SELECT ...)</c>) or anti-join (<c>Field NOT IN (SELECT ...)</c>).
+/// <paramref name="Subquery"/> selects a single Id or reference field.
+/// </summary>
+public sealed record SoqlSemiJoin(SoqlField Field, SoqlExpression Subquery, bool Negated) : SoqlNode;
+
+public sealed record SoqlOrdering(SoqlField Field, bool IsAscending);
+
+/// <summary>
+/// An entity materialized from a contiguous range of the value buffer, starting at <paramref name="Offset"/>.
+/// <paramref name="Path"/> is the parent relationship path (e.g. <c>Account</c> or <c>Account.Owner</c>), or
+/// <c>null</c> for the queried object itself.
+/// </summary>
+public sealed record SoqlEntityBlock(IEntityType EntityType, int Offset, string? Path, bool IsOptional, string? PolymorphicType = null);
+
+/// <summary>
+/// A single-object SOQL query:
+/// <c>SELECT items FROM Object [WHERE ...] [GROUP BY ...] [HAVING ...] [ORDER BY ...] [LIMIT n] [OFFSET m]</c>.
+/// Instances are immutable; the <c>With*</c> methods return modified copies that keep the same <see cref="QueryId"/>.
+/// </summary>
+public class SoqlExpression : Expression
+{
+    public SoqlExpression(IEntityType entityType)
+    {
+        EntityType = entityType;
+        QueryId = new object();
+        Projection = CreateEntityProjection(entityType, path: null, optional: false);
+        Blocks = [new SoqlEntityBlock(entityType, 0, null, false)];
+    }
+
+    public override ExpressionType NodeType => ExpressionType.Extension;
+    public override Type Type => typeof(object);
+
+    /// <summary>Identifies the query across immutable copies, e.g. to tell outer from inner references.</summary>
+    public object QueryId { get; }
+
+    public IEntityType EntityType { get; }
+
+    public string ObjectName => EntityType.GetSalesforceObjectName();
+
+    /// <summary>For a child relationship subquery: the relationship name used in FROM (e.g. <c>Contacts</c>).</summary>
+    public string? FromRelationship { get; private set; }
+
+    /// <summary>Items selected, in value-buffer order.</summary>
+    public IReadOnlyList<SoqlField> Projection { get; private set; }
+
+    /// <summary>Entities materialized from the value buffer (the queried object and joined parents).</summary>
+    public IReadOnlyList<SoqlEntityBlock> Blocks { get; private set; }
+
+    public SoqlNode? Predicate { get; private set; }
+    public IReadOnlyList<SoqlField> GroupBy { get; private set; } = [];
+
+    /// <summary><c>ROLLUP</c> or <c>CUBE</c> around the <see cref="GroupBy"/> fields, or null.</summary>
+    public string? GroupByModifier { get; private set; }
+    public SoqlNode? Having { get; private set; }
+    public IReadOnlyList<SoqlOrdering> Orderings { get; private set; } = [];
+    public Expression? Limit { get; private set; }
+    public Expression? Offset { get; private set; }
+
+    /// <summary>When set, the query is <c>SELECT COUNT() ...</c> and yields a single row containing the count.</summary>
+    public bool IsCount { get; private set; }
+
+    /// <summary>
+    /// Counts the rows of a grouped query (the number of groups) instead of returning them; an aggregate query's
+    /// <c>totalSize</c> is its number of groups.
+    /// </summary>
+    public bool CountsRows { get; private set; }
+
+    public SoqlExpression AsRowCount()
+    {
+        var copy = Copy();
+        copy.CountsRows = true;
+        copy.Orderings = [];
+        return copy;
+    }
+
+    /// <summary>Include deleted and archived records (executes through <c>queryAll</c>).</summary>
+    public bool IncludeDeleted { get; private set; }
+
+    /// <summary>
+    /// For a correlated subquery: the outer field and this query's field that must be equal (e.g. the outer
+    /// <c>Account.Id</c> and <c>Contact.AccountId</c>).
+    /// </summary>
+    public (SoqlField Outer, SoqlField Inner)? Correlation { get; private set; }
+
+    /// <summary>
+    /// Stop reading after this many rows (for <c>First</c>/<c>Single</c> over a <c>FromSoql</c> query, whose text can't
+    /// get a LIMIT).
+    /// </summary>
+    public int? ClientRowLimit { get; private set; }
+
+    public SoqlExpression WithClientRowLimit(int limit)
+    {
+        var copy = Copy();
+        copy.ClientRowLimit = limit;
+        return copy;
+    }
+
+    /// <summary>For <c>FromSoql</c>: the SOQL text, with <c>{0}</c>-style placeholders for <see cref="RawArguments"/>.</summary>
+    public string? RawSoql { get; private set; }
+
+    public IReadOnlyList<Expression> RawArguments { get; private set; } = [];
+
+    /// <summary>A hand-written query: nothing can be composed onto it.</summary>
+    public bool IsRaw => RawSoql != null;
+
+    public SoqlExpression AsRaw(string soql, IReadOnlyList<Expression> arguments)
+    {
+        var copy = Copy();
+        copy.RawSoql = soql;
+        copy.RawArguments = arguments;
+        return copy;
+    }
+
+    /// <summary>For <c>Search</c>: the SOSL search terms (a constant or a query parameter).</summary>
+    public Expression? SearchTerms { get; private set; }
+
+    /// <summary>For <c>Search</c>: the fields searched.</summary>
+    public SalesforceSearchScope SearchScope { get; private set; }
+
+    /// <summary>A SOSL search (<c>FIND {...} RETURNING Object(...)</c>) instead of a SOQL query.</summary>
+    public bool IsSearch => SearchTerms != null;
+
+    public SoqlExpression AsSearch(Expression? terms, SalesforceSearchScope scope)
+    {
+        var copy = Copy();
+        copy.SearchTerms = terms;
+        copy.SearchScope = scope;
+        return copy;
+    }
+
+    public bool HasLimitOrOffset => Limit != null || Offset != null;
+
+    public bool IsAggregate => GroupBy.Count > 0 || Projection.Any(f => f.IsAggregate);
+
+    private SoqlExpression Copy() => (SoqlExpression)MemberwiseClone();
+
+    public SoqlExpression WithProjection(IReadOnlyList<SoqlField> projection, IReadOnlyList<SoqlEntityBlock> blocks)
+    {
+        var copy = Copy();
+        copy.Projection = projection;
+        copy.Blocks = blocks;
+        return copy;
+    }
+
+    public SoqlExpression WithPredicate(SoqlNode predicate)
+    {
+        var copy = Copy();
+        copy.Predicate = Predicate == null ? predicate : new SoqlBinary("AND", Predicate, predicate);
+        return copy;
+    }
+
+    public SoqlExpression ReplacePredicate(SoqlNode? predicate)
+    {
+        var copy = Copy();
+        copy.Predicate = predicate;
+        return copy;
+    }
+
+    public SoqlExpression WithHaving(SoqlNode having)
+    {
+        var copy = Copy();
+        copy.Having = Having == null ? having : new SoqlBinary("AND", Having, having);
+        return copy;
+    }
+
+    public SoqlExpression WithGroupBy(IReadOnlyList<SoqlField> groupBy, string? modifier = null)
+    {
+        var copy = Copy();
+        copy.GroupBy = groupBy;
+        copy.GroupByModifier = modifier;
+        // Orderings before GroupBy don't affect the groups.
+        copy.Orderings = [];
+        return copy;
+    }
+
+    public SoqlExpression WithOrderings(IReadOnlyList<SoqlOrdering> orderings)
+    {
+        var copy = Copy();
+        copy.Orderings = orderings;
+        return copy;
+    }
+
+    public SoqlExpression WithLimit(Expression? limit)
+    {
+        var copy = Copy();
+        copy.Limit = limit;
+        return copy;
+    }
+
+    public SoqlExpression WithOffset(Expression? offset)
+    {
+        var copy = Copy();
+        copy.Offset = offset;
+        return copy;
+    }
+
+    /// <summary>Adds <c>WITH USER_MODE</c> (only to the top-level query; SOQL doesn't allow it in subqueries).</summary>
+    public bool UserMode { get; private set; }
+
+    public SoqlExpression WithUserMode()
+    {
+        var copy = Copy();
+        copy.UserMode = true;
+        return copy;
+    }
+
+    /// <summary>Read through a Bulk API 2.0 query job (<c>WithBulkApi()</c>).</summary>
+    public bool UsesBulkApi { get; private set; }
+
+    public SoqlExpression WithBulkApi()
+    {
+        var copy = Copy();
+        copy.UsesBulkApi = true;
+        return copy;
+    }
+
+    public SoqlExpression WithIncludeDeleted()
+    {
+        var copy = Copy();
+        copy.IncludeDeleted = true;
+        return copy;
+    }
+
+    public SoqlExpression WithCorrelation(SoqlField outer, SoqlField inner)
+    {
+        var copy = Copy();
+        copy.Correlation = (outer, inner);
+        return copy;
+    }
+
+    /// <summary>The query as a subquery of another: its user mode and Bulk API use are the enclosing query's.</summary>
+    public SoqlExpression AsInnerQuery()
+    {
+        var copy = Copy();
+        copy.UserMode = false;
+        copy.UsesBulkApi = false;
+        return copy;
+    }
+
+    /// <summary>The query on its own, no longer correlated to an enclosing one.</summary>
+    public SoqlExpression WithoutCorrelation()
+    {
+        var copy = Copy();
+        copy.Correlation = null;
+        return copy;
+    }
+
+    public SoqlExpression AsChildSubquery(string relationshipName)
+    {
+        var copy = Copy();
+        copy.FromRelationship = relationshipName;
+        copy.Correlation = null;
+        return copy;
+    }
+
+    public SoqlExpression AsCount()
+    {
+        var copy = Copy();
+        copy.Projection = [];
+        copy.Blocks = [];
+        copy.Orderings = [];
+        copy.IsCount = true;
+        return copy;
+    }
+
+    /// <summary>Selects only aggregate (and grouped) items; entity blocks are dropped.</summary>
+    public SoqlExpression AsAggregate(IReadOnlyList<SoqlField> items)
+    {
+        var copy = Copy();
+        copy.Projection = items;
+        copy.Blocks = [];
+        if (GroupBy.Count == 0)
+        {
+            copy.Orderings = [];
+        }
+
+        return copy;
+    }
+
+    /// <summary>Appends a parent entity reached through <paramref name="path"/> and returns its offset.</summary>
+    /// <param name="polymorphicType">
+    /// For a polymorphic relationship (e.g. <c>What</c>), the parent object type this join reads (e.g. <c>Account</c>).
+    /// </param>
+    public SoqlExpression AddJoin(IEntityType entityType, string path, bool optional, out int offset, string? polymorphicType = null)
+    {
+        offset = Projection.Count;
+        var copy = Copy();
+
+        // A parent mapped to record types is null when it's of another type.
+        var recordTypes = Metadata.Internal.SalesforceRecordTypes.Filter(entityType);
+        if (polymorphicType != null && (recordTypes != null || entityType.IsAbstract()))
+        {
+            // TYPEOF branches can't select the parent's record type, so it couldn't be checked. (A hierarchy's root without
+            // a record type is loaded as the root type.)
+            throw new InvalidOperationException(
+                $"'{entityType.DisplayName()}' is mapped to record types, so it can't be the parent of the polymorphic "
+                + $"relationship '{path}': SOQL can't read a polymorphic parent's record type. Use an entity type without "
+                + "HasSalesforceRecordType (the root of a record type hierarchy) in the polymorphic lookup's allowed types.");
+        }
+
+        var recordType = recordTypes;
+        optional |= recordType != null;
+        var fields = CreateEntityProjection(entityType, path, optional);
+        if (polymorphicType != null)
+        {
+            fields = fields.Select(f => f with { PolymorphicType = polymorphicType, PolymorphicPath = path }).ToList();
+        }
+
+        if (recordType != null)
+        {
+            fields = fields.Select(f => f with { RecordTypes = recordType, RecordTypePath = path }).ToList();
+            copy.Projection = [..Projection, ..fields, new SoqlField(path + ".RecordType.DeveloperName", typeof(string), null) { IsOptional = true, RecordTypePath = path }];
+        }
+        else
+        {
+            copy.Projection = [..Projection, ..fields];
+        }
+
+        copy.Blocks = [..Blocks, new SoqlEntityBlock(entityType, offset, path, optional, polymorphicType)];
+        return copy;
+    }
+
+    /// <summary>Appends a child relationship subquery column and returns its index.</summary>
+    public SoqlExpression AddSubquery(SoqlExpression subquery, out int index)
+    {
+        index = Projection.Count;
+        var copy = Copy();
+        copy.Projection =
+        [
+            ..Projection,
+            new SoqlField(subquery.FromRelationship!, typeof(IReadOnlyList<Microsoft.EntityFrameworkCore.Storage.ValueBuffer>), null)
+            {
+                Subquery = subquery
+            }
+        ];
+        return copy;
+    }
+
+    public SoqlEntityBlock? FindBlock(int offset) => Blocks.FirstOrDefault(b => b.Offset == offset);
+
+    public static IReadOnlyList<SoqlField> CreateEntityProjection(IEntityType entityType, string? path, bool optional)
+        // Flattened: complex type members (e.g. BillingAddress.City) are read from the entity's own value buffer.
+        // Record type hierarchies: the fields of every type the rows can be (see SalesforceRecordTypes.Layout).
+        => Metadata.Internal.SalesforceRecordTypes.Layout(entityType)
+            .Select(p => CreateField(p, path) with { IsOptional = optional })
+            .ToList();
+
+    public static SoqlField CreateField(IProperty property, string? path = null)
+        => new(
+            path == null ? property.GetSalesforceFieldName() : path + "." + property.GetSalesforceFieldName(),
+            property.GetTypeMapping().Converter?.ProviderClrType ?? property.ClrType,
+            property);
+
+    protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
+
+    public override string ToString()
+        => new Internal.SalesforceQuerySqlGenerator().Generate(this);
+}
+
+/// <summary>
+/// Shaper placeholder for the result of <c>GroupBy</c> before an aggregate <c>Select</c>: carries the key and
+/// element expressions (over the source shaper) and the grouped fields.
+/// </summary>
+public sealed class SoqlGroupingExpression(Expression keySelector, Expression elementSelector, Type type) : Expression
+{
+    public Expression KeySelector { get; } = keySelector;
+    public Expression ElementSelector { get; } = elementSelector;
+
+    public override ExpressionType NodeType => ExpressionType.Extension;
+    public override Type Type { get; } = type;
+
+    protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
+}
+
+/// <summary>
+/// Shaper placeholder for a child collection read from a subquery column of the value buffer.
+/// </summary>
+public sealed class SoqlCollectionShaperExpression(
+    int columnIndex,
+    Expression childShaper,
+    SoqlExpression childQuery,
+    INavigationBase? navigation,
+    Type elementType,
+    Type type) : Expression
+{
+    public int ColumnIndex { get; } = columnIndex;
+    public Expression ChildShaper { get; } = childShaper;
+    public SoqlExpression ChildQuery { get; } = childQuery;
+    public INavigationBase? Navigation { get; } = navigation;
+    public Type ElementType { get; } = elementType;
+
+    public override ExpressionType NodeType => ExpressionType.Extension;
+    public override Type Type { get; } = type;
+
+    public SoqlCollectionShaperExpression WithColumnIndex(int index)
+        => new(index, ChildShaper, ChildQuery, Navigation, ElementType, Type);
+
+    protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
+}
+
+/// <summary>
+/// An entity whose polymorphic lookup property (e.g. <c>Task.What</c>) is filled from the parent selected with
+/// <c>TYPEOF</c>: <see cref="Parents"/> holds one shaper per allowed type, and only the one matching the record's parent
+/// type is non-null.
+/// </summary>
+public sealed class SoqlPolymorphicIncludeExpression(
+    Expression entity,
+    Sussman.EntityFrameworkCore.Salesforce.Metadata.Internal.SalesforcePolymorphicProperty property,
+    IReadOnlyList<Expression> parents) : Expression
+{
+    public Expression Entity { get; } = entity;
+    public Sussman.EntityFrameworkCore.Salesforce.Metadata.Internal.SalesforcePolymorphicProperty Lookup { get; } = property;
+    public IReadOnlyList<Expression> Parents { get; } = parents;
+
+    public override ExpressionType NodeType => ExpressionType.Extension;
+    public override Type Type => Entity.Type;
+
+    protected override Expression VisitChildren(ExpressionVisitor visitor)
+    {
+        var entity = visitor.Visit(Entity)!;
+        var parents = Parents.Select(p => visitor.Visit(p)!).ToList();
+        return entity == Entity && parents.SequenceEqual(Parents) ? this : new SoqlPolymorphicIncludeExpression(entity, Lookup, parents);
+    }
+}

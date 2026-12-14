@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <ItemGroup>
+      <ProjectReference Include="..\Sussman.Salesforce.Rest\Sussman.Salesforce.Rest.csproj" />
+      <ProjectReference Include="..\Sussman.Salesforce.Bulk\Sussman.Salesforce.Bulk.csproj" />
+      <ProjectReference Include="..\Sussman.Salesforce.Tooling\Sussman.Salesforce.Tooling.csproj" />
+      <!-- The source generator for [SalesforcePolymorphic] structs: built first, packed as an analyzer for apps. -->
+      <ProjectReference Include="..\Sussman.EntityFrameworkCore.Salesforce.Generators\Sussman.EntityFrameworkCore.Salesforce.Generators.csproj"
+                        ReferenceOutputAssembly="false" PrivateAssets="all" />
+    </ItemGroup>
+
+    <!-- Packs the generator from wherever its build put it (custom output paths included), as an analyzer. -->
+    <Target Name="PackPolymorphicGenerator" BeforeTargets="_GetPackageFiles">
+      <MSBuild Projects="..\Sussman.EntityFrameworkCore.Salesforce.Generators\Sussman.EntityFrameworkCore.Salesforce.Generators.csproj" Targets="GetTargetPath">
+        <Output TaskParameter="TargetOutputs" ItemName="_SalesforceGenerator" />
+      </MSBuild>
+      <ItemGroup>
+        <None Include="@(_SalesforceGenerator)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+      </ItemGroup>
+    </Target>
+
+    <ItemGroup>
+      <PackageReference Include="Microsoft.EntityFrameworkCore" Version="$(EfCoreVersion)" />
+    </ItemGroup>
+
+    <PropertyGroup>
+        <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PackageId>Sussman.EntityFrameworkCore.Salesforce</PackageId>
+        <Description>An Entity Framework Core provider for Salesforce: LINQ to SOQL (relationships, aggregates, raw SOQL), change tracking, atomic saves through the Composite API, upserts and bulk operations.</Description>
+    </PropertyGroup>
+
+</Project>
