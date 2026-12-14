@@ -1019,7 +1019,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         {
             // Narrowed to this run's records, synchronously and as an asynchronous instance.
             var filter = new SalesforceReportFilter("ACCOUNT.NAME", "startsWith", _runName + "-report-");
-            var result = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions { Filters = [filter] });
+            var result = await RunUntilAsync(() => reports.RunReportAsync(reportId, new SalesforceReportRunOptions { Filters = [filter] }), r => r.Rows.Count == 3);
             var rows = result.RowsAs<ReportRow>().OrderBy(r => r.AccountName).ToList();
             Assert.Equal(accounts.Select(a => a.Name), rows.Select(r => r.AccountName));
             Assert.Equal([10, 20, 30], rows.Select(r => r.Staff));
@@ -1097,6 +1097,25 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         public bool IsWon { get; set; }
     }
 
+    /// <summary>
+    /// Runs a report until it shows the records just written (up to 20 seconds): Salesforce's report engine can lag
+    /// behind a write by a few seconds.
+    /// </summary>
+    private static async Task<T> RunUntilAsync<T>(Func<Task<T>> run, Func<T, bool> ready)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (true)
+        {
+            var result = await run();
+            if (ready(result) || DateTime.UtcNow > deadline)
+            {
+                return result;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2));
+        }
+    }
+
     [LiveFact]
     public async Task Matrix_reports_from_typed_metadata_read_their_cells()
     {
@@ -1124,7 +1143,8 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         });
         try
         {
-            var result = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions { IncludeDetails = false });
+            var result = await RunUntilAsync(() => reports.RunReportAsync(reportId, new SalesforceReportRunOptions { IncludeDetails = false }),
+                r => r.Groupings.Count(g => g.Label is "Energy" or "Media") == 2);
             int Count(string industry, string? type)
                 => result.Cell(result.Groupings.Single(g => g.Label == industry), type == null ? null : result.GroupingsAcross.Single(g => g.Label == type))
                     .Aggregates[0].As<int>();
