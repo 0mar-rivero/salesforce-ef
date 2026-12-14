@@ -1893,6 +1893,25 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.All(byName.Plans, p => Assert.Equal("Account", p.ObjectName));
     }
 
+    [LiveFact]
+    public async Task Changes_since_a_sync_are_read()
+    {
+        await using var context = CreateContext();
+        var since = DateTimeOffset.UtcNow.AddMinutes(-5);
+        var account = new LiveAccount { Name = $"{_runName}-sync" };
+        context.Accounts.Add(account);
+        await context.SaveChangesAsync();
+        context.Accounts.Remove(account);
+        await context.SaveChangesAsync();
+
+        var changes = await context.Accounts.GetChangesAsync(since);
+        output.WriteLine($"{changes.Updated.Count} updated, {changes.Deleted.Count} deleted ({string.Join(", ", changes.Deleted.Select(d => $"{d.Id} at {d.DeletedDate:O}"))}), covered until {changes.LatestDateCovered:O}; ours {account.Id}, since {since:O}");
+
+        // Deletions are listed at once; Salesforce may cover updates only up to an earlier time (LatestDateCovered).
+        Assert.Contains(changes.Deleted, d => d.Id == account.Id);
+        Assert.True(changes.LatestDateCovered <= DateTimeOffset.UtcNow.AddMinutes(1));
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

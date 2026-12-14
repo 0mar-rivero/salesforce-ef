@@ -151,6 +151,9 @@ public sealed class InMemorySalesforceOrg
         public Dictionary<string, JsonNode?> Fields { get; } = new(StringComparer.OrdinalIgnoreCase);
         public bool IsDeleted { get; set; }
 
+        /// <summary>When the record was deleted (on the org's clock).</summary>
+        public DateTime? DeletedAt { get; set; }
+
         public JsonNode? this[string field] => Fields.TryGetValue(field, out var value) ? value : null;
 
         public IReadOnlyDictionary<string, object?> Snapshot()
@@ -158,7 +161,7 @@ public sealed class InMemorySalesforceOrg
 
         public Record Clone()
         {
-            var copy = new Record(ObjectName, Id) { IsDeleted = IsDeleted };
+            var copy = new Record(ObjectName, Id) { IsDeleted = IsDeleted, DeletedAt = DeletedAt };
             foreach (var (key, value) in Fields)
             {
                 copy.Fields[key] = value?.DeepClone();
@@ -271,7 +274,7 @@ public sealed class InMemorySalesforceOrg
             ? found
             : throw new InMemorySaveException(404, "ENTITY_IS_DELETED", "entity is deleted");
         CheckUnmodified(record, ifUnmodifiedSince);
-        Tick();
+        record.DeletedAt = ReadTimestamp(Tick());
         record.IsDeleted = true;
         record.Fields["IsDeleted"] = true;
     }

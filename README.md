@@ -703,6 +703,23 @@ An event is committed once the next one is asked for: delivery is at-least-once,
 
 Change Data Capture must be enabled for the object (Setup → Change Data Capture, or `EnableChangeDataCaptureAsync` from `Sussman.Salesforce.Tooling`), and the context registered with `AddDbContext` (or `AddDbContextPool`) in an app that calls `AddPubSubClient()`. Publishing a Platform Event also works by mapping an entity to `My_Event__e` and saving it.
 
+### Syncing changes (replication)
+
+To keep a copy of an object up to date without a streaming subscription, read what changed since the last sync. This uses Salesforce's replication resources:
+
+```csharp
+var changes = await context.Accounts.GetChangesAsync(lastSync);
+foreach (var account in changes.Updated) Upsert(account);       // created or updated, queried as entities
+foreach (var deleted in changes.Deleted) Remove(deleted.Id);    // Ids and deletion times
+lastSync = changes.LatestDateCovered;                           // resume from here next time
+```
+
+- **Where to resume:** from `LatestDateCovered`, not from now. Salesforce may cover updates only up to an earlier time.
+- **Granularity:** Salesforce counts whole minutes, so a record changed in the minute a sync resumes from is listed again. Apply changes idempotently.
+- **How far back:** at most 30 days for updates. Deletions are listed while the records are in the Recycle Bin, about 15 days.
+- **Without EF:** `ISalesforceClient.GetUpdatedAsync`/`GetDeletedAsync(object, start, end)` return the Ids.
+- **In-memory org:** it answers both from its records.
+
 ## Apex REST, Flows and invocable actions
 
 What LINQ doesn't cover goes through the REST client: the context's own (same org, same user) with `context.Database.GetSalesforceClient()`, or `ISalesforceClient` from the container.

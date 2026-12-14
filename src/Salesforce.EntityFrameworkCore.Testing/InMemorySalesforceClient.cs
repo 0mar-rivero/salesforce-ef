@@ -61,6 +61,34 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     public Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyDictionary<string, SalesforceOrgLimit>>(new Dictionary<string, SalesforceOrgLimit>());
 
+    public Task<SalesforceUpdatedRecords> GetUpdatedAsync(string objectName, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default)
+    {
+        // As Salesforce: whole minutes (the window's start and end truncated).
+        var (from, to) = (Minute(start), Minute(end));
+        lock (Org.Lock)
+        {
+            var ids = Org.RecordsOf(objectName, false)
+                .Where(r => InMemorySalesforceOrg.ReadTimestamp(r["LastModifiedDate"]) is { } modified && modified >= from && modified < to)
+                .Select(r => r.Id)
+                .ToList();
+            return Task.FromResult(new SalesforceUpdatedRecords(ids, end));
+        }
+    }
+
+    public Task<SalesforceDeletedRecords> GetDeletedAsync(string objectName, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default)
+    {
+        var (from, to) = (Minute(start), Minute(end));
+        lock (Org.Lock)
+        {
+            var deleted = Org.RecordsOf(objectName, true)
+                .Where(r => r.DeletedAt is { } at && at >= from && at < to)
+                .Select(r => new SalesforceDeletedRecord(r.Id, new DateTimeOffset(r.DeletedAt!.Value, TimeSpan.Zero)))
+                .ToList();
+            return Task.FromResult(new SalesforceDeletedRecords(deleted, null, end));
+        }
+    }
+
+    private static DateTime Minute(DateTimeOffset value) => new(value.UtcTicks - value.UtcTicks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
     public Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default)
         => Unsupported<SalesforceQueryExplanation>("Query plans (ExplainAsync)");
 

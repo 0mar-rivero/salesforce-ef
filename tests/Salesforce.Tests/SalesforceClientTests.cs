@@ -534,6 +534,40 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task Updated_and_deleted_records_are_read_for_a_window()
+    {
+        var uris = new List<string>();
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            uris.Add(request.RequestUri!.PathAndQuery);
+            // As Salesforce answers (verified against an org): timestamps with +0000.
+            return Json(HttpStatusCode.OK, request.RequestUri.AbsolutePath.Contains("/updated/")
+                ? """{"ids":["001A","001B"],"latestDateCovered":"2026-12-13T20:37:00.000+0000"}"""
+                : """{"deletedRecords":[{"deletedDate":"2026-12-14T03:56:12.000+0000","id":"001C"}],"earliestDateAvailable":"2026-12-07T01:09:00.000+0000","latestDateCovered":"2026-12-13T20:37:00.000+0000"}""");
+        });
+        await using var services = BuildServices(handler);
+        var client = services.GetRequiredService<ISalesforceClient>();
+        var start = new DateTimeOffset(2026, 12, 13, 10, 0, 0, TimeSpan.FromHours(2));
+        var end = new DateTimeOffset(2026, 12, 14, 8, 0, 0, TimeSpan.Zero);
+
+        var updated = await client.GetUpdatedAsync("Account", start, end);
+        var deleted = await client.GetDeletedAsync("Account", start, end);
+
+        Assert.Equal("/services/data/v67.0/sobjects/Account/updated/?start=2026-12-13T08%3A00%3A00Z&end=2026-12-14T08%3A00%3A00Z", uris[0]);
+        Assert.Contains("/sobjects/Account/deleted/", uris[1]);
+        Assert.Equal(["001A", "001B"], updated.Ids);
+        Assert.Equal(new DateTimeOffset(2026, 12, 13, 20, 37, 0, TimeSpan.Zero), updated.LatestDateCovered);
+        Assert.Equal(("001C", new DateTimeOffset(2026, 12, 14, 3, 56, 12, TimeSpan.Zero)), (deleted.Records[0].Id, deleted.Records[0].DeletedDate));
+        Assert.Equal(new DateTimeOffset(2026, 12, 7, 1, 9, 0, TimeSpan.Zero), deleted.EarliestDateAvailable);
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetUpdatedAsync("Account", end, start));
+    }
+
+    [Fact]
     public async Task Api_usage_is_tracked_and_warned_about_once()
     {
         var used = 4400;
