@@ -21,11 +21,15 @@ public sealed class SalesforceBulkClientAccessor(ISalesforceClient client, IServ
             return extension?.BulkClient
                    ?? client as ISalesforceBulkClient
                    ?? (extension?.Client == null
-                       ? services.GetService<ISalesforceBulkClient>()
-                         ?? options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider?.GetService<ISalesforceBulkClient>()
+                       ? extension?.ConnectionKey is { } key
+                           ? options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider?.GetKeyedService<ISalesforceBulkClient>(key)
+                           : services.GetService<ISalesforceBulkClient>()
+                             ?? options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider?.GetService<ISalesforceBulkClient>()
                        : null)
                    ?? throw new NotSupportedException(extension?.Client != null
                        ? "The Bulk API needs the Bulk API client of the connection passed to UseSalesforce(client): pass it with UseBulkClient(...)."
+                       : extension?.ConnectionKey is { } connection
+                       ? $"The Bulk API needs the connection's ISalesforceBulkClient: register it with services.AddKeyedSalesforce(\"{connection}\", ...).AddBulkClient()."
                        : "The Bulk API needs an ISalesforceBulkClient: register it with services.AddSalesforce().AddRestClient().AddBulkClient(), "
                          + "or configure the context with UseSalesforce(config => ...), which includes it.");
         }

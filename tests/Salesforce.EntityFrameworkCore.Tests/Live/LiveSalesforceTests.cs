@@ -1726,6 +1726,34 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task A_keyed_connection_and_a_context_over_it_work()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedSalesforceClient("live", c =>
+        {
+            var live = LiveSettings.CreateConfig();
+            c.DomainUrl = live.DomainUrl;
+            c.Authentication = live.Authentication;
+        });
+        services.AddDbContext<LabelContext>(o => o.UseSalesforce(s => s.UseConnection("live")));
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+
+        var limits = await scope.ServiceProvider.GetRequiredKeyedService<ISalesforceClient>("live").GetLimitsAsync();
+        Assert.True(limits.ContainsKey("DailyApiRequests"));
+
+        var context = scope.ServiceProvider.GetRequiredService<LabelContext>();
+        var name = $"{_runName}-keyed";
+        var account = new LabeledAccount { Name = name };
+        context.Accounts.Add(account);
+        await context.SaveChangesAsync();
+        _createdIds.Add(account.Id);
+
+        Assert.Equal(account.Id, (await context.Accounts.SingleAsync(a => a.Name == name)).Id);
+        Assert.NotNull(provider.GetRequiredKeyedService<SalesforceApiLimits>("live").Used);
+    }
+
+    [LiveFact]
     public async Task Rollup_and_cube_return_subtotals()
     {
         await using var context = new LabelContext(new DbContextOptionsBuilder<LabelContext>()

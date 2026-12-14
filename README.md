@@ -834,6 +834,28 @@ result.ThrowIfInvalid();   // or inspect result.Issues
 
 It describes each mapped object once and reports every issue together. **Errors:** missing objects or fields (including fields the API user can't see), incompatible types, writes to fields Salesforce won't accept on insert, external Ids that aren't External ID fields, and wrong parent or child relationship names (with the right name when it can be found). **Warnings:** non-nullable properties for fields that can be blank, and fields that can't be changed after creation.
 
+## Several orgs
+
+An app can connect to several orgs (or one org as several integration users): register each connection beside the default one under a key, and resolve its clients by that key.
+
+```csharp
+builder.Services.AddSalesforceClient();                                   // the default connection (the Salesforce section)
+builder.Services.AddKeyedSalesforce("eu", "Salesforce:Eu").AddRestClient().AddBulkClient();
+
+builder.Services.AddDbContext<CrmContext>(o => o.UseSalesforce());                               // the default org
+builder.Services.AddDbContext<EuCrmContext>(o => o.UseSalesforce(s => s.UseConnection("eu")));   // the EU org
+builder.Services.AddHealthChecks().AddSalesforce().AddSalesforce("eu", "salesforce-eu");
+
+app.MapGet("/eu/limits", ([FromKeyedServices("eu")] ISalesforceClient eu) => eu.GetLimitsAsync());
+```
+
+- **What a connection owns:** its configuration, tokens, API-limit tracking (`GetRequiredKeyedService<SalesforceApiLimits>("eu")`) and HTTP pipeline.
+- **What it shares with the app:** logging, metrics and configuration.
+- **Acting as a user:** calls act as an `ISalesforceUserContext` registered with the same key, or the default one.
+- **Customizing one connection:** services or HTTP settings for one connection alone, e.g. `ConfigureHttpClientDefaults`, go in its builder's `Services`. The app's own `ConfigureHttpClientDefaults` doesn't apply to it.
+- **With Aspire:** `builder.AddKeyedSalesforceClient("eu")` reads `ConnectionStrings:eu` and adds a `salesforce-eu` health check. `AddSalesforceDbContext` over another connection than the app's first one uses it this way.
+- **Without the app's services:** a context built with `UseSalesforce(config)` already has a connection of its own.
+
 ## Testing without an org
 
 `Sussman.EntityFrameworkCore.Salesforce.Testing` gives tests an in-memory org: the context runs the same LINQ queries and saves against its records, with Salesforce's semantics (case-insensitive text, null rules, nulls sorted first, Ids such as `001...`, `CreatedDate`/`LastModifiedDate`, all-or-nothing requests, `If-Unmodified-Since` concurrency checks):

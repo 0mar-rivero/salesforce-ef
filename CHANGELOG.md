@@ -15,6 +15,8 @@ The first preview: the EF Core provider and the API clients, verified against a 
 
 **`Sussman.EntityFrameworkCore.Salesforce.PubSub`**: Change Data Capture as typed entity changes (`context.Accounts.SubscribeChangesAsync()`).
 
+**Several orgs**: connections registered beside the default one under a key (`AddKeyedSalesforce(key, ...)`, `AddKeyedSalesforceClient`), resolved by it (`[FromKeyedServices(key)]`, a context's `UseSalesforce(s => s.UseConnection(key))`, `AddHealthChecks().AddSalesforce(key, name)`, Aspire's `AddKeyedSalesforceClient`).
+
 **`Sussman.EntityFrameworkCore.Salesforce.Testing`**: an in-memory org for tests (`UseSalesforceInMemory(org)`): the same queries and saves against seeded records, with Salesforce's semantics, concurrency checks and validation rules.
 
 **.NET Aspire**: `Sussman.Aspire.Hosting.Salesforce` (the org as an AppHost resource), `Sussman.Aspire.Salesforce` (`AddSalesforceClient`) and `Sussman.Aspire.EntityFrameworkCore.Salesforce` (`AddSalesforceDbContext`), with health checks, tracing and metrics.
@@ -27,6 +29,7 @@ The first preview: the EF Core provider and the API clients, verified against a 
 
 Nothing was published before this version. For code built from the repository during development, these changes affected the public API or behavior:
 
+- Aspire's `AddSalesforceClient` with a second connection name still fails, now pointing to `AddKeyedSalesforceClient`; `AddSalesforceDbContext` over a second connection uses it beside the first instead of failing.
 - Errors Salesforce commonly returns on a first setup or a busy org (`invalid_client`, `invalid_grant`, `REQUEST_LIMIT_EXCEEDED`, `INVALID_FIELD`, ...) end their `SalesforceApiException` message with what to check; queries and saves that name a field or object the org doesn't have also point to the model's mapping and `ValidateSalesforceModelAsync()`. A token request that can't reach the domain throws an `HttpRequestException` naming `DomainUrl`. Code matching on whole messages may need updating.
 - `ISalesforceClient` gained `UpdateWithBlobAsync` (implementations and mocks of the interface need it).
 - `ScaffoldedFileOutcome` gained a `Merged` value (for the new `SalesforceScaffoldedFiles.WriteAsync` overload with `merge`): switches over it need a case.

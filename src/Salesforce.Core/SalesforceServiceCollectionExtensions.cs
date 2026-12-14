@@ -65,10 +65,40 @@ public static class SalesforceServiceCollectionExtensions
     }
 }
 
-/// <summary>Adds Salesforce API clients that share the connection registered by <c>AddSalesforce()</c>.</summary>
+/// <summary>
+/// Adds Salesforce API clients that share the connection registered by <c>AddSalesforce()</c> (or by
+/// <c>AddKeyedSalesforce(key, ...)</c>, then resolved by its key).
+/// </summary>
 public sealed class SalesforceBuilder(IServiceCollection services)
 {
+    internal SalesforceBuilder(IServiceCollection connectionServices, IServiceCollection applicationServices, SalesforceKeyedConnection connection)
+        : this(connectionServices)
+    {
+        ApplicationServices = applicationServices;
+        Connection = connection;
+    }
+
+    /// <summary>The connection's services: the application's, or for a keyed connection, its own.</summary>
     public IServiceCollection Services { get; } = services;
+
+    /// <summary>For a keyed connection, the application's services (where its clients are resolved by key).</summary>
+    internal IServiceCollection? ApplicationServices { get; }
+
+    internal SalesforceKeyedConnection? Connection { get; }
+
+    /// <summary>
+    /// Makes a service of a keyed connection resolvable from the application, by the connection's key (each application
+    /// scope with a scope of the connection's); for the default connection, nothing to do.
+    /// </summary>
+    internal void Expose<TService>()
+        where TService : class
+    {
+        if (Connection is { } connection && ApplicationServices is { } application)
+        {
+            application.TryAddKeyedScoped<TService>(connection.Key,
+                (sp, key) => sp.GetRequiredKeyedService<SalesforceKeyedScope>(key).Services.GetRequiredService<TService>());
+        }
+    }
 
     /// <summary>
     /// Registers an API client of type <typeparamref name="TClient"/> over an <see cref="HttpClient"/> with the Salesforce
@@ -80,6 +110,8 @@ public sealed class SalesforceBuilder(IServiceCollection services)
         where TClient : class
     {
         ArgumentNullException.ThrowIfNull(factory);
+
+        Expose<TClient>();
 
         // Registered already (e.g. by a library and by the app): the pipeline is configured once.
         if (Services.Any(d => d.ServiceType == typeof(ApiClientRegistration<TClient>)))

@@ -82,7 +82,7 @@ public class AspireTests
         Assert.NotNull(host.Services.GetRequiredService<ISalesforceBulkClient>());
 
         // Another org would share the one connection's options: refused.
-        Assert.Contains("an app has one Salesforce connection", Assert.Throws<InvalidOperationException>(() => builder.AddSalesforceClient("sandbox")).Message);
+        Assert.Contains("AddKeyedSalesforceClient(\"sandbox\")", Assert.Throws<InvalidOperationException>(() => builder.AddSalesforceClient("sandbox")).Message);
     }
 
     [Fact]

@@ -20,9 +20,24 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     /// concurrency-checked changes and replaced records use composite requests.
     /// </remarks>
     public virtual SalesforceDbContextOptionsBuilder UseSObjectCollectionsForLargeSaves(bool enabled = true)
+        => Update(extension => extension.WithSObjectCollections(enabled));
+
+    /// <summary>
+    /// Uses the application's Salesforce connection registered under <paramref name="key"/>
+    /// (<c>services.AddKeyedSalesforce(key, ...).AddRestClient()</c>), e.g. one context per org:
+    /// <c>AddDbContext&lt;EuContext&gt;(o =&gt; o.UseSalesforce(s =&gt; s.UseConnection("eu")))</c>. Its bulk client is the
+    /// connection's too.
+    /// </summary>
+    public virtual SalesforceDbContextOptionsBuilder UseConnection(object key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return Update(extension => extension.WithConnectionKey(key));
+    }
+
+    private SalesforceDbContextOptionsBuilder Update(Func<SalesforceOptionsExtension, SalesforceOptionsExtension> update)
     {
         var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
-        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithSObjectCollections(enabled));
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(update(extension));
         return this;
     }
 

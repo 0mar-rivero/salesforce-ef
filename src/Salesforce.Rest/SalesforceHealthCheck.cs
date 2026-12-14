@@ -56,8 +56,44 @@ public static class SalesforceHealthCheckBuilderExtensions
         HealthStatus? failureStatus = null,
         IEnumerable<string>? tags = null,
         TimeSpan? timeout = null)
+        => builder.AddSalesforce(null, name, failureStatus, tags, timeout);
+
+    /// <summary>
+    /// Adds a check of the Salesforce connection registered under <paramref name="connectionKey"/> (with
+    /// <c>AddKeyedSalesforce</c>), or of the default connection when null; name each connection's check differently,
+    /// e.g. <c>AddSalesforce("eu", name: "salesforce-eu")</c>.
+    /// </summary>
+    public static IHealthChecksBuilder AddSalesforce(
+        this IHealthChecksBuilder builder,
+        object? connectionKey,
+        string name,
+        HealthStatus? failureStatus = null,
+        IEnumerable<string>? tags = null,
+        TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        if (connectionKey != null)
+        {
+            var connection = builder.Services.FindKeyedSalesforce(connectionKey)
+                             ?? throw new InvalidOperationException(
+                                 $"No Salesforce connection is registered under the key '{connectionKey}': add it with services.AddKeyedSalesforce(\"{connectionKey}\", ...) first.");
+            new SalesforceBuilder(connection.Services, builder.Services, connection).AddRestClient();
+
+            return builder.Add(new HealthCheckRegistration(
+                name,
+                sp =>
+                {
+                    var services = sp.GetRequiredKeyedService<SalesforceKeyedConnectionHost>(connection.Key).Services;
+                    return new SalesforceHealthCheck(
+                        new SalesforceClient(services.GetRequiredService<IHttpClientFactory>().CreateClient(SalesforceBuilder.HttpClientName<ISalesforceClient>())),
+                        services.GetRequiredService<IOptions<SalesforceConfig>>());
+                },
+                failureStatus,
+                tags,
+                timeout));
+        }
 
         // The check reads the limits through the REST client's pipeline (registered once, whoever registers it).
         new SalesforceBuilder(builder.Services).AddRestClient();

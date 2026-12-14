@@ -36,5 +36,20 @@ public static class SalesforceRestBuilderExtensions
         /// </summary>
         public SalesforceBuilder AddSalesforceClient(Action<SalesforceConfig> configure)
             => services.AddSalesforce(configure).AddRestClient();
+
+        /// <summary>
+        /// Registers a Salesforce connection under <paramref name="key"/> (beside others) bound to the given configuration
+        /// section, and its <see cref="ISalesforceClient"/>, resolved by the key (<c>[FromKeyedServices("eu")] ISalesforceClient</c>):
+        /// shorthand for <c>services.AddKeyedSalesforce(key, section).AddRestClient()</c>.
+        /// </summary>
+        public SalesforceBuilder AddKeyedSalesforceClient(object key, string configSectionName)
+            => services.AddKeyedSalesforce(key, configSectionName).AddRestClient();
+
+        /// <summary>
+        /// Registers a Salesforce connection under <paramref name="key"/> configured in code, and its
+        /// <see cref="ISalesforceClient"/>: shorthand for <c>services.AddKeyedSalesforce(key, configure).AddRestClient()</c>.
+        /// </summary>
+        public SalesforceBuilder AddKeyedSalesforceClient(object key, Action<SalesforceConfig> configure)
+            => services.AddKeyedSalesforce(key, configure).AddRestClient();
     }
 }

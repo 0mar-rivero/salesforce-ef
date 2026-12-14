@@ -619,6 +619,7 @@ public static class SalesforcePubSubBuilderExtensions
 
         builder.Services.TryAddSingleton<SalesforcePubSubChannel>();
         builder.Services.TryAddScoped<ISalesforcePubSubClient>(sp => ActivatorUtilities.CreateInstance<SalesforcePubSubClient>(sp));
+        builder.Expose<ISalesforcePubSubClient>();
         return builder;
     }
 }
