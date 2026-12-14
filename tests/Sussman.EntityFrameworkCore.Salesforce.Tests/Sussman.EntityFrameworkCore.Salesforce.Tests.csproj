@@ -6,7 +6,8 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <!-- Tests use the provider's *.Internal types (e.g. the in-memory SOQL evaluator), which EF Core's analyzer flags. -->
-    <NoWarn>$(NoWarn);EF1001</NoWarn>
+    <!-- EF1001: internal EF Core APIs. SFEF10x: tests assert the provider's errors for untranslatable LINQ, which its analyzer flags too. -->
+    <NoWarn>$(NoWarn);EF1001;SFEF101;SFEF102;SFEF103</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

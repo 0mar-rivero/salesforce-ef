@@ -1,0 +1,546 @@
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Sussman.EntityFrameworkCore.Salesforce.Generators;
+
+/// <summary>
+/// Flags LINQ that the Salesforce provider can't translate to SOQL, as it's written rather than when the query runs:
+/// operators SOQL has no equivalent for (set operations, <c>Reverse</c>, <c>SkipWhile</c>, ...), <c>Last</c> and
+/// <c>ElementAt</c> without an order, groups returned as such, and filters SOQL can't express (two fields compared,
+/// computed or transformed fields).
+/// </summary>
+/// <remarks>
+/// Only queries written directly on a context's <c>DbSet</c> (or <c>Set&lt;T&gt;()</c>) are checked, and only for contexts
+/// over Salesforce: every context, in a project that references no other EF Core database provider; otherwise those
+/// configured with <c>UseSalesforce</c> in the project, in their <c>OnConfiguring</c> (reported as code is edited) or
+/// where they're registered (<c>AddDbContext&lt;T&gt;(o =&gt; o.UseSalesforce())</c> and the like, reported on builds).
+/// Everything else is left to the provider's own errors when the query runs.
+/// </remarks>
+[DiagnosticAnalyzer(LanguageNames.CSharp)]
+public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
+{
+    private const string Category = "Sussman.EntityFrameworkCore.Salesforce";
+
+    internal static readonly DiagnosticDescriptor UnsupportedOperator = new(
+        "SFEF101", "LINQ operator can't be translated to SOQL",
+        "{0} can't be translated to SOQL: {1}",
+        Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
+
+    internal static readonly DiagnosticDescriptor UntranslatableFilter = new(
+        "SFEF102", "Filter can't be translated to SOQL",
+        "This filter can't be translated to SOQL: {0}",
+        Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
+
+    internal static readonly DiagnosticDescriptor NeedsOrder = new(
+        "SFEF103", "Last and ElementAt need an order",
+        "{0} needs an order: {1}",
+        Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
+
+    // The same, reported at the end of a build: for contexts registered (not configured in OnConfiguring) in a project with
+    // other providers, which only the whole compilation shows to be over Salesforce.
+#pragma warning disable RS1019 // Same IDs: the same rules, reported later.
+    private static readonly DiagnosticDescriptor UnsupportedOperatorOnBuild = OnBuild(UnsupportedOperator);
+    private static readonly DiagnosticDescriptor UntranslatableFilterOnBuild = OnBuild(UntranslatableFilter);
+    private static readonly DiagnosticDescriptor NeedsOrderOnBuild = OnBuild(NeedsOrder);
+#pragma warning restore RS1019
+
+    private static DiagnosticDescriptor OnBuild(DiagnosticDescriptor live)
+        => new(live.Id, live.Title, live.MessageFormat, live.Category, live.DefaultSeverity, live.IsEnabledByDefault,
+            customTags: WellKnownDiagnosticTags.CompilationEnd);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(
+        UnsupportedOperator, UntranslatableFilter, NeedsOrder, UnsupportedOperatorOnBuild, UntranslatableFilterOnBuild, NeedsOrderOnBuild);
+
+    // Operators SOQL has nothing for (the provider refuses them).
+    private static readonly Dictionary<string, string> Operators = new()
+    {
+        ["Union"] = "SOQL has no UNION. Combine the filters in one query (with ||), or combine the results on the client (AsEnumerable().Union(...))",
+        ["UnionBy"] = "SOQL has no UNION. Combine the filters in one query (with ||), or combine the results on the client",
+        ["Concat"] = "SOQL has no UNION ALL. Run the queries separately and concatenate the results on the client",
+        ["Intersect"] = "SOQL has no INTERSECT. Combine the filters in one query (with &&)",
+        ["IntersectBy"] = "SOQL has no INTERSECT. Combine the filters in one query (with &&)",
+        ["Except"] = "SOQL has no EXCEPT. Combine the filters in one query (with && and !)",
+        ["ExceptBy"] = "SOQL has no EXCEPT. Combine the filters in one query (with && and !)",
+        ["Reverse"] = "SOQL has no row order to reverse. Order by the opposite direction (OrderByDescending)",
+        ["SkipWhile"] = "SOQL can't skip rows by a condition. Filter with Where, or skip on the client after AsEnumerable()",
+        ["TakeWhile"] = "SOQL can't stop at a condition. Filter with Where, or take on the client after AsEnumerable()",
+        ["TakeLast"] = "SOQL has no last rows. Order the other way and use Take",
+        ["SkipLast"] = "SOQL can't skip the last rows. Order the other way and use Skip",
+        ["Append"] = "a query can't add rows. Add them on the client after AsEnumerable()",
+        ["Prepend"] = "a query can't add rows. Add them on the client after AsEnumerable()",
+        ["Zip"] = "SOQL can't pair rows of two queries. Pair them on the client",
+        ["Aggregate"] = "SOQL has no custom aggregates. Use Sum, Count, Min, Max or Average, or aggregate on the client",
+        ["All"] = "SOQL can't test every row. Negate the condition with Any: !query.Any(x => !condition)",
+        ["AllAsync"] = "SOQL can't test every row. Negate the condition with AnyAsync: !await query.AnyAsync(x => !condition)",
+        ["Contains"] = "SOQL can't test a query's results for a value. Filter by it with Any(x => x == value), or test a list of values with Contains on the list",
+        ["ContainsAsync"] = "SOQL can't test a query's results for a value. Filter by it with AnyAsync(x => x == value)",
+        ["Cast"] = "SOQL has no casts of rows. Select the fields instead, or use OfType for a record type",
+        ["RightJoin"] = "SOQL joins follow relationships from child to parent. Query the child object and reach the parent through its navigation"
+    };
+
+    // Methods taking a predicate, whose lambda becomes the query's WHERE.
+    private static readonly HashSet<string> PredicateMethods =
+    [
+        "Where", "Any", "Count", "LongCount", "First", "FirstOrDefault", "Single", "SingleOrDefault", "Last", "LastOrDefault",
+        "AnyAsync", "CountAsync", "LongCountAsync", "FirstAsync", "FirstOrDefaultAsync", "SingleAsync", "SingleOrDefaultAsync",
+        "LastAsync", "LastOrDefaultAsync"
+    ];
+
+    // Methods needing an order (none before, or only one before a Skip or Take, for Last).
+    private static readonly HashSet<string> LastMethods = ["Last", "LastOrDefault", "LastAsync", "LastOrDefaultAsync"];
+    private static readonly HashSet<string> ElementAtMethods = ["ElementAt", "ElementAtOrDefault", "ElementAtAsync", "ElementAtOrDefaultAsync"];
+    private static readonly HashSet<string> Orderings = ["OrderBy", "OrderByDescending", "ThenBy", "ThenByDescending", "Order", "OrderDescending"];
+
+    // String methods on a field the provider translates (prefixes, parts, comparisons).
+    private static readonly HashSet<string> StringMethods = ["StartsWith", "EndsWith", "Contains", "Equals", "CompareTo", "ToString", "GetHashCode"];
+
+    // Case conversions, which SOQL doesn't need: it compares text case-insensitively (the provider refuses them).
+    private static readonly HashSet<string> CaseConversions = ["ToUpper", "ToLower", "ToUpperInvariant", "ToLowerInvariant"];
+
+    // Materializing groups (GroupBy without a Select of the key and aggregates).
+    private static readonly HashSet<string> Materializing =
+    [
+        "ToList", "ToArray", "ToListAsync", "ToArrayAsync", "AsEnumerable", "AsAsyncEnumerable", "First", "FirstOrDefault", "Single", "SingleOrDefault",
+        "FirstAsync", "FirstOrDefaultAsync", "SingleAsync", "SingleOrDefaultAsync", "ToDictionary", "ToDictionaryAsync", "ToLookup", "ToHashSet", "ToHashSetAsync"
+    ];
+
+    // Operators groups pass through (still groups after them).
+    private static readonly HashSet<string> GroupPassThrough =
+        ["Where", "OrderBy", "OrderByDescending", "ThenBy", "ThenByDescending", "Skip", "Take", "AsNoTracking", "AsTracking", "TagWith", "Distinct"];
+
+    // Assemblies whose Use* extensions of DbContextOptionsBuilder are known not to be providers: EF Core's own (proxies, ...).
+    private static readonly HashSet<string> NotProviders = new(System.StringComparer.Ordinal)
+    {
+        "Microsoft.EntityFrameworkCore", "Microsoft.EntityFrameworkCore.Abstractions", "Microsoft.EntityFrameworkCore.Relational",
+        "Microsoft.EntityFrameworkCore.Proxies", "Microsoft.EntityFrameworkCore.Design", "Microsoft.EntityFrameworkCore.Analyzers"
+    };
+
+    // Whether a referenced assembly is another EF Core provider: kept per assembly symbol (metadata symbols are shared
+    // across compilations; the keys are weak, so nothing is kept alive).
+#pragma warning disable RS1008
+    private static readonly ConditionalWeakTable<IAssemblySymbol, StrongBox<bool>> ProviderAssemblies = new();
+#pragma warning restore RS1008
+
+    public override void Initialize(AnalysisContext context)
+    {
+        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+        context.EnableConcurrentExecution();
+        context.RegisterCompilationStartAction(start =>
+        {
+            var compilation = start.Compilation;
+            if (compilation.GetTypeByMetadataName("Microsoft.EntityFrameworkCore.DbContext") is not { } dbContext
+                || compilation.GetTypeByMetadataName("Microsoft.EntityFrameworkCore.DbSet`1") is not { } dbSet
+                || compilation.GetTypeByMetadataName("Microsoft.EntityFrameworkCore.DbContextOptionsBuilder") is not { } optionsBuilder
+                || compilation.GetTypeByMetadataName("System.Linq.Queryable") is not { } queryable)
+            {
+                return;
+            }
+
+            // Only where the Salesforce provider is referenced.
+            if (!compilation.SourceModule.ReferencedAssemblySymbols.Any(a => a.Name == "Sussman.EntityFrameworkCore.Salesforce"))
+            {
+                return;
+            }
+
+            var mixed = compilation.SourceModule.ReferencedAssemblySymbols.Any(a => IsOtherProvider(a, optionsBuilder));
+            var analysis = new QueryAnalysis(dbContext, dbSet, queryable, mixed);
+            start.RegisterOperationAction(analysis.Analyze, OperationKind.Invocation);
+            if (mixed)
+            {
+                // Contexts registered for Salesforce in the project, and the diagnostics waiting for them.
+                start.RegisterOperationAction(analysis.CollectRegistration, OperationKind.Invocation);
+                start.RegisterCompilationEndAction(analysis.ReportRegistered);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Whether an assembly is an EF Core database provider other than Salesforce's: it extends DbContextOptionsBuilder with a
+    /// <c>Use*</c> method (<c>UseSqlServer</c>, <c>UseNpgsql</c>, ...). Others with such methods only make the analyzer
+    /// check fewer contexts.
+    /// </summary>
+    private static bool IsOtherProvider(IAssemblySymbol assembly, INamedTypeSymbol optionsBuilder)
+    {
+        if (assembly.Name.StartsWith("Sussman.", System.StringComparison.Ordinal) || NotProviders.Contains(assembly.Name)
+            || assembly.Name.StartsWith("System.", System.StringComparison.Ordinal) || !assembly.MightContainExtensionMethods)
+        {
+            return false;
+        }
+
+        return ProviderAssemblies.GetValue(assembly, a => new StrongBox<bool>(
+            a.Modules.Any(m => m.ReferencedAssemblies.Any(r => r.Name == "Microsoft.EntityFrameworkCore"))
+            && Types(a.GlobalNamespace).Any(t => t.IsStatic && t.MightContainExtensionMethods && t.DeclaredAccessibility == Accessibility.Public
+                                                 && t.GetMembers().OfType<IMethodSymbol>().Any(m => m.IsExtensionMethod && m.Name.StartsWith("Use", System.StringComparison.Ordinal)
+                                                     && m.Parameters.Length > 0 && Derives(m.Parameters[0].Type, optionsBuilder, inclusive: true))))).Value;
+
+        static IEnumerable<INamedTypeSymbol> Types(INamespaceSymbol ns)
+        {
+            foreach (var type in ns.GetTypeMembers())
+            {
+                yield return type;
+            }
+
+            foreach (var child in ns.GetNamespaceMembers())
+            {
+                foreach (var type in Types(child))
+                {
+                    yield return type;
+                }
+            }
+        }
+    }
+
+    private static bool Derives(ITypeSymbol type, INamedTypeSymbol baseType, bool inclusive = false)
+    {
+        for (var current = inclusive ? type : type.BaseType; current != null; current = current.BaseType)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current.OriginalDefinition, baseType))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private sealed class QueryAnalysis(INamedTypeSymbol dbContext, INamedTypeSymbol dbSet, INamedTypeSymbol queryable, bool mixed)
+    {
+        private readonly ConcurrentDictionary<INamedTypeSymbol, bool> _configured = new(SymbolEqualityComparer.Default);
+        private readonly ConcurrentDictionary<INamedTypeSymbol, byte> _registered = new(SymbolEqualityComparer.Default);
+        private readonly ConcurrentQueue<(INamedTypeSymbol Context, Diagnostic Diagnostic)> _pending = new();
+
+        public void Analyze(OperationAnalysisContext context)
+        {
+            var invocation = (IInvocationOperation)context.Operation;
+            if (!IsQueryOperator(invocation.TargetMethod) || Root(invocation) is not { } root)
+            {
+                return;
+            }
+
+            // Over Salesforce now (a project without other providers, or configured in OnConfiguring), or maybe (registered: the end of the build tells).
+            var live = !mixed || IsConfigured(root);
+            foreach (var (descriptor, location, args) in Problems(invocation))
+            {
+                if (live)
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(descriptor, location, args));
+                }
+                else
+                {
+                    _pending.Enqueue((root, Diagnostic.Create(
+                        descriptor == UnsupportedOperator ? UnsupportedOperatorOnBuild : descriptor == UntranslatableFilter ? UntranslatableFilterOnBuild : NeedsOrderOnBuild,
+                        location, args)));
+                }
+            }
+        }
+
+        /// <summary>A context registered for Salesforce: <c>AddDbContext&lt;T&gt;(o =&gt; o.UseSalesforce())</c>, <c>AddSalesforceDbContext&lt;T&gt;</c>, ...</summary>
+        public void CollectRegistration(OperationAnalysisContext context)
+        {
+            var invocation = (IInvocationOperation)context.Operation;
+            var method = invocation.TargetMethod;
+            if (method.Name is "AddSalesforceDbContext" or "AddKeyedSalesforceDbContext" or "EnrichSalesforceDbContext")
+            {
+                Register(method);
+                return;
+            }
+
+            if (method.Name is not ("UseSalesforce" or "UseSalesforceInMemory"))
+            {
+                return;
+            }
+
+            // On a DbContextOptionsBuilder<T>, or in a lambda passed to a registration generic in the context (AddDbContext<T>, ...).
+            if (invocation.Type is INamedTypeSymbol { TypeArguments.Length: 1 } builder && builder.TypeArguments[0] is INamedTypeSymbol builderOf && Derives(builderOf, dbContext))
+            {
+                _registered.TryAdd(builderOf, 0);
+            }
+
+            for (var parent = invocation.Parent; parent != null; parent = parent.Parent)
+            {
+                if (parent is IInvocationOperation { TargetMethod: { TypeArguments.Length: > 0 } registration })
+                {
+                    Register(registration);
+                    break;
+                }
+            }
+        }
+
+        // The implementation's type: the last type argument that's a context (AddDbContext<TService, TImplementation>).
+        private void Register(IMethodSymbol registration)
+        {
+            if (registration.TypeArguments.OfType<INamedTypeSymbol>().LastOrDefault(t => Derives(t, dbContext)) is { } registered)
+            {
+                _registered.TryAdd(registered, 0);
+            }
+        }
+
+        public void ReportRegistered(CompilationAnalysisContext context)
+        {
+            foreach (var (root, diagnostic) in _pending)
+            {
+                if (_registered.ContainsKey(root))
+                {
+                    context.ReportDiagnostic(diagnostic);
+                }
+            }
+        }
+
+        /// <summary>Whether the context's OnConfiguring (its own, or the nearest base's) calls UseSalesforce.</summary>
+        private bool IsConfigured(INamedTypeSymbol contextType)
+            => _configured.GetOrAdd(contextType, type =>
+            {
+                for (var current = type; current != null && !SymbolEqualityComparer.Default.Equals(current, dbContext); current = current.BaseType)
+                {
+                    if (current.GetMembers("OnConfiguring").OfType<IMethodSymbol>().FirstOrDefault(m => m.IsOverride) is { } onConfiguring)
+                    {
+                        return onConfiguring.DeclaringSyntaxReferences.Any(r => r.GetSyntax().DescendantNodes().OfType<InvocationExpressionSyntax>()
+                            .Any(i => i.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "UseSalesforce" or "UseSalesforceInMemory" }));
+                    }
+                }
+
+                return false;
+            });
+
+        private IEnumerable<(DiagnosticDescriptor Descriptor, Location Location, object[] Args)> Problems(IInvocationOperation invocation)
+        {
+            var method = invocation.TargetMethod;
+            var location = (invocation.Syntax as InvocationExpressionSyntax)?.Expression is MemberAccessExpressionSyntax member
+                ? member.Name.GetLocation()
+                : invocation.Syntax.GetLocation();
+
+            if (Operators.TryGetValue(method.Name, out var reason)
+                && (SymbolEqualityComparer.Default.Equals(method.ContainingType, queryable) || method.Name.EndsWith("Async", System.StringComparison.Ordinal)))
+            {
+                yield return (UnsupportedOperator, location, [method.Name, reason]);
+                yield break;
+            }
+
+            if (LastMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is var (ordered, limited) && (!ordered || limited))
+            {
+                yield return (NeedsOrder, location, [method.Name, ordered
+                    ? "after Skip or Take, SOQL has no last row of the page. Use First with the order reversed, before Skip or Take"
+                    : "SOQL has no last row otherwise. Add OrderBy(...) before it, or use First with the order reversed"]);
+            }
+
+            if (ElementAtMethods.Contains(method.Name) && !OrderBeforeLimit(invocation).Ordered)
+            {
+                yield return (NeedsOrder, location, [method.Name, "SOQL has no row positions otherwise. Add OrderBy(...) before it"]);
+            }
+
+            if (method.Name == "GroupBy" && method.ReturnType is INamedTypeSymbol { TypeArguments.Length: 1 } groups
+                && groups.TypeArguments[0] is INamedTypeSymbol { Name: "IGrouping" } && GroupsReturned(invocation))
+            {
+                yield return (UnsupportedOperator, location, ["GroupBy",
+                    "SOQL can't return groups of records. Follow GroupBy with a Select of the key and aggregates, e.g. .Select(g => new { g.Key, Count = g.Count() })"]);
+            }
+
+            if (PredicateMethods.Contains(method.Name) && invocation.Arguments.Length > 1
+                && invocation.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is { Symbol.Parameters.Length: 1 } predicate)
+            {
+                foreach (var (problemLocation, problem) in Filters(predicate, predicate.Symbol.Parameters[0]).Take(1))
+                {
+                    yield return (UntranslatableFilter, problemLocation, [problem]);
+                }
+            }
+        }
+
+        // Extension methods of IQueryable<T> (Queryable's, EF Core's, the provider's): the query's operators.
+        private static bool IsQueryOperator(IMethodSymbol method)
+            => method.IsExtensionMethod && method.Parameters.Length > 0
+               && method.Parameters[0].Type is INamedTypeSymbol { Name: "IQueryable" or "IOrderedQueryable" or "DbSet" or "IIncludableQueryable" };
+
+        /// <summary>The context type a query starts from (its DbSet property, or Set&lt;T&gt;()), or null.</summary>
+        private INamedTypeSymbol? Root(IInvocationOperation invocation)
+        {
+            IOperation? current = invocation;
+            while (current is IInvocationOperation { TargetMethod: var method } call && IsQueryOperator(method) && call.Arguments.Length > 0)
+            {
+                current = Unwrap(call.Arguments[0].Value);
+            }
+
+            return current switch
+            {
+                IPropertyReferenceOperation { Type: INamedTypeSymbol type, Instance.Type: INamedTypeSymbol owner }
+                    when SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, dbSet) && Derives(owner, dbContext) => owner,
+                IInvocationOperation { TargetMethod.Name: "Set", Type: INamedTypeSymbol type, Instance.Type: INamedTypeSymbol owner }
+                    when SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, dbSet) && Derives(owner, dbContext) => owner,
+                _ => null
+            };
+        }
+
+        /// <summary>Whether the query before <paramref name="invocation"/> is ordered, and limited (Skip, Take) after its ordering.</summary>
+        private static (bool Ordered, bool Limited) OrderBeforeLimit(IInvocationOperation invocation)
+        {
+            var limited = false;
+            IOperation? current = invocation.Arguments.Length > 0 ? Unwrap(invocation.Arguments[0].Value) : null;
+            while (current is IInvocationOperation call && call.Arguments.Length > 0)
+            {
+                if (Orderings.Contains(call.TargetMethod.Name))
+                {
+                    return (true, limited);
+                }
+
+                limited |= call.TargetMethod.Name is "Skip" or "Take";
+                current = Unwrap(call.Arguments[0].Value);
+            }
+
+            return (false, limited);
+        }
+
+        /// <summary>Whether a GroupBy's groups reach the client as such: materialized or enumerated, through operators that keep them groups.</summary>
+        private static bool GroupsReturned(IOperation groupBy)
+        {
+            var current = groupBy;
+            while (true)
+            {
+                var parent = current.Parent;
+                while (parent is IConversionOperation)
+                {
+                    parent = parent.Parent;
+                }
+
+                switch (parent)
+                {
+                    case IArgumentOperation { Parent: IInvocationOperation consumer } argument when argument == consumer.Arguments.FirstOrDefault():
+                        if (Materializing.Contains(consumer.TargetMethod.Name))
+                        {
+                            return true;
+                        }
+
+                        if (!GroupPassThrough.Contains(consumer.TargetMethod.Name))
+                        {
+                            return false;
+                        }
+
+                        current = consumer;
+                        continue;
+                    case IForEachLoopOperation:
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        }
+
+        private static IOperation Unwrap(IOperation operation)
+        {
+            while (operation is IConversionOperation conversion)
+            {
+                operation = conversion.Operand;
+            }
+
+            return operation;
+        }
+
+        /// <summary>The parts of a predicate SOQL can't express (the first, which the provider would report).</summary>
+        private static IEnumerable<(Location Location, string Reason)> Filters(IAnonymousFunctionOperation predicate, IParameterSymbol parameter)
+        {
+            const string Instead = "add a formula field that computes it and filter by that, or filter on the client";
+            const string TwoFields = "SOQL compares a field with a value, not with another field: add a formula field that compares them (a checkbox) and filter by it, or filter on the client";
+            foreach (var operation in Own(predicate.Body))
+            {
+                switch (operation)
+                {
+                    case IBinaryOperation { OperatorKind: var kind } comparison when IsComparison(kind):
+                    {
+                        var left = Reads(comparison.LeftOperand, parameter);
+                        var right = Reads(comparison.RightOperand, parameter);
+                        if (left && right)
+                        {
+                            yield return (comparison.Syntax.GetLocation(), TwoFields);
+                            continue;
+                        }
+
+                        var side = left ? comparison.LeftOperand : right ? comparison.RightOperand : null;
+                        if (side != null && Computed(Unwrap(side), parameter, Instead) is { } reason)
+                        {
+                            yield return (side.Syntax.GetLocation(), reason);
+                        }
+
+                        break;
+                    }
+
+                    // a.Name.Length is > 3
+                    case IIsPatternOperation pattern when Reads(pattern.Value, parameter) && Computed(Unwrap(pattern.Value), parameter, Instead) is { } reason:
+                        yield return (pattern.Value.Syntax.GetLocation(), reason);
+                        break;
+
+                    // a.Name.ToLower().Contains("x"), a.Name.Equals(a.Site), string.Equals(a.Name, a.Site)
+                    case IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, Name: var name } } call when StringMethods.Contains(name):
+                    {
+                        var operands = (call.Instance != null ? new[] { call.Instance } : []).Concat(call.Arguments.Select(a => a.Value))
+                            .Where(o => o.Type?.SpecialType == SpecialType.System_String).ToList();
+                        if (operands.Count(o => Reads(o, parameter)) > 1)
+                        {
+                            yield return (call.Syntax.GetLocation(), TwoFields);
+                        }
+                        else if (operands.FirstOrDefault(o => Reads(o, parameter)) is { } field && Computed(Unwrap(field), parameter, Instead) is { } reason)
+                        {
+                            yield return (field.Syntax.GetLocation(), reason);
+                        }
+
+                        break;
+                    }
+                }
+            }
+        }
+
+        /// <summary>Why an operand that reads a field isn't a field SOQL can filter by, or null.</summary>
+        private static string? Computed(IOperation side, IParameterSymbol parameter, string instead) => side switch
+        {
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, Type.SpecialType: SpecialType.System_String }
+                => $"SOQL filters can't join fields' text (concatenation): {instead}",
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder }
+                => $"SOQL filters can't compute with fields (arithmetic): {instead}",
+            IPropertyReferenceOperation { Property.Name: "Length", Instance.Type.SpecialType: SpecialType.System_String }
+                => $"SOQL has no string length (LEN only exists in formulas): {instead}",
+            IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, IsStatic: false, Name: var conversion } }
+                when CaseConversions.Contains(conversion)
+                => $"SOQL compares text case-insensitively already: compare the field itself, without {conversion}()",
+            IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, IsStatic: false, Name: var name } }
+                when !StringMethods.Contains(name)
+                => $"SOQL can't apply string.{name}() to a field in a filter: {instead} (or, for prefixes and parts, use StartsWith, EndsWith or Contains)",
+            IInvocationOperation { TargetMethod.ContainingType: { Name: "Math", ContainingNamespace.Name: "System" } }
+                => $"SOQL has no math functions in filters: {instead}",
+            IConditionalOperation => "SOQL can't filter by a conditional (?:) of fields: write the condition with && and ||",
+            ICoalesceOperation coalesce when Reads(coalesce.WhenNull, parameter)
+                => "SOQL can't filter by ?? between fields: write it with || and == null",
+            _ => null
+        };
+
+        private static bool IsComparison(BinaryOperatorKind kind)
+            => kind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual
+                or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual;
+
+        /// <summary>The predicate's own operations: not those of lambdas in it (subqueries over child relationships, with their own rules).</summary>
+        private static IEnumerable<IOperation> Own(IOperation root)
+        {
+            var stack = new Stack<IOperation>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                var operation = stack.Pop();
+                yield return operation;
+                foreach (var child in operation.ChildOperations)
+                {
+                    if (child is not IAnonymousFunctionOperation)
+                    {
+                        stack.Push(child);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Whether an operand reads the record (the predicate's parameter), outside nested lambdas.</summary>
+        private static bool Reads(IOperation operand, IParameterSymbol parameter)
+            => Own(operand).OfType<IParameterReferenceOperation>().Any(p => SymbolEqualityComparer.Default.Equals(p.Parameter, parameter));
+    }
+}
