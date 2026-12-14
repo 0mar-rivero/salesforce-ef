@@ -66,7 +66,11 @@ public class SalesforceDatabase(
     private async Task<int> SaveChangesAsync(IList<IUpdateEntry> entries, bool async, CancellationToken cancellationToken)
     {
         // SaveChangesPartialAsync: each record succeeds or fails on its own; refused ones are recorded, not thrown.
-        var partial = SalesforcePartialSave.Current;
+        var partial = SalesforcePartialSave.For(currentContext.Context);
+
+        // Partial: the refused entries, and the temporary keys of refused inserts (their new children aren't sent).
+        var failedEntries = new HashSet<IUpdateEntry>();
+        var failedKeys = new HashSet<string>(StringComparer.Ordinal);
         var toSave = entries.Where(IsSaved).ToList();
 
         // Children whose parent is deleted in this save through a cascading relationship: Salesforce deletes them with
@@ -104,8 +108,14 @@ public class SalesforceDatabase(
 
         // Other deleted children of deleted parents: Salesforce may still cascade, so they go in an earlier request.
         var deleteParents = FindDeletedParents(toSave, cascaded);
+
+        // Partial: a child moved off a parent deleted in this save. If its update is refused, deleting the parent would
+        // delete it too (a cascade), so the parent's delete waits for the child's update, in a later request.
+        var movedOff = partial != null ? FindMovedChildren(toSave) : [];
         bool StartsNewRequest(IUpdateEntry entry, List<IUpdateEntry> current)
-            => entry.EntityState == EntityState.Deleted && current.Any(c => deleteParents.GetValueOrDefault(c)?.Contains(entry) == true);
+            => entry.EntityState == EntityState.Deleted
+               && current.Any(c => deleteParents.GetValueOrDefault(c)?.Contains(entry) == true
+                                   || movedOff.GetValueOrDefault(entry)?.Contains(c) == true);
 
         var batches = Batch(ordered, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true, StartsNewRequest);
         var options = contextOptions.FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>();
@@ -260,8 +270,11 @@ public class SalesforceDatabase(
 
                     if (conflicts.Add(root))
                     {
-                        RecordFailure(root, [new SalesforceError("CHILD_CHANGED",
-                            $"A child that deleting it would delete ('{child.EntityType.DisplayName()}') was changed in Salesforce after it was loaded.")], conflict: true);
+                        // As the child's check failed: a conflict, or another refusal (e.g. no access).
+                        var (_, childErrors, childConflict) = partial!.Last(f => f.Entry == child);
+                        RecordFailure(root, [new SalesforceError("CHILD_NOT_DELETED",
+                            $"A record that deleting it would delete ('{child.EntityType.DisplayName()}') couldn't be checked: "
+                            + string.Join("; ", childErrors.Select(e => $"{e.ErrorCode}: {e.Message}")))], childConflict);
                     }
                 }
 
@@ -295,8 +308,32 @@ public class SalesforceDatabase(
 
         try
         {
-            foreach (var group in groups)
+            foreach (var planned in groups)
             {
+                var group = planned;
+                if (partial != null)
+                {
+                    // Deletes of parents whose moved child's update was refused: kept, or the cascade would delete the child.
+                    var kept = group.Entries.Where(e => e.EntityState == EntityState.Deleted
+                                                        && movedOff.GetValueOrDefault(e)?.FirstOrDefault(IsFailed) is { } child
+                                                        && Block(e, child)).ToList();
+                    if (kept.Count > 0)
+                    {
+                        group = group with { Entries = group.Entries.Except(kept).ToList() };
+                        if (group.Entries.Count == 0)
+                        {
+                            continue;
+                        }
+                    }
+
+                    bool Block(IUpdateEntry parent, IUpdateEntry child)
+                    {
+                        RecordFailure(parent, [new SalesforceError("CHILD_NOT_MOVED",
+                            $"A '{child.EntityType.DisplayName()}' moved off it wasn't saved (see its failure): deleting it would delete that record too.")], conflict: false);
+                        return true;
+                    }
+                }
+
                 await (group.Kind switch
                 {
                     SaveKind.Composite or SaveKind.Graph => SaveBatchAsync(group.Entries, group.Kind == SaveKind.Graph),
@@ -318,14 +355,38 @@ public class SalesforceDatabase(
         AddCascaded();
         if (partial != null)
         {
-            // EF Core doesn't accept a partial save's entries: the saved ones are accepted here, the refused ones stay.
-            AcceptChanges(savedEntries);
+            // Records Salesforce would have deleted with a parent whose delete was refused: reported with it.
+            var saved = savedEntries.ToHashSet();
+            foreach (var (child, parent) in cascaded)
+            {
+                if (!saved.Contains(child) && !IsFailed(child))
+                {
+                    RecordFailure(child, [new SalesforceError("PARENT_NOT_DELETED",
+                        $"It's deleted with its '{parent.EntityType.DisplayName()}', which wasn't deleted (see its failure).")], conflict: false);
+                }
+            }
+
+            // EF Core doesn't accept a partial save's entries: all but the refused ones are accepted here (including
+            // those that had nothing to send), the refused ones stay as they were.
+            AcceptChanges(entries
+                .Where(e => !IsFailed(e) && (e.SharedIdentityEntry == null || !IsFailed(e.SharedIdentityEntry)))
+                .OrderBy(e => e.EntityState == EntityState.Deleted ? 0 : 1)
+                .ToList());
         }
 
         return savedEntries.Count;
 
+        bool IsFailed(IUpdateEntry entry) => failedEntries.Contains(entry);
+
         void RecordFailure(IUpdateEntry entry, IReadOnlyList<SalesforceError> errors, bool conflict)
-            => partial!.Add((entry, errors, conflict));
+        {
+            partial!.Add((entry, errors, conflict));
+            failedEntries.Add(entry);
+            if (entry.EntityState == EntityState.Added && TemporaryKey(entry) is { } temporaryKey)
+            {
+                failedKeys.Add(temporaryKey);
+            }
+        }
 
         // A partial save's results: the refused records recorded, the others returned to be completed.
         List<SaveOperation> KeepSucceeded(List<SaveOperation> batch, Dictionary<string, SalesforceCompositeSubresponse> resultsById)
@@ -439,19 +500,16 @@ public class SalesforceDatabase(
             var batch = new List<SaveOperation>();
             foreach (var entry in batchEntries)
             {
-                SaveOperation? created;
-                try
-                {
-                    created = CreateOperation(entry, operationIndex++, keys, recordTypeIds);
-                }
-                catch (InvalidOperationException e) when (partial != null && e.Message.Contains("hasn't been saved", StringComparison.Ordinal))
+                if (partial != null && failedKeys.Count > 0
+                    && entry.EntityType.GetFlattenedProperties().FirstOrDefault(p => p.IsForeignKey() && entry.GetCurrentValue(p) is string key && failedKeys.Contains(key)) is { } reference)
                 {
                     // A new parent it references was refused: it isn't sent.
-                    RecordFailure(entry, [new SalesforceError("PARENT_NOT_SAVED", "A new record it references wasn't saved (see its failure).")], conflict: false);
+                    RecordFailure(entry, [new SalesforceError("PARENT_NOT_SAVED",
+                        $"The new record its '{reference.Name}' references wasn't saved (see its failure).")], conflict: false);
                     continue;
                 }
 
-                if (created is { } operation)
+                if (CreateOperation(entry, operationIndex++, keys, recordTypeIds) is { } operation)
                 {
                     if (checkedEarlier.Contains(entry))
                     {
@@ -527,7 +585,7 @@ public class SalesforceDatabase(
                         }, null)
                         .ConfigureAwait(false);
             }
-            catch (SalesforceApiException e) when (partial != null && (int)e.StatusCode is >= 400 and < 500)
+            catch (SalesforceApiException e) when (partial != null && IsRecordRefusal(e))
             {
                 // Refused (not a failure of the request itself): recorded.
                 RecordFailure(entry, e.Errors, conflict: false);
@@ -1597,6 +1655,51 @@ public class SalesforceDatabase(
             + (Diagnostics.Internal.SalesforceModelMismatch.IsMismatch(errors) ? " " + Diagnostics.Internal.SalesforceModelMismatch.Hint : ""),
             apiException,
             [entry]);
+    }
+
+    /// <summary>
+    /// A request refused because of its record (a validation rule, a missing field, ...), not because of the session,
+    /// the org's limits or the network, which fail a partial save as they fail any.
+    /// </summary>
+    private static bool IsRecordRefusal(SalesforceApiException exception)
+        => (int)exception.StatusCode is >= 400 and < 500
+           && exception.StatusCode is not (HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout)
+           && !exception.Errors.Any(e => e.ErrorCode is "REQUEST_LIMIT_EXCEEDED" or "INVALID_SESSION_ID" or "API_DISABLED_FOR_ORG" or "API_CURRENTLY_DISABLED");
+
+    /// <summary>
+    /// Deleted entries by the modified entries moved off them (a cascading relationship's foreign key changed from the
+    /// deleted record's Id).
+    /// </summary>
+    private static Dictionary<IUpdateEntry, List<IUpdateEntry>> FindMovedChildren(List<IUpdateEntry> entries)
+    {
+        var deleted = DeletedById(entries);
+        var moved = new Dictionary<IUpdateEntry, List<IUpdateEntry>>();
+        if (deleted.Count == 0)
+        {
+            return moved;
+        }
+
+        foreach (var entry in entries.Where(e => e.EntityState == EntityState.Modified))
+        {
+            foreach (var foreignKey in entry.EntityType.GetForeignKeys().Where(fk => fk.DeleteBehavior == DeleteBehavior.Cascade && fk.Properties.Count == 1))
+            {
+                var property = foreignKey.Properties[0];
+                if (entry.GetOriginalValue(property) is string parentId
+                    && !Equals(entry.GetCurrentValue(property), parentId)
+                    && deleted.TryGetValue(parentId, out var parent)
+                    && foreignKey.PrincipalEntityType.IsAssignableFrom(parent.EntityType))
+                {
+                    if (!moved.TryGetValue(parent, out var children))
+                    {
+                        moved[parent] = children = [];
+                    }
+
+                    children.Add(entry);
+                }
+            }
+        }
+
+        return moved;
     }
 
     private static bool IsConcurrencyFailure(SalesforceCompositeSubresponse result)

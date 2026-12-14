@@ -9,10 +9,16 @@ namespace Sussman.EntityFrameworkCore.Salesforce;
 /// </summary>
 public sealed class SalesforceSaveResult(int saved, IReadOnlyList<SalesforceSaveFailure> failures)
 {
+    /// <summary>
+    /// The key, in the <see cref="Exception.Data"/> of an exception a partial save throws (a failed request), of the
+    /// records refused before it (an <c>IReadOnlyList&lt;SalesforceSaveFailure&gt;</c>).
+    /// </summary>
+    public const string FailuresDataKey = "Sussman.Salesforce.SaveFailures";
+
     /// <summary>The records saved (accepted: Unchanged, or detached for deletes).</summary>
     public int Saved { get; } = saved;
 
-    /// <summary>The records Salesforce refused, or that depended on one it refused (a new parent).</summary>
+    /// <summary>The records Salesforce refused, and those that depended on one it refused (e.g. children of a new parent it refused).</summary>
     public IReadOnlyList<SalesforceSaveFailure> Failures { get; } = failures;
 
     /// <summary>Whether every record was saved.</summary>

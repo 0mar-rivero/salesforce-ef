@@ -629,9 +629,13 @@ foreach (var failure in result.Failures)
 
 - **The saved records** are accepted (Unchanged, with their new Ids).
 - **Refused records** keep their state (Added, Modified or Deleted), with Salesforce's errors. Fix them and call `SaveChanges` again, or detach them.
-- **Dependent records:** a new record whose new parent was refused isn't sent, and is reported too.
+- **Dependent records** aren't saved either, and are reported too:
+  - a new record whose new parent was refused
+  - a parent whose delete would also delete a refused record (a child moved off it, or one changed elsewhere)
+  - the records a refused delete would have deleted with it
 - **Concurrency conflicts** are reported per record (`IsConcurrencyConflict`): reload the record before saving it again.
-- **How it's sent:** requests go out with `allOrNone: false` (Composite and sObject Collections, not Composite Graphs or Bulk API jobs). A failure of a whole request (signing in, the network) still throws.
+- **How it's sent:** requests go out with `allOrNone: false` (Composite and sObject Collections, not Composite Graphs or Bulk API jobs). Only this context's save is partial; other contexts saved meanwhile save as usual.
+- **Request failures:** a failure of a whole request (signing in, the org's limits, the network) still throws. The refusals recorded before it are in `exception.Data[SalesforceSaveResult.FailuresDataKey]`.
 
 ### Upsert by external Id
 
