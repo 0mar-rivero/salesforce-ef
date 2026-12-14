@@ -967,6 +967,21 @@ foreach (var coverage in run.Coverage)
 - **Timeout and cancellation:** a run past `Timeout` (10 minutes by default) throws a `TimeoutException` naming its job. A cancelled call throws an `OperationCanceledException` naming it too. Either way the run keeps going in Salesforce (see Setup > Apex Test Execution).
 - **Coverage** is the test classes' latest coverage, merged per class: a line any of their tests covered counts as covered. Salesforce keeps only the latest per test method, so a run of the same classes finishing right after this one would show its own. Set `IncludeCoverage = false` to skip reading it.
 
+### Debug logs
+
+Turn on Apex debug logs for a while, e.g. to see why a trigger or a validation rule refuses a save, then read them:
+
+```csharp
+var flag = await tooling.StartDebugLogsAsync(duration: TimeSpan.FromMinutes(15));   // the API user, by default
+// ... the requests to look at ...
+foreach (var log in await tooling.GetDebugLogsAsync(flag.UserId, since: started))
+    Console.WriteLine(await tooling.ReadDebugLogAsync(log.Id));
+await tooling.StopDebugLogsAsync(flag.UserId);
+```
+
+- **The trace flag:** `StartDebugLogsAsync` sets the user's trace flag, for up to 24 hours, at the levels you pass (`SalesforceDebugLevels`: Apex code at `DEBUG` by default). It updates the user's existing flag if there is one, and uses a debug level of its own (`Sussman_Debug`).
+- **Keeping logs:** Salesforce keeps logs for about a day, and a limited amount in total. Delete the ones you've read with `DeleteDebugLogsAsync`.
+
 ## GraphQL API
 
 `Sussman.Salesforce.GraphQL` runs GraphQL queries: several objects, their parents and children, filters, ordering, cursors and aggregates in one request, as the calling user sees them (field-level security and sharing apply):

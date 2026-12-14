@@ -24,6 +24,18 @@ public class ToolingTests
     private static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK)
         => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
+    [Fact]
+    public async Task Text_responses_come_back_as_JSON_strings()
+    {
+        // A debug log's body is text/plain.
+        _respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("10:00:00.0 (1)|USER_DEBUG|[1]|DEBUG|marker", Encoding.UTF8, "text/plain") };
+
+        var body = await CreateClient().ReadDebugLogAsync("07L000000000001AAA");
+
+        Assert.Equal("10:00:00.0 (1)|USER_DEBUG|[1]|DEBUG|marker", body);
+        Assert.Equal("/services/data/v67.0/tooling/sobjects/ApexLog/07L000000000001AAA/Body", _requests.Single().Url);
+    }
+
     private static string Query(HttpRequestMessage request) => Uri.UnescapeDataString(request.RequestUri!.Query);
 
     [Fact]
