@@ -71,7 +71,7 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
                 .Where(r => InMemorySalesforceOrg.ReadTimestamp(r["LastModifiedDate"]) is { } modified && modified >= from && modified < to)
                 .Select(r => r.Id)
                 .ToList();
-            return Task.FromResult(new SalesforceUpdatedRecords(ids, end));
+            return Task.FromResult(new SalesforceUpdatedRecords(ids, new DateTimeOffset(to, TimeSpan.Zero)));
         }
     }
 
@@ -84,7 +84,7 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
                 .Where(r => r.DeletedAt is { } at && at >= from && at < to)
                 .Select(r => new SalesforceDeletedRecord(r.Id, new DateTimeOffset(r.DeletedAt!.Value, TimeSpan.Zero)))
                 .ToList();
-            return Task.FromResult(new SalesforceDeletedRecords(deleted, null, end));
+            return Task.FromResult(new SalesforceDeletedRecords(deleted, null, new DateTimeOffset(to, TimeSpan.Zero)));
         }
     }
 

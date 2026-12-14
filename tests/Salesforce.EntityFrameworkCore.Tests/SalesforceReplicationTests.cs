@@ -36,6 +36,27 @@ public class SalesforceReplicationTests
     }
 
     [Fact]
+    public async Task Updated_entities_are_current_even_when_the_context_tracks_older_copies()
+    {
+        var id = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Old" });
+        await using var context = CreateContext();
+        var tracked = await context.Accounts.SingleAsync(a => a.Id == id);
+
+        await using (var other = CreateContext())
+        {
+            (await other.Accounts.SingleAsync(a => a.Id == id)).Name = "New";
+            await other.SaveChangesAsync();
+        }
+
+        var changes = await context.Accounts.GetChangesAsync(new DateTimeOffset(2026, 6, 15, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 6, 15, 13, 0, 30, TimeSpan.Zero));
+
+        Assert.Equal("New", Assert.Single(changes.Updated).Name);
+        Assert.Equal("Old", tracked.Name);
+        Assert.Equal(new DateTimeOffset(2026, 6, 15, 13, 0, 0, TimeSpan.Zero), changes.LatestDateCovered);   // to the minute
+        Assert.Equal("since", Assert.Throws<ArgumentException>(() => context.Accounts.GetChangesAsync(DateTimeOffset.UtcNow.AddDays(1)).GetAwaiter().GetResult()).ParamName);
+    }
+
+    [Fact]
     public async Task No_changes_query_nothing()
     {
         await using var context = CreateContext();

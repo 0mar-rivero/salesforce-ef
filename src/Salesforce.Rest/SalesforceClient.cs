@@ -45,6 +45,8 @@ public interface ISalesforceClient
     /// (<c>sobjects/{object}/deleted</c>): their Ids and deletion times, while in the Recycle Bin (about 15 days).
     /// </summary>
     Task<SalesforceDeletedRecords> GetDeletedAsync(string objectName, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// How Salesforce would run a SOQL query, without running it (<c>query?explain=</c>): its plans, cheapest first,
     /// with whether each uses an index or scans the object, its relative cost and notes on unused filters.
     /// </summary>
