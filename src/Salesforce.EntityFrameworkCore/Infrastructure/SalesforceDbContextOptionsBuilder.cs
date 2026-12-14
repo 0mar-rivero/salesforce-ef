@@ -10,13 +10,13 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     protected virtual DbContextOptionsBuilder OptionsBuilder { get; } = optionsBuilder;
 
     /// <summary>
-    /// Whether saves that don't fit one composite request (25 operations) send inserts, and updates and deletes without
-    /// a concurrency token, through sObject Collections: 200 records per request instead of 25. On by default.
+    /// Whether saves too large for one composite graph (500 operations) send inserts, and updates and deletes without a
+    /// concurrency token, through sObject Collections: 200 records per request instead of 25. On by default.
     /// </summary>
     /// <remarks>
-    /// Each request is all-or-nothing either way; neither mode makes a save spanning several requests atomic (see
-    /// <see cref="UseCompositeGraphForLargeSaves"/>, which takes precedence). Upserts, concurrency-checked changes and
-    /// replaced records always use composite requests.
+    /// Each request is all-or-nothing either way; neither mode makes a save spanning several requests atomic. Saves that
+    /// fit one graph are sent as one, unless <see cref="UseCompositeGraphForLargeSaves"/> is turned off. Upserts,
+    /// concurrency-checked changes and replaced records use composite requests.
     /// </remarks>
     public virtual SalesforceDbContextOptionsBuilder UseSObjectCollectionsForLargeSaves(bool enabled = true)
     {
@@ -26,9 +26,10 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     }
 
     /// <summary>
-    /// Saves changes that don't fit one composite request (25 operations) as a Composite Graph, which Salesforce applies
-    /// all-or-nothing for up to 500 operations. Without it, such saves are split into several composite requests that
-    /// are each all-or-nothing, but not together.
+    /// Whether saves that don't fit one composite request (25 operations) go out as Composite Graphs, which Salesforce
+    /// applies all-or-nothing for up to 500 operations each. By default, a save that fits one graph is sent as one (so it's
+    /// atomic) and larger ones through sObject Collections; <c>true</c> sends larger saves as several graphs too (each
+    /// atomic, not together), and <c>false</c> never uses graphs.
     /// </summary>
     /// <remarks>
     /// Store-generated values (e.g. <c>LastModifiedDate</c>) are read back after the graph commits, in separate

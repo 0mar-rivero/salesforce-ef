@@ -111,12 +111,32 @@ public class SalesforceDatabase(
         var isLarge = batches.Count > 1
                       && Batch(ordered, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true, static (_, _) => false).Count > 1;
 
-        // Opt-in: a large save is sent as an all-or-nothing composite graph instead.
-        var useGraph = isLarge && options?.UseCompositeGraph == true;
-        List<SaveGroup> groups;
-        if (useGraph)
+        // Concurrency checks are conditional requests, which Salesforce doesn't take in a graph ("HttpHeaders are not
+        // supported in Graph API", verified against an org).
+        static bool IsChecked(IUpdateEntry e)
+            => e.EntityState is EntityState.Modified or EntityState.Deleted && GetConcurrencyHeaders(e) != null
+               || e.SharedIdentityEntry != null && GetConcurrencyHeaders(e.SharedIdentityEntry) != null;
+
+        var conditional = isLarge && ordered.Any(IsChecked);
+        if (conditional && options?.UseCompositeGraph == true)
         {
-            groups = Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false, StartsNewRequest).Select(b => new SaveGroup(SaveKind.Graph, b)).ToList();
+            var checkedEntry = ordered.First(IsChecked);
+            throw new InvalidOperationException(
+                $"Nothing was saved: UseCompositeGraphForLargeSaves() can't save changes checked for concurrency (e.g. the "
+                + $"'{checkedEntry.EntityType.DisplayName()}' being {checkedEntry.EntityState.ToString().ToLowerInvariant()}), since Salesforce's "
+                + "Composite Graph API doesn't take the conditional requests that check them. Save those changes separately, or turn graphs "
+                + "off for this context (UseCompositeGraphForLargeSaves(false)).");
+        }
+
+        // A large save goes out as all-or-nothing composite graphs: always with UseCompositeGraphForLargeSaves(), and by
+        // default when it fits one graph (500 operations) and isn't checked for concurrency, so that it's atomic in one request.
+        var graphs = isLarge && !conditional && options?.UseCompositeGraph != false
+            ? Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false, StartsNewRequest)
+            : null;
+        List<SaveGroup> groups;
+        if (graphs != null && options?.UseCompositeGraph == true)
+        {
+            groups = graphs.Select(b => new SaveGroup(SaveKind.Graph, b)).ToList();
         }
         else if (options?.BulkApiThreshold is { } threshold
                  && ordered.GroupBy(e => (e.EntityType.GetSalesforceObjectName(), e.EntityState)).Any(g => g.Count() >= threshold)
@@ -134,6 +154,10 @@ public class SalesforceDatabase(
                         : [g])
                     .ToList();
             }
+        }
+        else if (graphs is [var graph])
+        {
+            groups = [new SaveGroup(SaveKind.Graph, graph)];
         }
         else if (isLarge && options?.UseSObjectCollections != false)
         {

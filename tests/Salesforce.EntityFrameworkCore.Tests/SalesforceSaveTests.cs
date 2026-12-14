@@ -67,8 +67,9 @@ public class SalesforceSaveTests
         return kind == "create" && result is { Success: true, Id: null } ? result with { Id = "a0NEW" + _created++ } : result;
     }
 
+    /// <param name="graph">Send large saves as composite graphs; null for the default (when they fit one graph).</param>
     /// <param name="collections">Send large saves through sObject Collections (the default outside these tests).</param>
-    private CrmContext CreateContext(bool graph = false, bool collections = false)
+    private CrmContext CreateContext(bool? graph = false, bool collections = false)
     {
         _client.CreateRecordsAsync(Arg.Any<IReadOnlyList<SalesforceNewRecord>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .Returns(call =>
@@ -111,7 +112,14 @@ public class SalesforceSaveTests
             });
 
         return new CrmContext(new DbContextOptionsBuilder<CrmContext>()
-            .UseSalesforce(_client, o => o.UseCompositeGraphForLargeSaves(graph).UseSObjectCollectionsForLargeSaves(collections))
+            .UseSalesforce(_client, o =>
+            {
+                o.UseSObjectCollectionsForLargeSaves(collections);
+                if (graph is { } useGraph)
+                {
+                    o.UseCompositeGraphForLargeSaves(useGraph);
+                }
+            })
             .LogTo(_logs.Add, Microsoft.Extensions.Logging.LogLevel.Information)
             .Options);
     }
@@ -538,6 +546,46 @@ public class SalesforceSaveTests
     }
 
     [Fact]
+    public async Task By_default_a_large_save_that_fits_one_graph_is_one_all_or_nothing_graph()
+    {
+        await using var context = CreateContext(graph: null, collections: true);
+        var accounts = Enumerable.Range(0, 250).Select(i => new Account { Name = "A" + i }).ToList();
+        context.Accounts.AddRange(accounts);
+
+        Assert.Equal(250, await context.SaveChangesAsync());
+
+        Assert.Equal(250, _graphs.Single().Count);
+        Assert.Empty(_calls);
+        Assert.Empty(_collections);
+        Assert.DoesNotContain(_logs, l => l.Contains("SaveSpansMultipleRequests"));
+        Assert.All(accounts, a => Assert.Equal(new DateTime(2024, 2, 1, 8, 0, 0, DateTimeKind.Utc), a.LastModifiedDate));
+    }
+
+    [Fact]
+    public async Task By_default_a_save_larger_than_one_graph_uses_sObject_Collections()
+    {
+        await using var context = CreateContext(graph: null, collections: true);
+        context.Invoices.AddRange(Enumerable.Range(0, 600).Select(i => new Invoice { Amount = i }));
+
+        Assert.Equal(600, await context.SaveChangesAsync());
+
+        Assert.Empty(_graphs);
+        Assert.Equal([200, 200, 200], _collections.Select(c => c.Records.Count));
+    }
+
+    [Fact]
+    public async Task By_default_small_saves_stay_one_composite_request()
+    {
+        await using var context = CreateContext(graph: null, collections: true);
+        context.Invoices.AddRange(Enumerable.Range(0, 20).Select(i => new Invoice { Amount = i }));
+
+        await context.SaveChangesAsync();
+
+        Assert.Single(_calls);
+        Assert.Empty(_graphs);
+    }
+
+    [Fact]
     public async Task Large_saves_use_sObject_Collections_200_records_per_request()
     {
         await using var context = CreateContext(collections: true);
@@ -594,6 +642,41 @@ public class SalesforceSaveTests
         var patch = _calls.Single()[0];
         Assert.Equal(("PATCH", "sobjects/Account/001"), (patch.Method, patch.Url));
         Assert.NotNull(patch.Headers?["If-Unmodified-Since"]);
+    }
+
+    [Fact]
+    public async Task By_default_a_large_save_checked_for_concurrency_is_not_a_graph()
+    {
+        // Salesforce doesn't take conditional requests in a graph: planned as without graphs.
+        await using var context = CreateContext(graph: null, collections: true);
+        var account = await context.Accounts.SingleAsync();
+        var invoices = Enumerable.Range(0, 30).Select(i => new Invoice { Id = "a0X" + i, Amount = i }).ToList();
+        context.Invoices.AttachRange(invoices);
+        account.Phone = "555";
+        invoices.ForEach(i => i.Amount += 1);
+
+        await context.SaveChangesAsync();
+
+        Assert.Empty(_graphs);
+        Assert.Equal([("update", 30)], _collections.Select(c => (c.Kind, c.Records.Count)));
+        Assert.NotNull(_calls.Single()[0].Headers?["If-Unmodified-Since"]);
+    }
+
+    [Fact]
+    public async Task Asked_for_graphs_a_large_save_checked_for_concurrency_fails_before_sending_anything()
+    {
+        await using var context = CreateContext(graph: true);
+        var account = await context.Accounts.SingleAsync();
+        _calls.Clear();
+        context.Invoices.AddRange(Enumerable.Range(0, 30).Select(i => new Invoice { Amount = i }));
+        account.Phone = "555";
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("Nothing was saved", error.Message);
+        Assert.Contains("'Account' being modified", error.Message);
+        Assert.Empty(_graphs);
+        Assert.Empty(_calls);
     }
 
     [Fact]

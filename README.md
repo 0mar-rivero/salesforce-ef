@@ -480,21 +480,15 @@ Operators that would change what the text means fail with an explanation, e.g. a
 
 Store-generated fields such as `LastModifiedDate` are read back within the same request, so tracked entities stay current.
 
-The Composite API allows 25 operations per request (an insert or update with store-generated fields counts as two). Larger saves are split into several requests: each is atomic, but a failure in a later request does not roll back earlier ones. A `SalesforceEventId.SaveSpansMultipleRequests` warning is logged when this happens.
+The Composite API allows 25 operations per request (an insert or update with store-generated fields counts as two). A larger save that fits one Composite Graph (up to 500 operations) is sent as one, which Salesforce applies all-or-nothing: the graph holds the writes, and store-generated values (`LastModifiedDate`, ...) are read back after it commits, in separate requests. Verified against a developer org by the live tests: inserts of new parents with children, updates and deletes in one graph, and that a failing graph saves nothing.
 
-To keep large saves fast, they send what they can through sObject Collections, 200 records per request:
+Salesforce doesn't take the conditional requests of concurrency checks in a graph, so a large save that updates or deletes entities with a concurrency token, and saves over 500 operations, are split into several requests instead: each is atomic, but a failure in a later request does not roll back earlier ones. A `SalesforceEventId.SaveSpansMultipleRequests` warning is logged when this happens. To keep them fast, they send what they can through sObject Collections, 200 records per request:
 - inserts, by dependency level: parents in one request, then their children with the parents' new Ids
 - updates and deletes of entities without a concurrency token
 
-Store-generated values are read back afterwards, 200 records per request. Upserts, concurrency-checked changes and replaced records still go through composite requests. Turn this off with `o => o.UseSObjectCollectionsForLargeSaves(false)`.
+Store-generated values are read back afterwards, 200 records per request. Upserts, concurrency-checked changes and replaced records go through composite requests. Turn collections off with `o => o.UseSObjectCollectionsForLargeSaves(false)`.
 
-To make such saves atomic too, opt in to the Composite Graph API, which applies up to 500 operations all-or-nothing:
-
-```csharp
-options.UseSalesforce(config, o => o.UseCompositeGraphForLargeSaves());
-```
-
-Saves that fit one composite request are unaffected. For larger ones, the graph holds the writes, and store-generated values (`LastModifiedDate`, ...) are read back after it commits, in separate requests. Saves over 500 operations are split into several graphs. Verified against a developer org by the live tests, including that a failing graph saves nothing. If a later request fails, the entities saved by earlier requests are marked as saved (with their new Ids), so calling `SaveChanges` again only retries the rest.
+`o => o.UseCompositeGraphForLargeSaves()` sends saves over 500 operations as several graphs too (each atomic, not together), and fails a large save checked for concurrency up front, before sending anything; `UseCompositeGraphForLargeSaves(false)` never uses graphs. If a later request fails, the entities saved by earlier requests are marked as saved (with their new Ids), so calling `SaveChanges` again only retries the rest.
 
 Removing an entity and adding a new instance with the same `Id` updates the record, replacing every writable field.
 
@@ -869,6 +863,7 @@ It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push perm
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
+- Saves too large for one composite request, but within one Composite Graph (500 operations) and without concurrency-checked updates or deletes, are sent as one all-or-nothing graph by default, instead of through sObject Collections. Opt out with `UseCompositeGraphForLargeSaves(false)`. `UseCompositeGraphForLargeSaves()` now fails a large save checked for concurrency before sending it (Salesforce rejects conditional requests in graphs; such saves failed at Salesforce before, after earlier graphs had committed).
 - The scaffolder maps compound addresses as an `Address` complex type (`BillingAddress.City`) instead of their component fields (`BillingCity`); scaffold with `--flat-addresses` (`FlattenAddresses`) to keep the old shape. Generated files carry a content hash, and the tool no longer overwrites edited files without `--force`. `ISalesforceClient` gained `DescribeGlobalAsync`, `CallApexAsync` and `InvokeActionAsync` (implementations and mocks of the interface need them).
 - The client is split into `Sussman.Salesforce.Core`, `.Rest` and `.Bulk`, with the namespaces `Salesforce` (configuration types are in `Salesforce.Configuration`, authentication in `Salesforce.Authentication`), `Salesforce.Rest` and `Salesforce.Bulk` instead of `Salesforce.Client`. Register clients with `services.AddSalesforce().AddRestClient()` (`AddSalesforceClient()` still works, and now returns the builder: chain `.Services` to keep configuring the service collection). The bulk client is `SalesforceBulkClient`, registered with `.AddBulkClient()`; `SalesforceClient` no longer implements `ISalesforceBulkClient`. The telemetry source and meter are named `Salesforce`.
 
