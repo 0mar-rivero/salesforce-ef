@@ -54,7 +54,6 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
     /// <summary>The most duplicates one merge takes (with its master: three records).</summary>
     public const int MaxMergeDuplicates = 2;
 
-    private static readonly XNamespace Envelope = "http://schemas.xmlsoap.org/soap/envelope/";
     private static readonly XNamespace Partner = "urn:partner.soap.sforce.com";
     private static readonly XNamespace SObject = "urn:sobject.partner.soap.sforce.com";
     private static readonly XNamespace Xsi = "http://www.w3.org/2001/XMLSchema-instance";
@@ -151,73 +150,12 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
     }
 
     /// <summary>
-    /// Sends one call with the user's token in its SessionHeader (the SOAP API doesn't read the Authorization header), once
-    /// more with a fresh token if Salesforce rejects it; returns the response's Body element.
+    /// Sends one call with the user's token in its SessionHeader, once more with a fresh token if Salesforce rejects it;
+    /// returns the response's Body element.
     /// </summary>
-    private async Task<XElement> CallAsync(XElement call, CancellationToken cancellationToken, XElement? header = null)
-    {
-        for (var attempt = 0; ; attempt++)
-        {
-            var token = await tokens.GetTokenAsync(UserContext, forceRefresh: attempt > 0, cancellationToken).ConfigureAwait(false);
-            var envelope = new XDocument(new XElement(Envelope + "Envelope",
-                new XAttribute(XNamespace.Xmlns + "soapenv", Envelope.NamespaceName),
-                new XAttribute(XNamespace.Xmlns + "urn", Partner.NamespaceName),
-                new XAttribute(XNamespace.Xmlns + "sf", SObject.NamespaceName),
-                new XElement(Envelope + "Header", new XElement(Partner + "SessionHeader", new XElement(Partner + "sessionId", token.AccessToken)), header),
-                new XElement(Envelope + "Body", call)));
-
-            // A POST: never retried by the pipeline (a lost response may have converted or merged already).
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"/services/Soap/u/{apiVersion}")
-            {
-                Content = new StringContent(envelope.ToString(SaveOptions.DisableFormatting), Encoding.UTF8, "text/xml")
-            };
-            request.Headers.Add("SOAPAction", "\"\"");
-            try
-            {
-                using var response = await SalesforceHttp.SendAsync(httpClient, request, UserContext, sync: false, cancellationToken).ConfigureAwait(false);
-                var document = XDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
-                return document.Root?.Element(Envelope + "Body")?.Elements().FirstOrDefault()
-                       ?? throw new InvalidOperationException("Salesforce returned a SOAP response without a body.");
-            }
-            catch (SalesforceApiException e) when (Fault(e) is { } fault)
-            {
-                if (fault.ErrorCode == "INVALID_SESSION_ID" && attempt == 0)
-                {
-                    continue;
-                }
-
-                throw new SalesforceApiException(e.StatusCode, [fault], e.RawBody);
-            }
-        }
-    }
-
-    /// <summary>A SOAP fault's code and message (<c>exceptionCode</c>, or the fault code without its prefix), or null.</summary>
-    private static SalesforceError? Fault(SalesforceApiException exception)
-    {
-        if (exception.RawBody is not { } body || !body.Contains("Fault", StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        try
-        {
-            var fault = XDocument.Parse(body).Descendants(Envelope + "Fault").FirstOrDefault();
-            if (fault == null)
-            {
-                return null;
-            }
-
-            // By local name: a fault's elements are unqualified, but whatever the envelope declares, they're found.
-            string? Value(string name) => fault.Descendants().FirstOrDefault(e => e.Name.LocalName == name)?.Value;
-            var code = Value("exceptionCode") ?? Value("faultcode")?.Split(':').Last();
-            var message = Value("exceptionMessage") ?? Value("faultstring");
-            return new SalesforceError(code, message);
-        }
-        catch (XmlException)
-        {
-            return null;
-        }
-    }
+    private Task<XElement> CallAsync(XElement call, CancellationToken cancellationToken, XElement? header = null)
+        => SalesforceSoap.CallAsync(httpClient, tokens, UserContext, $"/services/Soap/u/{apiVersion}", Partner, call, cancellationToken, header,
+            [new XAttribute(XNamespace.Xmlns + "urn", Partner.NamespaceName), new XAttribute(XNamespace.Xmlns + "sf", SObject.NamespaceName)]);
 
     private static List<XElement> Results(XElement response, int expected)
     {

@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Sussman.Salesforce.Authentication;
+using Sussman.Salesforce.Configuration;
 using Sussman.Salesforce.Tooling;
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
@@ -18,7 +20,8 @@ public static class SalesforceToolingBuilderExtensions
         builder.AddApiClient<ISalesforceToolingClient>((http, sp) => new SalesforceToolingClient(http)
         {
             UserContext = sp.GetService<ISalesforceUserContext>(),
-            Tokens = sp.GetService<ISalesforceTokenProvider>()
+            Tokens = sp.GetService<ISalesforceTokenProvider>(),
+            ApiVersion = sp.GetService<IOptions<SalesforceConfig>>()?.Value.ApiVersion
         });
         return builder;
     }

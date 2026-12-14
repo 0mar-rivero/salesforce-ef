@@ -38,6 +38,15 @@ public interface ISalesforceToolingClient
     /// A response that isn't JSON (e.g. plain text) comes back as a JSON string.
     /// </summary>
     Task<JsonElement?> SendDataAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Retrieves metadata components (Apex classes, objects, layouts, flows, ...) as files, as in a project's source: the
+    /// Metadata API's <c>retrieve</c> (only its SOAP endpoint has it), waited for. Components that weren't retrieved (e.g.
+    /// that don't exist) are in the result's <c>Problems</c>, not thrown.
+    /// </summary>
+    Task<SalesforceRetrieveResult> RetrieveMetadataAsync(
+        IReadOnlyList<SalesforceMetadataComponent> components, SalesforceRetrieveOptions? options = null, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} doesn't retrieve metadata: SalesforceToolingClient does.");
 }
 
 /// <summary>The outcome of anonymous Apex.</summary>
