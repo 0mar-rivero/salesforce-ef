@@ -112,6 +112,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             .TryAdd<IValueGeneratorSelector, SalesforceValueGeneratorSelector>()
             .TryAdd<IModelValidator, SalesforceModelValidator>()
             .TryAdd<IEvaluatableExpressionFilterPlugin, SalesforceEvaluatableExpressionFilterPlugin>()
+            .TryAdd<IEvaluatableExpressionFilter, SalesforceEvaluatableExpressionFilter>()
             .TryAdd<LoggingDefinitions, SalesforceLoggingDefinitions>()
             .TryAddCoreServices();
 

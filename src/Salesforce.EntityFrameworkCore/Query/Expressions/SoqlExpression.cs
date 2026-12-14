@@ -91,7 +91,10 @@ public enum SoqlLikeKind
 {
     StartsWith,
     EndsWith,
-    Contains
+    Contains,
+
+    /// <summary>A pattern as written, with its % and _ wildcards (<c>EF.Functions.Like</c>).</summary>
+    Pattern
 }
 
 public sealed record SoqlLike(SoqlField Field, SoqlValue Pattern, SoqlLikeKind Kind) : SoqlNode;

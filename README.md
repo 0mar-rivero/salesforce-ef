@@ -390,7 +390,10 @@ Supported LINQ, translated to SOQL:
 | LINQ | SOQL |
 | --- | --- |
 | `Where` with `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!`, bool members, null checks | `WHERE` |
-| `StartsWith`, `EndsWith`, `Contains` on strings | `LIKE` (wildcards in values are escaped) |
+| `StartsWith`, `EndsWith`, `Contains` on strings (also with `StringComparison.*IgnoreCase`; `Equals` too) | `LIKE` (wildcards in values are escaped); SOQL ignores case, so a case-sensitive comparison is refused |
+| `EF.Functions.Like(a.Name, "Ac%")` | `LIKE 'Ac%'`: the pattern as written (`%`, `_`, escaped with `\`) |
+| `DateTime.Now`, `UtcNow`, `Today`, `DateTimeOffset.Now`/`UtcNow` | a value, evaluated each time the query runs |
+| `string.Compare(a.Name, "B") < 0`, `a.Name.CompareTo("B")`; `(a.Industry ?? "None") == "None"` | `Name < 'B'`; `(Industry = 'None' OR Industry = null)` (compared with a constant) |
 | `list.Contains(e.Field)` | `IN (...)`; long lists are split into several queries (see below) |
 | `e.Interests.Contains("Golf")`, `e.Interests.HasFlag(Interest.Golf)` on multi-select picklists | `INCLUDES ('Golf')`; negated: `EXCLUDES` |
 | `values.Any(v => e.Interests.Contains(v))`, `e.Interests.Contains("Golf") \|\| e.Interests.Contains("Chess")` | `INCLUDES ('Golf', 'Chess')` (any of them); negated (or `!Contains(a) && !Contains(b)`): `EXCLUDES ('Golf', 'Chess')` |

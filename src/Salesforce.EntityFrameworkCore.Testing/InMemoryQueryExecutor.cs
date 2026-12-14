@@ -234,6 +234,16 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                {
                    SoqlLikeKind.StartsWith => text.StartsWith(pattern, StringComparison.OrdinalIgnoreCase),
                    SoqlLikeKind.EndsWith => text.EndsWith(pattern, StringComparison.OrdinalIgnoreCase),
+                   // % any characters, _ one; \%, \_ and \\ are the characters themselves, as the generated SOQL reads
+                   // them (any other backslash is a backslash).
+                   SoqlLikeKind.Pattern => System.Text.RegularExpressions.Regex.IsMatch(text,
+                       "^" + string.Concat(System.Text.RegularExpressions.Regex.Matches(pattern, @"\\[%_\\]|%|_|\\|[^%_\\]+").Select(m => m.Value switch
+                       {
+                           "%" => ".*",
+                           "_" => ".",
+                           @"\%" or @"\_" or @"\\" => System.Text.RegularExpressions.Regex.Escape(m.Value[1..]),
+                           _ => System.Text.RegularExpressions.Regex.Escape(m.Value)
+                       })) + "$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline),
                    _ => text.Contains(pattern, StringComparison.OrdinalIgnoreCase)
                };
 

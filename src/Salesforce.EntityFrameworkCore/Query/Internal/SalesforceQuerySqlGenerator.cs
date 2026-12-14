@@ -706,7 +706,16 @@ public class SalesforceQuerySqlGenerator
 
         var value = ResolveValue(like.Pattern, parameterValues) as string
                     ?? throw new InvalidOperationException(
-                        $"The value passed to string.{like.Kind}() for field '{like.Field.Name}' must not be null.");
+                        $"The value passed to {(like.Kind == SoqlLikeKind.Pattern ? "EF.Functions.Like" : $"string.{like.Kind}()")} for field '{like.Field.Name}' must not be null.");
+
+        if (like.Kind == SoqlLikeKind.Pattern)
+        {
+            // The pattern as written, read left to right: its \%, \_ and \\ escapes stay, everything else (a lone
+            // backslash too) is escaped as text.
+            var written = string.Concat(System.Text.RegularExpressions.Regex.Matches(value, @"\\[%_\\]|[^\\]+|\\")
+                .Select(m => m.Value is @"\%" or @"\_" or @"\\" ? m.Value : EscapeString(m.Value)));
+            return $"{like.Field.Expression} LIKE '{written}'";
+        }
 
         var escaped = EscapeString(value).Replace("%", "\\%").Replace("_", "\\_");
         var pattern = like.Kind switch
