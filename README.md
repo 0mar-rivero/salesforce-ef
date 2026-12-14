@@ -951,6 +951,22 @@ if (!deployment.Success) { /* deployment.Failures: component, problem */ }
 
 Metadata changes need the API user's permissions (Customize Application, Modify All Data, Author Apex). Apex classes can be created this way in sandboxes and developer orgs, not in production.
 
+### Running Apex tests
+
+Run the org's Apex tests and wait for them, e.g. in CI against a sandbox:
+
+```csharp
+var run = await tooling.RunTestsAsync(["OrderServiceTest", "InvoiceTest"]);   // or tooling.RunLocalTestsAsync()
+foreach (var failure in run.Failures)
+    Console.WriteLine($"{failure.ClassName}.{failure.MethodName}: {failure.Message}
+{failure.StackTrace}");
+foreach (var coverage in run.Coverage)
+    Console.WriteLine($"{coverage.Name}: {coverage.Percent:0}%");
+```
+
+- **Failing tests don't throw:** check `run.Succeeded`. A run past `Timeout` (10 minutes by default) throws a `TimeoutException` naming its job, and keeps running in Salesforce.
+- **Coverage** is the lines the run's tests covered, merged per class: a line any of them covered counts as covered. Set `IncludeCoverage = false` to skip reading it.
+
 ## GraphQL API
 
 `Sussman.Salesforce.GraphQL` runs GraphQL queries: several objects, their parents and children, filters, ordering, cursors and aggregates in one request, as the calling user sees them (field-level security and sharing apply):
