@@ -6,6 +6,7 @@ using Salesforce.Bulk;
 using Salesforce.PubSub;
 using Salesforce.Analytics;
 using Salesforce.Tooling;
+using Salesforce.GraphQL;
 using Salesforce.Rest;
 using Salesforce.Configuration;
 #if !NET11_0_OR_GREATER
@@ -57,6 +58,7 @@ public static class LiveSettings
             })
             .AddRestClient()
             .AddToolingClient()
+            .AddGraphQLClient()
             .AddReportsClient().Services
             .BuildServiceProvider();
     }
@@ -1910,6 +1912,37 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         // Deletions are listed at once; Salesforce may cover updates only up to an earlier time (LatestDateCovered).
         Assert.Contains(changes.Deleted, d => d.Id == account.Id);
         Assert.True(changes.LatestDateCovered <= DateTimeOffset.UtcNow.AddMinutes(1));
+    }
+
+    [LiveFact]
+    public async Task GraphQL_reads_records_with_parents_and_children()
+    {
+        await using var services = LiveSettings.CreateServices();
+        var client = services.GetRequiredService<ISalesforceClient>();
+        var name = $"{_runName}-graphql";
+        var accountId = await client.CreateAsync("Account", new Dictionary<string, object?> { ["Name"] = name, ["AnnualRevenue"] = 5000 });
+        _createdIds.Add(accountId);
+        await client.CreateAsync("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = accountId });
+
+        var response = await services.GetRequiredService<Salesforce.GraphQL.ISalesforceGraphQLClient>().ExecuteAsync("""
+            query account($name: String) {
+              uiapi { query { Account(where: { Name: { eq: $name } }, first: 5) {
+                edges { node { Id Name { value } AnnualRevenue { value } Owner { Name { value } } Contacts { edges { node { LastName { value } } } } } }
+                totalCount
+              } } }
+            }
+            """, new { name });
+
+        var account = Assert.Single(response.Records("Account"));
+        Assert.Equal((accountId, name), (account.GetProperty("Id").GetString(), account.GetProperty("Name").GetString()));
+        Assert.Equal(5000, account.GetProperty("AnnualRevenue").GetDecimal());
+        Assert.False(string.IsNullOrEmpty(account.GetProperty("Owner").GetProperty("Name").GetString()));
+        Assert.Equal("Doe", account.GetProperty("Contacts")[0].GetProperty("LastName").GetString());
+        Assert.Equal(1, response.TotalCount("Account"));
+
+        var error = await Assert.ThrowsAsync<Salesforce.GraphQL.SalesforceGraphQLException>(() => services.GetRequiredService<Salesforce.GraphQL.ISalesforceGraphQLClient>()
+            .ExecuteAsync("query { uiapi { query { Account { edges { node { Nope { value } } } } } } }"));
+        Assert.Contains("'Nope'", error.Message);
     }
 
     private class LabelContext(DbContextOptions options) : DbContext(options)

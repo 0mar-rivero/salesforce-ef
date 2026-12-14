@@ -1,6 +1,6 @@
 # Salesforce Entity Framework Core Provider
 
-An Entity Framework Core provider for Salesforce, and .NET clients for its REST, Bulk, Pub/Sub, Tooling and Reports APIs: query the org with LINQ (translated to SOQL), save changes with change tracking, and scaffold a model from the org's objects. It's a preview (`0.1.0-preview.*`): the API may still change between versions ([changelog](https://github.com/0mar-rivero/salesforce-ef/blob/master/CHANGELOG.md)).
+An Entity Framework Core provider for Salesforce, and .NET clients for its REST, Bulk, Pub/Sub, Tooling, GraphQL and Reports APIs: query the org with LINQ (translated to SOQL), save changes with change tracking, and scaffold a model from the org's objects. It's a preview (`0.1.0-preview.*`): the API may still change between versions ([changelog](https://github.com/0mar-rivero/salesforce-ef/blob/master/CHANGELOG.md)).
 
 ## Quick start
 
@@ -70,6 +70,7 @@ Classes map to objects by name and properties to fields (`Industry`, or `HasSale
 | `Sussman.Salesforce.Rest` | `Salesforce.Rest` | The REST API client: SOQL and SOSL, records, Composite and Collections APIs, describe, limits, files; and a health check. |
 | `Sussman.Salesforce.Bulk` | `Salesforce.Bulk` | The Bulk API 2.0 client: ingest jobs for millions of records. |
 | `Sussman.Salesforce.Tooling` | `Salesforce.Tooling` | The Tooling API client: tooling queries and records (custom fields, Apex classes), enabling Change Data Capture, field access through permission sets, anonymous Apex. |
+| `Sussman.Salesforce.GraphQL` | `Salesforce.GraphQL` | The GraphQL API client: queries of several objects with parents, children, filters, paging and aggregates in one request, with the records flattened. |
 | `Sussman.Salesforce.Analytics` | `Salesforce.Analytics` | The Reports and Dashboards API client: list, create and run reports (with filters, synchronously or asynchronously), and read their rows, groups and totals, or map rows onto your own classes; refresh and read dashboards. |
 | `Sussman.Salesforce.PubSub` | `Salesforce.PubSub` | The Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events, publish Platform Events. |
 | `Sussman.EntityFrameworkCore.Salesforce.PubSub` | `Salesforce.EntityFrameworkCore` | Change Data Capture as typed entity changes: `context.Accounts.SubscribeChangesAsync()`. |
@@ -86,6 +87,7 @@ builder.Services.AddSalesforce()      // the "Salesforce" configuration section:
     .AddBulkClient()                  // ISalesforceBulkClient
     .AddPubSubClient()                // ISalesforcePubSubClient
     .AddToolingClient()               // ISalesforceToolingClient
+    .AddGraphQLClient()               // ISalesforceGraphQLClient
     .AddReportsClient();              // ISalesforceReportsClient
 ```
 
@@ -777,6 +779,30 @@ if (!deployment.Success) { /* deployment.Failures: component, problem */ }
 ```
 
 Metadata changes need the API user's permissions (Customize Application, Modify All Data, Author Apex). Apex classes can be created this way in sandboxes and developer orgs, not in production.
+
+## GraphQL API
+
+`Sussman.Salesforce.GraphQL` runs GraphQL queries: several objects, their parents and children, filters, ordering, cursors and aggregates in one request, as the calling user sees them (field-level security and sharing apply):
+
+```csharp
+var graphql = services.GetRequiredService<ISalesforceGraphQLClient>();   // AddSalesforce().AddGraphQLClient()
+var response = await graphql.ExecuteAsync("""
+    query accounts($name: String) {
+      uiapi { query { Account(where: { Name: { like: $name } }, first: 50) {
+        edges { node { Id Name { value } Owner { Name { value } } Contacts { edges { node { LastName { value } } } } } }
+        totalCount pageInfo { hasNextPage endCursor }
+      } } }
+    }
+    """, new { name = "Acme%" });
+
+foreach (var account in response.Records("Account"))   // flattened: { "Id": ..., "Name": "Acme", "Owner": { "Name": ... }, "Contacts": [ ... ] }
+    Console.WriteLine($"{account.GetProperty("Name")}: {account.GetProperty("Contacts").GetArrayLength()} contacts");
+var next = response.NextCursor("Account");             // pass as after: for the next page, null on the last
+```
+
+- **The raw response:** `response.Data` is the JSON exactly as Salesforce returned it.
+- **Flattened records:** `Records(objectName)` unwraps `edges`/`node` and each field's `{ value }`. Aggregate and record queries alike live under `uiapi { query { ... } }`.
+- **Errors:** an unknown field or invalid syntax throws a `SalesforceGraphQLException` with Salesforce's errors (type, message, line and column).
 
 ## Running reports (Reports API)
 
