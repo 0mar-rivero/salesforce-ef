@@ -636,7 +636,10 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
         var counts = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         foreach (var count in result?.SObjects ?? [])
         {
-            counts[count.Name] = count.Count;
+            if (count.Name is { Length: > 0 } name)
+            {
+                counts[name] = count.Count;
+            }
         }
 
         return counts;
@@ -644,7 +647,7 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
 
     private sealed record RecordCountsDto([property: JsonPropertyName("sObjects")] IReadOnlyList<RecordCountDto>? SObjects);
 
-    private sealed record RecordCountDto([property: JsonPropertyName("name")] string Name, [property: JsonPropertyName("count")] long Count);
+    private sealed record RecordCountDto([property: JsonPropertyName("name")] string? Name, [property: JsonPropertyName("count")] long Count);
 
     // nextRecordsUrl is server-relative, e.g. "/services/data/v67.0/query/01gXX-2000".
     public Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default)

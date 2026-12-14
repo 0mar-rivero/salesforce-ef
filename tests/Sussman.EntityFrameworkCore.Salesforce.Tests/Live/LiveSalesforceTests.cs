@@ -2238,6 +2238,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         var counts = await client.GetRecordCountsAsync(["Account", "Contact"]);
 
         output.WriteLine($"recent: {string.Join(", ", recent.Select(a => a.Name))}; counts: {string.Join(", ", counts.Select(c => $"{c.Key}={c.Value}"))}");
+        Assert.NotEmpty(recent);
         Assert.Equal(created.Id, recent[0].Id);
         Assert.True(counts.ContainsKey("Account"));
     }
