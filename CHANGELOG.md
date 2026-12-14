@@ -17,6 +17,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 - `ISalesforceClient` has two new members, `GetApprovalProcessesAsync` and `ProcessApprovalsAsync`: implementations of the interface must add them.
 - Trimming and Native AOT: the API clients (`Sussman.Salesforce.*`) are `IsAotCompatible`. Their JSON comes from source-generated metadata, and the reflection fallback for an app's own types (Apex REST bodies, outputs, GraphQL variables, Tooling records) applies only where reflection is enabled. `CallApexAsync` takes an `HttpContent` body as given, for JSON an app serialized itself.
 - `Sussman.Salesforce.Core` no longer depends on `Microsoft.Extensions.Options.DataAnnotations`. The connection's settings had no data annotations, and `SalesforceConfigValidator` still checks them.
+- An analyzer for untranslatable LINQ (warnings SFEF101–SFEF103): operators SOQL has nothing for, filters it can't express, and `Last` without an order, on Salesforce contexts' queries.
 
 ## 0.1.0-preview.1
 
