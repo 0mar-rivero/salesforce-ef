@@ -1155,6 +1155,7 @@ It publishes with NuGet.org's [trusted publishing](https://learn.microsoft.com/n
 
 1. **On NuGet.org** (signed in as the account that will own the packages), open *Trusted Publishing*. Add a policy for GitHub Actions: owner `0mar-rivero`, repository `salesforce-ef`, workflow file `release.yml`, environment `nuget`. The first push creates the `Sussman.*` packages under that account. Reserving the `Sussman` ID prefix is optional (it's requested from NuGet.org); with it, only that account can publish `Sussman.*` IDs.
 2. **On GitHub**, in *Settings → Secrets and variables → Actions → Variables*, add `NUGET_USER`: the NuGet.org profile name. Then in *Settings → Environments*, create `nuget`. Add yourself as a required reviewer, so every publish waits for your approval, and limit it to tags matching `v*`.
+3. **Also on GitHub**, in *Settings → Code security*, enable *Private vulnerability reporting*. `SECURITY.md`, the code of conduct and the issue chooser send private reports there.
 
 Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. To publish by hand (e.g. after a failed push), run it on the release's tag with "Publish" ticked. Re-runs skip packages already on NuGet.org and update the existing GitHub release.
 

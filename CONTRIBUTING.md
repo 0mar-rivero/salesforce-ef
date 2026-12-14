@@ -8,13 +8,18 @@ You need the .NET 10 and .NET 11 SDKs.
 
 ```powershell
 dotnet build salesforce-ef.slnx
-dotnet test salesforce-ef.slnx
+dotnet test salesforce-ef.slnx --filter "FullyQualifiedName!~Sussman.EntityFrameworkCore.Salesforce.Query."
 ```
 
-The tests need no org. They use mocked HTTP handlers, the in-memory org (`Sussman.EntityFrameworkCore.Salesforce.Testing`) and EF Core's specification tests.
+The tests need no org. They use mocked HTTP handlers and the in-memory org (`Sussman.EntityFrameworkCore.Salesforce.Testing`). The filter leaves out EF Core's specification tests, which are checked separately (below): many of them use LINQ that SOQL can't express, so they fail by design.
 
 - **Live tests:** tests against a real org are opt-in. See [Live tests](README.md#live-tests) for the environment variables. Use a developer org or a sandbox: the tests create and delete their own records.
-- **Specification tests:** these run against baselines (`eng/`). If a change makes more of them pass, update the baseline as `eng/check-spec-baseline.py` describes.
+- **Specification tests:** these run against baselines, `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/SpecificationTestBaseline.<framework>.txt`, one per framework. Each baseline lists the tests expected to fail. CI fails when another test fails (a regression), or when a listed one passes (the baseline must keep the improvement). For each framework:
+
+  ```powershell
+  dotnet test tests/Sussman.EntityFrameworkCore.Salesforce.Tests -f net10.0 --filter "FullyQualifiedName~Sussman.EntityFrameworkCore.Salesforce.Query." --logger "trx;LogFileName=spec.trx" --results-directory TestResults
+  python eng/check-spec-baseline.py TestResults/spec.trx --framework net10.0            # add --update to rewrite the baseline
+  ```
 
 ## Guidelines
 

@@ -19,7 +19,7 @@ Large saves use sObject Collections (200 records per request), or Bulk API jobs 
 ### Pub/Sub follow-ups
 
 ### Publishing
-A tag (`v0.1.0-preview.2`) runs the Release workflow, which publishes to NuGet.org once the `NUGET_API_KEY` secret is set. The live tests run weekly in CI once the org secrets are set. Possible later: NuGet trusted publishing (OIDC) instead of an API key, and package signing.
+A tag (`v0.1.0-preview.2`) runs the Release workflow, which publishes to NuGet.org with trusted publishing once the NuGet.org policy, the `NUGET_USER` variable and the `nuget` environment are set up (README, Releasing). The live tests run weekly in CI once the org secrets are set. Possible later: package signing.
 
 ## Follow-ups from the save/concurrency work
 
