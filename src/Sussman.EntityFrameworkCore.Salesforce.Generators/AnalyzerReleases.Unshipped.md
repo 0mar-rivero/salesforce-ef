@@ -12,4 +12,4 @@ SFEF004 | Sussman.EntityFrameworkCore.Salesforce | Error | Polymorphic lookup ne
 SFEF005 | Sussman.EntityFrameworkCore.Salesforce | Error | Polymorphic struct's Value can't be generated or set
 SFEF101 | Sussman.EntityFrameworkCore.Salesforce | Warning | LINQ operator can't be translated to SOQL
 SFEF102 | Sussman.EntityFrameworkCore.Salesforce | Warning | Filter can't be translated to SOQL
-SFEF103 | Sussman.EntityFrameworkCore.Salesforce | Warning | Last needs an order
+SFEF103 | Sussman.EntityFrameworkCore.Salesforce | Warning | Last and ElementAt need an order

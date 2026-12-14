@@ -447,16 +447,18 @@ The provider's package includes an analyzer. It flags LINQ that SOQL can't expre
 
 | ID | Flags | E.g. |
 |----|-------|------|
-| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
-| SFEF102 | Filters SOQL can't express | two fields compared, arithmetic, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `?:` over fields |
-| SFEF103 | `Last` without an order | `context.Contacts.Last()` |
+| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `All`, `Contains` on a query, `Cast`, `RightJoin`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
+| SFEF102 | Filters SOQL can't express | two fields compared (also with `Equals`), arithmetic or concatenation, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `?:` or `??` over fields |
+| SFEF103 | `Last` without an order (or after `Skip`/`Take`), `ElementAt` without an order | `context.Contacts.Last()` |
 
 ```csharp
 context.Accounts.Where(a => a.Name == a.Site)      // SFEF102: SOQL compares a field with a value, not with another field
 ```
 
 - **What's checked:** only queries written directly on a context's `DbSet` (or `Set<T>()`).
-- **Which contexts:** in a project that references no other EF Core provider, every context. Otherwise, only contexts configured with `UseSalesforce` in the project (their `OnConfiguring`, or `AddDbContext<T>(o => o.UseSalesforce(...))` and the like).
+- **Which contexts:** in a project that references no other EF Core provider, every context. A provider is any assembly with a `Use*` extension of `DbContextOptionsBuilder`. Otherwise, only contexts configured with `UseSalesforce` in the project:
+  - In their `OnConfiguring`: reported as you type.
+  - Where they're registered (`AddDbContext<T>(o => o.UseSalesforce(...))` and the like): reported on builds.
 - **Turning it off:** the warnings are ordinary ones: suppress them with `<NoWarn>` or `.editorconfig` where a query is meant to fail.
 
 ### Long queries
