@@ -45,7 +45,7 @@ public static class SalesforceAspireExtensions
                 ? new SalesforceBuilder(builder.Services)
                 : throw new InvalidOperationException(
                     $"The Salesforce connection '{registered.ConnectionName}' is the app's default one already, so '{connectionName}' can't be too: "
-                    + $"add it beside it with builder.AddKeyedSalesforceClient(\"{connectionName}\"), and resolve its clients by that key.");
+                    + $"add it beside it with builder.AddKeyedSalesforceClient(\"{connectionName}\") (or a context over it with builder.AddKeyedSalesforceDbContext<TContext>(\"{connectionName}\")), and resolve its clients by that key.");
         }
 
         var settings = new SalesforceClientSettings();
@@ -176,14 +176,6 @@ public static class SalesforceAspireExtensions
                 options.Registrations.Remove(duplicate);
             }
         });
-
-    /// <summary>
-    /// Whether the app's default connection is another one than <paramref name="connectionName"/>, so that one goes
-    /// beside it (keyed).
-    /// </summary>
-    internal static bool IsAnotherThanTheDefault(IServiceCollection services, string connectionName)
-        => services.FirstOrDefault(d => d.ServiceType == typeof(Registration))?.ImplementationInstance is Registration registered
-           && !string.Equals(registered.ConnectionName, connectionName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The connection this app registered.</summary>
     private sealed record Registration(string ConnectionName);
