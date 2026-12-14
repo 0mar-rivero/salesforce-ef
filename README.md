@@ -1030,6 +1030,29 @@ app.MapGet("/eu/limits", ([FromKeyedServices("eu")] ISalesforceClient eu) => eu.
 - **With Aspire:** `builder.AddKeyedSalesforceClient("eu")` reads `ConnectionStrings:eu` and adds a `salesforce-eu` health check. `builder.AddKeyedSalesforceDbContext<EuCrmContext>("eu")` registers a context over it.
 - **Without the app's services:** a context built with `UseSalesforce(config)` already has a connection of its own.
 
+### Per-tenant connections
+
+In a multi-tenant app, each tenant has its own org. When tenants aren't known at startup (they come from a tenant store), create their connections on first use. Then pick each context's connection from its request's tenant:
+
+```csharp
+builder.Services.AddScoped<ITenant, RequestTenant>();                    // the request's tenant, e.g. from its host name
+builder.Services.AddSalesforceConnections((sp, tenant) =>               // asked once per tenant; null: no such tenant
+        sp.GetRequiredService<ITenantStore>().FindSalesforceConfig((string)tenant))
+    .AddRestClient()
+    .AddBulkClient();
+
+builder.Services.AddDbContext<CrmContext>(o => o.UseSalesforce(s =>
+    s.UseConnection(sp => sp.GetRequiredService<ITenant>().Id)));        // once per scope
+```
+
+- **What each tenant gets:** its own tokens, API-limit tracking and HTTP pipeline, as a keyed connection does. They're kept for the app's lifetime.
+- **Without EF:** resolve a tenant's clients by key: `GetRequiredKeyedService<ISalesforceClient>(tenantId)`.
+- **Tenants known at startup:** register each with `AddKeyedSalesforce(key, ...)`. A tenant registered that way takes precedence over the factory for its key.
+- **The factory:** it runs in a service scope of its own, so a scoped tenant store resolves in it. Details it can't give (null), or that fail validation, aren't kept: the tenant is asked for again next time.
+- **Once per scope:** the key is picked once per scope, so a context's REST, Bulk and Pub/Sub calls all go to one org.
+- **Registration:** use `AddDbContext`, or a factory with scoped options (`AddDbContextFactory<T>(..., ServiceLifetime.Scoped)`). Options built from the root services (pooling, a factory's default singleton options) are refused, since they'd pick one tenant for every context.
+- **Health checks:** Aspire's context health check doesn't check such a context, since a check has no request. Check the connections themselves.
+
 ## Testing without an org
 
 `Sussman.EntityFrameworkCore.Salesforce.Testing` gives tests an in-memory org: the context runs the same LINQ queries and saves against its records, with Salesforce's semantics (case-insensitive text, null rules, nulls sorted first, Ids such as `001...`, `CreatedDate`/`LastModifiedDate`, all-or-nothing requests, `If-Unmodified-Since` concurrency checks):

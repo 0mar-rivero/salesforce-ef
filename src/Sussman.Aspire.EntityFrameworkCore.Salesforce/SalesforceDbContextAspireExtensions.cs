@@ -170,14 +170,22 @@ public static class SalesforceDbContextAspireExtensions
             TContext? created = null;
             try
             {
+                // Picked per request (a tenant's): a scope of the check's own has none to check.
+                if (services.GetService<DbContextOptions<TContext>>()?.FindExtension<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal.SalesforceOptionsExtension>()
+                    is { ConnectionKey: null, ConnectionKeySelector: not null })
+                {
+                    return HealthCheckResult.Healthy("The context picks its Salesforce connection per scope (UseConnection(services => ...)): check the connections' own health checks.");
+                }
+
                 var dbContext = services.GetService<TContext>()
                                 ?? (created = await services.GetRequiredService<IDbContextFactory<TContext>>().CreateDbContextAsync(cancellationToken).ConfigureAwait(false));
 
                 // As the connection's own check: degraded at the API usage warning threshold of the connection's settings.
-                var extension = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<Microsoft.EntityFrameworkCore.Infrastructure.IDbContextOptions>(dbContext)
-                    .FindExtension<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal.SalesforceOptionsExtension>();
+                var options = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<Microsoft.EntityFrameworkCore.Infrastructure.IDbContextOptions>(dbContext);
+                var extension = options.FindExtension<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal.SalesforceOptionsExtension>();
+
                 var threshold = extension?.Config?.Resilience.ApiUsageWarningThreshold
-                                ?? (extension?.ConnectionKey is { } key
+                                ?? (extension?.FindConnectionKey(options) is { } key
                                     ? services.GetKeyedService<Sussman.Salesforce.Configuration.SalesforceConfig>(key)?.Resilience.ApiUsageWarningThreshold
                                     : services.GetService<Microsoft.Extensions.Options.IOptions<Sussman.Salesforce.Configuration.SalesforceConfig>>()?.Value.Resilience.ApiUsageWarningThreshold)
                                 ?? new Sussman.Salesforce.Configuration.SalesforceResilienceConfig().ApiUsageWarningThreshold;

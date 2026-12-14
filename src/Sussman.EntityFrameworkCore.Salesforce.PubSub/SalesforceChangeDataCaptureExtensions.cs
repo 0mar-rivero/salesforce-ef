@@ -98,7 +98,7 @@ public static class SalesforceChangeDataCaptureExtensions
     {
         var options = set.GetService<IDbContextOptions>();
         var applicationServices = options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
-        var key = options.FindExtension<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal.SalesforceOptionsExtension>()?.ConnectionKey;
+        var key = options.FindExtension<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal.SalesforceOptionsExtension>()?.FindConnectionKey(options);
         if (applicationServices?.GetService<IServiceScopeFactory>() is not { } scopes)
         {
             throw MissingClient(key);
@@ -126,7 +126,9 @@ public static class SalesforceChangeDataCaptureExtensions
     internal static ISalesforcePubSubClient PubSubClient<TEntity>(DbSet<TEntity> set, AsyncServiceScope scope)
         where TEntity : class
         => PubSubClient(scope.ServiceProvider,
-               set.GetService<IDbContextOptions>().FindExtension<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal.SalesforceOptionsExtension>()?.ConnectionKey)!;
+               set.GetService<IDbContextOptions>() is var options
+                   ? options.FindExtension<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal.SalesforceOptionsExtension>()?.FindConnectionKey(options)
+                   : null)!;
 
     /// <summary>
     /// A new entity with the given fields' values (by field name, as Pub/Sub delivers them: dates as days, date/times as

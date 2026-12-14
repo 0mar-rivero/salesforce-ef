@@ -2123,6 +2123,31 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Empty(await context.GetFilesAsync(account));
     }
 
+    [LiveFact]
+    public async Task A_tenant_s_connection_is_created_on_first_use()
+    {
+        var asked = 0;
+        var services = new ServiceCollection();
+        services.AddSalesforceConnections((_, tenant) =>
+            {
+                Interlocked.Increment(ref asked);
+                return tenant is "live" ? LiveSettings.CreateConfig() : null;
+            })
+            .AddRestClient();
+        services.AddDbContext<LiveContext>(o => o.UseSalesforce(s => s.UseConnection(_ => "live")));
+        await using var provider = services.BuildServiceProvider();
+
+        foreach (var _ in Enumerable.Range(0, 2))
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var context = scope.ServiceProvider.GetRequiredService<LiveContext>();
+            Assert.True(await context.Accounts.CountAsync() >= 0);   // signed in and queried the tenant's org
+        }
+
+        Assert.Equal(1, asked);
+        Assert.Equal(LiveSettings.CreateConfig().DomainUrl, provider.GetRequiredKeyedService<SalesforceConfig>("live").DomainUrl);
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();
