@@ -3,6 +3,7 @@
     <ItemGroup>
       <ProjectReference Include="..\Salesforce.Rest\Salesforce.Rest.csproj" />
       <ProjectReference Include="..\Salesforce.Bulk\Salesforce.Bulk.csproj" />
+      <ProjectReference Include="..\Salesforce.Tooling\Salesforce.Tooling.csproj" />
       <!-- The source generator for [SalesforcePolymorphic] structs: built first, packed as an analyzer for apps. -->
       <ProjectReference Include="..\Salesforce.EntityFrameworkCore.Generators\Salesforce.EntityFrameworkCore.Generators.csproj"
                         ReferenceOutputAssembly="false" PrivateAssets="all" />

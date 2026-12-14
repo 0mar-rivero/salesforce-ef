@@ -1785,6 +1785,98 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal(3, cube.Single(r => r.AllIndustries && !r.AllNames).Count);
     }
 
+    [LiveFact]
+    public async Task The_schema_deployment_validates_against_the_org()
+    {
+        // Check only: Salesforce validates the whole deployment (a new object, fields of every type, a lookup, the
+        // permission set) without saving anything, so the org isn't changed.
+        await using var services = LiveSettings.CreateServices();
+        var tooling = services.GetRequiredService<ISalesforceToolingClient>();
+        await using var context = new SchemaProbeContext(new DbContextOptionsBuilder<SchemaProbeContext>()
+            .UseSalesforce(LiveSettings.CreateConfig())
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+
+        var result = await context.Database.EnsureSalesforceSchemaAsync(tooling,
+            new SalesforceSchemaOptions { CheckOnly = true, PermissionSetName = "EFCore_Schema_Probe" });
+        output.WriteLine(result.ToString());
+
+        Assert.Equal(["EfSchemaProbe__c"], result.CreatedObjects);
+        Assert.Contains("Account.EfSchemaProbeScore__c", result.CreatedFields);
+        Assert.Contains("EfSchemaProbe__c.Account__c", result.CreatedFields);
+        Assert.Contains("EfSchemaProbe__c.Status__c", result.CreatedFields);
+        Assert.Contains("EfSchemaProbe__c.Location__c", result.CreatedFields);
+        Assert.True(result.CheckOnly);
+    }
+
+    private class SchemaProbeContext(DbContextOptions options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<SchemaProbeAccount>(b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.Property(a => a.Score).HasSalesforceFieldName("EfSchemaProbeScore__c");
+            });
+            modelBuilder.Entity<SchemaProbe>(b =>
+            {
+                b.ToSalesforceObject("EfSchemaProbe__c");
+                b.Property(p => p.Amount).HasSalesforceFieldName("Amount__c").HasPrecision(16, 2);
+                b.Property(p => p.Paid).HasSalesforceFieldName("Paid__c");
+                b.Property(p => p.DueDate).HasSalesforceFieldName("Due_Date__c");
+                b.Property(p => p.SentAt).HasSalesforceFieldName("Sent_At__c");
+                b.Property(p => p.At).HasSalesforceFieldName("At__c");
+                b.Property(p => p.Status).HasSalesforceFieldName("Status__c");
+                b.Property(p => p.Tags).HasSalesforceFieldName("Tags__c");
+                b.Property(p => p.Code).HasSalesforceFieldName("Code__c").HasMaxLength(40).IsSalesforceExternalId();
+                b.Property(p => p.Notes).HasSalesforceFieldName("Notes__c").HasMaxLength(1000);
+                b.Property(p => p.AccountId).HasSalesforceFieldName("Account__c");
+                b.ComplexProperty(p => p.Location);
+                b.HasOne(p => p.Account).WithMany(a => a.Probes).HasForeignKey(p => p.AccountId);
+            });
+        }
+    }
+
+    private class SchemaProbeAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public int? Score { get; set; }
+        public List<SchemaProbe> Probes { get; set; } = [];
+    }
+
+    private class SchemaProbe
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public decimal? Amount { get; set; }
+        public bool Paid { get; set; }
+        public DateOnly? DueDate { get; set; }
+        public DateTime? SentAt { get; set; }
+        public TimeOnly? At { get; set; }
+        public SchemaProbeStatus? Status { get; set; }
+        public SchemaProbeTags Tags { get; set; }
+        public string? Code { get; set; }
+        public string? Notes { get; set; }
+        public string? AccountId { get; set; }
+        public SchemaProbeAccount? Account { get; set; }
+        public SalesforceGeolocation Location { get; set; } = new();
+    }
+
+    private enum SchemaProbeStatus
+    {
+        Draft,
+        [System.Text.Json.Serialization.JsonStringEnumMemberName("Sent Out")] Sent
+    }
+
+    [Flags]
+    private enum SchemaProbeTags
+    {
+        None = 0,
+        Urgent = 1,
+        Disputed = 2
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();
