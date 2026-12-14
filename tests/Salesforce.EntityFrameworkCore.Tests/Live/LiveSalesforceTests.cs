@@ -1700,6 +1700,48 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Picklist_labels_and_formatted_values_are_read_and_filtered()
+    {
+        await using var context = new LabelContext(new DbContextOptionsBuilder<LabelContext>()
+            .UseSalesforce(LiveSettings.CreateConfig())
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+        var account = new LabeledAccount { Name = $"{_runName}-labels", Industry = "Energy", AnnualRevenue = 1234567.5m };
+        context.Accounts.Add(account);
+        await context.SaveChangesAsync();
+        _createdIds.Add(account.Id);
+
+        var row = await context.Accounts
+            .Where(a => a.Id == account.Id && EF.Functions.ToLabel(a.Industry) != null)
+            .Select(a => new { a.Industry, Label = EF.Functions.ToLabel(a.Industry), Revenue = EF.Functions.Format(a.AnnualRevenue), Created = EF.Functions.Format(a.CreatedDate) })
+            .SingleAsync();
+
+        // The label is in the running user's language; the formatted values in their locale (a currency symbol, a date).
+        Assert.Equal("Energy", row.Industry);
+        Assert.False(string.IsNullOrEmpty(row.Label));
+        Assert.Contains("234", row.Revenue);
+        Assert.NotEqual(account.AnnualRevenue.ToString(), row.Revenue);
+        Assert.False(string.IsNullOrEmpty(row.Created));
+        Assert.True(await context.Accounts.AnyAsync(a => a.Id == account.Id && EF.Functions.ToLabel(a.Industry) == row.Label));
+    }
+
+    private class LabelContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<LabeledAccount>().ToSalesforceObject("Account");
+    }
+
+    private class LabeledAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? Industry { get; set; }
+        public decimal? AnnualRevenue { get; set; }
+        public DateTime CreatedDate { get; set; }
+    }
+
+    [LiveFact]
     public async Task Binary_content_streams_both_ways()
     {
         // Larger than a typical JSON body, sent and read as streams.

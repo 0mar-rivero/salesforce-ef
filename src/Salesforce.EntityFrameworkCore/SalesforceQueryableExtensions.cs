@@ -224,6 +224,25 @@ public static partial class SalesforceDbFunctionsExtensions
             $"{nameof(ConvertCurrency)} can only be used in a LINQ query translated by the Salesforce provider.");
 
     /// <summary>
+    /// A picklist field's label in the running user's language instead of its API value: <c>toLabel(Industry)</c>, e.g.
+    /// <c>Select(a =&gt; EF.Functions.ToLabel(a.Industry))</c>, or in a filter,
+    /// <c>Where(a =&gt; EF.Functions.ToLabel(a.Industry) == "Énergie")</c>. Also for a record type's or a parent's field.
+    /// </summary>
+    /// <remarks>Only valid in <c>Select</c> and <c>Where</c>; SOQL doesn't sort by labels.</remarks>
+    public static string? ToLabel<TValue>(this DbFunctions _, TValue value)
+        => throw new InvalidOperationException(
+            $"{nameof(ToLabel)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <summary>
+    /// A number, currency, date or time field formatted for the running user's locale, as text: <c>FORMAT(AnnualRevenue)</c>
+    /// reads as <c>"$1,234,568"</c>, <c>FORMAT(CreatedDate)</c> as <c>"12/13/2026, 6:51 PM"</c> (in the user's time zone).
+    /// </summary>
+    /// <remarks>Only valid in <c>Select</c>.</remarks>
+    public static string? Format<TValue>(this DbFunctions _, TValue value)
+        => throw new InvalidOperationException(
+            $"{nameof(Format)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <summary>
     /// Inside a date part (<c>.Year</c>, <c>.Hour</c>, <c>.Date</c>, ...), evaluates a datetime field in the user's time
     /// zone instead of UTC: <c>EF.Functions.ConvertTimezone(o.CreatedDate).Hour</c> is
     /// <c>HOUR_IN_DAY(convertTimezone(CreatedDate))</c>.

@@ -251,6 +251,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        if (field?.Function is "toLabel" or "FORMAT")
+        {
+            AddTranslationErrorDetails($"SOQL can't sort by {field.Function}({field.Name}): sort by the field itself (its API value), or on the client after AsEnumerable().");
+            return null;
+        }
+
         // Functions (aggregates, date functions) can only be ordered by in grouped queries; DISTANCE in any.
         if (field == null || field.Subquery != null || (field.Function is not (null or "DISTANCE") && soql.GroupBy.Count == 0))
         {
@@ -420,6 +426,23 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
                 var index = Soql.Projection.Count;
                 var item = distance with { Alias = "d" + Soql.Projection.Count(f => f.Function == "DISTANCE") };
+                Soql = Soql.WithProjection([..Soql.Projection, item], Soql.Blocks);
+                return CreateRead(Soql, item, index, node.Type);
+            }
+
+            // EF.Functions.ToLabel(a.Industry) => toLabel(Industry) tl0, EF.Functions.Format(a.AnnualRevenue) => FORMAT(AnnualRevenue) fm0
+            if (node is MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.ToLabel) or nameof(SalesforceDbFunctionsExtensions.Format) } labelCall
+                && labelCall.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions))
+            {
+                if (visitor.Translator(Soql).TranslateField(labelCall) is not { Function: "toLabel" or "FORMAT" } labeled)
+                {
+                    Failed = true;
+                    return node;
+                }
+
+                var prefix = labeled.Function == "toLabel" ? "tl" : "fm";
+                var index = Soql.Projection.Count;
+                var item = labeled with { Alias = prefix + Soql.Projection.Count(f => f.Function == labeled.Function) };
                 Soql = Soql.WithProjection([..Soql.Projection, item], Soql.Blocks);
                 return CreateRead(Soql, item, index, node.Type);
             }
