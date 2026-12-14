@@ -1193,6 +1193,87 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Dashboard_components_are_saved_refreshed_and_read()
+    {
+        await using var context = CreateContext();
+        var accounts = new[] { "Energy", "Energy", "Media" }.Select((industry, i) => (Account: new LiveAccount { Name = $"{_runName}-dash-{i}" }, Industry: industry)).ToList();
+        context.Accounts.AddRange(accounts.Select(a => a.Account));
+        await context.SaveChangesAsync();
+        _createdIds.AddRange(accounts.Select(a => a.Account.Id));
+
+        await using var services = LiveSettings.CreateServices();
+        var client = services.GetRequiredService<ISalesforceClient>();
+        await client.UpdateRecordsAsync(
+            accounts.Select(a => new SalesforceRecord("Account", a.Account.Id, new Dictionary<string, object?> { ["Industry"] = a.Industry })).ToList(), true);
+        var folder = (await client.ExecuteSoqlAsync("SELECT Id FROM Folder WHERE Type = 'Dashboard' LIMIT 1")).Records.Select(r => r.GetProperty("Id").GetString()).FirstOrDefault();
+        if (folder == null)
+        {
+            output.WriteLine("The org has no dashboard folder: nothing to create a dashboard in.");
+            return;
+        }
+
+        var reports = services.GetRequiredService<ISalesforceReportsClient>();
+        var reportId = await reports.CreateReportAsync(new SalesforceReportMetadata(_runName, "AccountList")
+        {
+            Format = SalesforceReportFormat.Summary,
+            DetailColumns = ["ACCOUNT.NAME"],
+            GroupingsDown = [new("INDUSTRY")],
+            Aggregates = ["RowCount"],
+            Filters = [new("ACCOUNT.NAME", "startsWith", _runName + "-dash-")]
+        });
+        string? dashboardId = null;
+        try
+        {
+            dashboardId = await reports.CreateDashboardAsync(_runName, folder);
+            var saved = await reports.UpdateDashboardAsync(dashboardId, new SalesforceDashboardUpdate
+            {
+                Description = "Saved by the live tests",
+                Components =
+                [
+                    new(reportId, SalesforceDashboardVisualization.Bar)
+                    {
+                        Header = "By industry", Groupings = [new("INDUSTRY") { SortOrder = "Desc", SortAggregate = "RowCount" }]
+                    },
+                    new(reportId, SalesforceDashboardVisualization.Metric) { Header = "Accounts", Position = null }
+                ]
+            });
+            Assert.Equal(["By industry", "Accounts"], saved.Components.Select(c => c.Header));
+            Assert.Equal(["Bar", "Metric"], saved.Components.Select(c => c.VisualizationType));
+            Assert.Equal([new SalesforceDashboardPosition(0, 0, 4, 8), new SalesforceDashboardPosition(4, 0, 4, 8)], saved.Components.Select(c => c.Position));
+
+            // The components' data, once refreshed.
+            var dashboard = await reports.RefreshDashboardAsync(dashboardId);
+            var (byIndustry, total) = (dashboard.Components.Single(c => c.Header == "By industry"), dashboard.Components.Single(c => c.Header == "Accounts"));
+            Assert.Equal("DATA", byIndustry.Status.DataStatus);
+            Assert.Equal(["Energy", "Media"], byIndustry.Result!.Groupings.Select(g => g.Label));
+            Assert.Equal(3, total.Result!.Aggregates[0].As<int>());
+
+            // Saving again replaces them.
+            var replaced = await reports.UpdateDashboardAsync(dashboardId, new SalesforceDashboardUpdate
+            {
+                Name = _runName + " (renamed)",
+                Components = [new(reportId, SalesforceDashboardVisualization.Donut) { Groupings = [new("INDUSTRY")], Position = new(0, 0, 12, 6) }]
+            });
+            Assert.Equal((_runName + " (renamed)", "Donut", new SalesforceDashboardPosition(0, 0, 12, 6)),
+                (replaced.Name, replaced.Components.Single().VisualizationType, replaced.Components.Single().Position));
+        }
+        finally
+        {
+            try
+            {
+                if (dashboardId != null)
+                {
+                    await reports.DeleteDashboardAsync(dashboardId);
+                }
+            }
+            finally
+            {
+                await reports.DeleteReportAsync(reportId);
+            }
+        }
+    }
+
+    [LiveFact]
     public async Task ExecuteUpdate_computes_values_from_each_record()
     {
         await using var context = CreateContext();

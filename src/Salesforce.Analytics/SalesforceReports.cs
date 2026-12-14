@@ -519,6 +519,12 @@ public interface ISalesforceReportsClient
     /// <summary>Creates an empty dashboard in a dashboard folder and returns its Id.</summary>
     Task<string> CreateDashboardAsync(string name, string folderId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Saves changes to a dashboard: its name, description, or components (replacing the ones it has, laid out on a grid)
+    /// and returns its metadata (without data: refresh it for that).
+    /// </summary>
+    Task<SalesforceDashboardResult> UpdateDashboardAsync(string dashboardId, SalesforceDashboardUpdate update, CancellationToken cancellationToken = default);
+
     /// <summary>Deletes a dashboard.</summary>
     Task DeleteDashboardAsync(string dashboardId, CancellationToken cancellationToken = default);
 }
