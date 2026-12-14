@@ -35,6 +35,11 @@ public class SalesforcePicklistTests
         Assert.Equal(["Agriculture", "Banking", "Retail"], all.Values.Select(v => v.Value));
         Assert.Equal(("Retail (partners)", "Retail"), (partners.LabelOf("Retail"), partners.DefaultValue));
         Assert.Equal(partners, explicitType);
+
+        // Either length of the record type's Id; a record type the org doesn't have fails, as in Salesforce.
+        Assert.Equal(partners, await context.Accounts.GetPicklistAsync(a => a.Industry, _partnerType[..15]));
+        await Assert.ThrowsAsync<Sussman.Salesforce.SalesforceApiException>(() => context.Accounts.GetPicklistAsync(a => a.Industry, "012000000000999AAA"));
+        await Assert.ThrowsAsync<ArgumentException>(() => context.Accounts.GetPicklistAsync(a => a.Industry, " "));
     }
 
     [Fact]

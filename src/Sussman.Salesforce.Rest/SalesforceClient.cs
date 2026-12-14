@@ -411,6 +411,11 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
     public async Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        if (recordTypeId != null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(recordTypeId);
+        }
+
         using var request = new HttpRequestMessage(HttpMethod.Get,
             $"ui-api/object-info/{EscapeSegment(objectName)}/picklist-values/{EscapeSegment(recordTypeId ?? MasterRecordTypeId)}");
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);

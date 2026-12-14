@@ -100,7 +100,7 @@ public sealed class InMemorySalesforceOrg
         ArgumentNullException.ThrowIfNull(picklist);
         lock (_lock)
         {
-            var key = (objectName.ToUpperInvariant(), recordTypeId ?? Sussman.Salesforce.Rest.SalesforceClient.MasterRecordTypeId);
+            var key = (objectName.ToUpperInvariant(), RecordTypeKey(recordTypeId));
             if (!_picklists.TryGetValue(key, out var fields))
             {
                 _picklists[key] = fields = new Dictionary<string, Sussman.Salesforce.Rest.SalesforcePicklistField>(StringComparer.OrdinalIgnoreCase);
@@ -110,15 +110,27 @@ public sealed class InMemorySalesforceOrg
         }
     }
 
+    // A record type's Id, 15 or 18 characters, as the 15 that identify it.
+    private static string RecordTypeKey(string? recordTypeId)
+        => (recordTypeId ?? Sussman.Salesforce.Rest.SalesforceClient.MasterRecordTypeId)[..Math.Min(15, (recordTypeId ?? Sussman.Salesforce.Rest.SalesforceClient.MasterRecordTypeId).Length)];
+
     internal IReadOnlyDictionary<string, Sussman.Salesforce.Rest.SalesforcePicklistField> Picklists(string objectName, string? recordTypeId)
     {
         lock (_lock)
         {
-            var master = Sussman.Salesforce.Rest.SalesforceClient.MasterRecordTypeId;
+            var master = RecordTypeKey(null);
+            var recordType = RecordTypeKey(recordTypeId);
+            if (recordType != master
+                && !RecordsOf("RecordType", includeDeleted: false).Any(r => RecordTypeKey(r.Id) == recordType
+                                                                           && string.Equals(r["SobjectType"]?.GetValue<string>(), objectName, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InMemorySaveException(404, "NOT_FOUND", $"The record type '{recordTypeId}' doesn't exist for '{objectName}'.");
+            }
+
             var result = new Dictionary<string, Sussman.Salesforce.Rest.SalesforcePicklistField>(
                 _picklists.GetValueOrDefault((objectName.ToUpperInvariant(), master)) ?? [], StringComparer.OrdinalIgnoreCase);
-            if (recordTypeId != null && recordTypeId != master
-                && _picklists.TryGetValue((objectName.ToUpperInvariant(), recordTypeId), out var own))
+            if (recordType != master
+                && _picklists.TryGetValue((objectName.ToUpperInvariant(), recordType), out var own))
             {
                 foreach (var (field, picklist) in own)
                 {

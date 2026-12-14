@@ -38,8 +38,28 @@ public sealed record SalesforcePicklistField(
     }
 
     /// <summary>The label of <paramref name="value"/>, or null if it isn't one of the values.</summary>
-    public string? LabelOf(string? value) => Values.FirstOrDefault(v => v.Value == value)?.Label;
+    public string? LabelOf(string? value)
+        => Values.FirstOrDefault(v => string.Equals(v.Value, value, StringComparison.Ordinal))?.Label
+           ?? Values.FirstOrDefault(v => string.Equals(v.Value, value, StringComparison.OrdinalIgnoreCase))?.Label;
+
+    /// <summary>Equal when their values, default and dependencies are (two reads of an unchanged picklist are equal).</summary>
+    public bool Equals(SalesforcePicklistField? other)
+        => other is not null
+           && FieldName == other.FieldName
+           && DefaultValue == other.DefaultValue
+           && Values.SequenceEqual(other.Values)
+           && ControllerValues.Count == other.ControllerValues.Count
+           && ControllerValues.All(c => other.ControllerValues.TryGetValue(c.Key, out var index) && index == c.Value);
+
+    public override int GetHashCode() => HashCode.Combine(FieldName, DefaultValue, Values.Count, ControllerValues.Count);
 }
 
 /// <summary>A picklist value: its API value (what's saved), its label (what users see) and, in a dependent picklist, the controlling values it's valid for.</summary>
-public sealed record SalesforcePicklistEntry(string Value, string Label, IReadOnlyList<int> ValidFor);
+public sealed record SalesforcePicklistEntry(string Value, string Label, IReadOnlyList<int> ValidFor)
+{
+    /// <summary>Equal when their value, label and controlling values are.</summary>
+    public bool Equals(SalesforcePicklistEntry? other)
+        => other is not null && Value == other.Value && Label == other.Label && ValidFor.SequenceEqual(other.ValidFor);
+
+    public override int GetHashCode() => HashCode.Combine(Value, Label, ValidFor.Count);
+}

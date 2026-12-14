@@ -632,7 +632,13 @@ public class SalesforceClientTests
         Assert.Equal(["VIC"], states.ValuesFor("au").Select(v => v.Value));
         Assert.Empty(states.ValuesFor("FR"));
         Assert.Empty(states.ValuesFor(null));
-        Assert.Equal("Texas", states.LabelOf("TX"));
+        Assert.Equal(("Texas", "Texas"), (states.LabelOf("TX"), states.LabelOf("tx")));
+
+        // Two reads of an unchanged picklist are equal.
+        var again = await services.GetRequiredService<ISalesforceClient>().GetPicklistValuesAsync("Account", "012A");
+        Assert.Equal(states, again["BillingStateCode"]);
+        Assert.NotEqual(states, industry);
+        await Assert.ThrowsAsync<ArgumentException>(() => services.GetRequiredService<ISalesforceClient>().GetPicklistValuesAsync("Account", ""));
 
         await services.GetRequiredService<ISalesforceClient>().GetPicklistValuesAsync("Account");
         Assert.EndsWith("/picklist-values/012000000000000AAA", uri);
