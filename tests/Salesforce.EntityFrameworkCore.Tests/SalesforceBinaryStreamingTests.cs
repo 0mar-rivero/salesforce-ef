@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 using NSubstitute;
 using Salesforce.Bulk;
 using Salesforce.Rest;
@@ -203,6 +204,57 @@ public class SalesforceBinaryStreamingTests
     }
 
     [Fact]
+    public async Task With_multipart_uploads_content_the_model_doesn_t_write_isn_t_uploaded()
+    {
+        await using var context = CreateMultipartContext(minimumBytes: 1);
+        var file = new File { Id = "068A", Title = "Q3" };
+        context.Attach(file);
+
+        // VersionData isn't updatable: only the title is saved, as without multipart uploads.
+        file.Title = "Q3 final";
+        file.Content = [1, 2, 3];
+        await context.SaveChangesAsync();
+
+        Assert.Empty(_uploads);
+        var patch = Assert.Single(Assert.Single(_composites), r => r.Method == "PATCH");
+        Assert.Equal(["Title"], ((Dictionary<string, object?>)patch.Body!).Keys);
+    }
+
+    [Fact]
+    public void Multipart_uploads_need_a_positive_size()
+        => Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new DbContextOptionsBuilder<CrmContext>().UseSalesforce(_client, o => o.UseMultipartUploadsForBinaryContent(0)));
+
+    [Fact]
+    public async Task A_failed_read_back_after_a_replaced_content_doesn_t_fail_it()
+    {
+        _client.RetrieveRecordsAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<System.Text.Json.JsonElement>>(_ => throw new HttpRequestException("connection reset"));
+        await using var context = CreateContext();
+        var attachment = new Attachment { Id = "00PA000000000AAAAA", Name = "a.txt", Body = [1] };
+        context.Attach(attachment);
+
+        // The 15-character Id finds the tracked copy (by its 18-character one): its stale content is dropped.
+        await context.Attachments.UpdateBinaryAsync("00PA000000000AA", a => a.Body, new MemoryStream([7]), "a.txt");
+
+        Assert.Null(attachment.Body);
+        Assert.Equal(EntityState.Unchanged, context.Entry(attachment).State);
+    }
+
+    [Fact]
+    public async Task Unsaved_content_of_the_tracked_copy_is_rejected_before_uploading()
+    {
+        await using var context = CreateContext();
+        var attachment = new Attachment { Id = "00PA", Name = "a.txt" };
+        context.Attach(attachment);
+        attachment.Body = [1];
+
+        Assert.Contains("unsaved changes to 'Body'", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            context.Attachments.UpdateBinaryAsync("00PA", a => a.Body, new MemoryStream([7]), "a.txt"))).Message);
+        await _client.DidNotReceiveWithAnyArgs().UpdateWithBlobAsync(default!, default!, default!, default!, default!, default!, default);
+    }
+
+    [Fact]
     public async Task The_property_must_be_binary()
     {
         await using var context = CreateContext();
@@ -220,6 +272,7 @@ public class SalesforceBinaryStreamingTests
             {
                 b.ToSalesforceObject("ContentVersion");
                 b.Property(f => f.Content).HasSalesforceFieldName("VersionData");
+                b.Property(f => f.Content).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
                 b.Property(f => f.ContentDocumentId).ValueGeneratedOnAddOrUpdate();
             });
     }

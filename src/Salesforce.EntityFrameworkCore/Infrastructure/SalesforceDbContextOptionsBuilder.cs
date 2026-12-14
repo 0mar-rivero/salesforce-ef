@@ -62,7 +62,8 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     /// </remarks>
     public virtual SalesforceDbContextOptionsBuilder UseMultipartUploadsForBinaryContent(int minimumBytes = 1024 * 1024)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(minimumBytes);
+        // An empty file isn't a file to Salesforce: empty content stays in composite requests.
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minimumBytes);
         var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
         ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithMultipartBinaryThreshold(minimumBytes));
         return this;

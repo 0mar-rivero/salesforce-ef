@@ -82,8 +82,8 @@ public record SalesforceResilienceConfig
     public double ApiUsageWarningThreshold { get; set; } = 0.9;
 
     /// <summary>
-    /// Timeout of a streamed upload (<c>CreateWithBlobAsync</c>), which sends the whole file within the request: used
-    /// instead of <see cref="AttemptTimeout"/> and <see cref="TotalTimeout"/>.
+    /// Timeout of a streamed upload (<c>CreateWithBlobAsync</c>, <c>UpdateWithBlobAsync</c>, and the provider's multipart saves),
+    /// which sends the whole file within the request: used instead of <see cref="AttemptTimeout"/> and <see cref="TotalTimeout"/>.
     /// </summary>
     public TimeSpan UploadTimeout { get; set; } = TimeSpan.FromHours(1);
 }

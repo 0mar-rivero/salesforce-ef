@@ -398,7 +398,11 @@ public class SalesforceDatabase(
             var saved = savedEntries.Count;
             var binary = MultipartBinary(entry, 0)!;
             var batch = CreateOperations([entry], referenceEarlierInserts: false);
-            var operation = batch.Single();
+            if (batch is not [var operation])
+            {
+                return;
+            }
+
             var fieldName = binary.GetSalesforceFieldName();
             var fields = operation.Fields.Where(f => f.Key != fieldName).ToDictionary(f => f.Key, f => f.Value);
             var content = (byte[])entry.GetCurrentValue(binary)!;
@@ -1079,10 +1083,15 @@ public class SalesforceDatabase(
             return null;
         }
 
+        // What an insert or update would write: set (or changed), and saved by the model's rules (not read-only after insert, ...).
         var written = entry.EntityType.GetProperties()
-            .Where(p => p.ClrType == typeof(byte[]) && entry.GetCurrentValue(p) != null && (!updated.Value || entry.IsModified(p)))
+            .Where(p => p.ClrType == typeof(byte[]) && entry.GetCurrentValue(p) != null && (!updated.Value || entry.IsModified(p))
+                        && (updated.Value ? p.GetAfterSaveBehavior() : p.GetBeforeSaveBehavior()) == PropertySaveBehavior.Save
+                        && !p.GetSalesforceFieldName().Contains('.'))
             .ToList();
-        return written is [var binary] && ((byte[])entry.GetCurrentValue(binary)!).Length >= minimumBytes ? binary : null;
+        return written is [var binary] && ((byte[])entry.GetCurrentValue(binary)!).Length is var length && length > 0 && length >= minimumBytes
+            ? binary
+            : null;
     }
 
     /// <summary>Whether the save writes binary content (base64 in the request).</summary>

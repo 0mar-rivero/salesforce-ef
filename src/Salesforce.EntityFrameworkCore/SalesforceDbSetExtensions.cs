@@ -212,31 +212,57 @@ public static class SalesforceDbSetExtensions
                 + "(AddWithBinaryAsync), which becomes its latest version.");
         }
 
-        var client = set.GetService<ISalesforceClient>();
-        await client.UpdateWithBlobAsync(objectName, id, new Dictionary<string, object?>(), binary.GetSalesforceFieldName(), content, fileName, cancellationToken)
-            .ConfigureAwait(false);
-
-        // A tracked copy: its store-generated values (LastModifiedDate, ...) changed with the record.
+        // A tracked copy (by its 15- or 18-character Id): a change of its content not saved yet would overwrite the upload.
         var keyProperty = entityType.FindPrimaryKey()?.Properties is [var key] ? key : null;
         var tracked = keyProperty == null
             ? null
-            : set.Local.FirstOrDefault(e => string.Equals(set.Entry(e).Property(keyProperty.Name).CurrentValue as string, id, StringComparison.Ordinal));
-        var generated = entityType.GetFlattenedProperties()
-            .Where(p => p != keyProperty && p.DeclaringType is IEntityType && (p.ValueGenerated & ValueGenerated.OnUpdate) != 0 && !p.GetSalesforceFieldName().Contains('.'))
-            .ToList();
-        if (tracked == null || generated.Count == 0)
+            : set.Local.FirstOrDefault(e => SameId(set.Entry(e).Property(keyProperty.Name).CurrentValue as string, id));
+        if (tracked != null && set.Entry(tracked).Property(binary.Name).IsModified)
+        {
+            throw new InvalidOperationException(
+                $"The tracked '{entityType.DisplayName()}' '{id}' has unsaved changes to '{binary.Name}', which saving it later would write "
+                + "over the uploaded content. Save or discard them first.");
+        }
+
+        var client = set.GetService<ISalesforceClient>();
+        await client.UpdateWithBlobAsync(objectName, id, new Dictionary<string, object?>(), binary.GetSalesforceFieldName(), content, fileName, cancellationToken)
+            .ConfigureAwait(false);
+        if (tracked == null)
         {
             return;
         }
 
-        var record = (await client.RetrieveRecordsAsync(objectName, [id], generated.Select(p => p.GetSalesforceFieldName()).ToList(), cancellationToken)
-            .ConfigureAwait(false)).FirstOrDefault();
+        // The tracked copy's content is the old one: not kept (as after AddWithBinaryAsync, it's null).
+        var entry = set.Entry(tracked);
+        var binaryMember = entry.Property(binary.Name);
+        binaryMember.CurrentValue = null;
+        binaryMember.OriginalValue = null;
+        binaryMember.IsModified = false;
+        var generated = entityType.GetFlattenedProperties()
+            .Where(p => p != keyProperty && p.DeclaringType is IEntityType && (p.ValueGenerated & ValueGenerated.OnUpdate) != 0 && !p.GetSalesforceFieldName().Contains('.'))
+            .ToList();
+        if (generated.Count == 0)
+        {
+            return;
+        }
+
+        // The upload is saved: a failed read-back mustn't make it look failed (and be sent again), so the values just stay.
+        System.Text.Json.JsonElement record;
+        try
+        {
+            record = (await client.RetrieveRecordsAsync(objectName, [id], generated.Select(p => p.GetSalesforceFieldName()).ToList(), cancellationToken)
+                .ConfigureAwait(false)).FirstOrDefault();
+        }
+        catch (Exception e) when (e is not (OutOfMemoryException or OperationCanceledException))
+        {
+            return;
+        }
+
         if (record.ValueKind != System.Text.Json.JsonValueKind.Object)
         {
             return;
         }
 
-        var entry = set.Entry(tracked);
         foreach (var field in generated)
         {
             if (record.TryGetProperty(field.GetSalesforceFieldName(), out _))
@@ -260,6 +286,11 @@ public static class SalesforceDbSetExtensions
             }
         }
     }
+
+    // Salesforce Ids: 15 case-sensitive characters, or 18 with a checksum of their case.
+    private static bool SameId(string? a, string b)
+        => a != null && (string.Equals(a, b, StringComparison.Ordinal)
+                         || a.Length is 15 or 18 && b.Length is 15 or 18 && string.Equals(a[..15], b[..15], StringComparison.Ordinal));
 
     private static IProperty FindBinaryProperty<TEntity>(IEntityType entityType, Expression<Func<TEntity, byte[]?>> property)
         => property.Body is MemberExpression { Member: var member } && entityType.FindProperty(member) is { } binary
