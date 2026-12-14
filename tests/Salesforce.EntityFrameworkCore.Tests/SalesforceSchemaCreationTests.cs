@@ -44,8 +44,9 @@ public class SalesforceSchemaCreationTests
 
         Assert.Equal(["Invoice__c"], result.CreatedObjects);
         Assert.Equal(
-            ["Account.Erp_Key__c", "Account.Score__c", "Invoice__c.Account__c", "Invoice__c.Amount__c", "Invoice__c.Due_Date__c", "Invoice__c.Location__c",
-             "Invoice__c.Notes__c", "Invoice__c.Paid__c", "Invoice__c.Sent_At__c", "Invoice__c.Status__c", "Invoice__c.Tags__c"],
+            ["Account.Erp_Key__c", "Account.Score__c", "Invoice__c.Account__c", "Invoice__c.Amount__c", "Invoice__c.Bill_To__c", "Invoice__c.Due_Date__c",
+             "Invoice__c.Location__c", "Invoice__c.Notes__c", "Invoice__c.Paid__c", "Invoice__c.Priority__c", "Invoice__c.Rate__c", "Invoice__c.Ratio__c",
+             "Invoice__c.Ref__c", "Invoice__c.Sent_At__c", "Invoice__c.Ship_To__c", "Invoice__c.Status__c", "Invoice__c.Tags__c"],
             result.CreatedFields.Order());
 
         var files = _tooling.Deployed!;
@@ -53,7 +54,7 @@ public class SalesforceSchemaCreationTests
         Assert.Contains("<members>Invoice__c</members>", package);
         Assert.Contains("<members>Account.Erp_Key__c</members>", package);
         Assert.DoesNotContain("<members>Invoice__c.Amount__c</members>", package); // in the object's file
-        Assert.Contains("<members>EFCore_Schema</members>", package);
+        Assert.DoesNotContain("PermissionSet", package);   // granted through the data API: other grants stay
 
         var invoice = files["objects/Invoice__c.object"];
         Assert.Contains("<label>Invoice</label>", invoice);
@@ -77,9 +78,9 @@ public class SalesforceSchemaCreationTests
         Assert.Contains("<length>40</length>", account);
         Assert.DoesNotContain("<label>Account</label>", account); // only the new fields
 
-        var permissions = files["permissionsets/EFCore_Schema.permissionset"];
-        Assert.Contains("<field>Invoice__c.Amount__c</field>", permissions);
-        Assert.Contains("<object>Invoice__c</object>", permissions);
+        Assert.Contains("FieldPermissions Invoice__c.Amount__c", _tooling.Grants);
+        Assert.Contains("FieldPermissions Account.Erp_Key__c", _tooling.Grants);
+        Assert.Contains("ObjectPermissions Invoice__c", _tooling.Grants);
         Assert.True(_tooling.Assigned);
 
         // What can't be created from the model is reported, not deployed.
@@ -88,7 +89,38 @@ public class SalesforceSchemaCreationTests
         Assert.Contains(result.Skipped, s => s.Member == "Labels" && s.Message.Contains("[Flags] enum"));
         Assert.Contains(result.Skipped, s => s.Member == "Body" && s.Message.Contains("binary"));
         Assert.DoesNotContain(result.Skipped, s => s.Member is "CreatedDate" or "Name");
+
+        // A field that exists but the API user can't see isn't deployed again (that would overwrite it).
+        Assert.Contains(result.Skipped, s => s.Member == "Hidden" && s.Message.Contains("can't see it"));
+        Assert.DoesNotContain("Hidden__c", account);
+
+        // Numbers get a valid precision and scale; an external Id stays one; an enum stored as a number is a number.
+        Assert.Contains("<fullName>Rate__c</fullName><label>Rate</label><precision>18</precision><required>false</required><scale>17</scale><type>Number</type>", Squash(invoice));
+        Assert.Contains("<fullName>Ratio__c</fullName><label>Ratio</label><precision>1</precision><required>false</required><scale>0</scale><type>Number</type>", Squash(invoice));
+        Assert.Contains("<fullName>Ref__c</fullName><externalId>true</externalId>", Squash(invoice));
+        Assert.Contains("<fullName>Priority__c</fullName><label>Priority</label><precision>18</precision><required>false</required><scale>0</scale><type>Number</type>", Squash(invoice));
+
+        // Lookups to the same parent without a navigation get unique relationship names.
+        Assert.Contains("<relationshipName>BillToInvoices</relationshipName>", invoice);
+        Assert.Contains("<relationshipName>ShipToInvoices</relationshipName>", invoice);
     }
+
+    [Fact]
+    public async Task An_object_that_exists_but_isn_t_accessible_isn_t_deployed()
+    {
+        _client.DescribeAsync("Invoice__c", Arg.Any<CancellationToken>())
+            .Returns<SalesforceObjectDescription>(_ => throw new SalesforceApiException(HttpStatusCode.NotFound, [new SalesforceError("NOT_FOUND", "x")], null));
+        _tooling.ExistingObjects.Add("Invoice__c");
+        await using var context = CreateContext();
+
+        var result = await context.Database.EnsureSalesforceSchemaAsync(_tooling);
+
+        Assert.Empty(result.CreatedObjects);
+        Assert.Contains(result.Skipped, s => s.EntityType.EndsWith("Invoice") && s.Message.Contains("can't access it"));
+        Assert.DoesNotContain("objects/Invoice__c.object", _tooling.Deployed!.Keys);
+    }
+
+    private static string Squash(string xml) => System.Text.RegularExpressions.Regex.Replace(xml, @">\s+<", "><");
 
     [Fact]
     public async Task A_production_org_is_refused_before_anything_is_deployed()
@@ -135,6 +167,8 @@ public class SalesforceSchemaCreationTests
         public Dictionary<string, string>? Deployed { get; private set; }
         public string? Failure { get; set; }
         public bool Assigned { get; private set; }
+        public List<string> Grants { get; } = [];
+        public HashSet<string> ExistingObjects { get; } = new(StringComparer.OrdinalIgnoreCase) { "Account" };
 
         public Task<JsonElement?> SendDataAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
         {
@@ -165,6 +199,12 @@ public class SalesforceSchemaCreationTests
             {
                 json = """{"records":[]}""";
             }
+            else if (method == HttpMethod.Post && path is "sobjects/FieldPermissions" or "sobjects/ObjectPermissions")
+            {
+                var record = (Dictionary<string, object>)body!;
+                Grants.Add(path == "sobjects/FieldPermissions" ? $"FieldPermissions {record["Field"]}" : $"ObjectPermissions {record["SobjectType"]}");
+                json = """{"id":"01k1"}""";
+            }
             else if (method == HttpMethod.Post && path == "sobjects/PermissionSetAssignment")
             {
                 Assigned = true;
@@ -179,7 +219,17 @@ public class SalesforceSchemaCreationTests
         }
 
         public Task<string> GetUserIdAsync(CancellationToken cancellationToken = default) => Task.FromResult("005000000000001AAA");
-        public Task<IReadOnlyList<JsonElement>> QueryAsync(string soql, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<JsonElement>> QueryAsync(string soql, CancellationToken cancellationToken = default)
+        {
+            var name = System.Text.RegularExpressions.Regex.Match(soql, "= '([^']+)'").Groups[1].Value;
+            IReadOnlyList<JsonElement> records = !ExistingObjects.Contains(name) ? []
+                : soql.Contains("FROM EntityDefinition") ? [Element($$"""{"QualifiedApiName":"{{name}}"}""")]
+                : name == "Account" ? new[] { "Id", "Name", "Hidden__c" }.Select(f => Element($$"""{"QualifiedApiName":"{{f}}"}""")).ToList()
+                : [];
+            return Task.FromResult(records);
+
+            static JsonElement Element(string json) => JsonDocument.Parse(json).RootElement.Clone();
+        }
         public Task<string> CreateAsync(string type, object record, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpdateAsync(string type, string id, object fields, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DeleteAsync(string type, string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -198,6 +248,7 @@ public class SalesforceSchemaCreationTests
                 b.Property(a => a.ErpKey).HasSalesforceFieldName("Erp_Key__c").HasMaxLength(40).IsSalesforceExternalId();
                 b.Property(a => a.Score).HasSalesforceFieldName("Score__c");
                 b.Property(a => a.Total).HasSalesforceFieldName("Total__c").ValueGeneratedOnAddOrUpdate();
+                b.Property(a => a.Hidden).HasSalesforceFieldName("Hidden__c");
             });
             modelBuilder.Entity<Invoice>(b =>
             {
@@ -213,6 +264,14 @@ public class SalesforceSchemaCreationTests
                 b.Property(i => i.Body).HasSalesforceFieldName("Body__c");
                 b.Property(i => i.AccountId).HasSalesforceFieldName("Account__c");
                 b.ComplexProperty(i => i.Location);
+                b.Property(i => i.Rate).HasSalesforceFieldName("Rate__c").HasPrecision(30, 20);
+                b.Property(i => i.Ratio).HasSalesforceFieldName("Ratio__c").HasPrecision(1);
+                b.Property(i => i.Ref).HasSalesforceFieldName("Ref__c").IsSalesforceExternalId();
+                b.Property(i => i.Priority).HasSalesforceFieldName("Priority__c").HasConversion<int>();
+                b.Property(i => i.BillToId).HasSalesforceFieldName("Bill_To__c");
+                b.Property(i => i.ShipToId).HasSalesforceFieldName("Ship_To__c");
+                b.HasOne<Account>().WithMany().HasForeignKey(i => i.BillToId);
+                b.HasOne<Account>().WithMany().HasForeignKey(i => i.ShipToId);
                 b.HasOne(i => i.Account).WithMany(a => a.Invoices).HasForeignKey(i => i.AccountId);
             });
         }
@@ -226,6 +285,7 @@ public class SalesforceSchemaCreationTests
         public string? ErpKey { get; set; }
         public int? Score { get; set; }
         public decimal? Total { get; set; }
+        public string? Hidden { get; set; }
         public List<Invoice> Invoices { get; set; } = [];
     }
 
@@ -246,6 +306,12 @@ public class SalesforceSchemaCreationTests
         public string? AccountId { get; set; }
         public Account? Account { get; set; }
         public SalesforceGeolocation Location { get; set; } = new();
+        public decimal? Rate { get; set; }
+        public decimal? Ratio { get; set; }
+        public decimal? Ref { get; set; }
+        public InvoiceStatus? Priority { get; set; }
+        public string? BillToId { get; set; }
+        public string? ShipToId { get; set; }
     }
 
     private enum InvoiceStatus

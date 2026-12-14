@@ -217,6 +217,34 @@ public static class SalesforceToolingExtensions
         await tooling.SendDataAsync(HttpMethod.Post, "sobjects/FieldPermissions", permissions, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Grants read, create, edit and delete access to an object through a permission set, creating the permission set (by
+    /// API name) if needed. Assign the permission set with <see cref="AssignPermissionSetAsync"/>.
+    /// </summary>
+    public static async Task GrantObjectAccessAsync(
+        this ISalesforceToolingClient tooling, string permissionSetName, string objectName, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tooling);
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        var permissionSetId = await EnsurePermissionSetAsync(tooling, permissionSetName, cancellationToken).ConfigureAwait(false);
+        var existing = await DataQueryAsync(tooling,
+            $"SELECT Id FROM ObjectPermissions WHERE ParentId = '{Literal(permissionSetId)}' AND SobjectType = '{Literal(objectName)}'", cancellationToken).ConfigureAwait(false);
+        var permissions = new Dictionary<string, object>
+        {
+            ["PermissionsRead"] = true, ["PermissionsCreate"] = true, ["PermissionsEdit"] = true, ["PermissionsDelete"] = true
+        };
+        if (existing.FirstOrDefault() is { ValueKind: JsonValueKind.Object } record)
+        {
+            await tooling.SendDataAsync(HttpMethod.Patch, $"sobjects/ObjectPermissions/{record.GetProperty("Id").GetString()}", permissions, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        permissions["ParentId"] = permissionSetId;
+        permissions["SobjectType"] = objectName;
+        await tooling.SendDataAsync(HttpMethod.Post, "sobjects/ObjectPermissions", permissions, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Assigns a permission set (by API name) to a user, the API user by default. Does nothing if it's assigned already.</summary>
     public static async Task AssignPermissionSetAsync(
         this ISalesforceToolingClient tooling, string permissionSetName, string? userId = null, CancellationToken cancellationToken = default)

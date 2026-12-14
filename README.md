@@ -856,12 +856,13 @@ Console.WriteLine(result);   // created objects and fields, and what was skipped
 - a relationship becomes a lookup, named by the navigation's child relationship
 - a `SalesforceGeolocation` becomes a location field
 
-**How it's deployed:** everything goes in one Metadata API deployment, with a permission set (`EFCore_Schema` by default) granting the API user access, which is then assigned to it. If the deployment fails, nothing is created and the exception lists Salesforce's problems. `CheckOnly = true` validates without saving.
+**How it's deployed:** everything goes in one Metadata API deployment. The API user is then granted access to what was created, through a permission set (`EFCore_Schema` by default; its other permissions stay), which is assigned to it. If the deployment fails, nothing is created and the exception lists Salesforce's problems. `CheckOnly = true` validates without saving.
 
 **What it doesn't do:**
-- It's additive only: nothing existing is changed or deleted.
+- It's additive only: nothing existing is changed or deleted. What exists is found through the Tooling API, so an object or field the API user can't see is reported (grant access to it), not deployed again.
 - It refuses production orgs, and a tooling client of another org than the context's.
 - It skips and reports what the model can't define: standard objects or fields that don't exist, formulas and roll-ups (store-generated properties), binary content, string multi-selects, polymorphic lookups and record types.
+
 ## Several orgs
 
 An app can connect to several orgs (or one org as several integration users): register each connection beside the default one under a key, and resolve its clients by that key.

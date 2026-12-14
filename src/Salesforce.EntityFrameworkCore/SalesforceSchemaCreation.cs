@@ -95,20 +95,32 @@ public static partial class SalesforceDatabaseFacadeExtensions
         var model = database.GetService<ICurrentDbContext>().Context.Model;
         await CheckDevelopmentOrgAsync(client, tooling, cancellationToken).ConfigureAwait(false);
 
-        var plan = new SchemaPlan();
-        foreach (var group in model.GetEntityTypes().GroupBy(e => e.GetSalesforceObjectName(), StringComparer.OrdinalIgnoreCase))
+        // Objects (not keyless results or owned types), as the API user sees them, and as they exist regardless of access:
+        // what exists is never deployed again (a deployment would overwrite it).
+        var groups = model.GetEntityTypes()
+            .Where(e => e.FindPrimaryKey() != null && !e.IsOwned())
+            .GroupBy(e => e.GetSalesforceObjectName(), StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var descriptions = new Dictionary<string, SalesforceObjectDescription?>(StringComparer.OrdinalIgnoreCase);
+        var existingFields = new Dictionary<string, HashSet<string>?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in groups)
         {
-            SalesforceObjectDescription? description;
             try
             {
-                description = await client.DescribeAsync(group.Key, cancellationToken).ConfigureAwait(false);
+                descriptions[group.Key] = await client.DescribeAsync(group.Key, cancellationToken).ConfigureAwait(false);
             }
             catch (SalesforceApiException e) when (e.StatusCode == HttpStatusCode.NotFound || e.ErrorCode == "NOT_FOUND")
             {
-                description = null;
+                descriptions[group.Key] = null;
             }
 
-            plan.Add(group.Key, group.ToList(), description);
+            existingFields[group.Key] = await ExistingFieldsAsync(tooling, group.Key, cancellationToken).ConfigureAwait(false);
+        }
+
+        var plan = new SchemaPlan(descriptions, existingFields);
+        foreach (var group in groups)
+        {
+            plan.Add(group.Key, group.ToList());
         }
 
         if (plan.IsEmpty)
@@ -116,7 +128,7 @@ public static partial class SalesforceDatabaseFacadeExtensions
             return new SalesforceSchemaResult([], [], plan.Skipped, options.CheckOnly);
         }
 
-        var files = plan.ToFiles(options.PermissionSetName, ApiVersion(database));
+        var files = plan.ToFiles(ApiVersion(database));
         var deployment = await tooling.DeployMetadataAsync(files,
             new SalesforceDeployOptions { CheckOnly = options.CheckOnly, Timeout = options.Timeout }, cancellationToken).ConfigureAwait(false);
         if (!deployment.Success)
@@ -126,12 +138,45 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 + string.Join(Environment.NewLine, deployment.Failures.Select(f => $"  {f.ComponentType} {f.FullName}: {f.Problem}")));
         }
 
+        // Access to what was created, added to the permission set (its other permissions stay), then assigned.
         if (!options.CheckOnly)
         {
+            foreach (var objectName in plan.NewObjects)
+            {
+                await tooling.GrantObjectAccessAsync(options.PermissionSetName, objectName, cancellationToken).ConfigureAwait(false);
+            }
+
+            foreach (var field in plan.NewFields)
+            {
+                var dot = field.IndexOf('.');
+                await tooling.GrantFieldAccessAsync(options.PermissionSetName, field[..dot], field[(dot + 1)..], cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             await tooling.AssignPermissionSetAsync(options.PermissionSetName, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
         return new SalesforceSchemaResult(plan.NewObjects, plan.NewFields, plan.Skipped, options.CheckOnly);
+    }
+
+    /// <summary>
+    /// The object's fields as they exist in the org, visible to the API user or not (the Tooling API's
+    /// <c>FieldDefinition</c>), or null when the object doesn't exist.
+    /// </summary>
+    private static async Task<HashSet<string>?> ExistingFieldsAsync(ISalesforceToolingClient tooling, string objectName, CancellationToken cancellationToken)
+    {
+        var literal = objectName.Replace("\\", "\\\\").Replace("'", "\\'");
+        var objects = await tooling.QueryAsync($"SELECT QualifiedApiName FROM EntityDefinition WHERE QualifiedApiName = '{literal}'", cancellationToken)
+            .ConfigureAwait(false);
+        if (objects.Count == 0)
+        {
+            return null;
+        }
+
+        var fields = await tooling.QueryAsync($"SELECT QualifiedApiName FROM FieldDefinition WHERE EntityDefinition.QualifiedApiName = '{literal}'", cancellationToken)
+            .ConfigureAwait(false);
+        return fields.Select(f => f.TryGetProperty("QualifiedApiName", out var name) ? name.GetString() : null).OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Only a sandbox or a developer (or scratch) org, and the same org as the context's.</summary>
@@ -149,7 +194,12 @@ public static partial class SalesforceDatabaseFacadeExtensions
             throw new InvalidOperationException("The org's type couldn't be read (Organization), so its schema isn't changed.");
         }
 
-        if (!string.Equals(Text(contextOrg, "Id")?[..15], Text(toolingOrg, "Id")?[..15], StringComparison.Ordinal))
+        if (Text(contextOrg, "Id") is not { Length: >= 15 } contextId || Text(toolingOrg, "Id") is not { Length: >= 15 } toolingId)
+        {
+            throw new InvalidOperationException("The org's Id couldn't be read (Organization), so its schema isn't changed.");
+        }
+
+        if (!string.Equals(contextId[..15], toolingId[..15], StringComparison.Ordinal))
         {
             throw new InvalidOperationException("The tooling client reaches another org than the context: pass the tooling client of the context's connection.");
         }
@@ -175,12 +225,16 @@ public static partial class SalesforceDatabaseFacadeExtensions
         return extension?.Config?.ApiVersion
                ?? (application?.GetService(typeof(Microsoft.Extensions.Options.IOptions<Configuration.SalesforceConfig>))
                    as Microsoft.Extensions.Options.IOptions<Configuration.SalesforceConfig>)?.Value.ApiVersion
-               ?? "60.0";
+               ?? new Configuration.SalesforceConfig { DomainUrl = "", Authentication = null }.ApiVersion;
     }
 
     /// <summary>What's missing, and the metadata creating it.</summary>
-    private sealed partial class SchemaPlan
+    private sealed partial class SchemaPlan(
+        Dictionary<string, SalesforceObjectDescription?> descriptions, Dictionary<string, HashSet<string>?> existingFields)
     {
+        /// <summary>Per parent object, the child relationship names taken (existing and planned).</summary>
+        private readonly Dictionary<string, HashSet<string>> _childNames = new(StringComparer.OrdinalIgnoreCase);
+
         private readonly Dictionary<string, XElement> _objects = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<XElement>> _fields = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _existingObjects = new(StringComparer.OrdinalIgnoreCase);
@@ -191,9 +245,17 @@ public static partial class SalesforceDatabaseFacadeExtensions
 
         public bool IsEmpty => NewObjects.Count == 0 && NewFields.Count == 0;
 
-        public void Add(string objectName, List<IEntityType> entityTypes, SalesforceObjectDescription? description)
+        public void Add(string objectName, List<IEntityType> entityTypes)
         {
+            var description = descriptions.GetValueOrDefault(objectName);
             var root = entityTypes.FirstOrDefault(e => e.BaseType == null) ?? entityTypes[0];
+            if (description == null && existingFields.GetValueOrDefault(objectName) != null)
+            {
+                Skipped.Add(Skip(root, null,
+                    $"The object '{objectName}' exists, but the API user can't access it: grant it access (object permissions) in a permission set. Nothing is deployed for it."));
+                return;
+            }
+
             if (description == null)
             {
                 if (!objectName.EndsWith("__c", StringComparison.OrdinalIgnoreCase))
@@ -205,9 +267,9 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 var label = Humanize(root.ClrType.Name);
                 _objects[objectName] = new XElement(Metadata + "CustomObject",
                     new XElement(Metadata + "deploymentStatus", "Deployed"),
-                    new XElement(Metadata + "label", label),
-                    new XElement(Metadata + "pluralLabel", Plural(label)),
-                    new XElement(Metadata + "nameField", new XElement(Metadata + "label", $"{label} Name"), new XElement(Metadata + "type", "Text")),
+                    new XElement(Metadata + "label", Truncate(label, 40)),
+                    new XElement(Metadata + "pluralLabel", Truncate(Plural(label), 40)),
+                    new XElement(Metadata + "nameField", new XElement(Metadata + "label", Truncate($"{label} Name", 80)), new XElement(Metadata + "type", "Text")),
                     new XElement(Metadata + "sharingModel", "ReadWrite"));
                 NewObjects.Add(objectName);
             }
@@ -242,7 +304,8 @@ public static partial class SalesforceDatabaseFacadeExtensions
             if (GeolocationMember().Match(fieldName) is { Success: true } geolocation)
             {
                 fieldName = geolocation.Groups[1].Value + "__c";
-                if (description?.FindField(fieldName) != null || HasField(objectName, fieldName))
+                if (description?.FindField(fieldName) != null || HasField(objectName, fieldName)
+                    || existingFields.GetValueOrDefault(objectName)?.Contains(fieldName) == true)
                 {
                     return;
                 }
@@ -254,6 +317,13 @@ public static partial class SalesforceDatabaseFacadeExtensions
 
             if (description?.FindField(fieldName) != null || HasField(objectName, fieldName))
             {
+                return;
+            }
+
+            if (existingFields.GetValueOrDefault(objectName)?.Contains(fieldName) == true)
+            {
+                Skipped.Add(Skip(entityType, property.Name,
+                    $"'{objectName}.{fieldName}' exists, but the API user can't see it: grant it access (field-level security) in a permission set. It isn't deployed again."));
                 return;
             }
 
@@ -287,15 +357,14 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 var principal = foreignKey.PrincipalEntityType.GetSalesforceObjectName();
                 if (entityType.Model.GetEntityTypes().Count(e => e.GetSalesforceObjectName() == entityType.GetSalesforceObjectName()
                                                                  && e.GetForeignKeys().Any(fk => fk.Properties[0].GetSalesforceFieldName() == property.GetSalesforceFieldName()
-                                                                                                 && fk.PrincipalEntityType.GetSalesforceObjectName() != principal)) > 0)
+                                                                                                 && !string.Equals(fk.PrincipalEntityType.GetSalesforceObjectName(), principal, StringComparison.OrdinalIgnoreCase))) > 0)
                 {
                     Skipped.Add(Skip(entityType, property.Name, "A polymorphic lookup (to several objects) can't be created as a custom field."));
                     return null;
                 }
 
-                var children = foreignKey.PrincipalToDependent?.GetSalesforceChildRelationshipName() is { } childName
-                    ? StripSuffix(childName)
-                    : Plural(StripSuffix(objectName).Replace("_", ""));
+                var children = ChildRelationshipName(principal, objectName, property.GetSalesforceFieldName(),
+                    foreignKey.PrincipalToDependent?.GetSalesforceChildRelationshipName());
                 return
                 [
                     ("type", "Lookup"), ("referenceTo", principal), ("relationshipName", children),
@@ -309,7 +378,9 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 ? new List<(string, object)> { ("externalId", "true"), ("unique", "true") }
                 : [];
 
-            if (type.IsEnum)
+            // An enum stored as text is a picklist; one converted to a number is a number.
+            var storedType = Nullable.GetUnderlyingType(providerType) ?? providerType;
+            if (type.IsEnum && (storedType == typeof(string) || storedType.IsEnum))
             {
                 var multiSelect = SalesforceMultiSelect.IsFlagsEnum(type);
                 var values = new XElement(Metadata + "valueSetDefinition", new XElement(Metadata + "sorted", "false"),
@@ -331,20 +402,23 @@ public static partial class SalesforceDatabaseFacadeExtensions
             var numeric = Nullable.GetUnderlyingType(providerType) ?? providerType;
             List<(string, object)>? definition = numeric switch
             {
-                _ when numeric == typeof(string) || numeric == typeof(char) || numeric == typeof(Guid) => property.GetMaxLength() is > 255 and var length
+                _ when numeric == typeof(string) || numeric == typeof(char) || numeric == typeof(Guid) => property.GetMaxLength() is > 255 and var length && external.Count == 0
                     ? [("type", "LongTextArea"), ("length", Math.Min(length, 131072).ToString(CultureInfo.InvariantCulture)), ("visibleLines", "3")]
-                    : [("type", "Text"), ("length", (property.GetMaxLength() ?? 255).ToString(CultureInfo.InvariantCulture)), .. external],
+                    : [("type", "Text"), ("length", Math.Min(property.GetMaxLength() ?? 255, 255).ToString(CultureInfo.InvariantCulture)), .. external],
                 _ when numeric == typeof(bool) => [("type", "Checkbox"), ("defaultValue", "false")],
                 _ when numeric == typeof(int) || numeric == typeof(long) || numeric == typeof(short) || numeric == typeof(byte)
                     => [("type", "Number"), ("precision", "18"), ("scale", "0"), .. external],
-                _ when numeric == typeof(decimal) || numeric == typeof(double) || numeric == typeof(float)
-                    => [("type", "Number"), ("precision", Math.Min(property.GetPrecision() ?? 18, 18).ToString(CultureInfo.InvariantCulture)),
-                        ("scale", (property.GetScale() ?? 2).ToString(CultureInfo.InvariantCulture))],
+                _ when numeric == typeof(decimal) || numeric == typeof(double) || numeric == typeof(float) => Number(property, external),
                 _ when numeric == typeof(DateTime) || numeric == typeof(DateTimeOffset) => [("type", "DateTime")],
                 _ when numeric == typeof(DateOnly) => [("type", "Date")],
                 _ when numeric == typeof(TimeOnly) || numeric == typeof(TimeSpan) => [("type", "Time")],
                 _ => null
             };
+
+            if (external.Count > 0 && property.GetMaxLength() is > 255 && definition is [("type", "Text"), ..])
+            {
+                Skipped.Add(Skip(entityType, property.Name, "An External ID text field holds at most 255 characters: it's created with 255."));
+            }
 
             if (definition == null)
             {
@@ -355,6 +429,49 @@ public static partial class SalesforceDatabaseFacadeExtensions
             return definition;
         }
 
+        /// <summary>A number's precision (1 to 18 digits) and scale (decimal places, fewer than the precision), from the model.</summary>
+        private static List<(string, object)> Number(IProperty property, List<(string, object)> external)
+        {
+            var precision = Math.Clamp(property.GetPrecision() ?? 18, 1, 18);
+            var scale = Math.Clamp(property.GetScale() ?? Math.Min(2, precision - 1), 0, Math.Max(precision - 1, 0));
+            return
+            [
+                ("type", "Number"), ("precision", precision.ToString(CultureInfo.InvariantCulture)),
+                ("scale", scale.ToString(CultureInfo.InvariantCulture)), .. external
+            ];
+        }
+
+        /// <summary>
+        /// The child relationship name of a new lookup (unique on its parent): the navigation's, or the child object's
+        /// plural, or with the field's name when that one is taken.
+        /// </summary>
+        private string ChildRelationshipName(string principal, string objectName, string fieldName, string? navigationName)
+        {
+            if (!_childNames.TryGetValue(principal, out var taken))
+            {
+                taken = (descriptions.GetValueOrDefault(principal)?.ChildRelationships ?? [])
+                    .Select(c => c.RelationshipName).OfType<string>().Select(StripSuffix).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                _childNames[principal] = taken;
+            }
+
+            var objectBase = StripSuffix(objectName).Replace("_", "");
+            var name = navigationName != null ? StripSuffix(navigationName) : Plural(objectBase);
+            if (navigationName == null && taken.Contains(name))
+            {
+                name = StripSuffix(fieldName).Replace("_", "") + Plural(objectBase);
+            }
+
+            for (var i = 2; navigationName == null && taken.Contains(name); i++)
+            {
+                name = $"{StripSuffix(fieldName).Replace("_", "")}{Plural(objectBase)}{i}";
+            }
+
+            taken.Add(name);
+            return name;
+        }
+
+        private static string Truncate(string text, int length) => text.Length <= length ? text : text[..length].TrimEnd();
+
         private bool HasField(string objectName, string fieldName)
             => _fields.TryGetValue(objectName, out var fields)
                && fields.Any(f => string.Equals((string?)f.Element(Metadata + "fullName"), fieldName, StringComparison.OrdinalIgnoreCase));
@@ -363,7 +480,7 @@ public static partial class SalesforceDatabaseFacadeExtensions
         {
             var field = new XElement(Metadata + "fields",
                 new XElement(Metadata + "fullName", fieldName),
-                new XElement(Metadata + "label", label),
+                new XElement(Metadata + "label", Truncate(label, 40)),
                 definition.Select(d => d.Value is XElement element ? element : new XElement(Metadata + d.Name, d.Value)));
             if (!definition.Any(d => d.Name is "type" && d.Value is "Checkbox" or "Location"))
             {
@@ -379,8 +496,8 @@ public static partial class SalesforceDatabaseFacadeExtensions
             NewFields.Add($"{objectName}.{fieldName}");
         }
 
-        /// <summary>The deployment: <c>package.xml</c>, an <c>.object</c> file per object, and the permission set.</summary>
-        public Dictionary<string, string> ToFiles(string permissionSetName, string apiVersion)
+        /// <summary>The deployment: <c>package.xml</c> and an <c>.object</c> file per object (new objects, and new fields of others).</summary>
+        public Dictionary<string, string> ToFiles(string apiVersion)
         {
             var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var objectName in NewObjects.Concat(_fields.Keys).Distinct(StringComparer.OrdinalIgnoreCase))
@@ -390,21 +507,9 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 files[$"objects/{objectName}.object"] = Xml(element);
             }
 
-            var permissionSet = new XElement(Metadata + "PermissionSet",
-                new XElement(Metadata + "label", permissionSetName.Replace('_', ' ')),
-                NewFields.Select(f => new XElement(Metadata + "fieldPermissions",
-                    new XElement(Metadata + "editable", "true"), new XElement(Metadata + "field", f), new XElement(Metadata + "readable", "true"))),
-                NewObjects.Select(o => new XElement(Metadata + "objectPermissions",
-                    new XElement(Metadata + "allowCreate", "true"), new XElement(Metadata + "allowDelete", "true"),
-                    new XElement(Metadata + "allowEdit", "true"), new XElement(Metadata + "allowRead", "true"),
-                    new XElement(Metadata + "modifyAllRecords", "false"), new XElement(Metadata + "object", o),
-                    new XElement(Metadata + "viewAllRecords", "false"))));
-            files[$"permissionsets/{permissionSetName}.permissionset"] = Xml(permissionSet);
-
             var package = new XElement(Metadata + "Package",
                 NewObjects.Count > 0 ? Types("CustomObject", NewObjects) : null,
                 Types("CustomField", NewFields.Where(f => _existingObjects.Contains(f[..f.IndexOf('.')])).ToList()),
-                Types("PermissionSet", [permissionSetName]),
                 new XElement(Metadata + "version", apiVersion));
             files["package.xml"] = Xml(package);
             return files;
