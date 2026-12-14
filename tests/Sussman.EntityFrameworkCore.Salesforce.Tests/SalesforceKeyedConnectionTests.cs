@@ -83,7 +83,7 @@ public class SalesforceKeyedConnectionTests
     }
 
     [Fact]
-    public void Aspire_contexts_over_two_connections_use_the_second_beside_the_first()
+    public void Aspire_contexts_over_two_connections_use_the_keyed_one_beside_the_default()
     {
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -93,7 +93,7 @@ public class SalesforceKeyedConnectionTests
         });
 
         builder.AddSalesforceDbContext<UsContext>("us");
-        builder.AddSalesforceDbContext<EuContext>("eu");
+        builder.AddKeyedSalesforceDbContext<EuContext>("eu");
         using var host = builder.Build();
         using var scope = host.Services.CreateScope();
 
@@ -144,9 +144,9 @@ public class SalesforceKeyedConnectionTests
         });
 
         builder.AddSalesforceDbContext<UsContext>("us");
-        builder.AddSalesforceDbContext<EuContext>("Eu");
+        builder.AddKeyedSalesforceDbContext<EuContext>("Eu");
         builder.Services.AddHealthChecks().AddSalesforce("Eu", "salesforce-Eu");
-        builder.AddSalesforceDbContext<OtherEuContext>("eu");
+        builder.AddKeyedSalesforceDbContext<OtherEuContext>("eu");
         using var host = builder.Build();
         using var scope = host.Services.CreateScope();
 
@@ -179,6 +179,47 @@ public class SalesforceKeyedConnectionTests
     private class OtherEuContext(DbContextOptions<OtherEuContext> options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
+    }
+
+    [Fact]
+    public void A_second_default_connection_is_refused_pointing_to_the_keyed_method()
+    {
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:us"] = "DomainUrl=https://us.my.salesforce.com;ClientId=key;ClientSecret=secret",
+            ["ConnectionStrings:eu"] = "DomainUrl=https://eu.my.salesforce.com;ClientId=key;ClientSecret=secret"
+        });
+        builder.AddSalesforceDbContext<UsContext>("us");
+        builder.AddSalesforceDbContext<OtherEuContext>("us");   // the same connection: reused
+
+        Assert.Contains("AddKeyedSalesforceDbContext<TContext>(\"eu\")",
+            Assert.Throws<InvalidOperationException>(() => builder.AddSalesforceDbContext<EuContext>("eu")).Message);
+        Assert.Contains("is registered already", Assert.Throws<InvalidOperationException>(() => builder.AddKeyedSalesforceDbContext<UsContext>("eu")).Message);
+        Assert.Contains("default Salesforce connection already", Assert.Throws<InvalidOperationException>(() => builder.AddKeyedSalesforceDbContext<EuContext>("US")).Message);
+    }
+
+    [Fact]
+    public async Task A_context_the_app_registered_is_enriched_with_a_health_check()
+    {
+        var org = new Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg();
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        Assert.Contains("isn't registered", Assert.Throws<InvalidOperationException>(() => builder.EnrichSalesforceDbContext<UsContext>()).Message);
+
+        builder.Services.AddDbContext<UsContext>(o => o.UseSalesforceInMemory(org));
+        builder.EnrichSalesforceDbContext<UsContext>();
+        builder.EnrichSalesforceDbContext<UsContext>();   // once
+
+        // A pooled factory's context is checked through the factory; a check of the same name the app added is kept once.
+        builder.Services.AddPooledDbContextFactory<EuContext>(o => o.UseSalesforceInMemory(org));
+        builder.Services.AddHealthChecks().AddCheck("salesforce-EuContext", () => Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy());
+        builder.EnrichSalesforceDbContext<EuContext>();
+        using var host = builder.Build();
+
+        var report = await host.Services.GetRequiredService<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckService>().CheckHealthAsync();
+
+        Assert.Equal(["salesforce-EuContext", "salesforce-UsContext"], report.Entries.Keys.Order());
+        Assert.Equal(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Healthy, report.Status);
     }
 
     private class UsContext(DbContextOptions<UsContext> options) : DbContext(options)
