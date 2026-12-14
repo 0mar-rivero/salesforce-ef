@@ -149,6 +149,22 @@ public static class SalesforceModelExtensions
         => (NavigationBuilder<TSource, TTarget>)HasSalesforceRelationshipName((NavigationBuilder)builder, relationshipName);
 
     /// <summary>
+    /// Sets the parent relationship name of a lookup field, for a foreign key without a navigation to configure it on: a
+    /// polymorphic lookup's (<c>b.Property(e =&gt; e.Regarding__c).HasSalesforceRelationshipName("Related_Record__r")</c>).
+    /// By default it's inferred from the field (<c>WhatId</c> → <c>What</c>, <c>Regarding__c</c> → <c>Regarding__r</c>).
+    /// </summary>
+    public static PropertyBuilder HasSalesforceRelationshipName(this PropertyBuilder builder, string relationshipName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(relationshipName);
+        builder.HasAnnotation(SalesforceAnnotationNames.RelationshipName, relationshipName);
+        return builder;
+    }
+
+    /// <inheritdoc cref="HasSalesforceRelationshipName(PropertyBuilder, string)" />
+    public static PropertyBuilder<TProperty> HasSalesforceRelationshipName<TProperty>(this PropertyBuilder<TProperty> builder, string relationshipName)
+        => (PropertyBuilder<TProperty>)HasSalesforceRelationshipName((PropertyBuilder)builder, relationshipName);
+
+    /// <summary>
     /// Whether the relationship's lookup field is polymorphic: the foreign key of a polymorphic lookup property (see
     /// <see cref="SalesforcePolymorphicAttribute"/>), or shared by relationships to several objects.
     /// </summary>
@@ -166,7 +182,8 @@ public static class SalesforceModelExtensions
     /// </summary>
     public static string GetSalesforceParentRelationshipName(this IReadOnlyForeignKey foreignKey)
     {
-        if (foreignKey.DependentToPrincipal?.FindAnnotation(SalesforceAnnotationNames.RelationshipName)?.Value is string name)
+        if ((foreignKey.DependentToPrincipal?.FindAnnotation(SalesforceAnnotationNames.RelationshipName)
+             ?? foreignKey.Properties[0].FindAnnotation(SalesforceAnnotationNames.RelationshipName))?.Value is string name)
         {
             return name;
         }

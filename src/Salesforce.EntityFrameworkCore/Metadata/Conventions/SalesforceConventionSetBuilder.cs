@@ -214,7 +214,10 @@ public class SalesforcePolymorphicConvention : IEntityTypeAddedConvention, IMode
                 {
                     throw new InvalidOperationException(
                         $"The polymorphic lookup '{entityType.DisplayName()}.{polymorphic.Property.Name}' needs a string property "
-                        + $"'{polymorphic.ForeignKeyPropertyName}' holding the parent's Id (the lookup field, e.g. WhatId).");
+                        + $"'{polymorphic.ForeignKeyPropertyName}' holding the parent's Id (the lookup field, e.g. WhatId)."
+                        + (polymorphic.ForeignKeyPropertyName == polymorphic.Property.Name + "Id"
+                            ? " To use another property, name it with [ForeignKey(nameof(...))] on the lookup."
+                            : " It's named by [ForeignKey]: check the name, and that the property is a mapped string."));
                 }
 
                 foreach (var type in polymorphic.Types)

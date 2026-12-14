@@ -470,16 +470,12 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 var relationship = UseApiNames ? CSharpNames.Identifier(field.RelationshipName!) : CSharpNames.Pascal(CSharpNames.StripSuffix(field.RelationshipName!));
 
                 // A polymorphic lookup: one property of a union of the scaffolded types it can point to, paired with
-                // its foreign key by name (What <-> WhatId).
+                // its foreign key by name (What <-> WhatId), or by [ForeignKey] when that name is taken or doesn't fit
+                // (WhatRecord for a WhatId next to a What field; Regarding__c's lookup next to its Regarding property).
                 if (isPolymorphic)
                 {
-                    var unionProperty = property.Name.EndsWith("Id", StringComparison.Ordinal) ? property.Name[..^2] : relationship;
-                    if (property.Name != unionProperty + "Id" || !MemberNames.Add(unionProperty))
-                    {
-                        SkippedFields.Add($"{field.Name} (polymorphic lookup): no property name '{unionProperty}' available for its parent next to "
-                                          + $"'{property.Name}'; the Id is mapped, configure the lookup by hand.");
-                        continue;
-                    }
+                    var preferred = property.Name.Length > 2 && property.Name.EndsWith("Id", StringComparison.Ordinal) ? property.Name[..^2] : relationship;
+                    var unionProperty = MemberNames.Add(preferred) ? preferred : CSharpNames.Unique(preferred + "Record", MemberNames);
 
                     Polymorphic.Add(new PolymorphicPlan(
                         unionProperty, CSharpNames.Unique(ClassName + (UseApiNames ? "_" : "") + unionProperty, TypeNames), property, targets));
@@ -544,6 +540,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         public string UnionName { get; } = unionName;
         public PropertyPlan ForeignKey { get; } = foreignKey;
         public IReadOnlyList<EntityPlan> Targets { get; } = targets;
+
+        /// <summary>Paired with its foreign key by name (What and WhatId), so no [ForeignKey] is needed.</summary>
+        public bool PairedByName => ForeignKey.Name == Name + "Id";
     }
 
     private sealed class NavigationPlan(string name, EntityPlan target, PropertyPlan foreignKey, string relationshipName, bool isPolymorphic)
@@ -727,8 +726,13 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
         foreach (var polymorphic in entity.Polymorphic)
         {
-            builder.AppendLine($"    /// <summary>The record {CSharpNames.XmlText(polymorphic.ForeignKey.Field.Name)} points to: {string.Join(", ", polymorphic.Targets.Select(t => t.ClassName))}, or none.</summary>")
-                .AppendLine($"    public {polymorphic.UnionName} {polymorphic.Name} {{ get; set; }}").AppendLine();
+            builder.AppendLine($"    /// <summary>The record {CSharpNames.XmlText(polymorphic.ForeignKey.Field.Name)} points to: {string.Join(", ", polymorphic.Targets.Select(t => t.ClassName))}, or none.</summary>");
+            if (!polymorphic.PairedByName)
+            {
+                builder.AppendLine($"    [global::System.ComponentModel.DataAnnotations.Schema.ForeignKey(nameof({polymorphic.ForeignKey.Name}))]");
+            }
+
+            builder.AppendLine($"    public {polymorphic.UnionName} {polymorphic.Name} {{ get; set; }}").AppendLine();
         }
 
         foreach (var collection in entity.Collections)
@@ -988,6 +992,16 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             if (!string.Equals(InferredParentRelationship(reference.ForeignKey.Field.Name), reference.RelationshipName, StringComparison.OrdinalIgnoreCase))
             {
                 yield return $"b.Navigation(e => e.{reference.Name}).HasSalesforceRelationshipName({CSharpNames.StringLiteral(reference.RelationshipName)});";
+            }
+        }
+
+        // A polymorphic lookup has no navigation: its relationship name goes on its foreign key.
+        foreach (var polymorphic in entity.Polymorphic)
+        {
+            if (polymorphic.ForeignKey.Field.RelationshipName is { } relationshipName
+                && !string.Equals(InferredParentRelationship(polymorphic.ForeignKey.Field.Name), relationshipName, StringComparison.OrdinalIgnoreCase))
+            {
+                yield return $"b.Property(e => e.{polymorphic.ForeignKey.Name}).HasSalesforceRelationshipName({CSharpNames.StringLiteral(relationshipName)});";
             }
         }
 
