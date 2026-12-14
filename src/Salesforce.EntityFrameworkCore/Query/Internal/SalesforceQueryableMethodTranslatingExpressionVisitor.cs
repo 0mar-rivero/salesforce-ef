@@ -187,6 +187,13 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        // Salesforce formats values only in the SELECT list (verified against an org: any filter with FORMAT is rejected).
+        if (SoqlTranslator.Fields(translated).Any(f => f.Function == "FORMAT"))
+        {
+            AddTranslationErrorDetails("EF.Functions.Format (FORMAT) can only be selected: SOQL doesn't filter by formatted values. Filter by the field itself.");
+            return null;
+        }
+
         if (translator.Correlation is var (outer, inner))
         {
             // Correlation to an enclosing query only exists in subqueries (child relationships, semi-joins).
@@ -248,6 +255,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         if (field?.ProviderClrType == typeof(byte[]))
         {
             AddTranslationErrorDetails($"SOQL can't order by the binary field '{field.Name}'.");
+            return null;
+        }
+
+        if (field?.Function is "toLabel" or "FORMAT")
+        {
+            AddTranslationErrorDetails($"SOQL can't sort by {field.Function}({field.Name}): sort by the field itself (its API value), or on the client after AsEnumerable().");
             return null;
         }
 
@@ -420,6 +433,23 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
                 var index = Soql.Projection.Count;
                 var item = distance with { Alias = "d" + Soql.Projection.Count(f => f.Function == "DISTANCE") };
+                Soql = Soql.WithProjection([..Soql.Projection, item], Soql.Blocks);
+                return CreateRead(Soql, item, index, node.Type);
+            }
+
+            // EF.Functions.ToLabel(a.Industry) => toLabel(Industry) tl0, EF.Functions.Format(a.AnnualRevenue) => FORMAT(AnnualRevenue) fm0
+            if (node is MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.ToLabel) or nameof(SalesforceDbFunctionsExtensions.Format) } labelCall
+                && labelCall.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions))
+            {
+                if (visitor.Translator(Soql).TranslateField(labelCall) is not { Function: "toLabel" or "FORMAT" } labeled)
+                {
+                    Failed = true;
+                    return node;
+                }
+
+                var prefix = labeled.Function == "toLabel" ? "tl" : "fm";
+                var index = Soql.Projection.Count;
+                var item = labeled with { Alias = prefix + Soql.Projection.Count(f => f.Function == labeled.Function) };
                 Soql = Soql.WithProjection([..Soql.Projection, item], Soql.Blocks);
                 return CreateRead(Soql, item, index, node.Type);
             }
@@ -809,6 +839,14 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         if (reference.Field.Function == "DISTANCE")
         {
             translator.Report("SOQL can't group by DISTANCE. Group on the client after AsEnumerable(), or group by a field.");
+            return false;
+        }
+
+        if (reference.Field.Function is "toLabel" or "FORMAT")
+        {
+            translator.Report(
+                $"SOQL can't group by {reference.Field.Function}({reference.Field.Name}). Group by the field, and select EF.Functions.{(reference.Field.Function == "toLabel" ? "ToLabel" : "Format")} "
+                + "of it in a query that isn't grouped, or label the groups on the client.");
             return false;
         }
 

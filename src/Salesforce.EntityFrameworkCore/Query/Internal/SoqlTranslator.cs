@@ -152,6 +152,31 @@ public class SoqlTranslator(
             case BinaryExpression { NodeType: ExpressionType.Coalesce, Right: DefaultExpression } coalesce:
                 return Resolve(coalesce.Left);
 
+            // EF.Functions.ToLabel(a.Industry) => toLabel(Industry); EF.Functions.Format(a.AnnualRevenue) => FORMAT(AnnualRevenue): text.
+            case MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.ToLabel) or nameof(SalesforceDbFunctionsExtensions.Format), Method.IsGenericMethod: true } labelOrFormat
+                when labelOrFormat.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions):
+            {
+                var function = labelOrFormat.Method.Name == nameof(SalesforceDbFunctionsExtensions.ToLabel) ? "toLabel" : "FORMAT";
+                if (Resolve(labelOrFormat.Arguments[1]) is { Field.PolymorphicType: not null } polymorphicArgument)
+                {
+                    reportError?.Invoke(
+                        $"EF.Functions.{labelOrFormat.Method.Name} can't be applied to a field of the polymorphic relationship '{polymorphicArgument.Field.PolymorphicPath}' "
+                        + "(SOQL doesn't take it inside TYPEOF). Query the parent object itself for it.");
+                    return null;
+                }
+
+                if (Resolve(labelOrFormat.Arguments[1]) is not { IsOuter: false, Field: { IsPlainField: true, PolymorphicType: null } field })
+                {
+                    reportError?.Invoke($"EF.Functions.{labelOrFormat.Method.Name} needs a field of the queried object or of a parent, not '{labelOrFormat.Arguments[1]}'.");
+                    return null;
+                }
+
+                return new SoqlFieldReference(
+                    field with { Function = function, Property = null, ProviderClrType = typeof(string), IsOptional = true, Alias = null },
+                    -1,
+                    false);
+            }
+
             // EF.Functions.Distance(s.Location, lat, lon, unit) => DISTANCE(Location__c, GEOLOCATION(lat, lon), 'km')
             case MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Distance), Method.IsGenericMethod: true } distance
                 when distance.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions):
@@ -324,6 +349,23 @@ public class SoqlTranslator(
         return (foreignKey.GetSalesforceParentRelationshipName(), polymorphic.Types, entityType.Model);
     }
 
+    /// <summary>The fields a translated condition reads.</summary>
+    public static IEnumerable<SoqlField> Fields(SoqlNode node)
+        => node switch
+        {
+            SoqlField field => [field],
+            SoqlBinary binary => Fields(binary.Left).Concat(Fields(binary.Right)),
+            SoqlNot not => Fields(not.Operand),
+            SoqlLike like => [like.Field],
+            SoqlIn @in => [@in.Field],
+            SoqlIncludes includes => [includes.Field],
+            SoqlInParameter inParameter => [inParameter.Field],
+            SoqlInLiterals literals => [literals.Field],
+            SoqlSemiJoin semiJoin => [semiJoin.Field],
+            SoqlPolymorphicComparison polymorphic => Fields(polymorphic.Comparison),
+            _ => []
+        };
+
     /// <summary>Translates a field of this query (not of an enclosing one).</summary>
     public SoqlField? TranslateField(Expression expression)
         => Resolve(expression) is { IsOuter: false } reference ? reference.Field : null;
@@ -428,6 +470,12 @@ public class SoqlTranslator(
         if (new[] { left?.Field, right?.Field }.FirstOrDefault(f => f?.ProviderClrType == typeof(byte[])) is { } binary)
         {
             reportError?.Invoke($"SOQL can't filter by the binary field '{binary.Name}'.");
+            return null;
+        }
+
+        if (left?.Field is { Function: "FORMAT" } || right?.Field is { Function: "FORMAT" })
+        {
+            reportError?.Invoke("EF.Functions.Format (FORMAT) can only be selected: SOQL doesn't filter by formatted values. Compare the field itself.");
             return null;
         }
 
