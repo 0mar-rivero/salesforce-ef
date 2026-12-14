@@ -17,7 +17,7 @@ internal sealed partial class InMemorySalesforceClient
 
     public Task<IReadOnlyList<SalesforceLeadConvertResult>> ConvertLeadsAsync(IReadOnlyList<SalesforceLeadConvert> leads, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(leads);
+        SalesforceSoapInputs.CheckLeads(leads);
         lock (Org.Lock)
         {
             return Task.FromResult<IReadOnlyList<SalesforceLeadConvertResult>>(leads.Select(ConvertLead).ToList());
@@ -26,7 +26,7 @@ internal sealed partial class InMemorySalesforceClient
 
     public Task<IReadOnlyList<SalesforceMergeResult>> MergeAsync(IReadOnlyList<SalesforceMerge> merges, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(merges);
+        SalesforceSoapInputs.CheckMerges(merges);
         lock (Org.Lock)
         {
             return Task.FromResult<IReadOnlyList<SalesforceMergeResult>>(merges.Select(Merge).ToList());
@@ -35,7 +35,7 @@ internal sealed partial class InMemorySalesforceClient
 
     public Task<IReadOnlyList<SalesforceUndeleteResult>> UndeleteAsync(IReadOnlyList<string> ids, bool allOrNone = false, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(ids);
+        SalesforceSoapInputs.CheckIds(ids, SalesforceSoapClient.MaxRecords);
         lock (Org.Lock)
         {
             var snapshot = Org.Snapshot();
@@ -70,7 +70,7 @@ internal sealed partial class InMemorySalesforceClient
         string objectName, IReadOnlyList<IReadOnlyDictionary<string, object?>> records, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
-        ArgumentNullException.ThrowIfNull(records);
+        SalesforceSoapInputs.CheckCount(records, SalesforceSoapClient.MaxDuplicateChecks, nameof(records));
         lock (Org.Lock)
         {
             return Task.FromResult<IReadOnlyList<SalesforceDuplicateResult>>(records
@@ -81,7 +81,7 @@ internal sealed partial class InMemorySalesforceClient
 
     public Task<IReadOnlyList<SalesforceDuplicateResult>> FindDuplicatesByIdsAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(ids);
+        SalesforceSoapInputs.CheckIds(ids, SalesforceSoapClient.MaxDuplicateChecks);
         lock (Org.Lock)
         {
             return Task.FromResult<IReadOnlyList<SalesforceDuplicateResult>>(ids.Select(id => Org.FindRecord(id) is { IsDeleted: false } record
@@ -96,7 +96,8 @@ internal sealed partial class InMemorySalesforceClient
         var existing = Org.RecordsOf(objectName, includeDeleted: false).Where(r => r.Id != candidateId).ToList();
         var rules = Org.DuplicateRules(objectName).Select(rule => new SalesforceDuplicateRule(
             rule.Name, objectName, rule.AllowSave, null,
-            existing.Where(r => rule.Matches(candidate, r.Snapshot())).Select(r => new SalesforceDuplicateMatch(r.Id, r.ObjectName, rule.Name, null)).ToList()));
+            // A field a record doesn't have reads as null, as the rule's documentation says.
+            existing.Where(r => rule.Matches(new NullForMissing(candidate), new NullForMissing(r.Snapshot()))).Select(r => new SalesforceDuplicateMatch(r.Id, r.ObjectName, rule.Name, null)).ToList()));
         return new SalesforceDuplicateResult(true, rules.ToList(), []);
     }
 

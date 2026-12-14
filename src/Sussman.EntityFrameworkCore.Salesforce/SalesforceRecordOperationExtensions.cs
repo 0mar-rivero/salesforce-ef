@@ -118,6 +118,19 @@ public static class SalesforceRecordOperationExtensions
             ? keyProperty
             : throw new InvalidOperationException($"'{set.EntityType.DisplayName()}' has no Id key (a string), so its records can't be restored.");
 
+        // Records of this entity type only (deleted ones included): another object's would be restored, then not returned.
+        // One that isn't deleted is refused by Salesforce, with its reason.
+        var requested = ids.ToList();
+        var known = await set.IgnoreQueryFilters().IncludeDeleted()
+            .Where(e => requested.Contains(EF.Property<string>(e, key.Name)))
+            .Select(e => EF.Property<string>(e, key.Name))
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        if (requested.FirstOrDefault(id => !known.Contains(id, StringComparer.Ordinal)) is { } other)
+        {
+            throw new ArgumentException(
+                $"'{other}' isn't a '{set.EntityType.DisplayName()}' record (in the Recycle Bin or not): nothing was restored.", nameof(ids));
+        }
+
         var soap = set.GetService<SalesforceSoapClientAccessor>().Client;
         var results = await soap.UndeleteAsync(ids, allOrNone: true, cancellationToken).ConfigureAwait(false);
         if (results.Any(r => !r.IsSuccess))
@@ -149,9 +162,27 @@ public static class SalesforceRecordOperationExtensions
             ? keyProperty
             : throw new ArgumentException($"'{entityType.DisplayName()}' has no Id key (a string), so it can't be checked for duplicates.", nameof(entity));
 
-        var results = entry.State is EntityState.Added or EntityState.Detached && entry.Property(key.Name) is { CurrentValue: not string { Length: 15 or 18 } } or { IsTemporary: true }
-            ? await soap.FindDuplicatesAsync(entityType.GetSalesforceObjectName(), [SalesforceDbSetExtensions.InsertFields(entityType, key, entity)], cancellationToken).ConfigureAwait(false)
-            : await soap.FindDuplicatesByIdsAsync([SalesforceEntityIds.RecordId(context, entity, "it can't be checked for duplicates")], cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<SalesforceDuplicateResult> results;
+        if (entry.State is EntityState.Added or EntityState.Detached && entry.Property(key.Name) is { CurrentValue: not string { Length: 15 or 18 } } or { IsTemporary: true })
+        {
+            Dictionary<string, object?> fields;
+            try
+            {
+                fields = SalesforceDbSetExtensions.InsertFields(entityType, key, entity);
+            }
+            catch (InvalidOperationException e)
+            {
+                throw new InvalidOperationException(
+                    $"The '{entityType.DisplayName()}' references a parent that isn't saved yet: save the parent, or leave it out, to check the record for duplicates.", e);
+            }
+
+            results = await soap.FindDuplicatesAsync(entityType.GetSalesforceObjectName(), [fields], cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            results = await soap.FindDuplicatesByIdsAsync([SalesforceEntityIds.RecordId(context, entity, "it can't be checked for duplicates")], cancellationToken).ConfigureAwait(false);
+        }
+
         var result = results[0];
         return result.IsSuccess ? result : throw Refused(result.Errors, "run the duplicate rules");
     }

@@ -190,6 +190,7 @@ public sealed class InMemorySalesforceOrg
             _objects.Clear();
             _byId.Clear();
             _rules.Clear();
+            _duplicateRules.Clear();
         }
     }
 
@@ -427,7 +428,9 @@ public sealed class InMemorySalesforceOrg
             part.Fields["IsDeleted"] = false;
         }
 
-        record.Fields["LastModifiedDate"] = Tick();
+        var restoredAt = Tick();
+        record.Fields["LastModifiedDate"] = restoredAt;
+        record.Fields["SystemModstamp"] = restoredAt;
     }
 
     /// <summary>

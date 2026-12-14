@@ -121,6 +121,14 @@ public class SalesforceRecordOperationTests
         Assert.Equal("UNDELETE_FAILED", refused.ErrorCode);
         Assert.Null(_org.Find(id));
 
+        // Another object's Id: refused before anything is restored.
+        var contactId = _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe" });
+        await Assert.ThrowsAsync<ArgumentException>(() => context.Accounts.UndeleteAsync([id, contactId]));
+        Assert.Null(_org.Find(id));
+
+        // The SOAP API's limits hold in memory too.
+        await Assert.ThrowsAsync<ArgumentException>(() => ((ISalesforceSoapClient)context.Database.GetSalesforceClient()).UndeleteAsync(Enumerable.Repeat(id, 201).ToList()));
+
         var restored = await context.Accounts.UndeleteAsync([id]);
 
         Assert.Equal("Restored", Assert.Single(restored).Name);
@@ -133,7 +141,8 @@ public class SalesforceRecordOperationTests
     {
         var existingId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Globex" });
-        _org.AddDuplicateRule("Account", "Same_Name", (a, b) => string.Equals(a.GetValueOrDefault("Name") as string, b.GetValueOrDefault("Name") as string, StringComparison.OrdinalIgnoreCase));
+        _org.AddDuplicateRule("Account", "Same_Name", (a, b) => string.Equals(a["Name"] as string, b["Name"] as string, StringComparison.OrdinalIgnoreCase));
+        _org.AddDuplicateRule("Account", "Same_Site", (a, b) => a["Site"] != null && Equals(a["Site"], b["Site"]));   // a field none has: null
         await using var context = CreateContext();
 
         var unsaved = await context.FindDuplicatesAsync(new Account { Name = "ACME" });
@@ -141,8 +150,13 @@ public class SalesforceRecordOperationTests
         var saved = await context.FindDuplicatesAsync(await context.Accounts.SingleAsync(a => a.Id == copyId));
 
         Assert.Equal(existingId, Assert.Single(unsaved.Matches).Id);
-        Assert.Equal(("Same_Name", existingId), (saved.Rules.Single().Name, Assert.Single(saved.Matches).Id));   // not itself
+        Assert.Equal(existingId, Assert.Single(saved.Matches).Id);   // not itself
+        Assert.Equal(["Same_Name", "Same_Site"], saved.Rules.Select(r => r.Name));
         Assert.Empty((await context.FindDuplicatesAsync(new Account { Name = "Initech" })).Matches);
+
+        // Cleared with the org.
+        _org.Clear();
+        Assert.Empty((await context.FindDuplicatesAsync(new Account { Name = "Acme" })).Rules);
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

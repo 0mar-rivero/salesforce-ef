@@ -124,6 +124,31 @@ public class SoapClientTests
     }
 
     [Fact]
+    public async Task Without_a_converted_status_only_the_leads_needing_one_fail()
+    {
+        Returns("<queryResponse><result><size>0</size></result></queryResponse>");
+        Returns("<convertLeadResponse><result><accountId>001A</accountId><contactId>003A</contactId><leadId>00Q000000000002AAA</leadId><opportunityId xsi:nil=\"true\"/><success>true</success></result></convertLeadResponse>");
+        await using var services = BuildServices();
+
+        var results = await Client(services).ConvertLeadsAsync(
+            [new SalesforceLeadConvert("00Q000000000001AAA"), new SalesforceLeadConvert("00Q000000000002AAA") { ConvertedStatus = "Qualified" }]);
+
+        Assert.Equal(("INVALID_STATUS", true), (results[0].Errors.Single().ErrorCode, results[1].IsSuccess));
+        Assert.Single(XDocument.Parse(_requests[1].Body).Descendants(XName.Get("leadConverts", Partner)));
+    }
+
+    [Fact]
+    public async Task Binary_values_are_sent_as_base64()
+    {
+        Returns("<findDuplicatesResponse><result><success>true</success></result></findDuplicatesResponse>");
+        await using var services = BuildServices();
+
+        await Client(services).FindDuplicatesAsync("Document", [new Dictionary<string, object?> { ["Body"] = new byte[] { 1, 2, 3 } }]);
+
+        Assert.Contains(">AQID<", _requests[0].Body);
+    }
+
+    [Fact]
     public async Task Bad_inputs_fail_before_anything_is_sent()
     {
         await using var services = BuildServices();

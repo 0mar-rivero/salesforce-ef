@@ -64,12 +64,7 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
 
     public async Task<IReadOnlyList<SalesforceLeadConvertResult>> ConvertLeadsAsync(IReadOnlyList<SalesforceLeadConvert> leads, CancellationToken cancellationToken = default)
     {
-        CheckCount(leads, MaxRecords, nameof(leads));
-        foreach (var lead in leads)
-        {
-            ArgumentNullException.ThrowIfNull(lead, nameof(leads));
-            CheckId(lead.LeadId, nameof(leads));
-        }
+        SalesforceSoapInputs.CheckLeads(leads);
 
         // The org's first converted status, read once, for leads that don't name one.
         string? defaultStatus = null;
@@ -78,11 +73,18 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
             var query = await CallAsync(new XElement(Partner + "query",
                     new XElement(Partner + "queryString", "SELECT MasterLabel FROM LeadStatus WHERE IsConverted = true ORDER BY SortOrder LIMIT 1")),
                 cancellationToken).ConfigureAwait(false);
-            defaultStatus = query.Descendants(SObject + "MasterLabel").FirstOrDefault()?.Value
-                            ?? throw new InvalidOperationException("The org has no converted lead status (Setup > Lead Status): name one with ConvertedStatus.");
+            defaultStatus = query.Descendants(SObject + "MasterLabel").FirstOrDefault()?.Value;
         }
 
-        var body = new XElement(Partner + "convertLead", leads.Select(lead => new XElement(Partner + "leadConverts",
+        // Without one (the org has no converted status), those leads fail on their own; the others are sent.
+        var unconvertible = defaultStatus == null ? leads.Where(l => l.ConvertedStatus == null).ToHashSet() : [];
+        var sent = leads.Where(l => !unconvertible.Contains(l)).ToList();
+        if (sent.Count == 0)
+        {
+            return leads.Select(NoStatus).ToList();
+        }
+
+        var body = new XElement(Partner + "convertLead", sent.Select(lead => new XElement(Partner + "leadConverts",
             Optional("accountId", lead.AccountId),
             Optional("contactId", lead.ContactId),
             new XElement(Partner + "convertedStatus", lead.ConvertedStatus ?? defaultStatus),
@@ -92,30 +94,22 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
             new XElement(Partner + "overwriteLeadSource", XmlConvert.ToString(lead.OverwriteLeadSource)),
             Optional("ownerId", lead.OwnerId),
             new XElement(Partner + "sendNotificationEmail", XmlConvert.ToString(lead.SendNotificationEmail)))));
-        var results = Results(await CallAsync(body, cancellationToken).ConfigureAwait(false), leads.Count);
-        return results.Select((r, i) => new SalesforceLeadConvertResult(
-            Text(r, "leadId") ?? leads[i].LeadId, IsSuccess(r), Text(r, "accountId"), Text(r, "contactId"), Text(r, "opportunityId"), Errors(r))).ToList();
+        var results = Results(await CallAsync(body, cancellationToken).ConfigureAwait(false), sent.Count);
+        var converted = results.Select((r, i) => new SalesforceLeadConvertResult(
+            Text(r, "leadId") ?? sent[i].LeadId, IsSuccess(r), Text(r, "accountId"), Text(r, "contactId"), Text(r, "opportunityId"), Errors(r))).ToList();
+
+        // In the leads' order, with those that couldn't be sent.
+        using var next = converted.GetEnumerator();
+        return leads.Select(lead => unconvertible.Contains(lead) ? NoStatus(lead) : next.MoveNext() ? next.Current : throw new InvalidOperationException()).ToList();
+
+        static SalesforceLeadConvertResult NoStatus(SalesforceLeadConvert lead)
+            => new(lead.LeadId, false, null, null, null,
+                [new SalesforceError("INVALID_STATUS", "The org has no converted lead status (Setup > Lead Status): name one with ConvertedStatus.")]);
     }
 
     public async Task<IReadOnlyList<SalesforceMergeResult>> MergeAsync(IReadOnlyList<SalesforceMerge> merges, CancellationToken cancellationToken = default)
     {
-        CheckCount(merges, MaxRecords, nameof(merges));
-        foreach (var merge in merges)
-        {
-            ArgumentNullException.ThrowIfNull(merge, nameof(merges));
-            ArgumentException.ThrowIfNullOrWhiteSpace(merge.ObjectName, nameof(merges));
-            CheckId(merge.MasterId, nameof(merges));
-            ArgumentNullException.ThrowIfNull(merge.DuplicateIds, nameof(merges));
-            if (merge.DuplicateIds.Count is 0 or > MaxMergeDuplicates)
-            {
-                throw new ArgumentException($"A merge takes 1 to {MaxMergeDuplicates} duplicates, but {merge.DuplicateIds.Count} were given.", nameof(merges));
-            }
-
-            foreach (var id in merge.DuplicateIds)
-            {
-                CheckId(id, nameof(merges));
-            }
-        }
+        SalesforceSoapInputs.CheckMerges(merges);
 
         var body = new XElement(Partner + "merge", merges.Select(merge => new XElement(Partner + "request",
             new XElement(Partner + "masterRecord", new XElement(SObject + "type", merge.ObjectName), new XElement(SObject + "Id", merge.MasterId)),
@@ -127,7 +121,7 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
 
     public async Task<IReadOnlyList<SalesforceUndeleteResult>> UndeleteAsync(IReadOnlyList<string> ids, bool allOrNone = false, CancellationToken cancellationToken = default)
     {
-        CheckIds(ids, MaxRecords);
+        SalesforceSoapInputs.CheckIds(ids, MaxRecords);
         var body = new XElement(Partner + "undelete", ids.Select(id => new XElement(Partner + "ids", id)));
         var header = allOrNone ? new XElement(Partner + "AllOrNoneHeader", new XElement(Partner + "allOrNone", "true")) : null;
         var results = Results(await CallAsync(body, cancellationToken, header).ConfigureAwait(false), ids.Count);
@@ -138,7 +132,7 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
         string objectName, IReadOnlyList<IReadOnlyDictionary<string, object?>> records, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
-        CheckCount(records, MaxDuplicateChecks, nameof(records));
+        SalesforceSoapInputs.CheckCount(records, MaxDuplicateChecks, nameof(records));
         var body = new XElement(Partner + "findDuplicates", records.Select(record =>
         {
             ArgumentNullException.ThrowIfNull(record, nameof(records));
@@ -151,7 +145,7 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
 
     public async Task<IReadOnlyList<SalesforceDuplicateResult>> FindDuplicatesByIdsAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken = default)
     {
-        CheckIds(ids, MaxDuplicateChecks);
+        SalesforceSoapInputs.CheckIds(ids, MaxDuplicateChecks);
         var body = new XElement(Partner + "findDuplicatesByIds", ids.Select(id => new XElement(Partner + "ids", id)));
         return Duplicates(Results(await CallAsync(body, cancellationToken).ConfigureAwait(false), ids.Count));
     }
@@ -271,6 +265,7 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
     {
         string text => text,
         bool flag => XmlConvert.ToString(flag),
+        byte[] bytes => Convert.ToBase64String(bytes),
         DateTime dateTime => XmlConvert.ToString(dateTime.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(dateTime, DateTimeKind.Utc) : dateTime.ToUniversalTime(), XmlDateTimeSerializationMode.Utc),
         DateTimeOffset offset => XmlConvert.ToString(offset.UtcDateTime, XmlDateTimeSerializationMode.Utc),
         DateOnly date => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -278,8 +273,43 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString() ?? ""
     };
+}
 
-    private static void CheckCount<T>(IReadOnlyList<T> items, int max, string parameter)
+/// <summary>The SOAP API's limits on its inputs, checked before anything is sent (and by the in-memory org, as Salesforce would).</summary>
+internal static class SalesforceSoapInputs
+{
+    public static void CheckLeads(IReadOnlyList<SalesforceLeadConvert> leads)
+    {
+        CheckCount(leads, SalesforceSoapClient.MaxRecords, nameof(leads));
+        foreach (var lead in leads)
+        {
+            ArgumentNullException.ThrowIfNull(lead, nameof(leads));
+            CheckId(lead.LeadId, nameof(leads));
+        }
+    }
+
+    public static void CheckMerges(IReadOnlyList<SalesforceMerge> merges)
+    {
+        CheckCount(merges, SalesforceSoapClient.MaxRecords, nameof(merges));
+        foreach (var merge in merges)
+        {
+            ArgumentNullException.ThrowIfNull(merge, nameof(merges));
+            ArgumentException.ThrowIfNullOrWhiteSpace(merge.ObjectName, nameof(merges));
+            CheckId(merge.MasterId, nameof(merges));
+            ArgumentNullException.ThrowIfNull(merge.DuplicateIds, nameof(merges));
+            if (merge.DuplicateIds.Count is 0 or > SalesforceSoapClient.MaxMergeDuplicates)
+            {
+                throw new ArgumentException($"A merge takes 1 to {SalesforceSoapClient.MaxMergeDuplicates} duplicates, but {merge.DuplicateIds.Count} were given.", nameof(merges));
+            }
+
+            foreach (var id in merge.DuplicateIds)
+            {
+                CheckId(id, nameof(merges));
+            }
+        }
+    }
+
+    public static void CheckCount<T>(IReadOnlyList<T> items, int max, string parameter)
     {
         ArgumentNullException.ThrowIfNull(items, parameter);
         if (items.Count is 0 || items.Count > max)
@@ -288,7 +318,7 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
         }
     }
 
-    private static void CheckIds(IReadOnlyList<string> ids, int max)
+    public static void CheckIds(IReadOnlyList<string> ids, int max)
     {
         CheckCount(ids, max, nameof(ids));
         foreach (var id in ids)
@@ -297,7 +327,7 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
         }
     }
 
-    private static void CheckId(string? id, string parameter)
+    public static void CheckId(string? id, string parameter)
     {
         if (id is not { Length: 15 or 18 } || !id.All(char.IsAsciiLetterOrDigit))
         {
