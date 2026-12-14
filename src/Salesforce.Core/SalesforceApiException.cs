@@ -26,7 +26,7 @@ public class SalesforceApiException : Exception
     }
 
     /// <summary>The same failure, with <paramref name="hint"/> (what to check) at the end of the message.</summary>
-    public SalesforceApiException(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody, string hint, Exception? innerException)
+    internal SalesforceApiException(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody, string hint, Exception? innerException)
         : base(BuildMessage(statusCode, errors, rawBody) + " " + hint, innerException)
     {
         StatusCode = statusCode;
@@ -169,16 +169,25 @@ public class SalesforceApiException : Exception
     {
         ["invalid_client"] = "Check the connected app's consumer key and secret (Authentication:ClientId and ClientSecret).",
         ["invalid_client_id"] = "Check the connected app's consumer key (Authentication:ClientId).",
-        ["invalid_grant"] = "For the client credentials flow, the connected app needs the flow enabled and a Run As user; for the JWT "
-                            + "bearer flow, the user must be pre-authorized for the app (profile or permission set) and the key must "
-                            + "match the app's certificate.",
+        ["invalid_grant"] = "Salesforce's description says what failed. Commonly: for the client credentials flow, the connected app "
+                            + "needs the flow enabled and a Run As user; for the JWT bearer flow, the user must be pre-authorized for "
+                            + "the app (profile or permission set) and the key must match the app's certificate; a refresh token may "
+                            + "have expired or been revoked.",
         ["unsupported_grant_type"] = "Enable this OAuth flow in the connected app's settings.",
-        ["REQUEST_LIMIT_EXCEEDED"] = "The org's API request allocation for the last 24 hours is used up; requests work again as it frees "
-                                     + "up (GetLimitsAsync shows the usage).",
         ["API_DISABLED_FOR_ORG"] = "API access isn't enabled for the org's edition, or the user lacks the API Enabled permission.",
         ["INVALID_FIELD"] = "Check that the field exists on the object in this org and that the user can see it (field-level security).",
         ["INVALID_TYPE"] = "Check that the object exists in this org and that the user can see it.",
     };
+
+    // REQUEST_LIMIT_EXCEEDED is two limits: the 24 hours' request allocation (TotalRequests), and the requests running 20
+    // seconds or longer at once (ConcurrentPerOrgLongTxn), which clears as they finish.
+    private static string? Hint(SalesforceError error)
+        => error.ErrorCode == "REQUEST_LIMIT_EXCEEDED"
+            ? error.Message?.Contains("Concurrent", StringComparison.OrdinalIgnoreCase) == true
+                ? "Too many long-running requests (20 seconds or more) run in the org at once; retry shortly."
+                : "The org's API request allocation for the last 24 hours is used up; requests work again as it frees up "
+                  + "(GetLimitsAsync shows the usage)."
+            : error.ErrorCode is { } code ? Hints.GetValueOrDefault(code) : null;
 
     private static string BuildMessage(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody)
     {
@@ -189,7 +198,7 @@ public class SalesforceApiException : Exception
                     ? $"{e.ErrorCode}: {e.Message} (fields: {string.Join(", ", e.Fields)})"
                     : $"{e.ErrorCode}: {e.Message}"));
 
-            var hints = errors.Select(e => e.ErrorCode is { } code ? Hints.GetValueOrDefault(code) : null).OfType<string>().Distinct().ToList();
+            var hints = errors.Select(Hint).OfType<string>().Distinct().ToList();
             return $"Salesforce API request failed with status {(int)statusCode} ({statusCode}). {details}"
                    + string.Concat(hints.Select(h => " " + h));
         }

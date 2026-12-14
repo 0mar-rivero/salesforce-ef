@@ -83,7 +83,7 @@ public class SalesforceChildProjectionTests
 
         var names = (await context.Accounts.Select(a => new { Names = a.Contacts.Select(c => c.LastName).ToArray() }).ToListAsync()).Single().Names;
 
-        Assert.Equal<string?>(["Doe", "Roe"], names);
+        Assert.Equal(new[] { "Doe", "Roe" }, names.Select(n => n!));
         Assert.Equal("SELECT (SELECT LastName FROM Contacts) FROM Account", _soql.Single());
     }
 

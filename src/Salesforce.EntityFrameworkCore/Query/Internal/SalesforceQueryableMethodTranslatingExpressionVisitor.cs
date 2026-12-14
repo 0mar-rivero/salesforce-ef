@@ -493,7 +493,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         {
             // a.Contacts.Select(c => new { c.LastName }).ToList(): the children, shaped, from a child relationship subquery.
             if (node.Method is { IsGenericMethod: true, Name: nameof(Enumerable.ToList) or nameof(Enumerable.ToArray) or nameof(Enumerable.AsEnumerable) }
-                && (node.Method.DeclaringType == typeof(Enumerable) || node.Method.DeclaringType == typeof(Queryable))
+                && node.Method.DeclaringType == typeof(Enumerable)
                 && node.Arguments is [var children]
                 && typeof(IQueryable).IsAssignableFrom(children.Type)
                 && FindChildNavigation(children) is { } childNavigation)

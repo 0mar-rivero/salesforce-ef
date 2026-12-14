@@ -45,23 +45,33 @@ if (app.Environment.IsDevelopment())
 
 app.MapHealthChecks("/health");
 
-var accounts = app.MapGroup("/accounts");
+// A malformed Id is a record that doesn't exist (Salesforce would reject the query).
+var accounts = app.MapGroup("/accounts").AddEndpointFilter(async (context, next) =>
+    context.HttpContext.Request.RouteValues.TryGetValue("id", out var id) && !IsSalesforceId(id as string)
+        ? Results.NotFound()
+        : await next(context));
 
 accounts.MapGet("/", async (CrmContext context, string? search, int page = 1) =>
 {
+    // SOQL's OFFSET goes up to 2,000: pages 1 to 100.
     const int pageSize = 20;
+    if (page is < 1 or > 2000 / pageSize)
+    {
+        return Results.BadRequest($"page must be 1 to {2000 / pageSize}.");
+    }
+
     var query = context.Accounts.AsNoTracking();
     if (!string.IsNullOrWhiteSpace(search))
     {
         query = query.Where(a => a.Name!.Contains(search));     // Name LIKE '%...%', escaped
     }
 
-    return await query
+    return Results.Ok(await query
         .OrderBy(a => a.Name)
-        .Skip((Math.Max(page, 1) - 1) * pageSize)               // OFFSET: Salesforce allows up to 2,000
+        .Skip((page - 1) * pageSize)
         .Take(pageSize)
         .Select(a => new AccountSummary(a.Id, a.Name, a.Industry, a.Contacts.Count()))
-        .ToListAsync();
+        .ToListAsync());
 });
 
 // One query: the account and its contacts (a SOQL subquery), straight into the response's shape.
@@ -112,6 +122,8 @@ accounts.MapPost("/{id}/contacts", async (CrmContext context, string id, Contact
 });
 
 app.Run();
+
+static bool IsSalesforceId(string? id) => id is { Length: 15 or 18 } && id.All(char.IsAsciiLetterOrDigit);
 
 static AccountDetails Details(Account a) => new(a.Id, a.Name, a.Industry, a.Phone, a.LastModifiedDate, []);
 

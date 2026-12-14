@@ -15,6 +15,10 @@ internal static class SalesforceModelMismatch
     public static bool IsMismatch(IEnumerable<SalesforceError> errors)
         => errors.Any(e => e.ErrorCode is "INVALID_FIELD" or "INVALID_TYPE");
 
+    /// <summary>A Salesforce failure with the hint (see below); any other exception as it is.</summary>
+    public static Exception WithHint(Exception exception)
+        => exception is SalesforceApiException api ? WithHint(api) : exception;
+
     /// <summary>The same failure (still a <see cref="SalesforceApiException"/>), with the hint at the end of its message.</summary>
     public static SalesforceApiException WithHint(SalesforceApiException exception)
         => IsMismatch(exception.Errors) && !exception.Message.EndsWith(Hint, StringComparison.Ordinal)

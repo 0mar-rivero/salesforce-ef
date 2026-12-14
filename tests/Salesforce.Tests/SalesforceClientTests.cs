@@ -337,7 +337,7 @@ public class SalesforceClientTests
     [Fact]
     public async Task An_unreachable_domain_names_DomainUrl()
     {
-        var handler = new StubHandler(_ => throw new HttpRequestException("No such host is known."));
+        var handler = new StubHandler(_ => throw new HttpRequestException(HttpRequestError.NameResolutionError, "No such host is known."));
 
         await using var services = new ServiceCollection()
             .AddSalesforceClient(c =>
@@ -352,21 +352,23 @@ public class SalesforceClientTests
 
         Assert.Contains("Couldn't reach Salesforce at https://typo.my.salesforce.com/ to sign in (No such host is known.)", exception.Message);
         Assert.Contains("Check DomainUrl", exception.Message);
+        Assert.Equal(HttpRequestError.NameResolutionError, exception.HttpRequestError);
     }
 
     [Theory]
     [InlineData("REQUEST_LIMIT_EXCEEDED", "API request allocation for the last 24 hours is used up")]
+    [InlineData("REQUEST_LIMIT_EXCEEDED", "Too many long-running requests", "ConcurrentPerOrgLongTxn Limit exceeded.")]
     [InlineData("API_DISABLED_FOR_ORG", "API Enabled permission")]
     [InlineData("INVALID_FIELD", "field-level security")]
     [InlineData("SOMETHING_ELSE", null)]
-    public void Common_errors_say_what_to_check(string code, string? hint)
+    public void Common_errors_say_what_to_check(string code, string? hint, string message = "Salesforce's message.")
     {
-        var exception = new SalesforceApiException(HttpStatusCode.Forbidden, [new SalesforceError(code, "Salesforce's message.")], null);
+        var exception = new SalesforceApiException(HttpStatusCode.Forbidden, [new SalesforceError(code, message)], null);
 
-        Assert.StartsWith($"Salesforce API request failed with status 403 (Forbidden). {code}: Salesforce's message.", exception.Message);
+        Assert.StartsWith($"Salesforce API request failed with status 403 (Forbidden). {code}: {message}", exception.Message);
         if (hint == null)
         {
-            Assert.EndsWith("Salesforce's message.", exception.Message);
+            Assert.EndsWith(message, exception.Message);
         }
         else
         {

@@ -23,9 +23,11 @@ public static class SalesforceTokenEndpoint
         {
             // An unknown host, a refused connection, a TLS failure: usually a wrong DomainUrl.
             throw new HttpRequestException(
+                e.HttpRequestError,
                 $"Couldn't reach Salesforce at {httpClient.BaseAddress} to sign in ({e.Message}). Check DomainUrl: the org's My Domain URL, "
                 + "e.g. https://acme.my.salesforce.com, or https://acme--dev.sandbox.my.salesforce.com for a sandbox.",
-                e, e.StatusCode);
+                e,
+                e.StatusCode);
         }
 
         using var _ = response;

@@ -912,6 +912,19 @@ public class SalesforceSaveTests
     }
 
     [Fact]
+    public async Task A_collection_save_naming_a_field_the_org_doesn_t_have_points_to_the_mapping()
+    {
+        await using var context = CreateContext(collections: true);
+        _client.CreateRecordsAsync(Arg.Any<IReadOnlyList<SalesforceNewRecord>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new SalesforceApiException(HttpStatusCode.BadRequest, [new SalesforceError("INVALID_FIELD", "No such column 'Amount__c'")], null));
+        context.Invoices.AddRange(Enumerable.Range(0, 30).Select(i => new Invoice { Amount = i }));
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("ValidateSalesforceModelAsync()", exception.Message);
+    }
+
+    [Fact]
     public async Task Request_level_errors_surface_as_DbUpdateException()
     {
         _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
