@@ -398,6 +398,8 @@ Supported LINQ, translated to SOQL:
 | `Take` / `Skip` | `LIMIT` / `OFFSET` |
 | `Select` of members / anonymous types | only the fields used are selected; `Where`/`OrderBy` can follow the `Select` |
 | `First`, `FirstOrDefault`, `Single`, `SingleOrDefault`, `Find` | `LIMIT 1` / `LIMIT 2` |
+| `ElementAt(n)`, `Last` after `OrderBy` | `LIMIT 1 OFFSET n`; `Last` reverses the ordering (nulls stay where they were) |
+| `Accounts.Where(...).SelectMany(a => a.Contacts)` | the children whose parent matches: `FROM Contact WHERE AccountId IN (SELECT Id FROM Account WHERE ...)` (only the children: reach the parent through the child's navigation) |
 | `Count`, `LongCount`, `Any` | `SELECT COUNT()` |
 | `Select(...).Distinct()` | `GROUP BY` on the selected fields (entities are already distinct); `.Count()` counts the distinct values |
 | `GroupBy(...).Count()` | the number of groups (`GROUP BY` without returning rows to the client) |

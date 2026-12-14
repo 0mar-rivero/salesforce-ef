@@ -1617,14 +1617,89 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     protected override ShapedQueryExpression? TranslateAll(ShapedQueryExpression source, LambdaExpression predicate) => null;
     protected override ShapedQueryExpression? TranslateCast(ShapedQueryExpression source, Type castType) => null;
-    protected override ShapedQueryExpression? TranslateConcat(ShapedQueryExpression source1, ShapedQueryExpression source2) => null;
+    protected override ShapedQueryExpression? TranslateConcat(ShapedQueryExpression source1, ShapedQueryExpression source2)
+        => NoSetOperations("Concat");
     protected override ShapedQueryExpression? TranslateContains(ShapedQueryExpression source, Expression item) => null;
     protected override ShapedQueryExpression? TranslateDefaultIfEmpty(ShapedQueryExpression source, Expression? defaultValue) => null;
-    protected override ShapedQueryExpression? TranslateElementAtOrDefault(ShapedQueryExpression source, Expression index, bool returnDefaultOnEmpty) => null;
-    protected override ShapedQueryExpression? TranslateExcept(ShapedQueryExpression source1, ShapedQueryExpression source2) => null;
+    /// <summary><c>OrderBy(...).ElementAt(n)</c>: <c>LIMIT 1 OFFSET n</c>.</summary>
+    protected override ShapedQueryExpression? TranslateElementAtOrDefault(ShapedQueryExpression source, Expression index, bool returnDefaultOnEmpty)
+    {
+        if (TryGetComposable(source, out var soql))
+        {
+            if (soql.Orderings.Count == 0)
+            {
+                AddTranslationErrorDetails("ElementAt needs an order: SOQL returns rows in no particular order otherwise. Add OrderBy(...).");
+                return null;
+            }
+
+            if (soql.HasLimitOrOffset)
+            {
+                AddTranslationErrorDetails("ElementAt after Skip or Take can't be expressed in SOQL (its OFFSET applies before LIMIT): fold the positions into one Skip.");
+                return null;
+            }
+        }
+
+        return TranslateSkip(source, index) is { } skipped
+            ? TranslateSingleResult(skipped, null, source.ShaperExpression.Type, returnDefaultOnEmpty, limit: 1)
+            : null;
+    }
+    protected override ShapedQueryExpression? TranslateExcept(ShapedQueryExpression source1, ShapedQueryExpression source2)
+        => NoSetOperations("Except");
     protected override ShapedQueryExpression? TranslateGroupJoin(ShapedQueryExpression outer, ShapedQueryExpression inner, LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector) => null;
-    protected override ShapedQueryExpression? TranslateIntersect(ShapedQueryExpression source1, ShapedQueryExpression source2) => null;
-    protected override ShapedQueryExpression? TranslateLastOrDefault(ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty) => null;
+    protected override ShapedQueryExpression? TranslateIntersect(ShapedQueryExpression source1, ShapedQueryExpression source2)
+        => NoSetOperations("Intersect");
+
+    /// <summary>
+    /// <c>OrderBy(...).Last()</c>: the first row of the reversed ordering. SOQL sorts nulls first ascending and last
+    /// descending, so reversing each ordering keeps them where they were.
+    /// </summary>
+    protected override ShapedQueryExpression? TranslateLastOrDefault(ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty)
+    {
+        if (!TryGetComposable(source, out var soql))
+        {
+            return null;
+        }
+
+        if (soql.Orderings.Count == 0)
+        {
+            AddTranslationErrorDetails("Last needs an order: SOQL has no last row otherwise. Add OrderBy(...), or use First with the order reversed.");
+            return null;
+        }
+
+        if (soql.HasLimitOrOffset)
+        {
+            AddTranslationErrorDetails("Last after Skip or Take can't be expressed in SOQL (its order would have to be reversed within the page). Read the page and take its last row on the client.");
+            return null;
+        }
+
+        var reversed = soql.WithOrderings(soql.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList());
+        return TranslateSingleResult(source.UpdateQueryExpression(reversed), predicate, returnType, returnDefaultOnEmpty, limit: 1);
+    }
+
+    private static int SemiJoins(SoqlNode node)
+        => node switch
+        {
+            SoqlSemiJoin => 1,
+            SoqlBinary binary => SemiJoins(binary.Left) + SemiJoins(binary.Right),
+            SoqlNot not => SemiJoins(not.Operand),
+            _ => 0
+        };
+
+    private static readonly System.Reflection.MethodInfo ParentUnavailableMethod
+        = typeof(SalesforceQueryableMethodTranslatingExpressionVisitor).GetMethod(nameof(ParentUnavailable), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+
+    private static T ParentUnavailable<T>()
+        => throw new InvalidOperationException(
+            "SelectMany over a child relationship returns only the children. To read the parent's fields too, query the child object and reach "
+            + "the parent through its navigation, e.g. context.Contacts.Where(c => c.Account!.Industry == x).Select(c => new { c.LastName, c.Account!.Name }).");
+
+    private ShapedQueryExpression? NoSetOperations(string method)
+    {
+        AddTranslationErrorDetails(
+            $"SOQL has no UNION, EXCEPT or INTERSECT, so {method} can't be translated. Combine the filters in one query (with || or !), "
+            + $"or run the queries separately and combine the results on the client (AsEnumerable().{method}(...)).");
+        return null;
+    }
     /// <summary>
     /// <c>OfType&lt;EnterpriseAccount&gt;()</c> on a record type hierarchy: only the records of that type's record types.
     /// </summary>
@@ -1665,11 +1740,70 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 #if NET11_0_OR_GREATER
     protected override ShapedQueryExpression? TranslateFullJoin(ShapedQueryExpression outer, ShapedQueryExpression inner, LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector) => null;
 #endif
-    protected override ShapedQueryExpression? TranslateSelectMany(ShapedQueryExpression source, LambdaExpression collectionSelector, LambdaExpression resultSelector) => null;
+    /// <summary>
+    /// <c>context.Accounts.Where(...).SelectMany(a =&gt; a.Contacts)</c>: the children whose parent matches,
+    /// <c>SELECT ... FROM Contact WHERE AccountId IN (SELECT Id FROM Account WHERE ...)</c>.
+    /// </summary>
+    protected override ShapedQueryExpression? TranslateSelectMany(ShapedQueryExpression source, LambdaExpression collectionSelector, LambdaExpression resultSelector)
+    {
+        if (!TryGetComposable(source, out var parent))
+        {
+            return null;
+        }
+
+        var collection = ReplacingExpressionVisitor.Replace(collectionSelector.Parameters[0], source.ShaperExpression, collectionSelector.Body);
+        if (TranslateSubquery(collection) is not { QueryExpression: SoqlExpression child } children || child.Correlation is not var (outer, inner))
+        {
+            return null;
+        }
+
+        // As Salesforce takes a semi-join: on another object, its Id field, not nested, at most two per query.
+        string? refused = parent switch
+        {
+            { IsSearch: true } => "a Search() query can't be the parent: search the child object, or select the parents' Ids first",
+            _ when string.Equals(parent.ObjectName, child.ObjectName, StringComparison.OrdinalIgnoreCase)
+                => $"SOQL's semi-joins can't select from the same object ({child.ObjectName}): query the children by their parent's fields instead",
+            _ when outer.Name.Contains('.') => "the collection must be the queried object's own child relationship, not a parent's",
+            _ when parent.Predicate != null && SemiJoins(parent.Predicate) > 0
+                => "the parents' filter already has a semi-join (Any, Contains over a subquery), and SOQL doesn't nest them",
+            _ when child.Predicate != null && SemiJoins(child.Predicate) >= 2 => "the children's filter already has two semi-joins, SOQL's limit",
+            { Orderings.Count: > 0 } => "the parents' order can't apply to the children: order after the SelectMany, e.g. OrderBy(c => c.Account!.Name)",
+            _ => null
+        };
+        if (refused != null)
+        {
+            AddTranslationErrorDetails($"SelectMany over a child relationship becomes a semi-join (the children whose parent matches), but {refused}.");
+            return null;
+        }
+
+        if (parent.HasLimitOrOffset || parent.IsAggregate || child.IsAggregate || child.IsCount || child.HasLimitOrOffset)
+        {
+            AddTranslationErrorDetails(
+                "SelectMany over a child relationship becomes a semi-join (the children whose parent matches), which SOQL can't page or aggregate "
+                + "inside: move Take/Skip and aggregates after the SelectMany.");
+            return null;
+        }
+
+        // The parents' Ids: Id IN (SELECT Id FROM Account WHERE ...), with the query's user mode and Bulk API use.
+        var parentIds = parent.AsInnerQuery().WithProjection([outer], []);
+        var query = child.WithoutCorrelation().WithPredicate(new SoqlSemiJoin(inner, parentIds, Negated: false));
+        query = parent.UserMode ? query.WithUserMode() : query;
+        query = parent.UsesBulkApi ? query.WithBulkApi() : query;
+
+        // The rows are the children (EF Core pairs them with their parent, then selects the child): the parent isn't
+        // read, so using it fails, saying how to reach it.
+        var parentUnavailable = Expression.Call(ParentUnavailableMethod.MakeGenericMethod(resultSelector.Parameters[0].Type));
+        var shaper = new ReplacingExpressionVisitor(
+                [resultSelector.Parameters[0], resultSelector.Parameters[1]], [parentUnavailable, children.ShaperExpression])
+            .Visit(resultSelector.Body);
+        return children.UpdateQueryExpression(query).UpdateShaperExpression(shaper);
+    }
+
     protected override ShapedQueryExpression? TranslateSelectMany(ShapedQueryExpression source, LambdaExpression selector) => null;
     protected override ShapedQueryExpression? TranslateSkipWhile(ShapedQueryExpression source, LambdaExpression predicate) => null;
     protected override ShapedQueryExpression? TranslateTakeWhile(ShapedQueryExpression source, LambdaExpression predicate) => null;
-    protected override ShapedQueryExpression? TranslateUnion(ShapedQueryExpression source1, ShapedQueryExpression source2) => null;
+    protected override ShapedQueryExpression? TranslateUnion(ShapedQueryExpression source1, ShapedQueryExpression source2)
+        => NoSetOperations("Union");
 
     #endregion
 }

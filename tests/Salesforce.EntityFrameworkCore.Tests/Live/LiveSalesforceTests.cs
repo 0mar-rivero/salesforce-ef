@@ -1952,6 +1952,24 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Contains("'Nope'", error.Message);
     }
 
+    [LiveFact]
+    public async Task SelectMany_Last_and_ElementAt_run_in_the_org()
+    {
+        await using var context = CreateContext();
+        var name = $"{_runName}-many";
+        var account = new LiveAccount { Name = name, Contacts = [new LiveContact { LastName = "Ann" }, new LiveContact { LastName = "Bob" }, new LiveContact { LastName = "Cid" }] };
+        context.Accounts.Add(account);
+        await context.SaveChangesAsync();
+        _createdIds.Add(account.Id);
+
+        await using var query = CreateContext();
+        var children = query.Accounts.Where(a => a.Name == name).SelectMany(a => a.Contacts).OrderBy(c => c.LastName);
+        Assert.Equal(["Ann", "Bob", "Cid"], (await children.ToListAsync()).Select(c => c.LastName));
+        Assert.Equal("Cid", (await children.LastAsync()).LastName);
+        Assert.Equal("Bob", (await children.ElementAtAsync(1)).LastName);
+        Assert.Equal(3, await query.Accounts.WithUserMode().Where(a => a.Name == name).SelectMany(a => a.Contacts).CountAsync());
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();
