@@ -84,6 +84,8 @@ Package IDs, assemblies and namespaces match (`Sussman.*`). As is usual for EF C
 
 The types (configuration, clients, results) are in the `Sussman.*` namespaces above.
 
+**Breaking change before the first release:** code built from this repository earlier used `Salesforce.*` namespaces (`Salesforce.EntityFrameworkCore`, `Salesforce.Rest`, ...). Switch them to the `Sussman.*` ones in the table, and drop the usings that only brought in the entry points: those now come with `Microsoft.EntityFrameworkCore` and `Microsoft.Extensions.DependencyInjection`. The `dotnet ef dbcontext scaffold` provider argument is `Sussman.EntityFrameworkCore.Salesforce`.
+
 None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection:
 
 ```csharp

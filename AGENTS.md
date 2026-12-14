@@ -7,7 +7,7 @@ This repository is intended to become an Entity Framework Core provider for Sale
 ## Current State
 
 - Solution file: `salesforce-ef.slnx`
-- Current project: `SalesforceEFCore`
+- Projects: the API clients `Sussman.Salesforce.*`, the provider `Sussman.EntityFrameworkCore.Salesforce` (and `.Design`, `.Tool`, `.PubSub`, `.Testing`), the Aspire integrations `Sussman.Aspire.*.Salesforce`, the tests `Sussman.Salesforce.Tests` and `Sussman.EntityFrameworkCore.Salesforce.Tests`. Package IDs, assemblies and namespaces match; extension methods on EF Core, DI and hosting types go in the conventional `Microsoft.*` (and `Aspire.Hosting`) namespaces.
 - Target framework: `net10.0`
 - Nullable reference types and implicit usings are enabled.
 
@@ -18,20 +18,20 @@ Use separate projects for the Salesforce transport/client layer, the EF Core pro
 - `Sussman.Salesforce.Core`, `Sussman.Salesforce.Rest`, `Sussman.Salesforce.Bulk`, `Sussman.Salesforce.PubSub`, `Sussman.Salesforce.Tooling`, `Sussman.Salesforce.Analytics` (and one package per further Salesforce API)
   - Core owns configuration, authentication, the HTTP pipeline (API versioning, retries, limits, telemetry) and error mapping; each API package owns one Salesforce API (REST, Bulk API 2.0, Pub/Sub, ...) and registers its client on `services.AddSalesforce()`.
   - Should not reference EF Core.
-- `SalesforceEFCore`
+- `Sussman.EntityFrameworkCore.Salesforce`
   - Owns EF Core provider integration, query translation, type mapping, migrations behavior if supported, change tracking/write behavior, and `DbContextOptionsBuilder` extensions.
   - May depend on the API packages it uses.
 - `Sussman.Salesforce.Tests`
   - Unit and integration-style tests for the Salesforce client layer.
   - Prefer mocked HTTP handlers for deterministic behavior.
-- `SalesforceEFCore.Tests`
+- `Sussman.EntityFrameworkCore.Salesforce.Tests`
   - Provider tests for model building, query translation, generated SOQL, type mapping, and save behavior.
 
 Consider adding these later if the project grows:
 
-- `SalesforceEFCore.Abstractions`
+- `Sussman.EntityFrameworkCore.Salesforce.Abstractions`
   - Only if shared public contracts become necessary and are stable enough to justify a separate package.
-- `SalesforceEFCore.Design`
+- `Sussman.EntityFrameworkCore.Salesforce.Design`
   - Only if EF Core design-time services are needed for tooling integration.
 - `samples/`
   - Small runnable examples showing connection setup, entity configuration, querying, and writes.

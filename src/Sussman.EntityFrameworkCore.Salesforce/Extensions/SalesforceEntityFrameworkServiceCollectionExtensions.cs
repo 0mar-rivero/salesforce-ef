@@ -5,7 +5,7 @@ using Sussman.Salesforce;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
-public static class SalesforceServiceCollectionExtensions
+public static class SalesforceEntityFrameworkServiceCollectionExtensions
 {
     public static IServiceCollection AddEntityFrameworkSalesforce(this IServiceCollection serviceCollection)
     {
