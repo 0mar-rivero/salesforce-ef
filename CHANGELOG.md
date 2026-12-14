@@ -2,6 +2,10 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
+## 0.1.0-preview.2 (unreleased)
+
+- Partial saves: `context.SaveChangesPartialAsync()` saves what Salesforce accepts and reports each refused record (with its errors, and whether it's a concurrency conflict), still in its state to fix and save again.
+
 ## 0.1.0-preview.1
 
 The first preview: the EF Core provider and the API clients, verified against a developer org by the live tests.

@@ -617,6 +617,26 @@ Store-generated values are read back afterwards, 200 records per request. Upsert
 
 Removing an entity and adding a new instance with the same `Id` updates the record, replacing every writable field.
 
+### Partial saves
+
+`SaveChanges` is all or nothing for each request. For imports and sync jobs, where one bad record shouldn't hold back the rest, save what Salesforce accepts and get the rest back:
+
+```csharp
+var result = await context.SaveChangesPartialAsync();
+foreach (var failure in result.Failures)
+    logger.LogWarning("{Entity} wasn't saved: {Errors}", failure.Entry.Entity, failure.Message);   // e.g. a validation rule's message
+```
+
+- **The saved records** are accepted (Unchanged, with their new Ids).
+- **Refused records** keep their state (Added, Modified or Deleted), with Salesforce's errors. Fix them and call `SaveChanges` again, or detach them.
+- **Dependent records** aren't saved either, and are reported too:
+  - a new record whose new parent was refused
+  - a parent whose delete would also delete a refused record (a child moved off it, or one changed elsewhere)
+  - the records a refused delete would have deleted with it
+- **Concurrency conflicts** are reported per record (`IsConcurrencyConflict`): reload the record before saving it again.
+- **How it's sent:** requests go out with `allOrNone: false` (Composite and sObject Collections, not Composite Graphs or Bulk API jobs). Only this context's save is partial; other contexts saved meanwhile save as usual.
+- **Request failures:** a failure of a whole request (signing in, the org's limits, the network) still throws. The refusals recorded before it are in `exception.Data[SalesforceSaveResult.FailuresDataKey]`.
+
 ### Upsert by external Id
 
 Mark the property mapped to a Salesforce External ID field, then upsert instead of add:
