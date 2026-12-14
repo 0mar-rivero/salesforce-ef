@@ -708,6 +708,14 @@ public class SalesforceQuerySqlGenerator
                     ?? throw new InvalidOperationException(
                         $"The value passed to string.{like.Kind}() for field '{like.Field.Name}' must not be null.");
 
+        if (like.Kind == SoqlLikeKind.Pattern)
+        {
+            // The pattern as written: its \% and \_ escapes stay, everything else is escaped as text.
+            var written = string.Concat(System.Text.RegularExpressions.Regex.Split(value, @"(\\[%_])")
+                .Select(part => part is ['\\', '%' or '_'] ? part : EscapeString(part)));
+            return $"{like.Field.Expression} LIKE '{written}'";
+        }
+
         var escaped = EscapeString(value).Replace("%", "\\%").Replace("_", "\\_");
         var pattern = like.Kind switch
         {

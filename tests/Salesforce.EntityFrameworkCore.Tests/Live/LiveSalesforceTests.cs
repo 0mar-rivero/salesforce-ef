@@ -1970,6 +1970,25 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal(3, await query.Accounts.WithUserMode().Where(a => a.Name == name).SelectMany(a => a.Contacts).CountAsync());
     }
 
+    [LiveFact]
+    public async Task Filters_on_the_current_time_patterns_and_case_run_in_the_org()
+    {
+        await using var context = CreateContext();
+        var name = $"{_runName}-Filter_X";
+        var account = new LiveAccount { Name = name };
+        context.Accounts.Add(account);
+        await context.SaveChangesAsync();
+        _createdIds.Add(account.Id);
+
+        var mine = context.Accounts.Where(a => a.Id == account.Id);
+        Assert.Equal(1, await mine.CountAsync(a => a.CreatedDate > DateTime.UtcNow.AddMinutes(-10) && a.CreatedDate < DateTime.Now.AddMinutes(10)));
+        Assert.Equal(1, await mine.CountAsync(a => EF.Functions.Like(a.Name!, _runName + @"-filter\_%")));
+        Assert.Equal(1, await mine.CountAsync(a => a.Name!.EndsWith("FILTER_x", StringComparison.OrdinalIgnoreCase)));
+        Assert.Equal(1, await mine.CountAsync(a => string.Compare(a.Name, "zzz") < 0));
+        Assert.Equal(1, await mine.CountAsync(a => (a.Name ?? "none") != "none"));
+        Assert.Equal(0, await mine.CountAsync(a => (a.Name ?? "none") == "none"));
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();
