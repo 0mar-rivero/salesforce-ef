@@ -42,17 +42,18 @@ public class GraphQLTests
         // As Salesforce answers (verified against an org): fields as { value }, connections as edges/node.
         await using var services = BuildServices("""
             {"data":{"uiapi":{"query":{"Account":{"edges":[{"node":{"Id":"001A","Name":{"value":"Acme"},"AnnualRevenue":{"value":5000,"displayValue":"$5,000"},
-              "Owner":{"Name":{"value":"Ada"}},"Contacts":{"edges":[{"node":{"Id":"003A","LastName":{"value":"Doe"}}}]}}}],
+              "Owner":{"Name":{"value":"Ada"}},"Contacts":{"edges":[null,{"node":{"Id":"003A","LastName":{"value":"Doe"}}}]}}},null],
               "totalCount":3,"pageInfo":{"hasNextPage":true,"endCursor":"djE6MQ=="}}}}},"errors":[],"extensions":{}}
             """);
         var graphql = services.GetRequiredService<ISalesforceGraphQLClient>();
 
-        var response = await graphql.ExecuteAsync("query accounts($n: Int) { uiapi { query { Account(first: $n) { ... } } } }", new { n = 1 });
+        var response = await graphql.ExecuteAsync("query accounts($First: Int) { uiapi { query { Account(first: $First) { ... } } } }", new { First = 1 });
 
         using (var sent = JsonDocument.Parse(_body!))
         {
             Assert.StartsWith("query accounts", sent.RootElement.GetProperty("query").GetString());
-            Assert.Equal(1, sent.RootElement.GetProperty("variables").GetProperty("n").GetInt32());
+            // GraphQL variable names are case-sensitive: sent as written.
+            Assert.Equal(1, sent.RootElement.GetProperty("variables").GetProperty("First").GetInt32());
         }
 
         var account = Assert.Single(response.Records("Account"));
@@ -71,13 +72,16 @@ public class GraphQLTests
     {
         await using var services = BuildServices("""
             {"data":{},"errors":[{"extensions":{"ErrorType":"ValidationError"},"locations":[{"column":50,"line":1}],
-              "message":"Validation error (FieldUndefined@[uiapi/query/Account/edges/node/Nope]) : Field &#39;Nope&#39; in type &#39;Account&#39; is undefined","paths":[]}],"extensions":{}}
+              "message":"Validation error (FieldUndefined@[uiapi/query/Account/edges/node/Nope]) : Field &#39;Nope&#39; in type &#39;Account&#39; is undefined","paths":[]},
+              {"extensions":{"ErrorType":null},"message":"Another"}],"extensions":{}}
             """);
 
         var exception = await Assert.ThrowsAsync<SalesforceGraphQLException>(() =>
             services.GetRequiredService<ISalesforceGraphQLClient>().ExecuteAsync("query { uiapi { query { Account { edges { node { Nope { value } } } } } } }"));
 
-        var error = Assert.Single(exception.Errors);
+        Assert.Equal(2, exception.Errors.Count);
+        Assert.Null(exception.Errors[1].ErrorType);
+        var error = exception.Errors[0];
         Assert.Equal(("ValidationError", 1, 50), (error.ErrorType, error.Locations[0].Line, error.Locations[0].Column));
         Assert.Contains("Field 'Nope' in type 'Account' is undefined", exception.Message);
     }

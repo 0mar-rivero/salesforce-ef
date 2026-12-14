@@ -1940,6 +1940,13 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal("Doe", account.GetProperty("Contacts")[0].GetProperty("LastName").GetString());
         Assert.Equal(1, response.TotalCount("Account"));
 
+        // An aggregate query's groups, under uiapi.aggregate, with a variable named as written.
+        var aggregate = await services.GetRequiredService<Salesforce.GraphQL.ISalesforceGraphQLClient>().ExecuteAsync("""
+            query count($Name: String) { uiapi { aggregate { Account(where: { Name: { eq: $Name } }) { edges { node { aggregate { Id { count { value } } } } } } } } }
+            """, new { Name = name });
+        output.WriteLine(aggregate.Data.GetRawText());
+        Assert.Equal(1, Assert.Single(aggregate.Records("Account")).GetProperty("aggregate").GetProperty("Id").GetProperty("count").GetInt32());
+
         var error = await Assert.ThrowsAsync<Salesforce.GraphQL.SalesforceGraphQLException>(() => services.GetRequiredService<Salesforce.GraphQL.ISalesforceGraphQLClient>()
             .ExecuteAsync("query { uiapi { query { Account { edges { node { Nope { value } } } } } } }"));
         Assert.Contains("'Nope'", error.Message);

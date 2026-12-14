@@ -801,7 +801,8 @@ var next = response.NextCursor("Account");             // pass as after: for the
 ```
 
 - **The raw response:** `response.Data` is the JSON exactly as Salesforce returned it.
-- **Flattened records:** `Records(objectName)` unwraps `edges`/`node` and each field's `{ value }`. Aggregate and record queries alike live under `uiapi { query { ... } }`.
+- **Flattened records:** `Records(objectName)` unwraps `edges`/`node` and each field's `{ value }`. It reads record queries (`uiapi { query { ... } }`) and aggregate queries (`uiapi { aggregate { ... } }`). A child connection's count and cursor stay in `Data`.
+- **Retries:** GraphQL requests are POSTs, so transient failures aren't retried.
 - **Errors:** an unknown field or invalid syntax throws a `SalesforceGraphQLException` with Salesforce's errors (type, message, line and column).
 
 ## Running reports (Reports API)

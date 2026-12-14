@@ -11,7 +11,8 @@ namespace Salesforce.GraphQL;
 /// <summary>
 /// The Salesforce GraphQL API (<c>/services/data/vXX.X/graphql</c>): records of several objects, with their parents,
 /// children, filters, ordering, cursors and aggregates, in one request, as the calling user sees them (field-level
-/// security and sharing apply). Queries go under <c>uiapi { query { ... } }</c>.
+/// security and sharing apply). Record queries go under <c>uiapi { query { ... } }</c>, aggregates under
+/// <c>uiapi { aggregate { ... } }</c>. Requests are POSTs, so they aren't retried on transient failures.
 /// </summary>
 public interface ISalesforceGraphQLClient
 {
@@ -30,14 +31,16 @@ public sealed class SalesforceGraphQLResponse(JsonElement data)
     public JsonElement Data { get; } = data;
 
     /// <summary>
-    /// The records of an object from <c>uiapi.query.{objectName}</c>, flattened: each node's fields as plain values
+    /// The records of an object from <c>uiapi.query.{objectName}</c> (or an aggregate query's groups, from
+    /// <c>uiapi.aggregate.{objectName}</c>), flattened: each node's fields as plain values
     /// (<c>{ "Name": { "value": "Acme" } }</c> becomes <c>{ "Name": "Acme" }</c>), parents as objects, children as arrays
-    /// of records, e.g. <c>response.Records("Account")[0].GetProperty("Name").GetString()</c>.
+    /// of records, e.g. <c>response.Records("Account")[0].GetProperty("Name").GetString()</c>. A child connection's
+    /// count and cursor stay in <see cref="Data"/>.
     /// </summary>
     public IReadOnlyList<JsonElement> Records(string objectName, string? alias = null)
         => Connection(objectName, alias) is { } connection && connection.TryGetProperty("edges", out var edges) && edges.ValueKind == JsonValueKind.Array
             ? edges.EnumerateArray()
-                .Where(e => e.TryGetProperty("node", out var node) && node.ValueKind == JsonValueKind.Object)
+                .Where(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("node", out var node) && node.ValueKind == JsonValueKind.Object)
                 .Select(e => SalesforceGraphQLRecords.Flatten(e.GetProperty("node")))
                 .ToList()
             : [];
@@ -59,11 +62,21 @@ public sealed class SalesforceGraphQLResponse(JsonElement data)
     private JsonElement? Connection(string objectName, string? alias)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
-        return Data.ValueKind == JsonValueKind.Object
-               && Data.TryGetProperty("uiapi", out var uiapi) && uiapi.TryGetProperty("query", out var query)
-               && query.TryGetProperty(alias ?? objectName, out var connection) && connection.ValueKind == JsonValueKind.Object
-            ? connection
-            : null;
+        if (Data.ValueKind != JsonValueKind.Object || !Data.TryGetProperty("uiapi", out var uiapi) || uiapi.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        foreach (var root in (string[])["query", "aggregate"])
+        {
+            if (uiapi.TryGetProperty(root, out var query) && query.ValueKind == JsonValueKind.Object
+                && query.TryGetProperty(alias ?? objectName, out var connection) && connection.ValueKind == JsonValueKind.Object)
+            {
+                return connection;
+            }
+        }
+
+        return null;
     }
 }
 
@@ -113,7 +126,7 @@ public static class SalesforceGraphQLRecords
                 JsonValueKind.Object when value.TryGetProperty("value", out var fieldValue) => JsonNode.Parse(fieldValue.GetRawText()),
                 JsonValueKind.Object when value.TryGetProperty("edges", out var edges) && edges.ValueKind == JsonValueKind.Array
                     => new JsonArray(edges.EnumerateArray()
-                        .Where(e => e.TryGetProperty("node", out _))
+                        .Where(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("node", out _))
                         .Select(e => FlattenNode(e.GetProperty("node")))
                         .ToArray()),
                 JsonValueKind.Object => FlattenNode(value),
@@ -146,7 +159,8 @@ public sealed class SalesforceGraphQLClient(HttpClient httpClient) : ISalesforce
             body["operationName"] = operationName;
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, "graphql") { Content = JsonContent.Create(body) };
+        // Variables as written: GraphQL names are case-sensitive ($Name), so no camelCase.
+        using var request = new HttpRequestMessage(HttpMethod.Post, "graphql") { Content = JsonContent.Create(body, options: AsWritten) };
         using var response = await SalesforceHttp.SendAsync(httpClient, request, UserContext, sync: false, cancellationToken).ConfigureAwait(false);
         var result = await SalesforceHttp.ReadJsonAsync<GraphQLResult>(response, sync: false, cancellationToken).ConfigureAwait(false)
                      ?? throw new InvalidOperationException("Received an empty GraphQL response from Salesforce.");
@@ -156,13 +170,16 @@ public sealed class SalesforceGraphQLClient(HttpClient httpClient) : ISalesforce
             // Salesforce HTML-escapes the messages (&#39;).
             throw new SalesforceGraphQLException(errors.Select(e => new SalesforceGraphQLError(
                     WebUtility.HtmlDecode(e.Message ?? "Unknown error"),
-                    e.Extensions is { ValueKind: JsonValueKind.Object } extensions && extensions.TryGetProperty("ErrorType", out var type) ? type.GetString() : null,
+                    e.Extensions is { ValueKind: JsonValueKind.Object } extensions && extensions.TryGetProperty("ErrorType", out var type)
+                                                                                  && type.ValueKind == JsonValueKind.String ? type.GetString() : null,
                     (e.Locations ?? []).Select(l => (l.Line, l.Column)).ToList())).ToList(),
                 result.Data);
         }
 
         return new SalesforceGraphQLResponse(result.Data);
     }
+
+    private static readonly JsonSerializerOptions AsWritten = new();
 
     private sealed record GraphQLResult(
         [property: JsonPropertyName("data")] JsonElement Data,
