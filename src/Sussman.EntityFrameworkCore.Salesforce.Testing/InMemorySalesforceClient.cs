@@ -90,10 +90,32 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     }
 
     private static DateTime Minute(DateTimeOffset value) => new(value.UtcTicks - value.UtcTicks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
+
+    /// <summary>The picklists set with <see cref="InMemorySalesforceOrg.SetPicklist"/>; a record type the org doesn't have fails, as in Salesforce.</summary>
+    public Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        if (recordTypeId != null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(recordTypeId);
+        }
+
+        try
+        {
+            return Task.FromResult(Org.Picklists(objectName, recordTypeId));
+        }
+        catch (InMemorySaveException e)
+        {
+            return Task.FromException<IReadOnlyDictionary<string, SalesforcePicklistField>>(
+                new SalesforceApiException((System.Net.HttpStatusCode)e.Status, [new SalesforceError(e.ErrorCode, e.Message)], null));
+        }
+    }
+
     /// <summary>
     /// As Salesforce suggests: records whose name (Name; for Contacts and Leads, FirstName and LastName; for Cases,
     /// CaseNumber) has, for each typed word, a word starting with it (at least 3 characters in all).
     /// </summary>
+
     public Task<SalesforceSuggestions> SuggestAsync(string objectName, string text, int? limit = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);

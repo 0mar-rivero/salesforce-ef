@@ -2066,6 +2066,29 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal((27, 3), (bulk.Saved, bulk.Failures.Count));
     }
 
+    [LiveFact]
+    public async Task Picklist_values_are_read_from_the_org()
+    {
+        await using var context = CreateContext();
+
+        var picklists = await context.Accounts.GetPicklistsAsync();
+        var industry = picklists["Industry"];
+        output.WriteLine($"{picklists.Count} picklists; Industry: {string.Join(", ", industry.Values.Take(5).Select(v => v.Label))}...");
+        Assert.Contains(industry.Values, v => v.Value == "Banking");
+        Assert.False(industry.IsDependent);
+
+        // State and country picklists, when the org has them: states depend on the country.
+        if (picklists.TryGetValue("BillingStateCode", out var states))
+        {
+            Assert.True(states.IsDependent);
+            Assert.Contains(states.ValuesFor("US"), v => v.Value == "TX");
+            Assert.DoesNotContain(states.ValuesFor("AU"), v => v.Value == "TX");
+        }
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts.GetPicklistAsync(a => a.Name));
+        Assert.Contains("isn't a picklist field", exception.Message);
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();
