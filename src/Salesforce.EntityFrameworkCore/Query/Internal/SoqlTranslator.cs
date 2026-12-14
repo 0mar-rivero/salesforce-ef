@@ -148,6 +148,14 @@ public class SoqlTranslator(
                 reportError?.Invoke(HighlightOnlyInResults);
                 return null;
 
+            // a.Name.ToLower() == x: SOQL compares text case-insensitively already.
+            case MethodCallExpression { Method.Name: nameof(string.ToUpper) or nameof(string.ToLower) or nameof(string.ToUpperInvariant) or nameof(string.ToLowerInvariant), Object: { } text } caseCall
+                when caseCall.Method.DeclaringType == typeof(string) && Resolve(text) is { IsOuter: false }:
+                reportError?.Invoke(
+                    $"SOQL compares text case-insensitively already, so {caseCall.Method.Name}() isn't needed (or translatable): compare the field itself, "
+                    + "e.g. a.Name == \"acme\" also matches \"Acme\", and StartsWith/Contains/EndsWith ignore case too.");
+                return null;
+
             // Subtotals exist only as a GroupBy key, and GROUPING only in the grouped Select.
             case MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Rollup) or nameof(SalesforceDbFunctionsExtensions.Cube) or nameof(SalesforceDbFunctionsExtensions.Grouping) } subtotals
                 when subtotals.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions):

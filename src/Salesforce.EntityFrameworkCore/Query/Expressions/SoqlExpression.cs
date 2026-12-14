@@ -364,6 +364,14 @@ public class SoqlExpression : Expression
         return copy;
     }
 
+    /// <summary>The query on its own, no longer correlated to an enclosing one.</summary>
+    public SoqlExpression WithoutCorrelation()
+    {
+        var copy = Copy();
+        copy.Correlation = null;
+        return copy;
+    }
+
     public SoqlExpression AsChildSubquery(string relationshipName)
     {
         var copy = Copy();
