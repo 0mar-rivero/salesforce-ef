@@ -644,8 +644,10 @@ var recent = await mine.Where(a => a.Industry == "Energy").Take(20).ToListAsync(
 ```
 
 - **Reading the view:** its definition is read when `FromListViewAsync` is called: its Id by name, then its query (`client.GetListViewsAsync`, `DescribeListViewAsync`).
-- **Fields:** the query selects the entity's fields, not the view's columns.
+- **Fields and filters:** the query selects the entity's fields, not the view's columns. An entity mapped to a record type keeps its record-type filter.
+- **Naming a view:** a label several views share is refused. Name the view by its developer name instead.
 - **Composing:** as with `FromSoql`.
+- **Testing:** not in an in-memory org, which doesn't run SOQL text.
 
 ## Saving
 

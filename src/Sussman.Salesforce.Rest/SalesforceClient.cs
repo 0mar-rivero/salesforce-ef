@@ -498,8 +498,8 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
             var page = await ReadJsonAsync<ListViewsDto>(response, sync: false, cancellationToken).ConfigureAwait(false);
             views.AddRange(page?.ListViews ?? []);
 
-            // Server-relative, as a query's nextRecordsUrl.
-            uri = page is { Done: false, NextRecordsUrl: { Length: > 0 } next } ? next : null;
+            // Server-relative, as a query's nextRecordsUrl; a page that adds nothing, or points back to itself, ends it.
+            uri = page is { Done: false, NextRecordsUrl: { Length: > 0 } next, ListViews.Count: > 0 } && next != uri ? next : null;
         }
 
         return views;

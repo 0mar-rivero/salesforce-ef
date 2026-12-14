@@ -733,6 +733,31 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task List_view_paging_stops_at_a_page_pointing_to_itself()
+    {
+        var requests = 0;
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            requests++;
+            return Json(HttpStatusCode.OK, """
+                {"done":false,"nextRecordsUrl":"/services/data/v67.0/sobjects/Account/listviews?offset=1",
+                 "listviews":[{"developerName":"MyAccounts","id":"00B000000000001AAA","label":"My Accounts","soqlCompatible":true}]}
+                """);
+        });
+        await using var services = BuildServices(handler);
+
+        var views = await services.GetRequiredService<ISalesforceClient>().GetListViewsAsync("Account");
+
+        Assert.Equal(2, requests);
+        Assert.Equal(2, views.Count);
+    }
+
+    [Fact]
     public async Task Api_usage_is_tracked_and_warned_about_once()
     {
         var used = 4400;
