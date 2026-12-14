@@ -7,7 +7,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 - Partial saves: `context.SaveChangesPartialAsync()` saves what Salesforce accepts and reports each refused record (with its errors, and whether it's a concurrency conflict), still in its state to fix and save again.
 - Picklist values at runtime: `context.Accounts.GetPicklistAsync(a => a.Industry)` (and `GetPicklistsAsync()`) reads a picklist's values for the entity type's record type, through the UI API. It returns labels, the default, and dependent picklists' values per controlling value (`ValuesFor`). Set them in an in-memory org with `SetPicklist`.
 - `ISalesforceClient` has a new member, `GetPicklistValuesAsync`: implementations of the interface must add it.
-- Files on records: `context.AddFileAsync(entity, fileName, stream)` uploads a file shared with the entity's record (a ContentVersion linked through `FirstPublishLocationId`). `GetFilesAsync(entity)` lists a record's files (`SalesforceFile`), and `OpenFileAsync` and `DeleteFileAsync` open and delete them. The same calls exist on `ISalesforceClient` as extension methods. An in-memory org creates documents and links as Salesforce does.
+- Files on records: `context.AddFileAsync(entity, fileName, stream)` uploads a file shared with the entity's record (a ContentVersion linked through `FirstPublishLocationId`). `GetFilesAsync(entity)` lists a record's files (`SalesforceFile`), and `OpenFileAsync` and `DeleteFileAsync` open and delete them. The same calls exist on `ISalesforceClient` as extension methods. An in-memory org creates documents and links as Salesforce does: it deletes them with their document or record, and refuses to delete a ContentVersion directly.
 
 ## 0.1.0-preview.1
 

@@ -50,6 +50,7 @@ public static class SalesforceFileContextExtensions
 
         var entityType = entry.Metadata;
         var key = entityType.FindPrimaryKey()?.Properties is [var keyProperty] && keyProperty.ClrType == typeof(string)
+                  && string.Equals(keyProperty.GetSalesforceFieldName(), "Id", StringComparison.OrdinalIgnoreCase)
             ? entry.Property(keyProperty.Name)
             : throw new ArgumentException($"'{entityType.DisplayName()}' has no Id key (a string), so files can't be shared with its records.", nameof(entity));
         return key is { IsTemporary: false, CurrentValue: string { Length: > 0 } id } && entry.State != EntityState.Added

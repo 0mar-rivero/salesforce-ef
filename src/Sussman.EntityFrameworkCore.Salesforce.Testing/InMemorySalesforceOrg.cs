@@ -22,7 +22,7 @@ public sealed class InMemorySalesforceOrg
     {
         ["Account"] = "001", ["Contact"] = "003", ["Opportunity"] = "006", ["Lead"] = "00Q", ["Case"] = "500", ["User"] = "005",
         ["Task"] = "00T", ["Event"] = "00U", ["Campaign"] = "701", ["Product2"] = "01t", ["Pricebook2"] = "01s", ["Order"] = "801",
-        ["Contract"] = "800", ["Attachment"] = "00P", ["Note"] = "002", ["ContentVersion"] = "068", ["ContentDocument"] = "069",
+        ["Contract"] = "800", ["Attachment"] = "00P", ["Note"] = "002", ["ContentVersion"] = "068", ["ContentDocument"] = "069", ["ContentDocumentLink"] = "06A",
         ["RecordType"] = "012", ["Asset"] = "02i"
     };
 
@@ -314,13 +314,17 @@ public sealed class InMemorySalesforceOrg
         version.Fields["FileExtension"] = extension;
         version.Fields["ContentSize"] = size;
         version.Fields["IsLatest"] = true;
-        version.Fields["Title"] ??= Path.GetFileNameWithoutExtension(path);
+        if (version["Title"] is null || version["Title"] is JsonValue t && t.GetValueKind() == JsonValueKind.String && t.GetValue<string>().Length == 0)
+        {
+            version.Fields["Title"] = Path.GetFileNameWithoutExtension(path) is { Length: > 0 } name ? name : path;
+        }
 
         var documentId = version["ContentDocumentId"]?.GetValue<string>();
         Record document;
-        if (documentId != null && _byId.TryGetValue(documentId, out var existing) && !existing.IsDeleted)
+        if (documentId != null)
         {
-            document = existing;
+            // A new version of an existing document (as Salesforce, an unknown one fails the insert).
+            document = Existing("ContentDocument", documentId);
             foreach (var older in RecordsOf("ContentVersion", false).Where(v => v != version && v["ContentDocumentId"]?.GetValue<string>() == documentId))
             {
                 older.Fields["IsLatest"] = false;
@@ -329,6 +333,7 @@ public sealed class InMemorySalesforceOrg
         else
         {
             document = Insert("ContentDocument", new Dictionary<string, JsonNode?>(), validate: false);
+            document.Fields["CreatedDate"] = version["CreatedDate"]?.DeepClone();
             version.Fields["ContentDocumentId"] = document.Id;
             if (version["FirstPublishLocationId"]?.GetValue<string>() is { } recordId)
             {
@@ -377,21 +382,25 @@ public sealed class InMemorySalesforceOrg
         var record = _byId.TryGetValue(id, out var found) && !found.IsDeleted
             ? found
             : throw new InMemorySaveException(404, "ENTITY_IS_DELETED", "entity is deleted");
+        if (string.Equals(record.ObjectName, "ContentVersion", StringComparison.OrdinalIgnoreCase))
+        {
+            // As Salesforce: a file's versions go with its document.
+            throw new InMemorySaveException(400, "INVALID_TYPE_FOR_OPERATION", "entity type cannot be deleted: delete its ContentDocument");
+        }
         CheckUnmodified(record, ifUnmodifiedSince);
         record.DeletedAt = ReadTimestamp(Tick());
         record.IsDeleted = true;
         record.Fields["IsDeleted"] = true;
 
-        // A document goes with its versions and the links to records.
-        if (string.Equals(record.ObjectName, "ContentDocument", StringComparison.OrdinalIgnoreCase))
+        // A document goes with its versions and the links to records; a record with its links to files.
+        var parts = string.Equals(record.ObjectName, "ContentDocument", StringComparison.OrdinalIgnoreCase)
+            ? RecordsOf("ContentVersion", false).Concat(RecordsOf("ContentDocumentLink", false)).Where(r => r["ContentDocumentId"]?.GetValue<string>() == id)
+            : RecordsOf("ContentDocumentLink", false).Where(r => r["LinkedEntityId"]?.GetValue<string>() == id);
+        foreach (var part in parts.ToList())
         {
-            foreach (var part in RecordsOf("ContentVersion", false).Concat(RecordsOf("ContentDocumentLink", false))
-                         .Where(r => r["ContentDocumentId"]?.GetValue<string>() == id).ToList())
-            {
-                part.DeletedAt = record.DeletedAt;
-                part.IsDeleted = true;
-                part.Fields["IsDeleted"] = true;
-            }
+            part.DeletedAt = record.DeletedAt;
+            part.IsDeleted = true;
+            part.Fields["IsDeleted"] = true;
         }
     }
 

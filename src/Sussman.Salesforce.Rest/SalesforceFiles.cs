@@ -46,7 +46,8 @@ public static class SalesforceFileExtensions
 
         var fields = new Dictionary<string, object?>
         {
-            ["Title"] = title ?? Path.GetFileNameWithoutExtension(fileName),
+            // A name that's only an extension (".env") is its own title.
+            ["Title"] = title ?? (Path.GetFileNameWithoutExtension(fileName) is { Length: > 0 } name ? name : fileName),
             ["PathOnClient"] = fileName,
             ["FirstPublishLocationId"] = recordId
         };
@@ -111,8 +112,8 @@ public static class SalesforceFileExtensions
         return client.DeleteAsync("ContentDocument", file.ContentDocumentId, cancellationToken);
     }
 
-    /// <summary>The query listing a record's files (an in-memory org answers it too).</summary>
-    public static string FilesQuery(string recordId)
+    /// <summary>The query listing a record's files (Sussman.EntityFrameworkCore.Salesforce.Testing's in-memory org matches it).</summary>
+    internal static string FilesQuery(string recordId)
         => "SELECT ContentDocumentId, ContentDocument.Title, ContentDocument.FileExtension, ContentDocument.ContentSize, "
            + "ContentDocument.LatestPublishedVersionId, ContentDocument.CreatedDate FROM ContentDocumentLink "
            + $"WHERE LinkedEntityId = '{recordId}' ORDER BY ContentDocument.CreatedDate, ContentDocumentId";

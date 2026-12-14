@@ -30,7 +30,7 @@ public class SalesforceFileTests
 
         var files = await context.GetFilesAsync(account);
         Assert.Equal(["Contract", "Meeting notes"], files.Select(f => f.Title));
-        Assert.Equal(contract with { CreatedDate = files[0].CreatedDate }, files[0]);
+        Assert.Equal(contract, files[0]);
 
         await using (var stream = await context.OpenFileAsync(files[1]))
         {
@@ -52,9 +52,61 @@ public class SalesforceFileTests
         await Assert.ThrowsAsync<ArgumentException>(() => context.GetFilesAsync("not an entity"));
     }
 
+    [Fact]
+    public async Task The_in_memory_org_keeps_files_as_Salesforce_does()
+    {
+        var accountId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        await using var context = CreateContext();
+        var account = await context.Accounts.SingleAsync();
+
+        // Seeded without a title: the file name's, or the whole name when it's only an extension.
+        _org.Add("ContentVersion", new Dictionary<string, object?> { ["PathOnClient"] = "seeded.pdf", ["VersionData"] = "AAEC", ["FirstPublishLocationId"] = accountId });
+        var env = await context.AddFileAsync(account, ".env", new MemoryStream("x"u8.ToArray()));
+        Assert.Equal(["seeded", ".env"], (await context.GetFilesAsync(account)).Select(f => f.Title));
+
+        // A new version of a file is its latest; one of an unknown document fails, as in Salesforce.
+        var client = context.Database.GetSalesforceClient();
+        var second = await client.CreateWithBlobAsync("ContentVersion",
+            new Dictionary<string, object?> { ["ContentDocumentId"] = env.ContentDocumentId, ["PathOnClient"] = ".env" }, "VersionData", new MemoryStream("xyz"u8.ToArray()), ".env");
+        var latest = (await context.GetFilesAsync(account)).Single(f => f.ContentDocumentId == env.ContentDocumentId);
+        Assert.Equal((second, 3L), (latest.LatestVersionId, latest.ContentSize));
+        await Assert.ThrowsAsync<Sussman.Salesforce.SalesforceApiException>(() => client.CreateWithBlobAsync("ContentVersion",
+            new Dictionary<string, object?> { ["ContentDocumentId"] = accountId, ["PathOnClient"] = "a.txt" }, "VersionData", new MemoryStream(), "a.txt"));
+        await Assert.ThrowsAsync<Sussman.Salesforce.SalesforceApiException>(() => client.DeleteAsync("ContentVersion", second));
+
+        // A deleted record's links go with it.
+        context.Accounts.Remove(account);
+        await context.SaveChangesAsync();
+        Assert.Empty(_org.Records("ContentDocumentLink"));
+    }
+
+    [Fact]
+    public async Task Entities_keyed_by_something_else_have_no_files()
+    {
+        await using var context = CreateContext();
+        var product = new Product { Code = "EXT0000000000001" };
+        context.Attach(product);
+
+        var exception = await Assert.ThrowsAsync<ArgumentException>(() => context.GetFilesAsync(product));
+        Assert.Contains("has no Id key", exception.Message);
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Product>(b =>
+            {
+                b.ToSalesforceObject("Product2");
+                b.HasKey(p => p.Code);
+                b.Property(p => p.Code).HasSalesforceFieldName("ProductCode");
+            });
+    }
+
+    private class Product
+    {
+        public string Code { get; set; } = null!;
     }
 
     private class Account
