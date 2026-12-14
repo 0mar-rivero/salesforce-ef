@@ -16,13 +16,13 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-TESTS = Path(__file__).resolve().parent.parent / "tests" / "Salesforce.EntityFrameworkCore.Tests"
+TESTS = Path(__file__).resolve().parent.parent / "tests" / "Sussman.EntityFrameworkCore.Salesforce.Tests"
 BASELINE = TESTS / "SpecificationTestBaseline.net10.0.txt"
 HEADER = """\
-# EF Core specification tests (Salesforce.EntityFrameworkCore.Query.*) that are expected to fail, one per line.
+# EF Core specification tests (Sussman.EntityFrameworkCore.Salesforce.Query.*) that are expected to fail, one per line.
 # Most use LINQ that SOQL can't express and correctly fail translation.
 # Checked in CI by eng/check-spec-baseline.py; regenerate with:
-#   dotnet test tests/Salesforce.EntityFrameworkCore.Tests -f <framework> --filter "FullyQualifiedName~Salesforce.EntityFrameworkCore.Query." --logger "trx;LogFileName=spec.trx" --results-directory TestResults
+#   dotnet test tests/Sussman.EntityFrameworkCore.Salesforce.Tests -f <framework> --filter "FullyQualifiedName~Sussman.EntityFrameworkCore.Salesforce.Query." --logger "trx;LogFileName=spec.trx" --results-directory TestResults
 #   python eng/check-spec-baseline.py TestResults/spec.trx --framework <framework> --update
 """
 

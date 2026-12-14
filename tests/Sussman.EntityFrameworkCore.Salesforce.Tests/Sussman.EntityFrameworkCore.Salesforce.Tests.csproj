@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <!-- Tests use the provider's *.Internal types (e.g. the in-memory SOQL evaluator), which EF Core's analyzer flags. -->
+    <NoWarn>$(NoWarn);EF1001</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="$(EfCoreVersion)" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="$(EfCoreVersion)" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Proxies" Version="$(EfCoreVersion)" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Specification.Tests" Version="$(EfCoreVersion)" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="NSubstitute" Version="5.3.0" />
+  </ItemGroup>
+
+  <!-- EF Core 10's specification tests use xunit 2; EF Core 11's use xunit v3 (whose test projects are executables). -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <PackageReference Include="xunit.v3.mtp-off" Version="4.0.4" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.Analytics\Sussman.Salesforce.Analytics.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.Tooling\Sussman.Salesforce.Tooling.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.GraphQL\Sussman.Salesforce.GraphQL.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.Generators\Sussman.EntityFrameworkCore.Salesforce.Generators.csproj" OutputItemType="Analyzer" />
+    <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.PubSub\Sussman.EntityFrameworkCore.Salesforce.PubSub.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce\Sussman.EntityFrameworkCore.Salesforce.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.Testing\Sussman.EntityFrameworkCore.Salesforce.Testing.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.Aspire.EntityFrameworkCore.Salesforce\Sussman.Aspire.EntityFrameworkCore.Salesforce.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="$(MicrosoftExtensionsVersion)" />
+    <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.Design\Sussman.EntityFrameworkCore.Salesforce.Design.csproj" />
+  </ItemGroup>
+
+</Project>

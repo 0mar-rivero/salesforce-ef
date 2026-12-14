@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Sussman.Aspire.EntityFrameworkCore.Salesforce</PackageId>
+    <Description>A .NET Aspire integration for the Sussman.EntityFrameworkCore.Salesforce provider: builder.AddSalesforceDbContext&lt;TContext&gt;("salesforce") registers the context over the Aspire connection, with a health check, tracing and metrics.</Description>
+    <PackageTags>$(PackageTags);aspire;integration;cloud</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sussman.Aspire.Salesforce\Sussman.Aspire.Salesforce.csproj" />
+    <ProjectReference Include="..\Sussman.EntityFrameworkCore.Salesforce\Sussman.EntityFrameworkCore.Salesforce.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sussman.EntityFrameworkCore.Salesforce.Tests" />
+  </ItemGroup>
+
+</Project>

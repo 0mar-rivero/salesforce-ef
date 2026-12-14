@@ -1,0 +1,274 @@
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore;
+using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
+using Sussman.EntityFrameworkCore.Salesforce;
+using Sussman.Salesforce.Bulk;
+using Sussman.Salesforce.Rest;
+using Sussman.Salesforce;
+using System.Net;
+
+namespace Microsoft.EntityFrameworkCore;
+
+public static partial class SalesforceDatabaseFacadeExtensions
+{
+    /// <summary>
+    /// Compares the model with the org's metadata (the describe API) and reports every mismatch at once: missing
+    /// objects and fields, incompatible types, writes to read-only fields, wrong relationship names, and more.
+    /// Call it at startup or in a test to catch mapping mistakes before the first query fails.
+    /// </summary>
+    /// <remarks>Makes one describe request per mapped object.</remarks>
+    public static async Task<SalesforceModelValidationResult> ValidateSalesforceModelAsync(
+        this DatabaseFacade database,
+        CancellationToken cancellationToken = default)
+    {
+        var client = database.GetService<ISalesforceClient>();
+        var model = database.GetService<ICurrentDbContext>().Context.Model;
+
+        var descriptions = new Dictionary<string, SalesforceObjectDescription?>(StringComparer.OrdinalIgnoreCase);
+        var issues = new List<SalesforceModelIssue>();
+
+        async Task<SalesforceObjectDescription?> DescribeAsync(string objectName)
+        {
+            if (!descriptions.TryGetValue(objectName, out var description))
+            {
+                try
+                {
+                    description = await client.DescribeAsync(objectName, cancellationToken).ConfigureAwait(false);
+                }
+                catch (SalesforceApiException e) when (e.StatusCode == HttpStatusCode.NotFound || e.ErrorCode == "NOT_FOUND")
+                {
+                    description = null;
+                }
+
+                descriptions[objectName] = description;
+            }
+
+            return description;
+        }
+
+        foreach (var entityType in model.GetEntityTypes())
+        {
+            var objectName = entityType.GetSalesforceObjectName();
+            var description = await DescribeAsync(objectName).ConfigureAwait(false);
+
+            if (description == null)
+            {
+                issues.Add(Error(entityType, null,
+                    $"The object '{objectName}' doesn't exist, or the API user can't access it. Check ToSalesforceObject(...) and the user's permissions."));
+                continue;
+            }
+
+            // A derived type (record type) of a hierarchy: only what it adds, its base type checks the rest.
+            var isDerived = entityType.BaseType != null;
+            foreach (var property in isDerived ? entityType.GetFlattenedDeclaredProperties() : entityType.GetFlattenedProperties())
+            {
+                CheckProperty(entityType, property, description, issues);
+            }
+
+            if (entityType.GetSalesforceRecordType() is { } recordType)
+            {
+                CheckRecordType(entityType, recordType, description, issues);
+            }
+
+            foreach (var foreignKey in isDerived ? entityType.GetDeclaredForeignKeys() : entityType.GetForeignKeys())
+            {
+                CheckParentRelationship(entityType, foreignKey, description, issues);
+            }
+
+            foreach (var navigation in (isDerived ? entityType.GetDeclaredNavigations() : entityType.GetNavigations()).Where(n => n.IsCollection))
+            {
+                CheckChildRelationship(entityType, navigation, description, issues);
+            }
+        }
+
+        return new SalesforceModelValidationResult(issues);
+    }
+
+    private static void CheckRecordType(
+        IEntityType entityType, string developerName, SalesforceObjectDescription description, List<SalesforceModelIssue> issues)
+    {
+        var recordTypes = (description.RecordTypeInfos ?? []).Where(r => !r.Master).ToList();
+        var match = recordTypes.FirstOrDefault(r => string.Equals(r.DeveloperName, developerName, StringComparison.OrdinalIgnoreCase));
+        if (match == null)
+        {
+            issues.Add(Error(entityType, null,
+                $"'{description.Name}' has no record type '{developerName}' available to the API user"
+                + (recordTypes.Count > 0 ? $" (it has {string.Join(", ", recordTypes.Select(r => r.DeveloperName))})." : ".")));
+        }
+        else if (!match.Active || !match.Available)
+        {
+            issues.Add(Warning(entityType, null,
+                $"The record type '{developerName}' of '{description.Name}' is {(match.Active ? "not available to the API user" : "inactive")}, so inserts fail."));
+        }
+    }
+
+    private static void CheckProperty(
+        IEntityType entityType, IProperty property, SalesforceObjectDescription description, List<SalesforceModelIssue> issues)
+    {
+        var fieldName = property.GetSalesforceFieldName();
+
+        if (fieldName.Contains('.'))
+        {
+            // Relationship path such as Owner.Name: check the first hop.
+            var relationship = fieldName[..fieldName.IndexOf('.')];
+            if (!description.Fields.Any(f => string.Equals(f.RelationshipName, relationship, StringComparison.OrdinalIgnoreCase)))
+            {
+                issues.Add(Error(entityType, property.Name,
+                    $"'{description.Name}' has no relationship named '{relationship}' (used by field path '{fieldName}')."));
+            }
+
+            return;
+        }
+
+        var field = description.FindField(fieldName);
+        if (field == null)
+        {
+            issues.Add(Error(entityType, property.Name,
+                $"'{description.Name}' has no field '{fieldName}', or the API user can't see it (field-level security). Check HasSalesforceFieldName(...)."));
+            return;
+        }
+
+        var providerType = property.GetTypeMapping().Converter?.ProviderClrType ?? property.ClrType;
+        var clrType = Nullable.GetUnderlyingType(providerType) ?? providerType;
+        if (!IsCompatible(field.Type, clrType) && SalesforceMultiSelect.IsFlagsEnum(clrType))
+        {
+            issues.Add(Error(entityType, property.Name,
+                $"The field '{field.Name}' is of Salesforce type '{field.Type}', but '{clrType.Name}' is a [Flags] enum, which maps "
+                + "to a multi-select picklist (values separated by ';'). Remove [Flags] to map a single-select picklist."));
+        }
+        else if (!IsCompatible(field.Type, clrType))
+        {
+            issues.Add(Error(entityType, property.Name,
+                $"The field '{field.Name}' is of Salesforce type '{field.Type}', which can't be mapped to '{clrType.Name}'"
+                + (SuggestedTypes(field.Type) is { } suggestion ? $"; use {suggestion}." : "; it isn't supported by the provider.")));
+        }
+
+        // A blank multi-select picklist reads as a [Flags] enum's 0.
+        if (field.Nillable && !property.IsPrimaryKey() && property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) == null
+            && !SalesforceMultiSelect.IsFlagsEnum(property.ClrType))
+        {
+            issues.Add(Warning(entityType, property.Name,
+                $"The field '{field.Name}' can be blank, but the property is non-nullable, so reading a record where it's blank fails. "
+                + $"Make the property nullable ({property.ClrType.Name}?)."));
+        }
+
+        var isWritten = !property.IsPrimaryKey() && property.ValueGenerated == ValueGenerated.Never;
+        if (isWritten && property.GetBeforeSaveBehavior() == PropertySaveBehavior.Save && !field.Createable)
+        {
+            issues.Add(Error(entityType, property.Name,
+                $"The field '{field.Name}' can't be set when creating records (it's read-only, e.g. a formula or system field), "
+                + "but inserts would send it. Configure the property with ValueGeneratedOnAddOrUpdate()."));
+        }
+        else if (isWritten && property.GetAfterSaveBehavior() == PropertySaveBehavior.Save && !field.Updateable)
+        {
+            issues.Add(Warning(entityType, property.Name,
+                $"The field '{field.Name}' can't be changed after a record is created; saving a change to it fails."));
+        }
+
+        if (property.IsSalesforceExternalId() && !field.ExternalId && !field.IdLookup)
+        {
+            issues.Add(Error(entityType, property.Name,
+                $"The property is marked as the external Id, but '{field.Name}' isn't an External ID field, so upserts by it fail."));
+        }
+    }
+
+    private static void CheckParentRelationship(
+        IEntityType entityType, IForeignKey foreignKey, SalesforceObjectDescription description, List<SalesforceModelIssue> issues)
+    {
+        var field = description.FindField(foreignKey.Properties[0].GetSalesforceFieldName());
+        if (field == null)
+        {
+            return; // Reported as a missing field.
+        }
+
+        var expected = foreignKey.GetSalesforceParentRelationshipName();
+        var member = foreignKey.DependentToPrincipal?.Name ?? foreignKey.Properties[0].Name;
+
+        if (field.RelationshipName == null)
+        {
+            issues.Add(Error(entityType, member, $"The field '{field.Name}' isn't a lookup or master-detail field."));
+        }
+        else if (!string.Equals(field.RelationshipName, expected, StringComparison.OrdinalIgnoreCase))
+        {
+            issues.Add(Error(entityType, member,
+                $"The relationship of field '{field.Name}' is named '{field.RelationshipName}', not '{expected}'. "
+                + $"Configure it with HasSalesforceRelationshipName(\"{field.RelationshipName}\")."));
+        }
+
+        var principalObject = foreignKey.PrincipalEntityType.GetSalesforceObjectName();
+        if (field.ReferenceTo is { Count: > 0 } referenceTo
+            && !referenceTo.Contains(principalObject, StringComparer.OrdinalIgnoreCase))
+        {
+            issues.Add(Warning(entityType, member,
+                $"The field '{field.Name}' references {string.Join(", ", referenceTo)}, not '{principalObject}'."));
+        }
+    }
+
+    private static void CheckChildRelationship(
+        IEntityType entityType, INavigation navigation, SalesforceObjectDescription description, List<SalesforceModelIssue> issues)
+    {
+        var expected = navigation.GetSalesforceChildRelationshipName();
+        var children = description.ChildRelationships ?? [];
+        if (children.Any(c => string.Equals(c.RelationshipName, expected, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        var childObject = navigation.TargetEntityType.GetSalesforceObjectName();
+        var childField = navigation.ForeignKey.Properties[0].GetSalesforceFieldName();
+        var actual = children.FirstOrDefault(c =>
+            string.Equals(c.ChildSObject, childObject, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(c.Field, childField, StringComparison.OrdinalIgnoreCase));
+
+        issues.Add(Error(entityType, navigation.Name,
+            actual?.RelationshipName is { } name
+                ? $"The child relationship is named '{name}', not '{expected}'. Configure it with HasSalesforceRelationshipName(\"{name}\")."
+                : $"'{description.Name}' has no child relationship named '{expected}'."));
+    }
+
+    private static bool IsCompatible(string salesforceType, Type clrType)
+        => salesforceType.ToLowerInvariant() switch
+        {
+            "multipicklist" => clrType == typeof(string) || SalesforceMultiSelect.IsMultiSelect(clrType),
+            _ when SalesforceMultiSelect.IsMultiSelect(clrType) => false,
+            "string" or "textarea" or "picklist" or "combobox" or "email" or "phone" or "url" or "id"
+                or "reference" or "encryptedstring"
+                => clrType == typeof(string) || clrType == typeof(char) || clrType.IsEnum || clrType == typeof(Guid),
+            "boolean" => clrType == typeof(bool),
+            "int" or "long" or "double" or "currency" or "percent" => IsNumber(clrType),
+            "date" => clrType == typeof(DateOnly) || clrType == typeof(DateTime) || clrType == typeof(DateTimeOffset),
+            "datetime" => clrType == typeof(DateTime) || clrType == typeof(DateTimeOffset),
+            "time" => clrType == typeof(TimeOnly) || clrType == typeof(TimeSpan),
+            "base64" => clrType == typeof(byte[]),
+            _ => false
+        };
+
+    private static string? SuggestedTypes(string salesforceType)
+        => salesforceType.ToLowerInvariant() switch
+        {
+            "multipicklist" => "string[] (or another collection of strings, or a [Flags] enum)",
+            "string" or "textarea" or "picklist" or "combobox" or "email" or "phone" or "url" or "id"
+                or "reference" or "encryptedstring" => "string (or an enum for picklists)",
+            "boolean" => "bool",
+            "int" => "int or long",
+            "long" => "long",
+            "double" or "currency" or "percent" => "decimal or double",
+            "date" => "DateOnly",
+            "datetime" => "DateTime or DateTimeOffset",
+            "time" => "TimeOnly or TimeSpan",
+            "base64" => "byte[]",
+            _ => null
+        };
+
+    private static bool IsNumber(Type type)
+        => type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte)
+           || type == typeof(decimal) || type == typeof(double) || type == typeof(float)
+           || type == typeof(uint) || type == typeof(ulong) || type == typeof(ushort) || type == typeof(sbyte);
+
+    private static SalesforceModelIssue Error(IEntityType entityType, string? member, string message)
+        => new(SalesforceModelIssueSeverity.Error, entityType.DisplayName(), member, message);
+
+    private static SalesforceModelIssue Warning(IEntityType entityType, string? member, string message)
+        => new(SalesforceModelIssueSeverity.Warning, entityType.DisplayName(), member, message);
+}

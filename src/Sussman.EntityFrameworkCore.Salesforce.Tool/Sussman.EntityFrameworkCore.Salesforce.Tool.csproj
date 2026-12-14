@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>salesforce-ef</ToolCommandName>
+    <PackageId>Sussman.EntityFrameworkCore.Salesforce.Tool</PackageId>
+    <AssemblyName>salesforce-ef</AssemblyName>
+    <Description>The salesforce-ef command: scaffolds Entity Framework Core entity classes and a DbContext from a Salesforce org, for the Sussman.EntityFrameworkCore.Salesforce provider.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sussman.EntityFrameworkCore.Salesforce.Design\Sussman.EntityFrameworkCore.Salesforce.Design.csproj" />
+  </ItemGroup>
+
+</Project>

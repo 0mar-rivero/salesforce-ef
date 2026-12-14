@@ -38,12 +38,12 @@ jobs:
       - name: Build
         run: dotnet build salesforce-ef.slnx --no-restore --configuration Release
 
-      # Excludes the EF Core specification suite (Salesforce.EntityFrameworkCore.Query.*), which runs against a mock
+      # Excludes the EF Core specification suite (Sussman.EntityFrameworkCore.Salesforce.Query.*), which runs against a mock
       # that returns no rows and fails by design (see README). Live tests skip themselves without SALESFORCE_LIVE_TESTS.
       - name: Test
         run: >
           dotnet test salesforce-ef.slnx --no-build --configuration Release
-          --filter "FullyQualifiedName!~Salesforce.EntityFrameworkCore.Query."
+          --filter "FullyQualifiedName!~Sussman.EntityFrameworkCore.Salesforce.Query."
           --logger "trx;LogFilePrefix=results"
           --results-directory TestResults
 
@@ -53,8 +53,8 @@ jobs:
       - name: Specification tests (against baseline)
         run: |
           for framework in net10.0 net11.0; do
-            dotnet test tests/Salesforce.EntityFrameworkCore.Tests --no-build --configuration Release -f $framework \
-              --filter "FullyQualifiedName~Salesforce.EntityFrameworkCore.Query." \
+            dotnet test tests/Sussman.EntityFrameworkCore.Salesforce.Tests --no-build --configuration Release -f $framework \
+              --filter "FullyQualifiedName~Sussman.EntityFrameworkCore.Salesforce.Query." \
               --logger "trx;LogFileName=spec-$framework.trx" --results-directory TestResults || true
             python3 eng/check-spec-baseline.py TestResults/spec-$framework.trx --framework $framework
           done

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Sussman.Salesforce.Tooling</PackageId>
+    <Description>A Salesforce Tooling API client: tooling queries and records (custom fields, Apex classes), Change Data Capture setup, field access through permission sets, and anonymous Apex.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sussman.Salesforce.Core\Sussman.Salesforce.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sussman.Salesforce.Tests" />
+  </ItemGroup>
+
+</Project>
