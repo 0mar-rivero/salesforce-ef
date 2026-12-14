@@ -1,0 +1,16 @@
+name: Feature request
+description: Something the provider or the clients should support.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you need
+      description: What you're trying to do, and how you do it today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How it could look
+      description: The LINQ, method or option you'd expect, and the Salesforce API it would use, if you know.

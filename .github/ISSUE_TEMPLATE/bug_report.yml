@@ -1,0 +1,27 @@
+name: Bug report
+description: Something doesn't work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Never paste credentials, access tokens or data from a real org. Use placeholders.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead (with the exception's message and stack trace).
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The smallest code that shows it, e.g. the entity, the LINQ query, and the SOQL it sends (logged at Information level).
+      render: csharp
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Package version, .NET version, EF Core version.
+    validations:
+      required: true
