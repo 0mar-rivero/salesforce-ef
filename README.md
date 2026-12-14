@@ -721,6 +721,26 @@ foreach (var component in dashboard.Components)
 }
 ```
 
+Components are saved from code with `UpdateDashboardAsync`, which replaces the dashboard's components (they get new Ids) and lays them out on a grid: in rows of three by default, or where each one's `Position` says (column, row and spans in a 12-column grid).
+
+```csharp
+var id = await reports.CreateDashboardAsync("Pipeline", folderId);
+await reports.UpdateDashboardAsync(id, new SalesforceDashboardUpdate
+{
+    Components =
+    [
+        new(reportId, SalesforceDashboardVisualization.Bar)
+        {
+            Header = "By industry",
+            Groupings = [new("INDUSTRY") { SortOrder = "Desc", SortAggregate = "RowCount" }]   // the biggest first
+        },
+        new(reportId, SalesforceDashboardVisualization.Metric) { Header = "Accounts" }     // a metric has no groupings
+    ]
+});
+```
+
+A chart needs a summary or matrix report and at least one of its groupings; a scatter chart two aggregates. Salesforce's reasons for rejecting a component (a field the report doesn't have, a missing grouping) are in the exception's message, by component index.
+
 `GetDashboardAsync` reads the data as of the last refresh, `ListDashboardsAsync` the recently viewed dashboards, and `CreateDashboardAsync` (a name and a dashboard folder) and `DeleteDashboardAsync` manage them. `CreateReportAsync` takes a report's metadata (`reportFormat`, `reportType`, `detailColumns`, `reportFilters`, ...) and `DeleteReportAsync` removes it. A run returns up to 2,000 detail rows (`HasExceededRowLimit` says when there were more); query the records with SOQL or the Bulk API for all of them.
 
 ## Checking the model against the org
@@ -864,9 +884,9 @@ It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push perm
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
 - Saves too large for one composite request, but within one Composite Graph (500 operations) and without concurrency-checked updates or deletes, are sent as one all-or-nothing graph by default, instead of through sObject Collections. Opt out with `UseCompositeGraphForLargeSaves(false)`. `UseCompositeGraphForLargeSaves()` now fails a large save checked for concurrency before sending it (Salesforce rejects conditional requests in graphs; such saves failed at Salesforce before, after earlier graphs had committed).
+- `ISalesforceReportsClient` gained `UpdateDashboardAsync` (implementations and mocks of the interface need it), and `SalesforceDashboardComponent` a `Position` parameter (optional, at the end). `SalesforceApiException` messages of errors without a message now list their nested details (the Analytics API's `dashboardErrors`).
 - The scaffolder maps compound addresses as an `Address` complex type (`BillingAddress.City`) instead of their component fields (`BillingCity`); scaffold with `--flat-addresses` (`FlattenAddresses`) to keep the old shape. Generated files carry a content hash, and the tool no longer overwrites edited files without `--force`. `ISalesforceClient` gained `DescribeGlobalAsync`, `CallApexAsync` and `InvokeActionAsync` (implementations and mocks of the interface need them).
 - The client is split into `Sussman.Salesforce.Core`, `.Rest` and `.Bulk`, with the namespaces `Salesforce` (configuration types are in `Salesforce.Configuration`, authentication in `Salesforce.Authentication`), `Salesforce.Rest` and `Salesforce.Bulk` instead of `Salesforce.Client`. Register clients with `services.AddSalesforce().AddRestClient()` (`AddSalesforceClient()` still works, and now returns the builder: chain `.Services` to keep configuring the service collection). The bulk client is `SalesforceBulkClient`, registered with `.AddBulkClient()`; `SalesforceClient` no longer implements `ISalesforceBulkClient`. The telemetry source and meter are named `Salesforce`.
-
 - The packages are published as `Sussman.*` (`Sussman.EntityFrameworkCore.Salesforce`, `Sussman.Salesforce.Core`, ...). Nothing was published under the earlier `Salesforce.*` IDs.
 - `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync`, `SearchAsync`, `GetLimitsAsync`, `OpenBlobAsync` and `CreateWithBlobAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them. (They're plain interface members rather than default implementations, so that mocking libraries can substitute them.)
 - `[Flags]` enums map to multi-select picklists (values separated by `;`, blank as `0`; only single-bit members are values). A `[Flags]` enum used for a single-select picklist must drop `[Flags]`: values such as `None = 0` no longer read. `ValidateSalesforceModelAsync` reports a multi-select picklist mapped to an enum without `[Flags]`, and a `[Flags]` enum or string collection mapped to another type of field. The scaffolder generates `string[]` for multi-select picklists instead of `string`.
