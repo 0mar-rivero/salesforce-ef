@@ -137,6 +137,8 @@ It writes one class per object and a `DbContext` with the mappings: field types 
 
 Regenerate whenever the org changes: each generated file records a hash of its content, so the tool replaces the files that are still as generated and leaves unchanged ones alone. If a file it would replace was edited, or wasn't generated, it lists it and writes nothing, since regenerating only part of the model may not compile: `--force` overwrites such files, `--keep-edited` writes the others. It also lists generated files of the same context whose objects it no longer scaffolds, without deleting them. Files from earlier versions of the tool (without a hash) are replaced. Customize the model in partial classes and the context's `OnModelCreatingPartial`, which regenerating never touches.
 
+`--merge` (`Merge=true` in the `dotnet ef` connection string) merges the new code into edited files instead: what the org added is added (new properties and navigations, enum values, types, `DbSet`s, a new object's configuration, and the configuration lines of the members it adds), and everything in the file is kept as it is, your edits included. Nothing is removed: members the new code no longer has (a field deleted in the org) are listed, so you can remove them. A file that doesn't parse is kept as it is. A class or member you renamed counts as yours, and the generated one is added next to it.
+
 Entities map to sObjects by CLR type name and to fields by property name. Override either with explicit mappings:
 
 ```csharp
@@ -883,6 +885,7 @@ It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push perm
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
+- `SalesforceScaffoldedFiles.WriteAsync` gained an optional `merge` parameter (source-compatible; recompile code built against the earlier version), and `ScaffoldedFileOutcome` a `Merged` value.
 - Saves too large for one composite request, but within one Composite Graph (500 operations) and without concurrency-checked updates or deletes, are sent as one all-or-nothing graph by default, instead of through sObject Collections. Opt out with `UseCompositeGraphForLargeSaves(false)`. `UseCompositeGraphForLargeSaves()` now fails a large save checked for concurrency before sending it (Salesforce rejects conditional requests in graphs; such saves failed at Salesforce before, after earlier graphs had committed).
 - `ISalesforceReportsClient` gained `UpdateDashboardAsync` (implementations and mocks of the interface need it), and `SalesforceDashboardComponent` a `Position` parameter (optional, at the end). `SalesforceApiException` messages of errors without a message now list their nested details (the Analytics API's `dashboardErrors`).
 - The scaffolder maps compound addresses as an `Address` complex type (`BillingAddress.City`) instead of their component fields (`BillingCity`); scaffold with `--flat-addresses` (`FlattenAddresses`) to keep the old shape. Generated files carry a content hash, and the tool no longer overwrites edited files without `--force`. `ISalesforceClient` gained `DescribeGlobalAsync`, `CallApexAsync` and `InvokeActionAsync` (implementations and mocks of the interface need them).

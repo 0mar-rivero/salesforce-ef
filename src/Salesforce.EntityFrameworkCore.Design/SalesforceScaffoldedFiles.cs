@@ -12,7 +12,7 @@ public enum ScaffoldedFileOutcome
     /// <summary>Already as generated: left alone.</summary>
     Unchanged,
 
-    /// <summary>Not written: a generated file that was edited since (use <c>force</c> to overwrite).</summary>
+    /// <summary>Not written: a generated file that was edited since (use <c>force</c> to overwrite, or <c>merge</c>).</summary>
     SkippedEdited,
 
     /// <summary>Not written: a file of the same name that wasn't generated (use <c>force</c> to overwrite).</summary>
@@ -27,8 +27,17 @@ public enum ScaffoldedFileOutcome
     /// <summary>
     /// A file generated for the same context that this run no longer generates (its object wasn't scaffolded); left alone.
     /// </summary>
-    Stale
+    Stale,
+
+    /// <summary>
+    /// An edited generated file the new code was merged into (with <c>merge</c>): what the new code adds is added, the
+    /// file's own code is kept.
+    /// </summary>
+    Merged
 }
+
+/// <summary>A file's outcome, with what a merge added and what the file has that the new code doesn't.</summary>
+internal sealed record ScaffoldedFileResult(string Path, ScaffoldedFileOutcome Outcome, IReadOnlyList<string> Added, IReadOnlyList<string> NotRegenerated);
 
 /// <summary>Writing scaffolded files so that regenerating never loses edits.</summary>
 /// <remarks>
@@ -97,45 +106,93 @@ public static class SalesforceScaffoldedFiles
 
     /// <summary>
     /// Writes the files to <paramref name="directory"/>: new files, and generated files nobody edited since. Edited or
-    /// hand-written files of the same name are replaced only with <paramref name="force"/>; while any is kept, nothing is
-    /// written, unless <paramref name="writePartially"/>. Generated files of the same context in the directory that
-    /// aren't among <paramref name="files"/> are reported as stale, not deleted.
+    /// hand-written files of the same name are replaced only with <paramref name="force"/>; with <paramref name="merge"/>,
+    /// the new code is merged into edited generated files instead (see <see cref="ScaffoldedFileOutcome.Merged"/>). While
+    /// any file is kept, nothing is written, unless <paramref name="writePartially"/>. Generated files of the same context
+    /// in the directory that aren't among <paramref name="files"/> are reported as stale, not deleted.
     /// </summary>
     public static async Task<IReadOnlyList<(string Path, ScaffoldedFileOutcome Outcome)>> WriteAsync(
         IReadOnlyList<ScaffoldedFile> files,
         string directory,
         bool force = false,
         bool writePartially = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool merge = false)
+        => (await WriteWithDetailsAsync(files, directory, force, writePartially, merge, cancellationToken).ConfigureAwait(false))
+            .Select(r => (r.Path, r.Outcome)).ToList();
+
+    /// <inheritdoc cref="WriteAsync"/>
+    internal static async Task<IReadOnlyList<ScaffoldedFileResult>> WriteWithDetailsAsync(
+        IReadOnlyList<ScaffoldedFile> files,
+        string directory,
+        bool force,
+        bool writePartially,
+        bool merge,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
 
+        var existingFiles = new Dictionary<string, string>();
+        foreach (var file in files)
+        {
+            var path = Path.Combine(directory, file.FileName);
+            if (File.Exists(path))
+            {
+                existingFiles[path] = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        // The members this run adds to each class (new ones in every file, in any file): their configuration lines are
+        // merged into an edited context.
+        var addedMembers = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+        if (merge)
+        {
+            foreach (var file in files)
+            {
+                existingFiles.TryGetValue(Path.Combine(directory, file.FileName), out var before);
+                var earlier = before == null ? new Dictionary<string, IReadOnlySet<string>>() : ScaffoldedCodeMerger.MemberNames(before);
+                foreach (var (type, members) in ScaffoldedCodeMerger.MemberNames(file.Content))
+                {
+                    addedMembers[type] = members.Except(earlier.GetValueOrDefault(type) ?? new HashSet<string>()).ToHashSet(StringComparer.Ordinal);
+                }
+            }
+        }
+
         // Decide first, then write: a kept file holds everything back unless partial writes are wanted.
-        var results = new List<(string Path, ScaffoldedFileOutcome Outcome, string Content)>();
+        var results = new List<(string Path, ScaffoldedFileOutcome Outcome, string Content, IReadOnlyList<string> Added, IReadOnlyList<string> NotRegenerated)>();
         foreach (var file in files)
         {
             var path = Path.Combine(directory, file.FileName);
             var outcome = ScaffoldedFileOutcome.Written;
-            if (File.Exists(path))
+            var content = file.Content;
+            IReadOnlyList<string> added = [], notRegenerated = [];
+            if (existingFiles.TryGetValue(path, out var existing))
             {
-                var existing = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
                 var (generated, edited) = Inspect(existing);
                 outcome = Normalize(existing) == Normalize(file.Content) ? ScaffoldedFileOutcome.Unchanged
                     : force ? ScaffoldedFileOutcome.Written
                     : !generated ? ScaffoldedFileOutcome.SkippedNotGenerated
                     : edited ? ScaffoldedFileOutcome.SkippedEdited
                     : ScaffoldedFileOutcome.Written;
+
+                // Merged: kept as it is where it doesn't parse, and unchanged where the new code adds nothing.
+                if (outcome == ScaffoldedFileOutcome.SkippedEdited && merge
+                    && ScaffoldedCodeMerger.Merge(existing, file.Content, addedMembers) is { } merged)
+                {
+                    (content, added, notRegenerated) = (merged.Content, merged.Added, merged.NotRegenerated);
+                    outcome = merged.Added.Count == 0 ? ScaffoldedFileOutcome.Unchanged : ScaffoldedFileOutcome.Merged;
+                }
             }
 
-            results.Add((path, outcome, file.Content));
+            results.Add((path, outcome, content, added, notRegenerated));
         }
 
         var held = !writePartially && results.Any(r => r.Outcome is ScaffoldedFileOutcome.SkippedEdited or ScaffoldedFileOutcome.SkippedNotGenerated);
         Directory.CreateDirectory(directory);
         for (var i = 0; i < results.Count; i++)
         {
-            if (results[i].Outcome != ScaffoldedFileOutcome.Written)
+            if (results[i].Outcome is not (ScaffoldedFileOutcome.Written or ScaffoldedFileOutcome.Merged))
             {
                 continue;
             }
@@ -155,17 +212,17 @@ public static class SalesforceScaffoldedFiles
         // Only files of the same context: another context's files in the same directory aren't stale.
         var context = files.Select(f => ContextOf(f.Content)).FirstOrDefault(c => c != null);
         var names = new HashSet<string>(files.Select(f => Path.GetFullPath(Path.Combine(directory, f.FileName))), StringComparer.OrdinalIgnoreCase);
-        var stale = new List<(string, ScaffoldedFileOutcome)>();
+        var stale = new List<ScaffoldedFileResult>();
         foreach (var path in Directory.EnumerateFiles(directory, "*.cs").Where(p => !names.Contains(Path.GetFullPath(p))).Order(StringComparer.Ordinal))
         {
             var content = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
             if (context != null && Inspect(content).Generated && ContextOf(content) == context)
             {
-                stale.Add((path, ScaffoldedFileOutcome.Stale));
+                stale.Add(new ScaffoldedFileResult(path, ScaffoldedFileOutcome.Stale, [], []));
             }
         }
 
-        return results.Select(r => (r.Path, r.Outcome)).Concat(stale).ToList();
+        return results.Select(r => new ScaffoldedFileResult(r.Path, r.Outcome, r.Added, r.NotRegenerated)).Concat(stale).ToList();
     }
 
     /// <summary>The content without its hash line.</summary>
