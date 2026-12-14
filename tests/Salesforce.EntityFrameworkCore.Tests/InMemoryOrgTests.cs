@@ -1,0 +1,251 @@
+using Microsoft.EntityFrameworkCore;
+using Salesforce.EntityFrameworkCore.Testing;
+
+namespace Salesforce.EntityFrameworkCore.Tests;
+
+/// <summary>The in-memory org (Sussman.EntityFrameworkCore.Salesforce.Testing): queries and saves without an org.</summary>
+public class InMemoryOrgTests
+{
+    private readonly InMemorySalesforceOrg _org = new(new DateTime(2026, 6, 15, 12, 0, 0, DateTimeKind.Utc));
+
+    private CrmContext CreateContext() => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org).Options);
+
+    [Fact]
+    public async Task Seeded_records_are_queried_with_SOQL_semantics()
+    {
+        var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["Industry"] = "Energy", ["AnnualRevenue"] = 500m });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Globex", ["Industry"] = "energy", ["AnnualRevenue"] = 1500m });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Initech", ["Industry"] = null });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = acme, ["Interests__c"] = "Golf;Tennis" });
+        await using var context = CreateContext();
+
+        // Text compares case-insensitively; a range comparison with null is false; nulls sort first.
+        Assert.Equal(["Acme", "Globex"], await context.Accounts.Where(a => a.Industry == "ENERGY").OrderBy(a => a.Name).Select(a => a.Name).ToListAsync());
+        Assert.Equal(["Globex"], await context.Accounts.Where(a => a.AnnualRevenue > 1000).Select(a => a.Name).ToListAsync());
+        Assert.Equal(["Initech", "Acme"], await context.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name).Take(2).Select(a => a.Name).ToListAsync());
+
+        // Parent paths, child collections, aggregates, multi-select picklists.
+        Assert.Equal("Acme", await context.Contacts.Select(c => c.Account!.Name).SingleAsync());
+        var withContacts = await context.Accounts.Where(a => a.Contacts.Any()).Select(a => new { a.Name, Names = a.Contacts.Select(c => c.LastName).ToList() }).SingleAsync();
+        Assert.Equal("Acme", withContacts.Name);
+        Assert.Equal(["Doe"], withContacts.Names);
+        Assert.Equal(2000m, await context.Accounts.SumAsync(a => a.AnnualRevenue));
+        Assert.Equal(2, await context.Accounts.CountAsync(a => a.Industry != null));
+        Assert.Equal(1, await context.Contacts.CountAsync(c => c.Interests.Contains("Tennis")));
+        Assert.Equal(
+            [("energy", 2)],
+            (await context.Accounts.Where(a => a.Industry != null).GroupBy(a => a.Industry).Select(g => new { g.Key, Count = g.Count() }).ToListAsync())
+            .Select(g => (g.Key!.ToLowerInvariant(), g.Count)));
+    }
+
+    [Fact]
+    public async Task Saves_are_atomic_and_read_back_Ids_and_audit_fields()
+    {
+        await using var context = CreateContext();
+        var account = new Account { Name = "Acme" };
+        account.Contacts.Add(new Contact { LastName = "Doe" });
+        account.Contacts.Add(new Contact { LastName = "Roe" });
+        context.Accounts.Add(account);
+
+        Assert.Equal(3, await context.SaveChangesAsync());
+
+        Assert.StartsWith("001", account.Id);
+        Assert.All(account.Contacts, c => Assert.Equal(account.Id, c.AccountId));
+        Assert.Equal(new DateTime(2026, 6, 15, 12, 0, 1, DateTimeKind.Utc), account.LastModifiedDate);
+        Assert.Equal(2, _org.Records("Contact").Count);
+
+        // A record a rule rejects fails the request: nothing in it is saved.
+        _org.AddValidationRule("Contact", c => c["Email"] is string email && !email.Contains('@') ? "Email isn't valid" : null);
+        context.Contacts.Add(new Contact { LastName = "Valid", AccountId = account.Id });
+        context.Contacts.Add(new Contact { LastName = "Invalid", Email = "nope", AccountId = account.Id });
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        Assert.Contains("FIELD_CUSTOM_VALIDATION_EXCEPTION: Email isn't valid", error.Message);
+        Assert.Equal(2, _org.Records("Contact").Count);
+    }
+
+    [Fact]
+    public async Task A_record_changed_since_it_was_read_is_a_concurrency_conflict()
+    {
+        var id = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        await using var first = CreateContext();
+        await using var second = CreateContext();
+        var mine = await first.Accounts.SingleAsync(a => a.Id == id);
+        var theirs = await second.Accounts.SingleAsync(a => a.Id == id);
+
+        theirs.Name = "Acme (theirs)";
+        await second.SaveChangesAsync();
+
+        mine.Name = "Acme (mine)";
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => first.SaveChangesAsync());
+        Assert.Equal("Acme (theirs)", _org.Find(id)!["Name"]);
+
+        // Deleting it is checked too; once reloaded, it goes through.
+        first.Accounts.Remove(mine);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => first.SaveChangesAsync());
+        await first.Entry(mine).ReloadAsync();
+        first.Accounts.Remove(mine);
+        await first.SaveChangesAsync();
+        Assert.Null(_org.Find(id));
+    }
+
+    [Fact]
+    public async Task Set_based_updates_deletes_upserts_and_large_saves_work()
+    {
+        await using var context = CreateContext();
+        context.Accounts.AddRange(Enumerable.Range(0, 40).Select(i => new Account { Name = $"A{i:00}", Industry = i % 2 == 0 ? "Energy" : "Media" }));
+        await context.SaveChangesAsync();
+        Assert.Equal(40, _org.Records("Account").Count);
+
+        Assert.Equal(20, await context.Accounts.Where(a => a.Industry == "Media").ExecuteUpdateAsync(s => s.SetProperty(a => a.Industry, "Broadcasting")));
+        Assert.Equal(20, await context.Accounts.CountAsync(a => a.Industry == "Broadcasting"));
+        Assert.Equal(20, await context.Accounts.Where(a => a.Industry == "Broadcasting").ExecuteDeleteAsync());
+        Assert.Equal(20, _org.Records("Account").Count);
+
+        // Upsert by external Id: created, then updated in place.
+        context.Accounts.Upsert(new Account { ExternalKey = "EXT-1", Name = "Upserted" });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        context.Accounts.Upsert(new Account { ExternalKey = "EXT-1", Name = "Upserted again" });
+        await context.SaveChangesAsync();
+        Assert.Equal("Upserted again", Assert.Single(_org.Records("Account"), r => (string?)r.GetValueOrDefault("External_Key__c") == "EXT-1")["Name"]);
+    }
+
+    [Fact]
+    public void Record_types_and_synchronous_calls_work()
+    {
+        _org.AddRecordType("Account", "Partner");
+        using var context = CreateContext();
+        context.Add(new PartnerAccount { Name = "Partner Co" });
+        context.Add(new Account { Name = "Plain Co" });
+        context.SaveChanges();
+
+        Assert.Equal(["Partner Co"], context.Accounts.OfType<PartnerAccount>().Select(a => a.Name).ToList());
+        Assert.Equal(2, context.Accounts.Count());
+    }
+
+    [Fact]
+    public async Task Includes_paging_and_dates_are_evaluated()
+    {
+        await using (var setup = CreateContext())
+        {
+            setup.Accounts.AddRange(Enumerable.Range(0, 5).Select(i => new Account { Name = $"A{i}", Contacts = [new Contact { LastName = $"C{i}" }] }));
+            await setup.SaveChangesAsync();
+        }
+
+        await using var context = CreateContext();
+        var accounts = await context.Accounts.Include(a => a.Contacts).OrderBy(a => a.Name).Skip(1).Take(2).ToListAsync();
+        Assert.Equal(["A1", "A2"], accounts.Select(a => a.Name));
+        Assert.Equal(["C1"], accounts[0].Contacts.Select(c => c.LastName));
+
+        var contact = await context.Contacts.Include(c => c.Account).SingleAsync(c => c.LastName == "C4");
+        Assert.Equal("A4", contact.Account!.Name);
+
+        // Audit fields are on the org's clock (here 2026-06-15): THIS_YEAR matches, LAST_YEAR doesn't.
+        Assert.Equal(5, await context.Accounts.CountAsync(a => a.LastModifiedDate == EF.Functions.DateLiteral("THIS_YEAR")));
+        Assert.Equal(0, await context.Accounts.CountAsync(a => a.LastModifiedDate == EF.Functions.DateLiteral("LAST_YEAR")));
+        var since = new DateTime(2026, 6, 15, 12, 0, 3, DateTimeKind.Utc);
+        Assert.Equal(_org.Records("Account").Count(r => DateTime.Parse((string)r["LastModifiedDate"]!).ToUniversalTime() > since),
+            await context.Accounts.CountAsync(a => a.LastModifiedDate > since));
+    }
+
+    [Fact]
+    public async Task Failed_requests_leave_nothing_behind_and_don_t_move_the_clock()
+    {
+        // A rule reading a field the record doesn't have sees null.
+        _org.AddValidationRule("Contact", c => c["Email"] is null ? "Email is required" : null);
+        var client = _org.Client;
+
+        await Assert.ThrowsAsync<Salesforce.SalesforceApiException>(() => client.CreateAsync("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe" }));
+        var id = await client.CreateAsync("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        Assert.Equal("2026-06-15T12:00:01.000+0000", _org.Find(id)!["CreatedDate"]);
+
+        // A rule that throws (not a save failure) still rolls the request back.
+        _org.AddValidationRule("Lead", _ => throw new InvalidOperationException("broken rule"));
+        await using var context = CreateContext();
+        context.Accounts.Add(new Account { Name = "Rolled back" });
+        context.Add(new Lead { LastName = "X" });
+        await Assert.ThrowsAnyAsync<Exception>(() => context.SaveChangesAsync());
+        Assert.DoesNotContain(_org.Records("Account"), r => (string?)r["Name"] == "Rolled back");
+
+        // Audit fields can't be written, whatever their case.
+        await client.UpdateAsync("Account", id, new Dictionary<string, object?> { ["createdDate"] = "2000-01-01T00:00:00.000+0000" });
+        Assert.Equal("2026-06-15T12:00:01.000+0000", _org.Find(id)!["CreatedDate"]);
+    }
+
+    [Fact]
+    public async Task NEXT_N_DAYS_starts_tomorrow_as_in_Salesforce()
+    {
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Today", ["CloseDate"] = "2026-06-15" });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Tomorrow", ["CloseDate"] = "2026-06-16" });
+        await using var context = CreateContext();
+
+        Assert.Equal(["Tomorrow"], await context.Opportunities.Where(o => o.CloseDate == EF.Functions.DateLiteral("NEXT_N_DAYS:7")).Select(o => o.Name).ToListAsync());
+        Assert.Equal(["Today"], await context.Opportunities.Where(o => o.CloseDate == EF.Functions.DateLiteral("TODAY")).Select(o => o.Name).ToListAsync());
+    }
+
+    [Fact]
+    public async Task What_the_org_doesn_t_model_fails_clearly()
+    {
+        await using var context = CreateContext();
+
+        Assert.Contains("FromSoql queries can't be evaluated by the in-memory org",
+            (await Assert.ThrowsAsync<NotSupportedException>(() => context.Accounts.FromSoql($"SELECT Id FROM Account").ToListAsync())).Message);
+        Assert.Contains("isn't available in the in-memory Salesforce org",
+            (await Assert.ThrowsAsync<NotSupportedException>(() => context.Database.ValidateSalesforceModelAsync())).Message);
+    }
+
+    private class CrmContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Account> Accounts => Set<Account>();
+        public DbSet<Contact> Contacts => Set<Contact>();
+        public DbSet<Opportunity> Opportunities => Set<Opportunity>();
+        public DbSet<Lead> Leads => Set<Lead>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Account>(b =>
+            {
+                b.Property(a => a.LastModifiedDate).IsConcurrencyToken();
+                b.Property(a => a.ExternalKey).HasSalesforceFieldName("External_Key__c").IsSalesforceExternalId();
+            });
+            modelBuilder.Entity<PartnerAccount>().HasSalesforceRecordType("Partner");
+            modelBuilder.Entity<Contact>().Property(c => c.Interests).HasSalesforceFieldName("Interests__c");
+        }
+    }
+
+    private class Account
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? Industry { get; set; }
+        public decimal? AnnualRevenue { get; set; }
+        public string? ExternalKey { get; set; }
+        public DateTime LastModifiedDate { get; set; }
+        public List<Contact> Contacts { get; set; } = [];
+    }
+
+    private class PartnerAccount : Account;
+
+    private class Opportunity
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public DateTime? CloseDate { get; set; }
+    }
+
+    private class Lead
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+    }
+
+    private class Contact
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public string? Email { get; set; }
+        public string[] Interests { get; set; } = [];
+        public string? AccountId { get; set; }
+        public Account? Account { get; set; }
+    }
+}
