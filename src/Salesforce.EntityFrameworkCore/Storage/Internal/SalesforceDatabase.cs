@@ -184,6 +184,39 @@ public class SalesforceDatabase(
             groups = batches.Select(b => new SaveGroup(SaveKind.Composite, b)).ToList();
         }
 
+        // UseMultipartUploadsForBinaryContent(n): large binary content goes in multipart requests of its own, where the
+        // plan has it (the requests around it split, in order).
+        if (options?.MultipartBinaryThreshold is { } minimumBytes)
+        {
+            groups = groups.SelectMany(g => g.Kind is SaveKind.Composite or SaveKind.Graph ? SplitMultipart(g, minimumBytes) : [g]).ToList();
+        }
+
+        IEnumerable<SaveGroup> SplitMultipart(SaveGroup group, int minimumBytes)
+        {
+            var rest = new List<IUpdateEntry>();
+            foreach (var entry in group.Entries)
+            {
+                if (MultipartBinary(entry, minimumBytes) == null)
+                {
+                    rest.Add(entry);
+                    continue;
+                }
+
+                if (rest.Count > 0)
+                {
+                    yield return group with { Entries = rest };
+                    rest = [];
+                }
+
+                yield return new SaveGroup(SaveKind.Multipart, [entry]);
+            }
+
+            if (rest.Count > 0)
+            {
+                yield return group with { Entries = rest };
+            }
+        }
+
         if (groups.Count > 1)
         {
             updateLogger.SaveSpansMultipleRequests(ordered.Count, groups.Count);
@@ -233,6 +266,7 @@ public class SalesforceDatabase(
                 {
                     SaveKind.Composite or SaveKind.Graph => SaveBatchAsync(group.Entries, group.Kind == SaveKind.Graph),
                     SaveKind.BulkCreate or SaveKind.BulkUpdate or SaveKind.BulkDelete => SaveBulkAsync(group),
+                    SaveKind.Multipart => SaveMultipartAsync(group.Entries.Single()),
                     _ => SaveCollectionAsync(group)
                 }).ConfigureAwait(false);
             }
@@ -356,6 +390,55 @@ public class SalesforceDatabase(
             {
                 upsertTracker.Unmark(operation.Entry);
             }
+        }
+
+        // One record whose binary content is sent as a file, in a multipart request (an insert, or an update of the content).
+        async Task SaveMultipartAsync(IUpdateEntry entry)
+        {
+            var saved = savedEntries.Count;
+            var binary = MultipartBinary(entry, 0)!;
+            var batch = CreateOperations([entry], referenceEarlierInserts: false);
+            var operation = batch.Single();
+            var fieldName = binary.GetSalesforceFieldName();
+            var fields = operation.Fields.Where(f => f.Key != fieldName).ToDictionary(f => f.Key, f => f.Value);
+            var content = (byte[])entry.GetCurrentValue(binary)!;
+
+            // The file's name: a ContentVersion's PathOnClient, a record's Name, or the field's.
+            var fileName = (entry.EntityType.GetFlattenedProperties()
+                               .Where(p => p.GetSalesforceFieldName() is "PathOnClient" or "Name")
+                               .OrderBy(p => p.GetSalesforceFieldName() == "PathOnClient" ? 0 : 1)
+                               .Select(p => entry.GetCurrentValue(p) as string)
+                               .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)))
+                           ?? fieldName;
+
+            string? id;
+            var stopwatch = Stopwatch.StartNew();
+            try
+            {
+                using var stream = new MemoryStream(content, writable: false);
+                id = operation.State == EntityState.Added
+                    ? await RunAsync(ct => salesforceClient.CreateWithBlobAsync(operation.ObjectName, fields, fieldName, stream, fileName, ct), null)
+                        .ConfigureAwait(false)
+                    : await RunAsync(async ct =>
+                        {
+                            await salesforceClient.UpdateWithBlobAsync(operation.ObjectName, operation.Id!, fields, fieldName, stream, fileName, ct).ConfigureAwait(false);
+                            return operation.Id;
+                        }, null)
+                        .ConfigureAwait(false);
+            }
+            catch (SalesforceApiException e)
+            {
+                throw new DbUpdateException($"Saving changes to Salesforce failed: {e.Message}{EarlierChangesNote(saved)}", e, [entry]);
+            }
+
+            commandLogger.ExecutedSave(batch.Select(o => o.Describe(commandLogger.ShouldLogSensitiveData())).ToList(), stopwatch.Elapsed);
+
+            var resultsById = new Dictionary<string, SalesforceCompositeSubresponse>
+            {
+                [operation.Write.ReferenceId] = ToSubresponse(operation, new SalesforceRecordResult(id, true, []))
+            };
+            await RefreshAsync(batch, resultsById).ConfigureAwait(false);
+            Complete(batch, resultsById);
         }
 
         async Task SaveCollectionAsync(SaveGroup group)
@@ -687,12 +770,13 @@ public class SalesforceDatabase(
             => RunAsync(ct => salesforceClient.DeleteRecordsAsync(ids, allOrNone: true, ct), (c, ct) => c.DeleteRecords(ids, allOrNone: true, ct));
 
         // Synchronous SaveChanges uses synchronous I/O when the client supports it (see SalesforceCalls).
-        Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> call, Func<ISalesforceSyncClient, CancellationToken, T> syncCall)
+        Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> call, Func<ISalesforceSyncClient, CancellationToken, T>? syncCall)
             => SalesforceCalls.RunAsync(salesforceClient, async, call, syncCall, cancellationToken);
     }
 
     private enum SaveKind
     {
+        Multipart,
         Composite,
         Graph,
         CollectionCreate,
@@ -975,6 +1059,30 @@ public class SalesforceDatabase(
         }
 
         return ordered.Where(e => e.EntityState != EntityState.Deleted).Select(e => Depth(e, 0)).DefaultIfEmpty(0).Max();
+    }
+
+    /// <summary>
+    /// The binary property whose content an entry sends in a multipart request (an insert or an update of the content):
+    /// the only binary content it writes, of at least <paramref name="minimumBytes"/>. Not for upserts, replaced records
+    /// or concurrency-checked updates, which stay in composite requests.
+    /// </summary>
+    private IProperty? MultipartBinary(IUpdateEntry entry, int minimumBytes)
+    {
+        var updated = entry.EntityState switch
+        {
+            EntityState.Added when !IsReplacement(entry) && !upsertTracker.IsMarked(entry) => false,
+            EntityState.Modified when entry.SharedIdentityEntry == null && GetConcurrencyHeaders(entry) == null => true,
+            _ => (bool?)null
+        };
+        if (updated == null)
+        {
+            return null;
+        }
+
+        var written = entry.EntityType.GetProperties()
+            .Where(p => p.ClrType == typeof(byte[]) && entry.GetCurrentValue(p) != null && (!updated.Value || entry.IsModified(p)))
+            .ToList();
+        return written is [var binary] && ((byte[])entry.GetCurrentValue(binary)!).Length >= minimumBytes ? binary : null;
     }
 
     /// <summary>Whether the save writes binary content (base64 in the request).</summary>

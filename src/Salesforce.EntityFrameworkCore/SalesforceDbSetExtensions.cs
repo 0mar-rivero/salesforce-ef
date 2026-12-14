@@ -178,6 +178,89 @@ public static class SalesforceDbSetExtensions
         }
     }
 
+    /// <summary>
+    /// Replaces the content of an existing record's binary field from a stream, sent as a multipart request (files up to
+    /// 2 GB), e.g. <c>await context.Attachments.UpdateBinaryAsync(id, a =&gt; a.Body, file, "q3.pdf")</c>. The record is
+    /// updated immediately (not by <c>SaveChanges</c>); if it's tracked, its store-generated values (e.g. a
+    /// <c>LastModifiedDate</c> concurrency token) are read back, so saving it later doesn't see a conflict.
+    /// </summary>
+    /// <remarks>
+    /// A ContentVersion's <c>VersionData</c> can't be replaced (Salesforce refuses it): a file's new content is a new
+    /// ContentVersion with its ContentDocumentId, added with <see cref="AddWithBinaryAsync{TEntity}"/>. The stream is read
+    /// once; a failed upload can't be retried with the same stream.
+    /// </remarks>
+    public static async Task UpdateBinaryAsync<TEntity>(
+        this DbSet<TEntity> set,
+        string id,
+        Expression<Func<TEntity, byte[]?>> property,
+        Stream content,
+        string fileName,
+        CancellationToken cancellationToken = default)
+        where TEntity : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
+        var entityType = set.EntityType;
+        var binary = FindBinaryProperty(entityType, property);
+        var objectName = entityType.GetSalesforceObjectName();
+        if (string.Equals(objectName, "ContentVersion", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "A ContentVersion's content can't be replaced: add a new ContentVersion with the file's ContentDocumentId "
+                + "(AddWithBinaryAsync), which becomes its latest version.");
+        }
+
+        var client = set.GetService<ISalesforceClient>();
+        await client.UpdateWithBlobAsync(objectName, id, new Dictionary<string, object?>(), binary.GetSalesforceFieldName(), content, fileName, cancellationToken)
+            .ConfigureAwait(false);
+
+        // A tracked copy: its store-generated values (LastModifiedDate, ...) changed with the record.
+        var keyProperty = entityType.FindPrimaryKey()?.Properties is [var key] ? key : null;
+        var tracked = keyProperty == null
+            ? null
+            : set.Local.FirstOrDefault(e => string.Equals(set.Entry(e).Property(keyProperty.Name).CurrentValue as string, id, StringComparison.Ordinal));
+        var generated = entityType.GetFlattenedProperties()
+            .Where(p => p != keyProperty && p.DeclaringType is IEntityType && (p.ValueGenerated & ValueGenerated.OnUpdate) != 0 && !p.GetSalesforceFieldName().Contains('.'))
+            .ToList();
+        if (tracked == null || generated.Count == 0)
+        {
+            return;
+        }
+
+        var record = (await client.RetrieveRecordsAsync(objectName, [id], generated.Select(p => p.GetSalesforceFieldName()).ToList(), cancellationToken)
+            .ConfigureAwait(false)).FirstOrDefault();
+        if (record.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return;
+        }
+
+        var entry = set.Entry(tracked);
+        foreach (var field in generated)
+        {
+            if (record.TryGetProperty(field.GetSalesforceFieldName(), out _))
+            {
+                var read = Storage.Internal.SalesforceValueReader.ReadField(record, Query.Expressions.SoqlExpression.CreateField(field));
+                if (read != null && field.GetTypeMapping().Converter is { } converter)
+                {
+                    read = converter.ConvertFromProvider(read);
+                }
+
+                // The record's value now; a value changed in memory (not yet saved) stays as it is.
+                var member = entry.Property(field.Name);
+                var modified = member.IsModified;
+                if (!modified)
+                {
+                    member.CurrentValue = read;
+                }
+
+                member.OriginalValue = read;
+                member.IsModified = modified;
+            }
+        }
+    }
+
     private static IProperty FindBinaryProperty<TEntity>(IEntityType entityType, Expression<Func<TEntity, byte[]?>> property)
         => property.Body is MemberExpression { Member: var member } && entityType.FindProperty(member) is { } binary
            && binary.ClrType == typeof(byte[])

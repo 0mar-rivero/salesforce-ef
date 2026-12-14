@@ -1632,6 +1632,74 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Binary_content_is_saved_and_replaced_as_files()
+    {
+        var account = await CreateAccountAsync("files");
+        await using var context = new AttachmentContext(new DbContextOptionsBuilder<AttachmentContext>()
+            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseMultipartUploadsForBinaryContent(minimumBytes: 1024))
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+
+        // SaveChanges: the large file as a file of its own, the small one as base64 in the composite request.
+        var large = new LiveAttachment { Name = "large.bin", ParentId = account.Id, Body = Enumerable.Range(0, 5000).Select(i => (byte)i).ToArray() };
+        var small = new LiveAttachment { Name = "small.txt", ParentId = account.Id, Body = "small"u8.ToArray() };
+        context.AddRange(large, small);
+        Assert.Equal(2, await context.SaveChangesAsync());
+        Assert.All(new[] { large, small }, a => Assert.StartsWith("00P", a.Id));
+        Assert.NotEqual(default, large.LastModifiedDate);
+
+        async Task<byte[]> Download(string id)
+        {
+            await using var stream = await context.Attachments.OpenBinaryAsync(id, a => a.Body);
+            using var copy = new MemoryStream();
+            await stream.CopyToAsync(copy);
+            return copy.ToArray();
+        }
+
+        Assert.Equal(large.Body, await Download(large.Id));
+        Assert.Equal("small"u8.ToArray(), await Download(small.Id));
+
+        // New content of a saved record, through SaveChanges (with a rename) and with UpdateBinaryAsync.
+        large.Name = "renamed.bin";
+        large.Body = Enumerable.Range(0, 3000).Select(i => (byte)(i * 7)).ToArray();
+        await context.SaveChangesAsync();
+        Assert.Equal(large.Body, await Download(large.Id));
+
+        var before = large.LastModifiedDate;
+        await Task.Delay(TimeSpan.FromSeconds(1.5));
+        await context.Attachments.UpdateBinaryAsync(large.Id, a => a.Body, new MemoryStream("streamed"u8.ToArray()), "streamed.txt");
+        Assert.Equal("streamed"u8.ToArray(), await Download(large.Id));
+        Assert.True(large.LastModifiedDate > before);
+
+        // The tracked copy's token was read back: saving it again isn't a conflict.
+        large.Name = "after-stream.txt";
+        large.Body = null;
+        context.Entry(large).Property(a => a.Body).IsModified = false;
+        await context.SaveChangesAsync();
+    }
+
+    private class AttachmentContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LiveAttachment> Attachments => Set<LiveAttachment>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<LiveAttachment>(b =>
+            {
+                b.ToSalesforceObject("Attachment");
+                b.Property(a => a.LastModifiedDate).IsConcurrencyToken();
+            });
+    }
+
+    private class LiveAttachment
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? ParentId { get; set; }
+        public byte[]? Body { get; set; }
+        public DateTime LastModifiedDate { get; set; }
+    }
+
+    [LiveFact]
     public async Task Binary_content_streams_both_ways()
     {
         // Larger than a typical JSON body, sent and read as streams.

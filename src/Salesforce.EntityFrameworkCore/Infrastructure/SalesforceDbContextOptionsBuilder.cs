@@ -50,6 +50,25 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     }
 
     /// <summary>
+    /// Saves binary (<c>byte[]</c>) content of at least <paramref name="minimumBytes"/> in multipart requests of its own
+    /// (a ContentVersion's <c>VersionData</c>, an Attachment's <c>Body</c>) instead of as base64 inside composite requests:
+    /// the file is sent as it is (a third smaller, files up to 2 GB instead of what fits in a JSON request).
+    /// </summary>
+    /// <remarks>
+    /// Each such record is saved in a request of its own, so a save with one isn't atomic as a whole: the records before
+    /// it may be saved when it fails. Records with more than one binary property set, upserts, replaced records and
+    /// concurrency-checked updates stay in composite requests. A ContentVersion's content can't be replaced: add a new
+    /// ContentVersion of its ContentDocumentId.
+    /// </remarks>
+    public virtual SalesforceDbContextOptionsBuilder UseMultipartUploadsForBinaryContent(int minimumBytes = 1024 * 1024)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(minimumBytes);
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithMultipartBinaryThreshold(minimumBytes));
+        return this;
+    }
+
+    /// <summary>
     /// Runs <c>ExecuteUpdate</c>/<c>ExecuteDelete</c> over at least <paramref name="minimumRecords"/> records as Bulk API
     /// 2.0 jobs instead of sObject Collections calls (200 records each): a few jobs instead of thousands of API calls.
     /// Smaller operations, and queries marked with <c>WithBulkApi()</c>, are unaffected by the threshold (the latter always
