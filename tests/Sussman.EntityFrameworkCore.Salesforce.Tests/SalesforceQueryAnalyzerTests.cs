@@ -47,7 +47,7 @@ public class SalesforceQueryAnalyzerTests
         }
         """;
 
-    private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string code, bool otherProvider = false)
+    private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string code, bool otherProvider = false, MetadataReference? extra = null)
     {
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Where(path => Path.GetFileName(path) is var name
@@ -59,10 +59,15 @@ public class SalesforceQueryAnalyzerTests
             .Select(path => MetadataReference.CreateFromFile(path))
             .Append(MetadataReference.CreateFromFile(typeof(DbContext).Assembly.Location))
             .Append(MetadataReference.CreateFromFile(typeof(SalesforceDbContextOptionsExtensions).Assembly.Location))
-            .ToList();
+            .ToList<MetadataReference>();
         if (otherProvider)
         {
             references.Add(MetadataReference.CreateFromFile(typeof(InMemoryDbContextOptionsExtensions).Assembly.Location));
+        }
+
+        if (extra != null)
+        {
+            references.Add(extra);
         }
 
         var compilation = CSharpCompilation.Create("App", [CSharpSyntaxTree.ParseText(Model), CSharpSyntaxTree.ParseText(code)], references,
@@ -105,6 +110,17 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => Math.Abs(a.NumberOfEmployees) > 3).ToList();", "SFEF102", "math functions")]
     [InlineData("await context.Accounts.AnyAsync(a => (a.Site == null ? a.Name : a.Site) == \"x\");", "SFEF102", "conditional")]
     [InlineData("context.Set<Account>().Where(a => a.Name == a.Site).ToList();", "SFEF102", "another field")]
+    [InlineData("context.Accounts.Where(a => a.Name + \" \" + a.Site == \"x\").ToList();", "SFEF102", "concatenation")]
+    [InlineData("context.Accounts.Where(a => a.Name!.ToLower().Contains(\"acme\")).ToList();", "SFEF102", "without ToLower()")]
+    [InlineData("context.Accounts.Where(a => a.Name!.Equals(a.Site)).ToList();", "SFEF102", "another field")]
+    [InlineData("context.Accounts.Where(a => (a.Name ?? a.Site) == \"x\").ToList();", "SFEF102", "?? between fields")]
+    [InlineData("context.Accounts.All(a => a.Name != null);", "SFEF101", "All can't be translated")]
+    [InlineData("context.Accounts.Select(a => a.Id).Contains(\"001\");", "SFEF101", "Contains can't be translated")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Take(10).Last();", "SFEF103", "after Skip or Take")]
+    [InlineData("context.Accounts.ElementAt(5);", "SFEF103", "ElementAt needs an order")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site, a => a.Name).ToList();", "SFEF101", "can't return groups")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Where(g => g.Count() > 1).ToList();", "SFEF101", "can't return groups")]
+    [InlineData("foreach (var g in context.Accounts.GroupBy(a => a.Site)) { }", "SFEF101", "can't return groups")]
     public async Task Untranslatable_LINQ_is_flagged(string query, string id, string message)
     {
         var diagnostic = Assert.Single(await AnalyzeAsync(Query(query)));
@@ -124,6 +140,9 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => a.AnnualRevenue > 1000 * 2).ToList();")]
     [InlineData("context.Accounts.AsEnumerable().Reverse().ToList();")]
     [InlineData("context.Accounts.ToList().Where(a => a.Name == a.Site).ToList();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).ElementAt(2);")]
+    [InlineData("context.Accounts.Where(a => ids.Contains(a.Id) && a.Name!.Contains(\"x\")).ToList();")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Where(g => g.Count() > 1).Select(g => g.Key).ToList();")]
     public async Task Translatable_and_client_LINQ_is_left_alone(string query)
         => Assert.Empty(await AnalyzeAsync(Query(query)));
 
@@ -137,13 +156,46 @@ public class SalesforceQueryAnalyzerTests
             """), otherProvider: true);
 
         Assert.Equal(["SFEF101"], diagnostics.Select(d => d.Id));
+        Assert.Contains("context.Accounts.Reverse()", diagnostics[0].Location.SourceTree!.ToString().Substring(diagnostics[0].Location.SourceSpan.Start - 17, 30));
 
-        // Registered for Salesforce in the project (AddDbContext<T>(o => o.UseSalesforce())): checked too.
+        // Registered for Salesforce in the project (AddDbContext<T>(o => o.UseSalesforce())): checked too (at the end of the build).
         var registered = await AnalyzeAsync(Query("""
             other.Accounts.Reverse().ToList();
             new ServiceCollection().AddDbContext<OtherContext>(o => o.UseSalesforce());
             """), otherProvider: true);
         Assert.Equal(["SFEF101"], registered.Select(d => d.Id));
-        Assert.Contains("context.Accounts.Reverse()", diagnostics[0].Location.SourceTree!.ToString().Substring(diagnostics[0].Location.SourceSpan.Start - 17, 30));
+
+        // AddDbContext<TService, TImplementation>: the implementation's type, not the service's.
+        var implementation = await AnalyzeAsync(Query("""
+            other.Accounts.Reverse().ToList();
+            context.Accounts.Reverse().ToList();
+            new ServiceCollection().AddDbContext<DbContext, OtherContext>(o => o.UseSalesforce());
+            """), otherProvider: true);
+        Assert.Equal(2, implementation.Length);   // OtherContext (registered) and CrmContext (its OnConfiguring)
+    }
+
+    [Fact]
+    public async Task Any_other_provider_is_recognized_by_its_Use_method()
+    {
+        // A provider the analyzer doesn't know by name: an assembly with a Use* extension of DbContextOptionsBuilder.
+        var provider = CSharpCompilation.Create("Acme.EntityFrameworkCore.Spanner",
+            [CSharpSyntaxTree.ParseText("""
+                namespace Microsoft.EntityFrameworkCore;
+                public static class AcmeSpannerExtensions
+                {
+                    public static DbContextOptionsBuilder UseAcmeSpanner(this DbContextOptionsBuilder builder) => builder;
+                }
+                """)],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location), MetadataReference.CreateFromFile(typeof(DbContext).Assembly.Location),
+             ..((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator).Where(p => Path.GetFileName(p) is "System.Runtime.dll" or "netstandard.dll").Select(p => MetadataReference.CreateFromFile(p))],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var image = new MemoryStream();
+        var emitted = provider.Emit(image);
+        Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+
+        var diagnostics = await AnalyzeAsync(Query("other.Accounts.Reverse().ToList();"), extra: MetadataReference.CreateFromImage(image.ToArray()));
+
+        // OtherContext could be that provider's: not checked.
+        Assert.Empty(diagnostics);
     }
 }
