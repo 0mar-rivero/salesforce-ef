@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v4
         if: steps.secrets.outputs.configured == 'true'
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         if: steps.secrets.outputs.configured == 'true'
         with:
           dotnet-version: |
