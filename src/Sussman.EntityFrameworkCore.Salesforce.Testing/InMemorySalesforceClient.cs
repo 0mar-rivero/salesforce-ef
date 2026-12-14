@@ -41,6 +41,29 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
             }
         }
 
+        // Recently viewed records (GetRecentlyViewedAsync): those with a LastViewedDate, last viewed first.
+        if (RecentlyViewedQuery().Match(soql) is { Success: true } recent)
+        {
+            lock (Org.Lock)
+            {
+                var type = recent.Groups["type"].Success ? recent.Groups["type"].Value : null;
+                var records = Org.AllRecords()
+                    .Where(r => r["LastViewedDate"] is JsonValue && (type == null || string.Equals(r.ObjectName, type, StringComparison.OrdinalIgnoreCase)))
+                    .OrderByDescending(r => r["LastViewedDate"]!.GetValue<string>(), StringComparer.Ordinal)
+                    .Take(int.Parse(recent.Groups["limit"].Value, System.Globalization.CultureInfo.InvariantCulture))
+                    .Select(r => Serialize(new JsonObject
+                    {
+                        ["attributes"] = new JsonObject { ["type"] = "RecentlyViewed" },
+                        ["Id"] = r.Id,
+                        ["Name"] = r["Name"]?.DeepClone() ?? $"{r["FirstName"]?.GetValue<string>()} {r["LastName"]?.GetValue<string>()}".Trim(),
+                        ["Type"] = r.ObjectName,
+                        ["LastViewedDate"] = r["LastViewedDate"]!.DeepClone()
+                    }))
+                    .ToList();
+                return Task.FromResult(new SalesforceQueryResult(records.Count, true, null, records));
+            }
+        }
+
         // A record's files (GetFilesAsync).
         if (FilesQuery().Match(soql) is { Success: true } files)
         {
@@ -101,6 +124,24 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
 
     public Task<IReadOnlyList<SalesforceObjectSummary>> DescribeGlobalAsync(CancellationToken cancellationToken = default)
         => Unsupported<IReadOnlyList<SalesforceObjectSummary>>("Describe");
+
+    public Task<IReadOnlyDictionary<string, long>> GetRecordCountsAsync(IReadOnlyList<string>? objectNames = null, CancellationToken cancellationToken = default)
+    {
+        if (objectNames != null && (objectNames.Count == 0 || objectNames.Any(string.IsNullOrWhiteSpace)))
+        {
+            throw new ArgumentException("Name the objects to count (or pass null for all).", nameof(objectNames));
+        }
+
+        lock (Org.Lock)
+        {
+            var counts = Org.AllRecords().GroupBy(r => r.ObjectName, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => (long)g.Count(), StringComparer.OrdinalIgnoreCase);
+            IReadOnlyDictionary<string, long> result = objectNames == null
+                ? counts
+                : objectNames.ToDictionary(o => o, o => counts.GetValueOrDefault(o), StringComparer.OrdinalIgnoreCase);
+            return Task.FromResult(result);
+        }
+    }
 
     public Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyDictionary<string, SalesforceOrgLimit>>(new Dictionary<string, SalesforceOrgLimit>());
@@ -556,6 +597,9 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
 
     [GeneratedRegex(@"^SELECT ContentDocumentId, ContentDocument\.Title, .* FROM ContentDocumentLink WHERE LinkedEntityId = '(?<id>\w+)'")]
     private static partial Regex FilesQuery();
+
+    [GeneratedRegex(@"^SELECT Id, Name, Type, LastViewedDate FROM RecentlyViewed WHERE LastViewedDate != null( AND Type = '(?<type>\w+)')? ORDER BY LastViewedDate DESC LIMIT (?<limit>\d+)$")]
+    private static partial Regex RecentlyViewedQuery();
 
     [GeneratedRegex(@"@\{(?<ref>\w+)\.(?<field>\w+)\}")]
     private static partial Regex Reference();

@@ -2225,6 +2225,23 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.True(duplicates.IsSuccess);
     }
 
+    [LiveFact]
+    public async Task Record_counts_and_recently_viewed_records_are_read()
+    {
+        var created = await CreateAccountAsync("recent");
+        await using var context = CreateContext();
+        var client = context.Database.GetSalesforceClient();
+
+        // Viewed through the API (FOR VIEW updates LastViewedDate, as opening it would).
+        await context.Accounts.FromSoql($"SELECT Id, Name, Description, CreatedDate, LastModifiedDate FROM Account WHERE Id = {created.Id} FOR VIEW").ToListAsync();
+        var recent = await context.Accounts.RecentlyViewedAsync(5);
+        var counts = await client.GetRecordCountsAsync(["Account", "Contact"]);
+
+        output.WriteLine($"recent: {string.Join(", ", recent.Select(a => a.Name))}; counts: {string.Join(", ", counts.Select(c => $"{c.Key}={c.Value}"))}");
+        Assert.Equal(created.Id, recent[0].Id);
+        Assert.True(counts.ContainsKey("Account"));
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

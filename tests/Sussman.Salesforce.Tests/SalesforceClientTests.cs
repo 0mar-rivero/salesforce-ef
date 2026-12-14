@@ -804,6 +804,26 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task Record_counts_and_recently_viewed_records_are_read()
+    {
+        var (client, handler) = CreateClient(
+            // As Salesforce answers (verified against an org).
+            _ => Json(HttpStatusCode.OK, """{"sObjects":[{"count":3,"name":"Account"},{"count":0,"name":"Lead"}]}"""),
+            _ => Json(HttpStatusCode.OK, """
+                {"totalSize":1,"done":true,"records":[{"attributes":{"type":"RecentlyViewed"},"Id":"001000000000001AAA","Name":"Acme","Type":"Account","LastViewedDate":"2026-12-10T01:32:05.000+0000"}]}
+                """));
+
+        var counts = await client.GetRecordCountsAsync(["Account", "Lead"]);
+        var recent = await client.GetRecentlyViewedAsync("Account", limit: 5);
+
+        Assert.Equal("https://example.my.salesforce.com/services/data/v67.0/limits/recordCount?sObjects=Account,Lead", handler.Requests[0].RequestUri!.AbsoluteUri);
+        Assert.Equal((3L, 0L), (counts["Account"], counts["lead"]));
+        Assert.Equal("SELECT Id, Name, Type, LastViewedDate FROM RecentlyViewed WHERE LastViewedDate != null AND Type = 'Account' ORDER BY LastViewedDate DESC LIMIT 5",
+            Uri.UnescapeDataString(handler.Requests[1].RequestUri!.Query["?q=".Length..]));
+        Assert.Equal(new SalesforceRecentlyViewed("001000000000001AAA", "Acme", "Account", new DateTimeOffset(2026, 12, 10, 1, 32, 5, TimeSpan.Zero)), recent.Single());
+    }
+
+    [Fact]
     public async Task Api_usage_is_tracked_and_warned_about_once()
     {
         var used = 4400;
