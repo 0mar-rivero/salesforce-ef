@@ -68,6 +68,7 @@ Classes map to objects by name and properties to fields (`Industry`, or `HasSale
 | `Sussman.Salesforce.Core` | `Sussman.Salesforce`, `Sussman.Salesforce.Authentication`, `Sussman.Salesforce.Configuration` | What every API client shares: configuration, authentication (client credentials, JWT bearer, the signed-in user), the HTTP pipeline (retries, timeouts, API limits, tracing and metrics) and errors. |
 | `Sussman.Salesforce.Rest` | `Sussman.Salesforce.Rest` | The REST API client: SOQL and SOSL, records, Composite and Collections APIs, describe, limits, files; and a health check. |
 | `Sussman.Salesforce.Bulk` | `Sussman.Salesforce.Bulk` | The Bulk API 2.0 client: ingest jobs for millions of records. |
+| `Sussman.Salesforce.Soap` | `Sussman.Salesforce.Soap` | The SOAP API's record operations the REST API lacks: lead conversion, merges, restores, duplicate rules. |
 | `Sussman.Salesforce.Tooling` | `Sussman.Salesforce.Tooling` | The Tooling API client: tooling queries and records (custom fields, Apex classes), enabling Change Data Capture, field access through permission sets, anonymous Apex. |
 | `Sussman.Salesforce.GraphQL` | `Sussman.Salesforce.GraphQL` | The GraphQL API client: queries of several objects with parents, children, filters, paging and aggregates in one request, with the records flattened. |
 | `Sussman.Salesforce.Analytics` | `Sussman.Salesforce.Analytics` | The Reports and Dashboards API client: list, create and run reports (with filters, synchronously or asynchronously), and read their rows, groups and totals, or map rows onto your own classes; refresh and read dashboards. |
@@ -882,24 +883,27 @@ await context.RejectAsync(opportunity, "Too much");
 - **After acting:** submitting may lock the record or run field updates. Reload the entity to see them.
 - **On the client:** `GetApprovalProcessesAsync()` lists the active processes by object. `ProcessApprovalsAsync(requests)` sends several requests at once (`SalesforceApprovalRequest`: Submit, Approve, Reject).
 
-### Lead conversion and merges
+### Lead conversion, merges, restores and duplicate rules
 
-Salesforce's REST API can't convert leads or merge records. These go through a small Apex REST helper, `SussmanRecordService`, which you deploy once per org:
+The REST API can't convert leads, merge records, restore them from the Recycle Bin or run duplicate rules on demand. The SOAP API can, with the same sign-in and nothing deployed to the org. `UseSalesforce(config)` and the Aspire methods include its client (`Sussman.Salesforce.Soap`):
 
 ```csharp
-var result = await tooling.DeploySussmanHelpersAsync();       // the class and its test (only its test runs)
-
-var converted = await context.ConvertLeadAsync(lead);           // a new account, contact and opportunity
-Console.WriteLine($"{converted.AccountId} {converted.ContactId} {converted.OpportunityId}");
+var converted = await context.ConvertLeadAsync(lead);              // a new account, contact and opportunity
 await context.ConvertLeadAsync(other, accountId: existing.Id, createOpportunity: false);
 
-await context.MergeAsync(account, duplicate);                   // up to two duplicates: deleted, their related records moved
+await context.MergeAsync(account, duplicate);                      // up to two duplicates: deleted, their related records moved
+
+var restored = await context.Accounts.UndeleteAsync([deletedId]);  // from the Recycle Bin, all or nothing; returned tracked
+
+var duplicates = await context.FindDuplicatesAsync(new Lead { LastName = "Doe", Company = "Acme" });
+foreach (var match in duplicates.Matches)                          // the existing records the org's duplicate rules match
+    Console.WriteLine($"{match.Id} ({match.MatchingRule}, {match.Confidence}%)");
 ```
 
-- **Who it runs as:** the API user (`with sharing`). A refusal (a converted lead, a locked record) fails with Salesforce's error.
-- **Deploying:** it needs "Author Apex" (or "Modify All Data"). In production, deploy through your release process instead; the classes' source is in `SalesforceHelpers.Source(...)`.
-- **On the client:** `client.ConvertLeadsAsync([...])` (up to 100 leads, with per-lead results) and `client.MergeAsync(masterId, duplicateIds)`.
-- **Testing:** an in-memory org runs the helper as Salesforce does: it converts the lead, and a merge moves related records to the master.
+- **Who it runs as:** the API user. A refusal (a converted lead, a locked record, a record no longer in the Recycle Bin) fails with Salesforce's error.
+- **Duplicate checks:** a saved entity is checked as it is in Salesforce. An unsaved one is checked by its fields, as an insert would send them.
+- **On the client:** `ISalesforceSoapClient` (`services.AddSalesforce().AddSoapClient()`) takes batches with a result per record: `ConvertLeadsAsync`, `MergeAsync`, `UndeleteAsync` and `FindDuplicatesAsync` (or `...ByIdsAsync`). With a client passed to `UseSalesforce(client)`, pass its SOAP client with `UseSoapClient(...)`.
+- **Testing:** an in-memory org runs these as Salesforce does: a merge moves related records to the master, and a restore brings back what was deleted with the record. Set its duplicate rules with `org.AddDuplicateRule(...)`.
 
 ## Setting up the org (Tooling API)
 
@@ -1178,7 +1182,7 @@ The reference passes the connection string `Flow=ClientCredentials;DomainUrl="..
 
 ## Trimming and Native AOT
 
-The API clients (`Sussman.Salesforce.*`: Core, REST, Bulk, Pub/Sub, Tooling, GraphQL, Analytics) are trimming- and Native AOT-compatible (`IsAotCompatible`). Their JSON comes from source-generated metadata, so a trimmed or AOT app (a worker, a function) can use them without reflection. The EF Core provider isn't, as EF Core itself isn't.
+The API clients (`Sussman.Salesforce.*`: Core, REST, Bulk, SOAP, Pub/Sub, Tooling, GraphQL, Analytics) are trimming- and Native AOT-compatible (`IsAotCompatible`). Their JSON comes from source-generated metadata, so a trimmed or AOT app (a worker, a function) can use them without reflection. The EF Core provider isn't, as EF Core itself isn't.
 
 - **Your own types:** where the clients take or return your types, they use reflection only where it's enabled (not in a trimmed or AOT app). This covers:
   - an Apex REST body or result (`CallApexAsync<T>`)

@@ -26,6 +26,7 @@
     <ProjectReference Include="..\..\src\Sussman.Salesforce.PubSub\Sussman.Salesforce.PubSub.csproj" />
     <ProjectReference Include="..\..\src\Sussman.Salesforce.Rest\Sussman.Salesforce.Rest.csproj" />
     <ProjectReference Include="..\..\src\Sussman.Salesforce.Bulk\Sussman.Salesforce.Bulk.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.Soap\Sussman.Salesforce.Soap.csproj" />
     <ProjectReference Include="..\..\src\Sussman.Aspire.Salesforce\Sussman.Aspire.Salesforce.csproj" />
     <ProjectReference Include="..\..\src\Sussman.Aspire.Hosting.Salesforce\Sussman.Aspire.Hosting.Salesforce.csproj" Condition="'$(TargetFramework)' == 'net10.0'" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="$(MicrosoftExtensionsVersion)" />

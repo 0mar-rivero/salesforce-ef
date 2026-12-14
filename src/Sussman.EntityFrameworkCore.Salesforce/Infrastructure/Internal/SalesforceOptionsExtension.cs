@@ -39,6 +39,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         BulkApiThreshold = copyFrom.BulkApiThreshold;
         BulkOptions = copyFrom.BulkOptions;
         BulkClient = copyFrom.BulkClient;
+        SoapClient = copyFrom.SoapClient;
         MultipartBinaryThreshold = copyFrom.MultipartBinaryThreshold;
         ConnectionKey = copyFrom.ConnectionKey;
         ConnectionKeySelector = copyFrom.ConnectionKeySelector;
@@ -107,6 +108,12 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
     public SalesforceOptionsExtension WithBulkClient(ISalesforceBulkClient bulkClient)
         => new SalesforceOptionsExtension(this) { BulkClient = bulkClient };
 
+    /// <summary>The SOAP API client to use with an explicit <see cref="Client"/> (<c>UseSoapClient</c>).</summary>
+    public Sussman.Salesforce.Soap.ISalesforceSoapClient? SoapClient { get; private set; }
+
+    public SalesforceOptionsExtension WithSoapClient(Sussman.Salesforce.Soap.ISalesforceSoapClient soapClient)
+        => new SalesforceOptionsExtension(this) { SoapClient = soapClient };
+
     /// <summary><c>ExecuteUpdate</c>/<c>ExecuteDelete</c> of at least this many records use the Bulk API; null: only when asked.</summary>
     public int? BulkApiThreshold { get; private set; }
 
@@ -168,6 +175,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         services.TryAddScoped<SalesforceRecordTypeResolver>();
         services.TryAddScoped<SalesforceSearchBatch>();
         services.TryAddScoped<SalesforceBulkClientAccessor>();
+        services.TryAddScoped<SalesforceSoapClientAccessor>();
         services.TryAddScoped<ISalesforceQueryExecutor, SalesforceQueryExecutor>();
 
         if (Config != null)
@@ -183,7 +191,8 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
                     options.Telemetry = copy.Telemetry;
                 })
                 .AddRestClient()
-                .AddBulkClient();
+                .AddBulkClient()
+                .AddSoapClient();
 
             // The client lives in EF Core's service provider: forward the application's user context, if any, so calls
             // still act as the signed-in user.
@@ -245,6 +254,14 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             throw new InvalidOperationException(
                 "UseConnection(key) picks one of the application's connections, for UseSalesforce() without a configuration or client: "
                 + "drop it, or the configuration or client passed to UseSalesforce.");
+        }
+
+        if (UsesConnectionKey && SoapClient != null)
+        {
+            var key = ConnectionKey != null ? $"\"{ConnectionKey}\"" : "...";
+            throw new InvalidOperationException(
+                $"UseConnection({key}) uses the connection's own SOAP API client, so UseSoapClient(...) would send its calls elsewhere: "
+                + $"drop it, and add the SOAP client to the connection (AddKeyedSalesforce({key}, ...).AddSoapClient()).");
         }
 
         if (UsesConnectionKey && BulkClient != null)

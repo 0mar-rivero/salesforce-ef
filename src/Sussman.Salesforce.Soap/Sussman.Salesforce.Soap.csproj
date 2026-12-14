@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Sussman.Salesforce.Soap</PackageId>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>The Salesforce SOAP API's record operations that the REST API lacks: lead conversion, merges, restoring from the Recycle Bin, and duplicate rules (findDuplicates).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sussman.Salesforce.Core\Sussman.Salesforce.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sussman.Salesforce.Tests" />
+    <InternalsVisibleTo Include="Sussman.EntityFrameworkCore.Salesforce.Testing" />
+  </ItemGroup>
+
+</Project>

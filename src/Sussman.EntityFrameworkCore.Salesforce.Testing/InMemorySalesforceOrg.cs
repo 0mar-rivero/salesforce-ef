@@ -190,6 +190,7 @@ public sealed class InMemorySalesforceOrg
             _objects.Clear();
             _byId.Clear();
             _rules.Clear();
+            _duplicateRules.Clear();
         }
     }
 
@@ -406,6 +407,54 @@ public sealed class InMemorySalesforceOrg
             part.Fields["IsDeleted"] = true;
         }
     }
+
+    /// <summary>
+    /// Restores a record from the Recycle Bin, with what was deleted with it (its links to files, a document's versions),
+    /// as Salesforce's undelete does.
+    /// </summary>
+    internal void Undelete(string id)
+    {
+        var record = _byId.TryGetValue(id, out var found) && found.IsDeleted && found.DeletedAt != null
+            ? found
+            : throw new InMemorySaveException(400, "UNDELETE_FAILED", "Entity is not in the recycle bin");
+        var deletedAt = record.DeletedAt;
+        foreach (var part in _objects.Values.SelectMany(o => o.Values)
+                     .Where(r => r == record || r.IsDeleted && r.DeletedAt == deletedAt && r.Fields.Values.Any(v => v is JsonValue value
+                         && value.GetValueKind() == JsonValueKind.String && value.GetValue<string>() == id))
+                     .ToList())
+        {
+            part.DeletedAt = null;
+            part.IsDeleted = false;
+            part.Fields["IsDeleted"] = false;
+        }
+
+        var restoredAt = Tick();
+        record.Fields["LastModifiedDate"] = restoredAt;
+        record.Fields["SystemModstamp"] = restoredAt;
+    }
+
+    /// <summary>
+    /// Adds a duplicate rule for <paramref name="objectName"/>, as <c>FindDuplicatesAsync</c> runs them: <paramref name="matches"/>
+    /// gets a record's fields and an existing record's (a field it doesn't have reads as null) and says whether they're
+    /// duplicates, e.g. <c>org.AddDuplicateRule("Account", "Same_Name", (a, b) =&gt; Equals(a["Name"], b["Name"]))</c>.
+    /// </summary>
+    /// <param name="allowSave">Whether the rule alerts rather than blocks.</param>
+    public void AddDuplicateRule(
+        string objectName, string name, Func<IReadOnlyDictionary<string, object?>, IReadOnlyDictionary<string, object?>, bool> matches, bool allowSave = true)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(matches);
+        lock (_lock)
+        {
+            _duplicateRules.Add((objectName, name, matches, allowSave));
+        }
+    }
+
+    private readonly List<(string Object, string Name, Func<IReadOnlyDictionary<string, object?>, IReadOnlyDictionary<string, object?>, bool> Matches, bool AllowSave)> _duplicateRules = [];
+
+    internal IEnumerable<(string Name, bool AllowSave, Func<IReadOnlyDictionary<string, object?>, IReadOnlyDictionary<string, object?>, bool> Matches)> DuplicateRules(string objectName)
+        => _duplicateRules.Where(r => string.Equals(r.Object, objectName, StringComparison.OrdinalIgnoreCase)).Select(r => (r.Name, r.AllowSave, r.Matches));
 
     internal Record Existing(string objectName, string id)
         => _byId.TryGetValue(id, out var record) && !record.IsDeleted && string.Equals(record.ObjectName, objectName, StringComparison.OrdinalIgnoreCase)

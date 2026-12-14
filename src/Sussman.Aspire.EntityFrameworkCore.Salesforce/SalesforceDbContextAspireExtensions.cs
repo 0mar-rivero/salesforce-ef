@@ -43,7 +43,7 @@ public static class SalesforceDbContextAspireExtensions
         ArgumentNullException.ThrowIfNull(builder);
         ThrowIfRegistered<TContext>(builder);
 
-        builder.AddSalesforceClient(connectionName, configureSettings).AddBulkClient();
+        builder.AddSalesforceClient(connectionName, configureSettings).AddBulkClient().AddSoapClient();
         builder.Services.AddDbContext<TContext>(options =>
         {
             options.UseSalesforce(configureSalesforce);
@@ -71,7 +71,7 @@ public static class SalesforceDbContextAspireExtensions
         ArgumentNullException.ThrowIfNull(builder);
         ThrowIfRegistered<TContext>(builder);
 
-        builder.AddKeyedSalesforceClient(connectionName, configureSettings).AddBulkClient();
+        builder.AddKeyedSalesforceClient(connectionName, configureSettings).AddBulkClient().AddSoapClient();
         var key = SalesforceAspireExtensions.KeyedName(builder.Services, connectionName) ?? connectionName;
         builder.Services.AddDbContext<TContext>(options =>
         {

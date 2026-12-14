@@ -15,6 +15,7 @@ services.AddSalesforce(c =>
     .AddRestClient()
     .AddBulkClient()
     .AddPubSubClient()
+    .AddSoapClient()
     .Services.ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new Stub()));
 await using var provider = services.BuildServiceProvider();
 await using var scope = provider.CreateAsyncScope();

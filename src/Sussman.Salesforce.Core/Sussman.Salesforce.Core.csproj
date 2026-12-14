@@ -25,6 +25,7 @@
     <InternalsVisibleTo Include="Sussman.Salesforce.GraphQL" />
     <InternalsVisibleTo Include="Sussman.Salesforce.Analytics" />
     <InternalsVisibleTo Include="Sussman.Salesforce.PubSub" />
+    <InternalsVisibleTo Include="Sussman.Salesforce.Soap" />
     <InternalsVisibleTo Include="Sussman.Aspire.Salesforce" />
     <InternalsVisibleTo Include="Sussman.Salesforce.Tests" />
     <InternalsVisibleTo Include="Sussman.EntityFrameworkCore.Salesforce" />

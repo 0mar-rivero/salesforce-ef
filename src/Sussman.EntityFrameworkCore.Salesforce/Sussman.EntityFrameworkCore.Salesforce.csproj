@@ -3,6 +3,7 @@
     <ItemGroup>
       <ProjectReference Include="..\Sussman.Salesforce.Rest\Sussman.Salesforce.Rest.csproj" />
       <ProjectReference Include="..\Sussman.Salesforce.Bulk\Sussman.Salesforce.Bulk.csproj" />
+      <ProjectReference Include="..\Sussman.Salesforce.Soap\Sussman.Salesforce.Soap.csproj" />
       <ProjectReference Include="..\Sussman.Salesforce.Tooling\Sussman.Salesforce.Tooling.csproj" />
       <!-- The source generator for [SalesforcePolymorphic] structs: built first, packed as an analyzer for apps. -->
       <ProjectReference Include="..\Sussman.EntityFrameworkCore.Salesforce.Generators\Sussman.EntityFrameworkCore.Salesforce.Generators.csproj"
