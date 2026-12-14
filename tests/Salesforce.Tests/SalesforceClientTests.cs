@@ -536,6 +536,150 @@ public class SalesforceClientTests
         Assert.Single(logs.Messages.Where(m => m.Contains("API usage")));
     }
 
+    [Fact]
+    public async Task Past_the_API_usage_limit_requests_are_refused_until_the_free_limits_resource_says_otherwise()
+    {
+        var used = 950;
+        var sent = new List<string>();
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            sent.Add(request.RequestUri!.PathAndQuery);
+            if (request.RequestUri.AbsolutePath.EndsWith("/limits"))
+            {
+                return Json(HttpStatusCode.OK, "{\"DailyApiRequests\":{\"Max\":1000,\"Remaining\":" + (1000 - used) + "}}");
+            }
+
+            var response = Json(HttpStatusCode.OK, """{"totalSize":0,"done":false,"nextRecordsUrl":"/services/data/v67.0/query/01g-2000","records":[]}""");
+            response.Headers.Add("Sforce-Limit-Info", $"api-usage={used}/1000");
+            return response;
+        });
+        var logs = new ListLoggerProvider();
+        await using var services = new ServiceCollection()
+            .AddLogging(b => b.AddProvider(logs))
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://example.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" };
+                c.Resilience.ApiUsageLimit = 0.9;
+            }).Services
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => handler))
+            .BuildServiceProvider();
+        var client = services.GetRequiredService<ISalesforceClient>();
+        var limits = services.GetRequiredService<SalesforceApiLimits>();
+
+        await client.ExecuteSoqlAsync("SELECT Id FROM Account");            // reports 95%
+        Assert.Single(sent);
+
+        // Past 90%: refused, without a request; logged once.
+        var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => client.ExecuteSoqlAsync("SELECT Id FROM Account"));
+        await Assert.ThrowsAsync<SalesforceApiException>(() => client.ExecuteSoqlAsync("SELECT Id FROM Account"));
+        Assert.Equal(("API_BUDGET_EXCEEDED", HttpStatusCode.TooManyRequests, 1), (refused.ErrorCode, refused.StatusCode, sent.Count));
+        Assert.Contains("950 of 1000 requests", refused.Message);
+        Assert.Contains("Resilience:ApiUsageLimit", refused.Message);
+        Assert.Single(logs.Messages, m => m.Contains("aren't sent"));
+
+        // What goes on with work already started isn't refused: a query's next page, the limits resource, a Bulk job's polls.
+        await client.GetNextRecordsAsync("/services/data/v67.0/query/01g-2000");
+        await client.GetLimitsAsync();
+        Assert.Equal(3, sent.Count);
+
+        // Once the reading is older than the recheck interval, usage is read from the (free) limits resource: still over, still refused.
+        limits.Update(950, 1000, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(10));
+        await Assert.ThrowsAsync<SalesforceApiException>(() => client.ExecuteSoqlAsync("SELECT Id FROM Account"));
+        Assert.EndsWith("/limits", sent[^1]);
+        Assert.Equal(4, sent.Count);
+
+        // A recheck was just made, so the next isn't due yet; with it due, and usage below the limit, requests go on.
+        await Assert.ThrowsAsync<SalesforceApiException>(() => client.ExecuteSoqlAsync("SELECT Id FROM Account"));
+        Assert.Equal(4, sent.Count);
+        services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SalesforceConfig>>().Value.Resilience.ApiUsageRecheckInterval = TimeSpan.Zero;
+        used = 800;
+        await client.ExecuteSoqlAsync("SELECT Id FROM Account");
+        await client.ExecuteSoqlAsync("SELECT Id FROM Account");
+        Assert.Equal(["/limits", "query", "query"], sent[^3..].Select(p => p.Contains("/limits") ? "/limits" : "query"));
+        Assert.Single(logs.Messages, m => m.Contains("sent again"));
+    }
+
+    [Theory]
+    [InlineData("https://example.my.salesforce.com/services/data/v67.0/limits", true)]
+    [InlineData("https://example.my.salesforce.com/services/data/v67.0/limits/recordCount?sObjects=Account", true)]
+    [InlineData("https://example.my.salesforce.com/services/data/v67.0/query/01gXX-2000", true)]
+    [InlineData("https://example.my.salesforce.com/services/data/v67.0/jobs/ingest/750XX/batches", true)]
+    [InlineData("https://example.my.salesforce.com/services/data/v67.0/jobs/query/750XX/results", true)]
+    [InlineData("https://example.my.salesforce.com/services/data/v67.0/query?q=SELECT+Id+FROM+Account", false)]
+    [InlineData("https://example.my.salesforce.com/services/data/v67.0/jobs/ingest/", false)]
+    [InlineData("https://example.my.salesforce.com/services/data/v67.0/jobs/query/", false)]
+    [InlineData("https://example.my.salesforce.com/services/apexrest/Orders/limits", false)]
+    public async Task Only_work_already_started_goes_past_the_API_budget(string url, bool sent)
+    {
+        var requests = 0;
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            requests++;
+            return Json(HttpStatusCode.OK, "{}");
+        });
+        await using var services = new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://example.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" };
+                c.Resilience.ApiUsageLimit = 0.9;
+            }).Services
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => handler))
+            .BuildServiceProvider();
+        services.GetRequiredService<SalesforceApiLimits>().Update(990, 1000, DateTimeOffset.UtcNow);
+        var http = services.GetRequiredService<IHttpClientFactory>().CreateClient(Salesforce.SalesforceBuilder.HttpClientName<ISalesforceClient>());
+
+        // A save's read-back goes on within ContinueOperation, whatever its URL.
+        using (SalesforceApiLimits.ContinueOperation())
+        {
+            (await http.GetAsync("https://example.my.salesforce.com/services/data/v67.0/composite/sobjects/Account?ids=001&fields=Name")).Dispose();
+        }
+
+        Assert.Equal(1, requests);
+        requests = 0;
+
+        var send = () => http.GetAsync(url);
+        if (sent)
+        {
+            (await send()).Dispose();
+            Assert.Equal(1, requests);
+        }
+        else
+        {
+            Assert.Equal("API_BUDGET_EXCEEDED", (await Assert.ThrowsAsync<SalesforceApiException>(send)).ErrorCode);
+            Assert.Equal(0, requests);
+        }
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(1.5)]
+    public async Task An_API_usage_limit_outside_0_to_1_is_invalid(double limit)
+    {
+        await using var services = new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://example.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" };
+                c.Resilience.ApiUsageLimit = limit;
+            }).Services
+            .BuildServiceProvider();
+
+        Assert.Contains("ApiUsageLimit", Assert.Throws<Microsoft.Extensions.Options.OptionsValidationException>(
+            () => services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SalesforceConfig>>().Value).Message);
+    }
+
     private sealed class ListLoggerProvider : ILoggerProvider
     {
         public List<string> Messages { get; } = [];

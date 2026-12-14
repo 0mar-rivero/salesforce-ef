@@ -729,6 +729,8 @@ public class SalesforceDatabase(
         // 200 per object and request. A failed read can't undo the save, so it's skipped: the values aren't refreshed.
         async Task RefreshAsync(List<SaveOperation> batch, Dictionary<string, SalesforceCompositeSubresponse> resultsById)
         {
+            // Part of the save: not refused by the API budget once the save went through.
+            using var continuing = Salesforce.SalesforceApiLimits.ContinueOperation();
             var reads = batch
                 .Where(o => o.RefreshFieldNames.Count > 0)
                 .Select(o => (Operation: o, Id: o.Id ?? o.CreatedId(resultsById)))

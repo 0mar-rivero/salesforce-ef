@@ -24,7 +24,7 @@ public sealed class SalesforceProblems(IProblemDetailsService problems, ILogger<
         var (status, title, detail) = (exception, error?.ErrorCode) switch
         {
             (DbUpdateConcurrencyException, _) => (StatusCodes.Status409Conflict, "The record was changed or deleted since it was read: read it again.", null),
-            (_, "REQUEST_LIMIT_EXCEEDED") => (StatusCodes.Status503ServiceUnavailable, "Salesforce's API limit is reached: retry later.", null),
+            (_, "REQUEST_LIMIT_EXCEEDED" or "API_BUDGET_EXCEEDED") => (StatusCodes.Status503ServiceUnavailable, "Salesforce's API limit is reached: retry later.", null),
             (DbUpdateException, { } code) when RecordErrors.Contains(code) => (StatusCodes.Status422UnprocessableEntity, "Salesforce rejected the record.", error!.Message),
             _ => (0, null, (string?)null)
         };

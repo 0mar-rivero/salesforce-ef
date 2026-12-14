@@ -107,8 +107,9 @@ public sealed class SalesforceBuilder(IServiceCollection services)
 
         client.AddTypedClient(factory);
 
-        client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceTelemetryHandler>(sp));
+        // The API budget first: a request it refuses isn't sent, so isn't traced as a Salesforce call.
         client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceLimitInfoHandler>(sp));
+        client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceTelemetryHandler>(sp));
 
         client.AddResilienceHandler("salesforce", static (pipeline, context) =>
         {

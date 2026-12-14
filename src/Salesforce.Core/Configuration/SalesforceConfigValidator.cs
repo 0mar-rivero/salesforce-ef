@@ -70,6 +70,16 @@ public sealed partial class SalesforceConfigValidator : IValidateOptions<Salesfo
             failures.Add("Salesforce:Resilience timeouts must be positive.");
         }
 
+        if (resilience.ApiUsageLimit is { } limit && (double.IsNaN(limit) || limit <= 0 || limit > 1))
+        {
+            failures.Add($"Salesforce:Resilience:ApiUsageLimit '{limit}' must be a fraction of the daily limit above 0 and at most 1, e.g. 0.95.");
+        }
+
+        if (resilience.ApiUsageRecheckInterval <= TimeSpan.Zero)
+        {
+            failures.Add("Salesforce:Resilience:ApiUsageRecheckInterval must be positive.");
+        }
+
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
     }
 
