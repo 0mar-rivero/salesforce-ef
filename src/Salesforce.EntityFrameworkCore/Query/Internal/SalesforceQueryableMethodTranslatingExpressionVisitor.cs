@@ -187,6 +187,13 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        // Salesforce formats values only in the SELECT list (verified against an org: any filter with FORMAT is rejected).
+        if (SoqlTranslator.Fields(translated).Any(f => f.Function == "FORMAT"))
+        {
+            AddTranslationErrorDetails("EF.Functions.Format (FORMAT) can only be selected: SOQL doesn't filter by formatted values. Filter by the field itself.");
+            return null;
+        }
+
         if (translator.Correlation is var (outer, inner))
         {
             // Correlation to an enclosing query only exists in subqueries (child relationships, semi-joins).
@@ -832,6 +839,14 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         if (reference.Field.Function == "DISTANCE")
         {
             translator.Report("SOQL can't group by DISTANCE. Group on the client after AsEnumerable(), or group by a field.");
+            return false;
+        }
+
+        if (reference.Field.Function is "toLabel" or "FORMAT")
+        {
+            translator.Report(
+                $"SOQL can't group by {reference.Field.Function}({reference.Field.Name}). Group by the field, and select EF.Functions.{(reference.Field.Function == "toLabel" ? "ToLabel" : "Format")} "
+                + "of it in a query that isn't grouped, or label the groups on the client.");
             return false;
         }
 

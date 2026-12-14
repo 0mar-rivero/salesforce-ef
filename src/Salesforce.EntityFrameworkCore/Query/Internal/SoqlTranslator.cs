@@ -157,6 +157,14 @@ public class SoqlTranslator(
                 when labelOrFormat.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions):
             {
                 var function = labelOrFormat.Method.Name == nameof(SalesforceDbFunctionsExtensions.ToLabel) ? "toLabel" : "FORMAT";
+                if (Resolve(labelOrFormat.Arguments[1]) is { Field.PolymorphicType: not null } polymorphicArgument)
+                {
+                    reportError?.Invoke(
+                        $"EF.Functions.{labelOrFormat.Method.Name} can't be applied to a field of the polymorphic relationship '{polymorphicArgument.Field.PolymorphicPath}' "
+                        + "(SOQL doesn't take it inside TYPEOF). Query the parent object itself for it.");
+                    return null;
+                }
+
                 if (Resolve(labelOrFormat.Arguments[1]) is not { IsOuter: false, Field: { IsPlainField: true, PolymorphicType: null } field })
                 {
                     reportError?.Invoke($"EF.Functions.{labelOrFormat.Method.Name} needs a field of the queried object or of a parent, not '{labelOrFormat.Arguments[1]}'.");
@@ -340,6 +348,23 @@ public class SoqlTranslator(
         var foreignKey = entityType.FindProperty(polymorphic.ForeignKeyPropertyName)!.GetContainingForeignKeys().First();
         return (foreignKey.GetSalesforceParentRelationshipName(), polymorphic.Types, entityType.Model);
     }
+
+    /// <summary>The fields a translated condition reads.</summary>
+    public static IEnumerable<SoqlField> Fields(SoqlNode node)
+        => node switch
+        {
+            SoqlField field => [field],
+            SoqlBinary binary => Fields(binary.Left).Concat(Fields(binary.Right)),
+            SoqlNot not => Fields(not.Operand),
+            SoqlLike like => [like.Field],
+            SoqlIn @in => [@in.Field],
+            SoqlIncludes includes => [includes.Field],
+            SoqlInParameter inParameter => [inParameter.Field],
+            SoqlInLiterals literals => [literals.Field],
+            SoqlSemiJoin semiJoin => [semiJoin.Field],
+            SoqlPolymorphicComparison polymorphic => Fields(polymorphic.Comparison),
+            _ => []
+        };
 
     /// <summary>Translates a field of this query (not of an enclosing one).</summary>
     public SoqlField? TranslateField(Expression expression)

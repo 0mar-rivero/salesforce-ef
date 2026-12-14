@@ -52,11 +52,16 @@ public class SalesforceLabelFormatTests
     }
 
     [Fact]
-    public void A_parent_s_field_can_be_labeled()
+    public void A_parent_s_and_a_child_s_picklist_can_be_labeled()
     {
         using var context = CreateContext();
 
-        Assert.Equal("SELECT toLabel(Owner.Name) tl0 FROM Account", context.Accounts.Select(a => EF.Functions.ToLabel(a.Owner!.Name)).ToQueryString());
+        Assert.Equal("SELECT toLabel(Owner.LanguageLocaleKey) tl0 FROM Account",
+            context.Accounts.Select(a => EF.Functions.ToLabel(a.Owner!.LanguageLocaleKey)).ToQueryString());
+
+        // Aliases are taken in child relationship subqueries too (verified against an org).
+        Assert.Equal("SELECT (SELECT toLabel(LeadSource) tl0, FORMAT(CreatedDate) fm0 FROM Contacts) FROM Account",
+            context.Accounts.Select(a => a.Contacts.Select(c => new { L = EF.Functions.ToLabel(c.LeadSource), C = EF.Functions.Format(c.CreatedDate) }).ToList()).ToQueryString());
     }
 
     [Fact]
@@ -68,6 +73,12 @@ public class SalesforceLabelFormatTests
             context.Accounts.OrderBy(a => EF.Functions.ToLabel(a.Industry)).ToQueryString()).Message);
         Assert.Contains("(FORMAT) can only be selected", Assert.Throws<InvalidOperationException>(() =>
             context.Accounts.Where(a => EF.Functions.Format(a.AnnualRevenue) == "$1").ToQueryString()).Message);
+        Assert.Contains("(FORMAT) can only be selected", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Where(a => EF.Functions.Format(a.AnnualRevenue)!.StartsWith("$1")).ToQueryString()).Message);
+        Assert.Contains("(FORMAT) can only be selected", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Where(a => string.IsNullOrEmpty(EF.Functions.Format(a.CreatedDate))).ToQueryString()).Message);
+        Assert.Contains("can't group by toLabel(Industry)", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.GroupBy(a => EF.Functions.ToLabel(a.Industry)).Select(g => new { g.Key, Count = g.Count() }).ToQueryString()).Message);
         Assert.Contains("needs a field", Assert.Throws<InvalidOperationException>(() =>
             context.Accounts.Select(a => new { L = EF.Functions.ToLabel(a.Industry + "x") }).ToQueryString()).Message);
     }
@@ -86,11 +97,22 @@ public class SalesforceLabelFormatTests
         public DateTime CreatedDate { get; set; }
         public string? OwnerId { get; set; }
         public User? Owner { get; set; }
+        public List<Contact> Contacts { get; set; } = [];
+    }
+
+    private class Contact
+    {
+        public string Id { get; set; } = null!;
+        public string? LeadSource { get; set; }
+        public DateTime CreatedDate { get; set; }
+        public string? AccountId { get; set; }
+        public Account? Account { get; set; }
     }
 
     private class User
     {
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
+        public string? LanguageLocaleKey { get; set; }
     }
 }
