@@ -470,8 +470,75 @@ public class SoqlTranslator(
         }
     }
 
+    private static bool IgnoresCase(Expression comparison)
+        => StripConvert(comparison) is ConstantExpression { Value: StringComparison value }
+           && value is StringComparison.OrdinalIgnoreCase or StringComparison.CurrentCultureIgnoreCase or StringComparison.InvariantCultureIgnoreCase;
+
+    /// <summary>Why a StringComparison can't be translated: case-sensitive, or not known before the query runs.</summary>
+    private static string CaseComparisonError(Expression comparison, string method)
+        => StripConvert(comparison) is ConstantExpression
+            ? $"SOQL compares text case-insensitively, so a case-sensitive {method} can't be translated: use StringComparison.OrdinalIgnoreCase "
+              + "(or no comparison), or compare on the client."
+            : $"The StringComparison of {method} must be written in the query (e.g. StringComparison.OrdinalIgnoreCase), not passed in a variable: "
+              + "SOQL can only compare case-insensitively, which has to be known when the query is translated.";
+
     private SoqlNode? TranslateComparison(Expression leftExpression, Expression rightExpression, string op)
     {
+        // 0 > string.Compare(...), "None" == (a.Industry ?? "None"): as written the other way round.
+        if (StripConvert(leftExpression) is ConstantExpression && StripConvert(rightExpression) is MethodCallExpression or BinaryExpression { NodeType: ExpressionType.Coalesce })
+        {
+            return TranslateComparison(rightExpression, leftExpression, Mirror(op));
+        }
+
+        // string.Compare(a.Name, "B") < 0, a.Name.CompareTo("B") < 0: Name < 'B'.
+        if (StripConvert(rightExpression) is ConstantExpression { Value: 0 }
+            && StripConvert(leftExpression) is MethodCallExpression { Method.Name: nameof(string.Compare) or nameof(string.CompareTo) } compare
+            && compare.Method.DeclaringType == typeof(string)
+            && (compare is { Object: null, Arguments.Count: 2 } || compare is { Object: not null, Arguments.Count: 1 }))
+        {
+            var (first, second) = compare.Object == null ? (compare.Arguments[0], compare.Arguments[1]) : (compare.Object, compare.Arguments[0]);
+            var comparison = TranslateComparison(first, second, op);
+
+            // A null string compares less than any other: a null field matches when it's on the smaller side.
+            var (field, fieldOp) = Resolve(first) is { IsOuter: false } ? (first, op) : (second, Mirror(op));
+            return comparison != null && fieldOp is "<" or "<=" && TranslateComparison(field, Expression.Constant(null, typeof(string)), "=") is { } isNull
+                ? new SoqlBinary("OR", comparison, isNull)
+                : comparison;
+        }
+
+        // (a.Industry ?? "None") == "None": Industry = 'None' OR Industry = null.
+        if (op is "=" or "!=" && StripConvert(leftExpression) is BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce
+            && StripConvert(coalesce.Right) is ConstantExpression fallback && StripConvert(rightExpression) is ConstantExpression compared
+            && Resolve(coalesce.Left) is { IsOuter: false })
+        {
+            if (fallback.Value == null)
+            {
+                return TranslateComparison(coalesce.Left, rightExpression, op);
+            }
+
+            // Never null: (x ?? c) == null is false, != null true.
+            if (compared.Value == null)
+            {
+                return new SoqlBool(op == "!=");
+            }
+
+            var direct = TranslateComparison(coalesce.Left, rightExpression, op);
+            if (direct == null)
+            {
+                return null;
+            }
+
+            // The fallback differs from the value: a null field reads as the fallback, so it doesn't equal the value
+            // (=: only the field matches) and differs from it (!=: SOQL's != includes nulls already).
+            if (!Equals(fallback.Value, compared.Value))
+            {
+                return direct;
+            }
+
+            var isNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), op == "=" ? "=" : "!=");
+            return isNull == null ? null : new SoqlBinary(op == "=" ? "OR" : "AND", direct, isNull);
+        }
+
         var left = Resolve(leftExpression);
         var right = Resolve(rightExpression);
 
@@ -521,10 +588,78 @@ public class SoqlTranslator(
             return PolymorphicComparison(rightField.Field, new SoqlBinary(Mirror(op), rightField.Field, leftValue), leftValue);
         }
 
-        // SOQL can't compare two fields; a.Name.ToLower() == x isn't needed.
+        // SOQL can't compare two fields, nor compute; a.Name.ToLower() == x isn't needed.
         ReportCaseConversion(leftExpression);
         ReportCaseConversion(rightExpression);
+        var reason = left is { } leftOperand && right is { } rightOperand
+            ? $"SOQL compares a field with a value, not with another field ({leftOperand.Field.Expression} {op} {rightOperand.Field.Expression}): add a formula field "
+              + "that compares them (a checkbox) and filter by it, or filter on the client."
+            : left == null && right == null
+                ? Untranslatable(leftExpression) ?? Untranslatable(rightExpression)
+                : Untranslatable(left == null ? leftExpression : rightExpression);
+        if (reason != null)
+        {
+            reportError?.Invoke(reason);
+        }
+
         return null;
+    }
+
+    /// <summary>Why an operand that reads a field can't be in a SOQL filter: computations SOQL doesn't have.</summary>
+    private string? Untranslatable(Expression expression)
+    {
+        expression = StripConvert(expression);
+        if (!ReadsField(expression))
+        {
+            return null;
+        }
+
+        const string Instead = "add a formula field that computes it and filter by that, or filter on the client";
+        return expression switch
+        {
+            BinaryExpression { NodeType: ExpressionType.Add or ExpressionType.Subtract or ExpressionType.Multiply or ExpressionType.Divide or ExpressionType.Modulo }
+                => $"SOQL filters can't compute with fields (arithmetic): {Instead}.",
+            MemberExpression { Member.Name: nameof(string.Length), Expression.Type: var lengthOf } when lengthOf == typeof(string)
+                => $"SOQL has no string length (LEN only exists in formulas): {Instead}.",
+            MethodCallExpression { Method.Name: nameof(string.ToUpper) or nameof(string.ToLower) or nameof(string.ToUpperInvariant) or nameof(string.ToLowerInvariant) } => null,
+            MethodCallExpression { Method.DeclaringType: var type, Method.Name: var name } when type == typeof(string)
+                => $"SOQL can't apply string.{name}() to a field in a filter: {Instead} (or, for prefixes and parts, use StartsWith, EndsWith or Contains).",
+            MethodCallExpression { Method.DeclaringType: var type } when type == typeof(Math)
+                => $"SOQL has no math functions in filters: {Instead}.",
+            ConditionalExpression => "SOQL can't filter by a conditional (?:) of fields: write the condition with && and ||.",
+            BinaryExpression { NodeType: ExpressionType.Coalesce } => "SOQL can't filter by ?? of a field, except compared with a constant: write it with || and == null.",
+            _ => null
+        };
+    }
+
+    /// <summary>Whether an expression reads a field of the queried object (or its parents).</summary>
+    private bool ReadsField(Expression expression)
+    {
+        var quiet = new SoqlTranslator(soql);
+        var finder = new FieldFinder(e => quiet.Resolve(e) is { IsOuter: false });
+        finder.Visit(expression);
+        return finder.Found;
+    }
+
+    private sealed class FieldFinder(Func<Expression, bool> isField) : ExpressionVisitor
+    {
+        public bool Found { get; private set; }
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (Found || node == null)
+            {
+                return node;
+            }
+
+            if (node is MemberExpression or MethodCallExpression && isField(node))
+            {
+                Found = true;
+                return node;
+            }
+
+            return base.Visit(node);
+        }
     }
 
     /// <summary>a.Name.ToLower() in a filter: SOQL compares text case-insensitively already.</summary>
@@ -618,6 +753,52 @@ public class SoqlTranslator(
                 $"values.Any(v => ...{nearField.Name}.Contains(v)) needs a variable (or constant) collection of values: compute it before the "
                 + "query, e.g. var values = list.Where(...).ToList().");
             return null;
+        }
+
+        // EF.Functions.Like(a.Name, "Ac%"): the pattern as written.
+        if (method is { Name: nameof(DbFunctionsExtensions.Like), DeclaringType: var likeType } && likeType == typeof(DbFunctionsExtensions))
+        {
+            if (call.Arguments.Count != 3)
+            {
+                reportError?.Invoke("SOQL's LIKE escapes wildcards with a backslash (\\% and \\_): use EF.Functions.Like(field, pattern) without an escape character.");
+                return null;
+            }
+
+            return TranslateField(call.Arguments[1]) is { } likeField && TranslateValue(call.Arguments[2], null) is SoqlValue likePattern
+                ? Polymorphic(likeField, new SoqlLike(likeField, likePattern, SoqlLikeKind.Pattern), nullMatches: false)
+                : null;
+        }
+
+        // a.Name.StartsWith("x", StringComparison.OrdinalIgnoreCase) and the like: SOQL ignores case, as asked.
+        if (method.DeclaringType == typeof(string) && call.Object != null
+            && method.Name is nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains) or nameof(string.Equals)
+            && call.Arguments is [{ Type: var argumentType } argument, { Type: var comparisonType } comparison]
+            && argumentType == typeof(string) && comparisonType == typeof(StringComparison))
+        {
+            if (!IgnoresCase(comparison))
+            {
+                reportError?.Invoke(CaseComparisonError(comparison, $"string.{method.Name}()"));
+                return null;
+            }
+
+            return method.Name == nameof(string.Equals)
+                ? TranslateEquals(call.Object, argument)
+                : TranslateMethodCall(Expression.Call(call.Object,
+                    method.Name == nameof(string.StartsWith) ? StringStartsWith : method.Name == nameof(string.EndsWith) ? StringEndsWith : StringContains,
+                    argument));
+        }
+
+        // string.Equals(a.Name, "x", StringComparison.OrdinalIgnoreCase)
+        if (method.DeclaringType == typeof(string) && call.Object == null && method.Name == nameof(string.Equals)
+            && call.Arguments is [var first, var second, { Type: var staticComparisonType } staticComparison] && staticComparisonType == typeof(StringComparison))
+        {
+            if (!IgnoresCase(staticComparison))
+            {
+                reportError?.Invoke(CaseComparisonError(staticComparison, "string.Equals()"));
+                return null;
+            }
+
+            return TranslateEquals(first, second);
         }
 
         // a.Name.StartsWith("x") / EndsWith / Contains
