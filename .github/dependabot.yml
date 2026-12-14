@@ -13,6 +13,9 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "Microsoft.AspNetCore.*"
         update-types: ["version-update:semver-major"]
+      # The source generator references the oldest Roslyn it supports: a generator built against a newer one fails in
+      # compilers older than it (CS1705), so it's raised by hand, deliberately.
+      - dependency-name: "Microsoft.CodeAnalysis*"
     groups:
       # Dependabot puts each package in the first group that matches: the test packages go first.
       tests:
