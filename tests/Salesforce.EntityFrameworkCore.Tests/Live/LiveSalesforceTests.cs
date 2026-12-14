@@ -1967,6 +1967,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal(["Ann", "Bob", "Cid"], (await children.ToListAsync()).Select(c => c.LastName));
         Assert.Equal("Cid", (await children.LastAsync()).LastName);
         Assert.Equal("Bob", (await children.ElementAtAsync(1)).LastName);
+        Assert.Equal(3, await query.Accounts.WithUserMode().Where(a => a.Name == name).SelectMany(a => a.Contacts).CountAsync());
     }
 
     private class LabelContext(DbContextOptions options) : DbContext(options)

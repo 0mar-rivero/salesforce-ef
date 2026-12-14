@@ -364,6 +364,15 @@ public class SoqlExpression : Expression
         return copy;
     }
 
+    /// <summary>The query as a subquery of another: its user mode and Bulk API use are the enclosing query's.</summary>
+    public SoqlExpression AsInnerQuery()
+    {
+        var copy = Copy();
+        copy.UserMode = false;
+        copy.UsesBulkApi = false;
+        return copy;
+    }
+
     /// <summary>The query on its own, no longer correlated to an enclosing one.</summary>
     public SoqlExpression WithoutCorrelation()
     {

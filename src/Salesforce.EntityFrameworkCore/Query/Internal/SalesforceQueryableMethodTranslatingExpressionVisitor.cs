@@ -1623,9 +1623,26 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     protected override ShapedQueryExpression? TranslateDefaultIfEmpty(ShapedQueryExpression source, Expression? defaultValue) => null;
     /// <summary><c>OrderBy(...).ElementAt(n)</c>: <c>LIMIT 1 OFFSET n</c>.</summary>
     protected override ShapedQueryExpression? TranslateElementAtOrDefault(ShapedQueryExpression source, Expression index, bool returnDefaultOnEmpty)
-        => TranslateSkip(source, index) is { } skipped
+    {
+        if (TryGetComposable(source, out var soql))
+        {
+            if (soql.Orderings.Count == 0)
+            {
+                AddTranslationErrorDetails("ElementAt needs an order: SOQL returns rows in no particular order otherwise. Add OrderBy(...).");
+                return null;
+            }
+
+            if (soql.HasLimitOrOffset)
+            {
+                AddTranslationErrorDetails("ElementAt after Skip or Take can't be expressed in SOQL (its OFFSET applies before LIMIT): fold the positions into one Skip.");
+                return null;
+            }
+        }
+
+        return TranslateSkip(source, index) is { } skipped
             ? TranslateSingleResult(skipped, null, source.ShaperExpression.Type, returnDefaultOnEmpty, limit: 1)
             : null;
+    }
     protected override ShapedQueryExpression? TranslateExcept(ShapedQueryExpression source1, ShapedQueryExpression source2)
         => NoSetOperations("Except");
     protected override ShapedQueryExpression? TranslateGroupJoin(ShapedQueryExpression outer, ShapedQueryExpression inner, LambdaExpression outerKeySelector, LambdaExpression innerKeySelector, LambdaExpression resultSelector) => null;
@@ -1658,6 +1675,15 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         var reversed = soql.WithOrderings(soql.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList());
         return TranslateSingleResult(source.UpdateQueryExpression(reversed), predicate, returnType, returnDefaultOnEmpty, limit: 1);
     }
+
+    private static int SemiJoins(SoqlNode node)
+        => node switch
+        {
+            SoqlSemiJoin => 1,
+            SoqlBinary binary => SemiJoins(binary.Left) + SemiJoins(binary.Right),
+            SoqlNot not => SemiJoins(not.Operand),
+            _ => 0
+        };
 
     private static readonly System.Reflection.MethodInfo ParentUnavailableMethod
         = typeof(SalesforceQueryableMethodTranslatingExpressionVisitor).GetMethod(nameof(ParentUnavailable), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
@@ -1731,6 +1757,25 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        // As Salesforce takes a semi-join: on another object, its Id field, not nested, at most two per query.
+        string? refused = parent switch
+        {
+            { IsSearch: true } => "a Search() query can't be the parent: search the child object, or select the parents' Ids first",
+            _ when string.Equals(parent.ObjectName, child.ObjectName, StringComparison.OrdinalIgnoreCase)
+                => $"SOQL's semi-joins can't select from the same object ({child.ObjectName}): query the children by their parent's fields instead",
+            _ when outer.Name.Contains('.') => "the collection must be the queried object's own child relationship, not a parent's",
+            _ when parent.Predicate != null && SemiJoins(parent.Predicate) > 0
+                => "the parents' filter already has a semi-join (Any, Contains over a subquery), and SOQL doesn't nest them",
+            _ when child.Predicate != null && SemiJoins(child.Predicate) >= 2 => "the children's filter already has two semi-joins, SOQL's limit",
+            { Orderings.Count: > 0 } => "the parents' order can't apply to the children: order after the SelectMany, e.g. OrderBy(c => c.Account!.Name)",
+            _ => null
+        };
+        if (refused != null)
+        {
+            AddTranslationErrorDetails($"SelectMany over a child relationship becomes a semi-join (the children whose parent matches), but {refused}.");
+            return null;
+        }
+
         if (parent.HasLimitOrOffset || parent.IsAggregate || child.IsAggregate || child.IsCount || child.HasLimitOrOffset)
         {
             AddTranslationErrorDetails(
@@ -1739,9 +1784,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
-        // The parents' Ids: Id IN (SELECT Id FROM Account WHERE ...); their order doesn't apply to the children.
-        var parentIds = parent.WithOrderings([]).WithProjection([outer], []);
+        // The parents' Ids: Id IN (SELECT Id FROM Account WHERE ...), with the query's user mode and Bulk API use.
+        var parentIds = parent.AsInnerQuery().WithProjection([outer], []);
         var query = child.WithoutCorrelation().WithPredicate(new SoqlSemiJoin(inner, parentIds, Negated: false));
+        query = parent.UserMode ? query.WithUserMode() : query;
+        query = parent.UsesBulkApi ? query.WithBulkApi() : query;
 
         // The rows are the children (EF Core pairs them with their parent, then selects the child): the parent isn't
         // read, so using it fails, saying how to reach it.

@@ -68,6 +68,30 @@ public class SalesforceLinqGapsTests
         Assert.Contains("Last after Skip or Take", Assert.Throws<InvalidOperationException>(() => context.Contacts.OrderBy(c => c.LastName).Take(2).Last()).Message);
     }
 
+    [Fact]
+    public async Task SelectMany_keeps_user_mode_and_refuses_what_Salesforce_would()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        Assert.EndsWith("WHERE AccountId IN (SELECT Id FROM Account WHERE (Name = 'Acme')) WITH USER_MODE",
+            context.Accounts.WithUserMode().Where(a => a.Name == "Acme").SelectMany(a => a.Contacts).ToQueryString());
+
+        Assert.Contains("order after the SelectMany", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.OrderBy(a => a.Name).SelectMany(a => a.Contacts).ToList()).Message);
+        Assert.Contains("doesn't nest them", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Where(a => a.Contacts.Any(c => c.LastName == "Doe")).SelectMany(a => a.Contacts).ToList()).Message);
+        Assert.Contains("ElementAt needs an order", Assert.Throws<InvalidOperationException>(() => context.Contacts.ElementAt(1)).Message);
+        Assert.Contains("ElementAt after Skip or Take", Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.OrderBy(c => c.LastName).Take(3).ElementAt(1)).Message);
+
+        // A conversion evaluated on the client in the projection is fine; only filters with it are refused.
+        Assert.Equal(["DOE", "ROE"], (await context.Contacts.Where(c => c.AccountId != null && c.LastName != "Zed").OrderBy(c => c.LastName)
+            .Select(c => c.LastName!.ToUpper()).ToListAsync()));
+        Assert.Contains("case-insensitively already", Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.Where(c => c.LastName!.ToLower().StartsWith("d")).ToList()).Message);
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
