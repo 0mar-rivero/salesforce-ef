@@ -1259,12 +1259,17 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
         finally
         {
-            if (dashboardId != null)
+            try
             {
-                await reports.DeleteDashboardAsync(dashboardId);
+                if (dashboardId != null)
+                {
+                    await reports.DeleteDashboardAsync(dashboardId);
+                }
             }
-
-            await reports.DeleteReportAsync(reportId);
+            finally
+            {
+                await reports.DeleteReportAsync(reportId);
+            }
         }
     }
 

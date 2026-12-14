@@ -177,6 +177,20 @@ public sealed record SalesforceDashboardUpdate
             throw new ArgumentException($"Component {index} ({component.Header ?? component.Visualization.ToString()}) has a grouping without a name.");
         }
 
+        // What Salesforce would reject after a request (it checks the rest).
+        var label = component.Header ?? component.Visualization.ToString();
+        if (groupings.Count == 0 && component.Visualization is SalesforceDashboardVisualization.Bar or SalesforceDashboardVisualization.Column
+                or SalesforceDashboardVisualization.Donut or SalesforceDashboardVisualization.Funnel or SalesforceDashboardVisualization.Line
+                or SalesforceDashboardVisualization.Pie)
+        {
+            throw new ArgumentException($"Component {index} ({label}) is a {component.Visualization} chart: it needs a grouping to chart by (one of the report's groupings).");
+        }
+
+        if (component.Visualization == SalesforceDashboardVisualization.Scatter && component.Aggregates.Count < 2)
+        {
+            throw new ArgumentException($"Component {index} ({label}) is a scatter chart: it needs two aggregates.");
+        }
+
         var properties = new Dictionary<string, object?>
         {
             ["visualizationType"] = component.Visualization.ToString(),
@@ -217,8 +231,8 @@ public sealed record SalesforceDashboardUpdate
         var positioned = components.Count(c => c.Position != null);
         if (positioned == 0)
         {
-            var width = Math.Max(1, GridColumns / 3);
-            var perRow = Math.Max(1, GridColumns / width);
+            var perRow = Math.Min(3, GridColumns);
+            var width = GridColumns / perRow;
             return components.Select((_, i) => new SalesforceDashboardPosition(i % perRow * width, i / perRow * AutoRowSpan, width, AutoRowSpan)).ToList();
         }
 
@@ -231,15 +245,15 @@ public sealed record SalesforceDashboardUpdate
         for (var i = 0; i < positions.Count; i++)
         {
             var p = positions[i];
-            if (p.Column < 0 || p.Row < 0 || p.ColumnSpan < 1 || p.RowSpan < 1 || p.Column + p.ColumnSpan > GridColumns)
+            if (p.Column < 0 || p.Row < 0 || p.ColumnSpan < 1 || p.RowSpan < 1 || p.ColumnSpan > GridColumns - p.Column)
             {
                 throw new ArgumentException(
                     $"Component {i}'s position ({p}) is outside the grid: columns 0 to {GridColumns - 1}, spans of at least 1.");
             }
 
             var overlapping = positions.Take(i).Select((other, j) => (other, j)).FirstOrDefault(x =>
-                x.other.Column < p.Column + p.ColumnSpan && p.Column < x.other.Column + x.other.ColumnSpan
-                && x.other.Row < p.Row + p.RowSpan && p.Row < x.other.Row + x.other.RowSpan);
+                (long)x.other.Column < (long)p.Column + p.ColumnSpan && (long)p.Column < (long)x.other.Column + x.other.ColumnSpan
+                && (long)x.other.Row < (long)p.Row + p.RowSpan && (long)p.Row < (long)x.other.Row + x.other.RowSpan);
             if (overlapping.other != null)
             {
                 throw new ArgumentException($"Components {overlapping.j} and {i} overlap ({overlapping.other} and {p}).");
@@ -313,7 +327,10 @@ public sealed class SalesforceDashboardResult
 
     private static SalesforceDashboardPosition? Position(JsonElement cell)
     {
-        int? Number(string name) => cell.ValueKind == JsonValueKind.Object && cell.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : null;
+        int? Number(string name) => cell.ValueKind == JsonValueKind.Object && cell.TryGetProperty(name, out var value)
+                                                                           && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number)
+            ? number
+            : null;
         return Number("column") is { } column && Number("row") is { } row && Number("colspan") is { } columnSpan && Number("rowspan") is { } rowSpan
             ? new SalesforceDashboardPosition(column, row, columnSpan, rowSpan)
             : null;

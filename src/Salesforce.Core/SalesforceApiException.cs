@@ -72,12 +72,7 @@ public class SalesforceApiException : Exception
             // REST API errors: [{ "message": "...", "errorCode": "..." }]
             if (root.ValueKind == JsonValueKind.Array)
             {
-                return root.EnumerateArray()
-                    .Select(entry => entry.Deserialize<SalesforceError>() is { } parsed
-                        ? parsed with { Message = parsed.Message ?? Details(entry) }
-                        : null)
-                    .OfType<SalesforceError>()
-                    .ToList();
+                return Entries(root);
             }
 
             if (root.ValueKind == JsonValueKind.Object)
@@ -92,7 +87,7 @@ public class SalesforceApiException : Exception
                 // DML results: { "id": null, "success": false, "errors": [...] }
                 if (root.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array)
                 {
-                    return errors.Deserialize<List<SalesforceError>>() ?? [];
+                    return Entries(errors);
                 }
             }
         }
@@ -103,6 +98,16 @@ public class SalesforceApiException : Exception
 
         return [];
     }
+
+    /// <summary>An array's error entries (skipping others, such as nulls), with nested details as the message of those without one.</summary>
+    private static List<SalesforceError> Entries(JsonElement array)
+        => array.EnumerateArray()
+            .Where(entry => entry.ValueKind == JsonValueKind.Object)
+            .Select(entry => entry.Deserialize<SalesforceError>() is { } parsed
+                ? parsed with { Message = string.IsNullOrEmpty(parsed.Message) ? Details(entry) ?? parsed.Message : parsed.Message }
+                : null)
+            .OfType<SalesforceError>()
+            .ToList();
 
     /// <summary>
     /// An error without a message, whose details are nested instead (the Analytics API's

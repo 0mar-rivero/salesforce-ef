@@ -446,11 +446,69 @@ public class ReportsTests
         };
 
         var error = await Assert.ThrowsAsync<SalesforceApiException>(() => CreateClient().UpdateDashboardAsync("01Z1",
-            new SalesforceDashboardUpdate { Components = [new("00O1", SalesforceDashboardVisualization.Bar)] }));
+            new SalesforceDashboardUpdate { Components = [new("00O1", SalesforceDashboardVisualization.Table)] }));
 
         Assert.Contains("BAD_REQUEST: dashboardErrors.components.0.properties.groupings.groupingsLevel: Dashboard component groupings can't be missing.", error.Message);
 
         Assert.Single(_requests);
+    }
+
+    [Theory]
+    [InlineData("""[{"errorCode":"BAD_REQUEST","message":"","dashboardErrors":{"components":{"0":{"componentLevel":"No such field."}}}}]""",
+        "BAD_REQUEST: dashboardErrors.components.0.componentLevel: No such field.")]
+    [InlineData("""{"errors":[null,{"errorCode":"BAD_REQUEST","message":null,"details":{"field":"Missing."}}]}""", "BAD_REQUEST: details.field: Missing.")]
+    public void Errors_without_a_message_read_their_nested_details(string body, string expected)
+    {
+        var error = new SalesforceApiException(HttpStatusCode.BadRequest, SalesforceApiException.ParseErrors(body), body);
+
+        Assert.EndsWith(expected, error.Message);
+    }
+
+    [Fact]
+    public async Task Dashboard_components_that_Salesforce_would_reject_fail_before_the_request()
+    {
+        var reports = CreateClient();
+
+        Assert.Contains("needs a grouping to chart by", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            reports.UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate { Components = [new("00O1", SalesforceDashboardVisualization.Pie)] }))).Message);
+        Assert.Contains("needs two aggregates", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            reports.UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate { Components = [new("00O1", SalesforceDashboardVisualization.Scatter)] }))).Message);
+
+        // Spans that overflow when added to their column are still outside the grid.
+        Assert.Contains("outside the grid", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            reports.UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate
+            {
+                Components = [new("00O1", SalesforceDashboardVisualization.Metric) { Position = new(1, 0, int.MaxValue, 4) }]
+            }))).Message);
+        Assert.Empty(_requests);
+    }
+
+    [Fact]
+    public async Task Narrow_grids_still_lay_components_out_in_rows_of_three_at_most()
+    {
+        _respond = _ => Json(SavedDashboard);
+
+        await CreateClient().UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate
+        {
+            GridColumns = 4,
+            Components = Enumerable.Range(0, 4).Select(_ => new SalesforceDashboardComponentDefinition("00O1", SalesforceDashboardVisualization.Metric)).ToList()
+        });
+
+        Assert.Contains("[{\"column\":0,\"row\":0,\"colspan\":1,\"rowspan\":8},{\"column\":1,\"row\":0,\"colspan\":1,\"rowspan\":8},{\"column\":2,\"row\":0,\"colspan\":1,\"rowspan\":8},{\"column\":0,\"row\":8,\"colspan\":1,\"rowspan\":8}]",
+            _requests.Single().Body);
+    }
+
+    [Fact]
+    public async Task Layout_cells_with_missing_or_odd_numbers_read_without_a_position()
+    {
+        _respond = _ => Json("""
+            {"dashboardMetadata":{"id":"01Z1","components":[{"id":"01a1"},{"id":"01a2"}],
+             "layout":{"gridLayout":true,"components":[{"column":0,"row":null,"colspan":4,"rowspan":8},{"column":"4","row":0,"colspan":4.5,"rowspan":8}]}}}
+            """);
+
+        var dashboard = await CreateClient().GetDashboardAsync("01Z1");
+
+        Assert.All(dashboard.Components, c => Assert.Null(c.Position));
     }
 
     [Fact]
