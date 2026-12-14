@@ -13,7 +13,8 @@ public class ApexTestRunTests
     private static bool Sends(object? body, string key, string value)
         => body is Dictionary<string, object?> fields && fields.TryGetValue(key, out var sent) && (string?)sent == value;
 
-    private static IReadOnlyList<JsonElement> Rows(string json) => JsonSerializer.Deserialize<List<JsonElement>>(json)!;
+    // Parsed without reflection (the client tests also run with reflection-based JSON off).
+    private static IReadOnlyList<JsonElement> Rows(string json) => JsonDocument.Parse(json).RootElement.EnumerateArray().Select(e => e.Clone()).ToList();
 
     public ApexTestRunTests()
     {
