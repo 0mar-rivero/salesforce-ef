@@ -66,6 +66,15 @@ public interface ISalesforceClient
     /// </summary>
     Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default);
 
+    /// <summary>An object's list views the API user can see (<c>sobjects/{object}/listviews</c>), with their Ids and developer names.</summary>
+    Task<IReadOnlyList<SalesforceListView>> GetListViewsAsync(string objectName, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// A list view's definition (<c>sobjects/{object}/listviews/{id}/describe</c>): the SOQL query it runs (its filters,
+    /// scope and sort order, for the API user) and its columns.
+    /// </summary>
+    Task<SalesforceListViewDescription> DescribeListViewAsync(string objectName, string listViewId, CancellationToken cancellationToken = default);
+
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);
 
@@ -475,6 +484,40 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         return await ReadJsonAsync<Dictionary<string, SalesforceOrgLimit>>(response, sync: false, cancellationToken).ConfigureAwait(false)
                ?? throw new InvalidOperationException("Received an empty limits response from Salesforce.");
+    }
+
+    public async Task<IReadOnlyList<SalesforceListView>> GetListViewsAsync(string objectName, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        var views = new List<SalesforceListView>();
+        string? uri = $"sobjects/{EscapeSegment(objectName)}/listviews";
+        while (uri != null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+            var page = await ReadJsonAsync<ListViewsDto>(response, sync: false, cancellationToken).ConfigureAwait(false);
+            views.AddRange(page?.ListViews ?? []);
+
+            // Server-relative, as a query's nextRecordsUrl.
+            uri = page is { Done: false, NextRecordsUrl: { Length: > 0 } next } ? next : null;
+        }
+
+        return views;
+    }
+
+    private sealed record ListViewsDto(
+        [property: JsonPropertyName("done")] bool Done,
+        [property: JsonPropertyName("nextRecordsUrl")] string? NextRecordsUrl,
+        [property: JsonPropertyName("listviews")] IReadOnlyList<SalesforceListView>? ListViews);
+
+    public async Task<SalesforceListViewDescription> DescribeListViewAsync(string objectName, string listViewId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(listViewId);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"sobjects/{EscapeSegment(objectName)}/listviews/{EscapeSegment(listViewId)}/describe");
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        return await ReadJsonAsync<SalesforceListViewDescription>(response, sync: false, cancellationToken).ConfigureAwait(false)
+               ?? throw new InvalidOperationException($"Received an empty description of list view '{listViewId}' from Salesforce.");
     }
 
     // nextRecordsUrl is server-relative, e.g. "/services/data/v67.0/query/01gXX-2000".

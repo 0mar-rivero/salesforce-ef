@@ -633,6 +633,20 @@ var page = await context.Accounts
 
 Operators that would change what the text means fail with an explanation, e.g. a filter after its `LIMIT`, `GROUP BY` or `OFFSET`. So do joins through navigations, which would need fields the text doesn't select.
 
+### List views
+
+Query what a list view shows, as an admin or user defined it. Its filters, scope (e.g. "My Accounts") and sort order come from the view, and LINQ composes onto it:
+
+```csharp
+var mine = await context.Accounts.FromListViewAsync("MyAccounts");        // developer name, label or Id
+var recent = await mine.Where(a => a.Industry == "Energy").Take(20).ToListAsync();
+// SELECT Id, Industry, Name FROM Account USING SCOPE mine WHERE (Industry = 'Energy') ORDER BY Name ASC NULLS LAST, Id ASC NULLS LAST LIMIT 20
+```
+
+- **Reading the view:** its definition is read when `FromListViewAsync` is called: its Id by name, then its query (`client.GetListViewsAsync`, `DescribeListViewAsync`).
+- **Fields:** the query selects the entity's fields, not the view's columns.
+- **Composing:** as with `FromSoql`.
+
 ## Saving
 
 `SaveChanges` sends all changes in one [Composite API](https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/resources_composite_composite.htm) request with `allOrNone`, so **either every change is saved or none is**:
