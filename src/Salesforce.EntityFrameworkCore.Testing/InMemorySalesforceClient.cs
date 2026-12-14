@@ -61,6 +61,9 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     public Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyDictionary<string, SalesforceOrgLimit>>(new Dictionary<string, SalesforceOrgLimit>());
 
+    public Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default)
+        => Unsupported<SalesforceQueryExplanation>("Query plans (ExplainAsync)");
+
     public Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
         => Unsupported<TResult?>("Apex REST");
 

@@ -33,6 +33,12 @@ public interface ISalesforceClient
     /// </summary>
     Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// How Salesforce would run a SOQL query, without running it (<c>query?explain=</c>): its plans, cheapest first,
+    /// with whether each uses an index or scans the object, its relative cost and notes on unused filters.
+    /// </summary>
+    Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default);
+
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);
 
@@ -348,6 +354,15 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         {
             return null;
         }
+    }
+
+    public async Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(soql);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"query?explain={Uri.EscapeDataString(soql)}");
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        return await ReadJsonAsync<SalesforceQueryExplanation>(response, sync: false, cancellationToken).ConfigureAwait(false)
+               ?? throw new InvalidOperationException("Received an empty query plan from Salesforce.");
     }
 
     public async Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)

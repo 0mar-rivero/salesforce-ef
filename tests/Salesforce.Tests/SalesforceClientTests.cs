@@ -503,6 +503,37 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task A_query_is_explained_without_running_it()
+    {
+        string? uri = null;
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            uri = request.RequestUri!.PathAndQuery;
+            // As Salesforce answers (verified against an org): plans cheapest first.
+            return Json(HttpStatusCode.OK, """
+                {"plans":[
+                  {"cardinality":1,"fields":["CreatedDate"],"leadingOperationType":"Index","notes":[],"relativeCost":0.4,"sobjectCardinality":120,"sobjectType":"Contact"},
+                  {"cardinality":1,"fields":[],"leadingOperationType":"TableScan","notes":[{"description":"Not considering filter for optimization because unindexed","fields":["IsDeleted"],"tableEnumOrId":"Contact"}],"relativeCost":0.65,"sobjectCardinality":120,"sobjectType":"Contact"}],
+                 "sourceQuery":"SELECT Id FROM Contact WHERE CreatedDate = TODAY"}
+                """);
+        });
+        await using var services = BuildServices(handler);
+
+        var plan = await services.GetRequiredService<ISalesforceClient>().ExplainSoqlAsync("SELECT Id FROM Contact WHERE CreatedDate = TODAY");
+
+        Assert.Equal("/services/data/v67.0/query?explain=SELECT%20Id%20FROM%20Contact%20WHERE%20CreatedDate%20%3D%20TODAY", uri);
+        Assert.Equal(("Index", 0.4, "CreatedDate"), (plan.Chosen!.LeadingOperationType, plan.Chosen.RelativeCost, plan.Chosen.Fields![0]));
+        Assert.True(plan.IsSelective);
+        Assert.Contains("unindexed", plan.Plans[1].Notes![0].Description);
+        Assert.StartsWith("* Index (CreatedDate) on Contact: cost 0.4, ~1 of 120 records", plan.ToString());
+    }
+
+    [Fact]
     public async Task Api_usage_is_tracked_and_warned_about_once()
     {
         var used = 4400;

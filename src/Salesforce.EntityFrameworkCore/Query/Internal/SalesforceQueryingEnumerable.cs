@@ -260,6 +260,18 @@ public class SalesforceQueryingEnumerable<T>(
 
         private async Task<SalesforceQueryResult> ExecuteAsync(SoqlBatch batch, bool async, bool followUp = false)
         {
+            // context.Database.ExplainAsync(query): the SOQL is recorded, not sent.
+            if (SalesforceExplainScope.Current is { } explained)
+            {
+                if (batch.Query.IsSearch)
+                {
+                    throw new NotSupportedException("A SOSL search has no query plan: only SOQL queries can be explained.");
+                }
+
+                explained.Add(batch.Text);
+                return new SalesforceQueryResult(0, true, null, []);
+            }
+
             // context.SearchAsync(...)/QueryBatchAsync(...): this query is part of one request.
             if (_queryContext.SearchBatch.TryIntercept(batch, _queryContext.Parameters, out var batched, followUp))
             {
