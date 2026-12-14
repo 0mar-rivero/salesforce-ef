@@ -42,8 +42,8 @@ public static class SalesforceAspireExtensions
             return string.Equals(registered.ConnectionName, connectionName, StringComparison.OrdinalIgnoreCase)
                 ? new SalesforceBuilder(builder.Services)
                 : throw new InvalidOperationException(
-                    $"The Salesforce connection '{registered.ConnectionName}' is registered already: an app has one Salesforce connection, so "
-                    + $"'{connectionName}' can't be added too. Use the same connection name for every client and context.");
+                    $"The Salesforce connection '{registered.ConnectionName}' is the app's default one already, so '{connectionName}' can't be too: "
+                    + $"add it beside it with builder.AddKeyedSalesforceClient(\"{connectionName}\"), and resolve its clients by that key.");
         }
 
         var settings = new SalesforceClientSettings();
@@ -98,6 +98,84 @@ public static class SalesforceAspireExtensions
         return salesforce;
     }
 
+    /// <summary>
+    /// Registers the Salesforce connection named <paramref name="connectionName"/> beside the app's others (another org, or
+    /// another integration user), resolved by its name: <c>[FromKeyedServices("eu")] ISalesforceClient</c>, a context's
+    /// <c>UseSalesforce(s =&gt; s.UseConnection("eu"))</c>. With a health check (<c>salesforce-{name}</c>), traces and
+    /// metrics, as <see cref="AddSalesforceClient"/>; chain more clients on the result.
+    /// </summary>
+    /// <remarks>
+    /// The connection string (<c>ConnectionStrings:{name}</c>) is applied over the <c>Salesforce:{name}</c> configuration
+    /// section, if any, for the other settings; the default connection's <c>Salesforce</c> section isn't used.
+    /// </remarks>
+    public static SalesforceBuilder AddKeyedSalesforceClient(
+        this IHostApplicationBuilder builder, string connectionName, Action<SalesforceClientSettings>? configureSettings = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionName);
+
+        if (builder.Services.Any(d => d.ImplementationInstance is KeyedRegistration registered
+                                      && string.Equals(registered.ConnectionName, connectionName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return builder.Services.AddKeyedSalesforce(connectionName, _ => { });
+        }
+
+        var settings = new SalesforceClientSettings();
+        builder.Configuration.GetSection(SettingsSection).Bind(settings);
+        builder.Configuration.GetSection($"{SettingsSection}:{connectionName}").Bind(settings);
+        settings.ConnectionString ??= builder.Configuration.GetConnectionString(connectionName);
+        configureSettings?.Invoke(settings);
+
+        var connectionString = settings.ConnectionString;
+        var section = builder.Configuration.GetSection($"Salesforce:{connectionName}");
+        if (string.IsNullOrWhiteSpace(connectionString) && !section.Exists())
+        {
+            throw new InvalidOperationException(
+                $"No Salesforce connection named '{connectionName}': set ConnectionStrings:{connectionName} (an AppHost's "
+                + $"AddSalesforce(\"{connectionName}\") reference does), the Salesforce:{connectionName} configuration section, or the settings' ConnectionString.");
+        }
+
+        builder.Services.AddSingleton(new KeyedRegistration(connectionName));
+
+        var salesforce = builder.Services.AddKeyedSalesforce(connectionName, config =>
+        {
+            section.Bind(config);
+            if (!string.IsNullOrWhiteSpace(connectionString))
+            {
+                SalesforceConnectionString.Apply(connectionString, config);
+            }
+        });
+        salesforce.AddRestClient();
+
+        if (!settings.DisableHealthChecks)
+        {
+            builder.Services.AddHealthChecks().AddSalesforce(connectionName, $"salesforce-{connectionName}");
+        }
+
+        if (!settings.DisableTracing)
+        {
+            builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddSource(SalesforceTelemetry.ActivitySourceName));
+        }
+
+        if (!settings.DisableMetrics)
+        {
+            builder.Services.AddOpenTelemetry().WithMetrics(metrics => metrics.AddMeter(SalesforceTelemetry.MeterName));
+        }
+
+        return salesforce;
+    }
+
+    /// <summary>
+    /// Whether the app's default connection is another one than <paramref name="connectionName"/>, so that one goes
+    /// beside it (keyed).
+    /// </summary>
+    internal static bool IsAnotherThanTheDefault(IServiceCollection services, string connectionName)
+        => services.FirstOrDefault(d => d.ServiceType == typeof(Registration))?.ImplementationInstance is Registration registered
+           && !string.Equals(registered.ConnectionName, connectionName, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The connection this app registered.</summary>
     private sealed record Registration(string ConnectionName);
+
+    /// <summary>A connection registered beside the default one.</summary>
+    private sealed record KeyedRegistration(string ConnectionName);
 }

@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Salesforce.Tests" />
+    <InternalsVisibleTo Include="Salesforce.EntityFrameworkCore.Aspire" />
   </ItemGroup>
 
 </Project>

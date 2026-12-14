@@ -1106,9 +1106,11 @@ public class SalesforceDatabase(
     /// </summary>
     private bool SupportsGraphs(Infrastructure.Internal.SalesforceOptionsExtension? options)
     {
+        var application = contextOptions.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
         var version = options?.Config?.ApiVersion
-                      ?? contextOptions.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider
-                          ?.GetService<Microsoft.Extensions.Options.IOptions<Salesforce.Configuration.SalesforceConfig>>()?.Value.ApiVersion;
+                      ?? (options?.ConnectionKey is { } key
+                          ? application?.GetKeyedService<Salesforce.Configuration.SalesforceConfig>(key)?.ApiVersion
+                          : application?.GetService<Microsoft.Extensions.Options.IOptions<Salesforce.Configuration.SalesforceConfig>>()?.Value.ApiVersion);
         return version == null || !decimal.TryParse(version, NumberStyles.Number, CultureInfo.InvariantCulture, out var number) || number >= 50m;
     }
 
