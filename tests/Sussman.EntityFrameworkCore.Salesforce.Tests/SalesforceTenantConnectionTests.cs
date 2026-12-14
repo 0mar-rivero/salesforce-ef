@@ -104,6 +104,45 @@ public class SalesforceTenantConnectionTests
         Assert.Equal("https://acme.my.salesforce.com", provider.GetRequiredKeyedService<Sussman.Salesforce.Configuration.SalesforceConfig>("acme").DomainUrl);
     }
 
+    [Fact]
+    public async Task The_key_is_picked_once_per_scope()
+    {
+        var picks = 0;
+        await using var services = BuildServices(sp =>
+        {
+            picks++;
+            return sp.GetRequiredService<Tenant>().Id!;
+        });
+        await using var scope = services.CreateAsyncScope();
+        var tenant = scope.ServiceProvider.GetRequiredService<Tenant>();
+        tenant.Id = "acme";
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+
+        await context.Accounts.ToListAsync();
+        tenant.Id = "globex";   // changed mid-scope: the context keeps its connection
+        context.Accounts.Add(new Account { Name = "Still Acme's" });
+        await context.SaveChangesAsync();
+
+        Assert.Equal(1, picks);
+        Assert.Single(_acme.Records("Account"));
+        Assert.Empty(_globex.Records("Account"));
+    }
+
+    [Fact]
+    public async Task Options_built_from_the_root_services_are_refused()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedSingleton("acme", _acme.Client);
+        services.AddDbContextFactory<CrmContext>(o => o
+            .UseSalesforce(s => s.UseConnection(_ => "acme"))
+            .ReplaceService<ISalesforceQueryExecutor, InMemoryQueryExecutor>());
+        await using var provider = services.BuildServiceProvider();
+
+        await using var context = await provider.GetRequiredService<IDbContextFactory<CrmContext>>().CreateDbContextAsync();
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts.ToListAsync());
+        Assert.Contains("built from the root services", exception.Message);
+    }
+
     private class CrmContext(DbContextOptions<CrmContext> options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();

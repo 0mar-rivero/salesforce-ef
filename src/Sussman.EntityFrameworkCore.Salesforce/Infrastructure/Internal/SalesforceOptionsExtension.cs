@@ -73,12 +73,27 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         var application = options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider
                           ?? throw new InvalidOperationException(
                               "UseConnection(services => ...) picks the connection from the application's services: register the context with "
-                              + "AddDbContext (or AddDbContextFactory), so that EF Core has them.");
-        return ConnectionKeySelector(application)
-               ?? throw new InvalidOperationException(
-                   "The UseConnection(services => ...) selector returned null: return the key of a connection registered with "
-                   + "AddKeyedSalesforce(key, ...) or AddSalesforceConnections(...).");
+                              + "AddDbContext, so that EF Core has them.");
+
+        // Options built from the root services (AddDbContextFactory's default singleton options, pooling) would pick one
+        // key for every context: a tenant's org for all of them.
+        if (application is ServiceProvider || ReferenceEquals(application.GetService<IServiceScopeFactory>(), application))
+        {
+            throw new InvalidOperationException(
+                "UseConnection(services => ...) picks the connection per scope, but this context's options are built from the root services "
+                + "(a pooled context, or AddDbContextFactory's singleton options), so it would pick one for every context. Register the context "
+                + "with AddDbContext, or a factory with scoped options (AddDbContextFactory<T>(..., ServiceLifetime.Scoped)).");
+        }
+
+        // Once per scope: the context's clients (REST, Bulk, Pub/Sub) all use the same connection.
+        return _keys.GetValue(application, app => ConnectionKeySelector(app)
+                                                   ?? throw new InvalidOperationException(
+                                                       "The UseConnection(services => ...) selector returned null: return the key of a connection registered with "
+                                                       + "AddKeyedSalesforce(key, ...) or AddSalesforceConnections(...)."));
     }
+
+    // The keys picked, by scope (not copied: a new extension picks again).
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IServiceProvider, object> _keys = new();
 
     /// <summary>Binary content of at least this many bytes is saved in a multipart request of its own; null: never.</summary>
     public int? MultipartBinaryThreshold { get; private set; }
@@ -300,6 +315,8 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
 
         public override void PopulateDebugInfo(IDictionary<string, string> debugInfo)
             => debugInfo["Salesforce:DomainUrl"] = Extension.Config?.DomainUrl
-                                                   ?? (Extension.ConnectionKey != null ? $"(application connection '{Extension.ConnectionKey}')" : "(application services)");
+                                                   ?? (Extension.ConnectionKey != null ? $"(application connection '{Extension.ConnectionKey}')"
+                                                       : Extension.ConnectionKeySelector != null ? "(application connection picked per scope)"
+                                                       : "(application services)");
     }
 }

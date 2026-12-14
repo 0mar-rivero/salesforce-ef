@@ -39,6 +39,18 @@ public sealed class SalesforceBuilder(IServiceCollection services)
     {
         if (Connection is { } connection && ApplicationServices is { } application)
         {
+            if (ReferenceEquals(connection.Key, KeyedService.AnyKey))
+            {
+                // AddSalesforceConnections: any key, except those of connections registered by key, which have only their own clients.
+                application.TryAddKeyedScoped<TService>(connection.Key, (sp, key) =>
+                    sp.GetService<SalesforceKeyedConnection.Registry>()?.Connections.ContainsKey(key!) == true
+                        ? throw new InvalidOperationException(
+                            $"The Salesforce connection '{key}' (AddKeyedSalesforce) has no {typeof(TService).Name}: add it to that connection's builder "
+                            + $"(AddKeyedSalesforce(\"{key}\", ...)), as connections created by AddSalesforceConnections don't apply to registered keys.")
+                        : sp.GetRequiredKeyedService<SalesforceKeyedScope>(key).Services.GetRequiredService<TService>());
+                return;
+            }
+
             application.TryAddKeyedScoped<TService>(connection.Key,
                 (sp, key) => sp.GetRequiredKeyedService<SalesforceKeyedScope>(key).Services.GetRequiredService<TService>());
         }

@@ -103,6 +103,68 @@ public class DynamicConnectionTests
     }
 
     [Fact]
+    public async Task The_factory_runs_in_a_scope_of_its_own_whatever_resolves_first()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<ScopedStore>();
+        services.AddSalesforceConnections((sp, tenant) => sp.GetRequiredService<ScopedStore>().Config((string)tenant)).AddRestClient();
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        // A singleton first (e.g. a limits endpoint), not a scope: the scoped store still resolves, and is disposed.
+        Assert.Equal("https://acme.my.salesforce.com", provider.GetRequiredKeyedService<SalesforceConfig>("acme").DomainUrl);
+        Assert.Equal(1, ScopedStore.Disposed);
+    }
+
+    [Fact]
+    public async Task Invalid_details_aren_t_kept()
+    {
+        var calls = 0;
+        var services = new ServiceCollection();
+        services.AddSalesforceConnections((_, _) => new SalesforceConfig
+            {
+                DomainUrl = ++calls == 1 ? "not a url" : "https://acme.my.salesforce.com",
+                Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" }
+            })
+            .AddRestClient();
+        await using var provider = services.BuildServiceProvider();
+
+        Assert.ThrowsAny<Exception>(() => provider.GetRequiredKeyedService<SalesforceConfig>("acme"));
+        Assert.Equal("https://acme.my.salesforce.com", provider.GetRequiredKeyedService<SalesforceConfig>("acme").DomainUrl);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task A_registered_key_has_only_its_own_clients()
+    {
+        await using var services = BuildServices();
+        await using var scope = services.CreateAsyncScope();
+
+        // "fixed" (AddKeyedSalesforce) has no bulk client; the factory's connections have one.
+        var exception = Assert.Throws<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredKeyedService<ISalesforceBulkClient>("fixed"));
+        Assert.Contains("'fixed' (AddKeyedSalesforce) has no ISalesforceBulkClient", exception.Message);
+    }
+
+    [Fact]
+    public async Task No_connection_is_created_after_disposal()
+    {
+        var services = BuildServices();
+        var connections = services.GetRequiredService<SalesforceDynamicConnections>();
+        await services.DisposeAsync();
+
+        Assert.Throws<ObjectDisposedException>(() => connections.Host("acme"));
+    }
+
+    private sealed class ScopedStore : IDisposable
+    {
+        public static int Disposed;
+
+        public SalesforceConfig Config(string tenant)
+            => new() { DomainUrl = $"https://{tenant}.my.salesforce.com", Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" } };
+
+        public void Dispose() => Interlocked.Increment(ref Disposed);
+    }
+
+    [Fact]
     public void One_factory_per_application()
     {
         var services = new ServiceCollection();

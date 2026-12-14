@@ -222,6 +222,20 @@ public class SalesforceKeyedConnectionTests
         Assert.Equal(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Healthy, report.Status);
     }
 
+    [Fact]
+    public async Task A_context_picking_its_connection_per_scope_isn_t_checked_in_a_scope_of_its_own()
+    {
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Services.AddDbContext<UsContext>(o => o.UseSalesforce(s => s.UseConnection(_ => throw new InvalidOperationException("no request"))));
+        builder.EnrichSalesforceDbContext<UsContext>();
+        using var host = builder.Build();
+
+        var report = await host.Services.GetRequiredService<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckService>().CheckHealthAsync();
+
+        Assert.Equal(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Healthy, report.Status);
+        Assert.Contains("picks its Salesforce connection per scope", report.Entries["salesforce-UsContext"].Description);
+    }
+
     private class UsContext(DbContextOptions<UsContext> options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Sussman.Salesforce;
@@ -12,7 +11,8 @@ public static class SalesforceConnectionsServiceCollectionExtensions
     {
         /// <summary>
         /// Registers Salesforce connections created on first use, one per key, e.g. one per tenant whose org isn't known at
-        /// startup: <paramref name="configFor"/> gives a key's connection details (from a tenant store, ...) once, and its
+        /// startup: <paramref name="configFor"/> gives a key's connection details (from a tenant store, ...) once, in a
+        /// service scope of its own (scoped stores resolve in it), and its
         /// clients resolve by key as a keyed connection's do (<c>GetRequiredKeyedService&lt;ISalesforceClient&gt;(tenantId)</c>,
         /// <c>[FromKeyedServices(...)]</c>), e.g. <c>services.AddSalesforceConnections((sp, tenant) =&gt; tenants.Find(tenant)).AddRestClient()</c>.
         /// </summary>
@@ -38,11 +38,11 @@ public static class SalesforceConnectionsServiceCollectionExtensions
             services.TryAddSingleton<SalesforceDynamicConnections>();
 
             services.AddKeyedScoped(KeyedService.AnyKey, (sp, key) =>
-                new SalesforceKeyedScope(sp.GetRequiredService<SalesforceDynamicConnections>().Host(key!, sp), sp));
+                new SalesforceKeyedScope(sp.GetRequiredService<SalesforceDynamicConnections>().Host(key!), sp));
             services.AddKeyedSingleton(KeyedService.AnyKey, (sp, key) =>
-                sp.GetRequiredService<SalesforceDynamicConnections>().Host(key!, sp).Services.GetRequiredService<SalesforceApiLimits>());
+                sp.GetRequiredService<SalesforceDynamicConnections>().Host(key!).Services.GetRequiredService<SalesforceApiLimits>());
             services.AddKeyedSingleton(KeyedService.AnyKey, (sp, key) =>
-                sp.GetRequiredService<SalesforceDynamicConnections>().Host(key!, sp).Services.GetRequiredService<IOptions<SalesforceConfig>>().Value);
+                sp.GetRequiredService<SalesforceDynamicConnections>().Host(key!).Services.GetRequiredService<IOptions<SalesforceConfig>>().Value);
             return new SalesforceBuilder(template.Services, services, template);
         }
     }
@@ -51,32 +51,42 @@ public static class SalesforceConnectionsServiceCollectionExtensions
 /// <summary>The connections <c>AddSalesforceConnections</c> created, by key, in an application service provider.</summary>
 internal sealed class SalesforceDynamicConnections(SalesforceDynamicConnections.Template template, IServiceProvider root) : IDisposable, IAsyncDisposable
 {
-    private readonly ConcurrentDictionary<object, Lazy<SalesforceKeyedConnectionHost>> _hosts = new();
+    private readonly Lock _lock = new();
+    private readonly Dictionary<object, SalesforceKeyedConnectionHost> _hosts = [];
     private bool _disposed;
 
-    /// <summary>The key's connection, created on first use from the details the factory gives in <paramref name="application"/> (the resolving scope).</summary>
-    public SalesforceKeyedConnectionHost Host(object key, IServiceProvider application)
+    /// <summary>
+    /// The key's connection, created on first use (once: creation is serialized) from the details the factory gives. A
+    /// failure isn't kept: the next resolution asks again (the tenant may be added, or fixed, meanwhile).
+    /// </summary>
+    public SalesforceKeyedConnectionHost Host(object key)
     {
         ArgumentNullException.ThrowIfNull(key);
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        var host = _hosts.GetOrAdd(key, k => new Lazy<SalesforceKeyedConnectionHost>(() => Create(k, application)));
-        try
+        lock (_lock)
         {
-            return host.Value;
-        }
-        catch
-        {
-            // Not kept: the next resolution asks again (the tenant may be added meanwhile).
-            _hosts.TryRemove(new KeyValuePair<object, Lazy<SalesforceKeyedConnectionHost>>(key, host));
-            throw;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_hosts.TryGetValue(key, out var existing))
+            {
+                return existing;
+            }
+
+            var host = Create(key);
+            _hosts[key] = host;
+            return host;
         }
     }
 
-    private SalesforceKeyedConnectionHost Create(object key, IServiceProvider application)
+    private SalesforceKeyedConnectionHost Create(object key)
     {
-        var config = template.ConfigFor(application, key)
+        // In a scope of its own: the factory may use scoped services (a tenant store over a database), disposed after.
+        SalesforceConfig config;
+        using (var scope = root.CreateScope())
+        {
+            config = template.ConfigFor(scope.ServiceProvider, key)
                      ?? throw new InvalidOperationException(
                          $"There's no Salesforce connection for '{key}': the AddSalesforceConnections factory returned null for it.");
+        }
+
         var connection = new SalesforceKeyedConnection(key);
 
         // Its metrics, tagged with its key; then the template's services, configured with the key's details.
@@ -96,25 +106,45 @@ internal sealed class SalesforceDynamicConnections(SalesforceDynamicConnections.
             options.Telemetry = config.Telemetry with { };
         });
 
-        // Hosted in the root provider: the connection outlives the scope that first used it (whose services gave its details).
-        return new SalesforceKeyedConnectionHost(connection, root);
+        // Hosted in the root provider: the connection outlives the scope that first used it.
+        var host = new SalesforceKeyedConnectionHost(connection, root);
+        try
+        {
+            // Validated now, so that invalid details aren't kept (and are asked for again).
+            _ = host.Services.GetRequiredService<IOptions<SalesforceConfig>>().Value;
+            return host;
+        }
+        catch
+        {
+            host.Dispose();
+            throw;
+        }
     }
 
     public void Dispose()
     {
-        _disposed = true;
-        foreach (var host in _hosts.Values.Where(h => h.IsValueCreated))
+        foreach (var host in Release())
         {
-            host.Value.Dispose();
+            host.Dispose();
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        _disposed = true;
-        foreach (var host in _hosts.Values.Where(h => h.IsValueCreated))
+        foreach (var host in Release())
         {
-            await host.Value.DisposeAsync().ConfigureAwait(false);
+            await host.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private List<SalesforceKeyedConnectionHost> Release()
+    {
+        lock (_lock)
+        {
+            _disposed = true;
+            var hosts = _hosts.Values.ToList();
+            _hosts.Clear();
+            return hosts;
         }
     }
 
