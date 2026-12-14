@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Sussman.Aspire.Salesforce</PackageId>
+    <Description>A .NET Aspire client integration for Salesforce: builder.AddSalesforceClient("salesforce") registers the Sussman.Salesforce.* API clients from the connection string, with a health check, tracing and metrics.</Description>
+    <PackageTags>$(PackageTags);aspire;integration;cloud</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="$(MicrosoftExtensionsVersion)" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.18.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Salesforce.Rest\Salesforce.Rest.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Salesforce.Tests" />
+  </ItemGroup>
+
+</Project>

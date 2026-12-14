@@ -1,6 +1,7 @@
 // A small web API over Salesforce Accounts and Contacts with the EF Core provider.
 //
-// Configure the connection with user secrets (never commit them), e.g. for the client credentials flow:
+// Configure the connection with user secrets (never commit them), e.g. for the client credentials flow (or run it from
+// the Aspire AppHost sample, which passes the connection):
 //   dotnet user-secrets set "Salesforce:DomainUrl" "https://yourdomain.my.salesforce.com"
 //   dotnet user-secrets set "Salesforce:Authentication:ClientId" "<consumer key>"
 //   dotnet user-secrets set "Salesforce:Authentication:ClientSecret" "<consumer secret>"
@@ -18,14 +19,13 @@ using Microsoft.EntityFrameworkCore;
 using Salesforce;
 using Salesforce.EntityFrameworkCore;
 using Salesforce.EntityFrameworkCore.WebApi.Sample;
-using Salesforce.Rest;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddSalesforce()       // binds the "Salesforce" configuration section
-    .AddRestClient();
-builder.Services.AddDbContext<CrmContext>(options => options.UseSalesforce());
-builder.Services.AddHealthChecks().AddSalesforce();
+// The context over the "salesforce" connection: the connection string an Aspire AppHost passes (see
+// samples/Salesforce.Aspire.AppHost.Sample), or else the "Salesforce" configuration section. With a health check, and
+// the Salesforce requests' traces and metrics in OpenTelemetry.
+builder.AddSalesforceDbContext<CrmContext>("salesforce");
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<SalesforceProblems>();
 

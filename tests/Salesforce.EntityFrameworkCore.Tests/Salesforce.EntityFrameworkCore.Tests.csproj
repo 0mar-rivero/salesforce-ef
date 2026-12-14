@@ -42,6 +42,8 @@
     <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore.Generators\Salesforce.EntityFrameworkCore.Generators.csproj" OutputItemType="Analyzer" />
     <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore.PubSub\Salesforce.EntityFrameworkCore.PubSub.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore\Salesforce.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore.Aspire\Salesforce.EntityFrameworkCore.Aspire.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="$(MicrosoftExtensionsVersion)" />
     <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore.Design\Salesforce.EntityFrameworkCore.Design.csproj" />
   </ItemGroup>
 

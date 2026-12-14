@@ -73,6 +73,9 @@ Classes map to objects by name and properties to fields (`Industry`, or `HasSale
 | `Sussman.Salesforce.Analytics` | `Salesforce.Analytics` | The Reports and Dashboards API client: list, create and run reports (with filters, synchronously or asynchronously), and read their rows, groups and totals, or map rows onto your own classes; refresh and read dashboards. |
 | `Sussman.Salesforce.PubSub` | `Salesforce.PubSub` | The Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events, publish Platform Events. |
 | `Sussman.EntityFrameworkCore.Salesforce.PubSub` | `Salesforce.EntityFrameworkCore` | Change Data Capture as typed entity changes: `context.Accounts.SubscribeChangesAsync()`. |
+| `Sussman.Aspire.Salesforce` | `Microsoft.Extensions.Hosting` | The .NET Aspire client integration: `builder.AddSalesforceClient("salesforce")` registers the API clients from the connection string, with a health check, tracing and metrics. |
+| `Sussman.Aspire.EntityFrameworkCore.Salesforce` | `Microsoft.Extensions.Hosting` | The same for the provider: `builder.AddSalesforceDbContext<CrmContext>("salesforce")`. |
+| `Sussman.Aspire.Hosting.Salesforce` | `Aspire.Hosting` | The AppHost resource: `builder.AddSalesforce("salesforce")`, the org's connection as parameters, for projects to reference. |
 
 None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection:
 
@@ -375,7 +378,7 @@ Saving a parent and its new children in one `SaveChanges` works: the children re
 
 ### 5. Samples
 
-`samples/Salesforce.EntityFrameworkCore.Sample` is a runnable console app over Account, Contact and Opportunity: configuration from user secrets, the org check, includes, aggregates and filtering through relationships. With `--write` it also creates, updates and bulk-deletes its own records (use a sandbox). `samples/Salesforce.Client.Sample` uses the REST client on its own. `samples/Salesforce.EntityFrameworkCore.Events.Sample` is a hosted app that prints Account changes (Change Data Capture, optionally through a managed subscription) and receives and publishes a Platform Event; `--setup` enables Change Data Capture and deploys the event. `samples/Salesforce.EntityFrameworkCore.WebApi.Sample` is a small ASP.NET Core API over Accounts and their Contacts: paging and search, an account with its contacts in one query, creates, updates checked for concurrency (409 on a conflicting change), deletes, a health check, the org check at startup, and Salesforce's failures as HTTP problems (409, 422 for a rejected record, 503 when the API allocation is used up).
+`samples/Salesforce.EntityFrameworkCore.Sample` is a runnable console app over Account, Contact and Opportunity: configuration from user secrets, the org check, includes, aggregates and filtering through relationships. With `--write` it also creates, updates and bulk-deletes its own records (use a sandbox). `samples/Salesforce.Client.Sample` uses the REST client on its own. `samples/Salesforce.EntityFrameworkCore.Events.Sample` is a hosted app that prints Account changes (Change Data Capture, optionally through a managed subscription) and receives and publishes a Platform Event; `--setup` enables Change Data Capture and deploys the event. `samples/Salesforce.EntityFrameworkCore.WebApi.Sample` is a small ASP.NET Core API over Accounts and their Contacts: paging and search, an account with its contacts in one query, creates, updates checked for concurrency (409 on a conflicting change), deletes, a health check, the org check at startup, and Salesforce's failures as HTTP problems (409, 422 for a rejected record, 503 when the API allocation is used up). `samples/Salesforce.Aspire.AppHost.Sample` runs it from a .NET Aspire AppHost, with the org as a resource.
 
 ## Querying
 
@@ -826,6 +829,23 @@ result.ThrowIfInvalid();   // or inspect result.Issues
 ```
 
 It describes each mapped object once and reports every issue together. **Errors:** missing objects or fields (including fields the API user can't see), incompatible types, writes to fields Salesforce won't accept on insert, external Ids that aren't External ID fields, and wrong parent or child relationship names (with the right name when it can be found). **Warnings:** non-nullable properties for fields that can be blank, and fields that can't be changed after creation.
+
+## .NET Aspire
+
+In an Aspire AppHost, the org is a resource whose connection projects reference:
+
+```csharp
+// AppHost (Sussman.Aspire.Hosting.Salesforce)
+var salesforce = builder.AddSalesforce("salesforce");   // parameters salesforce-domain-url, -client-id, -client-secret (secret)
+builder.AddDotnetProject("api", "../Api/Api.csproj").WithReference(salesforce);
+```
+
+```csharp
+// The project (Sussman.Aspire.EntityFrameworkCore.Salesforce)
+builder.AddSalesforceDbContext<CrmContext>("salesforce", configureSalesforce: s => s.UseBulkApi());
+```
+
+The reference passes the connection string `DomainUrl=...;ClientId=...;ClientSecret=...` (`ConnectionStrings:salesforce`); outside an AppHost, set it yourself (the JWT bearer flow: `Flow=JwtBearer;Username=...;PrivateKeyFile=...`), or leave it out and use the `Salesforce` configuration section as without Aspire. Its values apply over that section, which keeps the other settings (resilience, API version). `AddSalesforceClient("salesforce")` (`Sussman.Aspire.Salesforce`) does the same for the API clients without EF Core and returns the builder for more of them (`.AddBulkClient()`, `.AddPubSubClient()`). Both register the `salesforce` health check and add the clients' traces and metrics to OpenTelemetry; turn either off with `Aspire:Salesforce:DisableHealthChecks`, `DisableTracing` or `DisableMetrics` (or the `configureSettings` callback). `samples/Salesforce.Aspire.AppHost.Sample` runs the web API sample this way.
 
 ## Logging and diagnostics
 

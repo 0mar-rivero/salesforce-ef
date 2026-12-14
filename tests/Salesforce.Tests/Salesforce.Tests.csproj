@@ -25,6 +25,9 @@
     <ProjectReference Include="..\..\src\Salesforce.PubSub\Salesforce.PubSub.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.Rest\Salesforce.Rest.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.Bulk\Salesforce.Bulk.csproj" />
+    <ProjectReference Include="..\..\src\Salesforce.Aspire\Salesforce.Aspire.csproj" />
+    <ProjectReference Include="..\..\src\Salesforce.Aspire.Hosting\Salesforce.Aspire.Hosting.csproj" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="$(MicrosoftExtensionsVersion)" />
   </ItemGroup>
 
 </Project>
