@@ -260,6 +260,18 @@ public class SalesforceQueryingEnumerable<T>(
 
         private async Task<SalesforceQueryResult> ExecuteAsync(SoqlBatch batch, bool async, bool followUp = false)
         {
+            // context.Database.ExplainAsync(query): the SOQL is recorded, not sent.
+            if (SalesforceExplainScope.Current is { } explained)
+            {
+                if (batch.Query.IsSearch)
+                {
+                    throw new NotSupportedException("A SOSL search has no query plan: only SOQL queries can be explained.");
+                }
+
+                SalesforceExplainScope.Record(batch.Text, batch.Query.IncludeDeleted, _queryContext.Context, _queryContext.SalesforceClient);
+                return new SalesforceQueryResult(0, true, null, []);
+            }
+
             // context.SearchAsync(...)/QueryBatchAsync(...): this query is part of one request.
             if (_queryContext.SearchBatch.TryIntercept(batch, _queryContext.Parameters, out var batched, followUp))
             {
@@ -429,6 +441,15 @@ public class SalesforceQueryingEnumerable<T>(
             }
 
             _bulkText = new SalesforceQuerySqlGenerator().Generate(_soql, _queryContext.Parameters);
+
+            // context.Database.ExplainAsync(query): the job's SOQL is explained instead of run.
+            if (SalesforceExplainScope.Current != null)
+            {
+                SalesforceExplainScope.Record(_bulkText, _soql.IncludeDeleted, _queryContext.Context, _queryContext.SalesforceClient);
+                _bulkRows = NoBulkRows().GetAsyncEnumerator(cancellationToken);
+                return;
+            }
+
             var bulk = _queryContext.Context.GetService<Storage.Internal.SalesforceBulkClientAccessor>().Client;
             var options = new SalesforceBulkQueryOptions { IncludeDeleted = _soql.IncludeDeleted };
             if (_queryContext.Context.GetService<Microsoft.EntityFrameworkCore.Infrastructure.IDbContextOptions>()
@@ -442,6 +463,12 @@ public class SalesforceQueryingEnumerable<T>(
 
             _bulkStopwatch = Stopwatch.StartNew();
             _bulkRows = bulk.QueryAsync(_bulkText, options, cancellationToken).GetAsyncEnumerator(cancellationToken);
+        }
+
+        private static async IAsyncEnumerable<IReadOnlyDictionary<string, string?>> NoBulkRows()
+        {
+            await Task.CompletedTask.ConfigureAwait(false);
+            yield break;
         }
 
         private async Task<IReadOnlyList<JsonElement>> ReadBulkChunkAsync(bool async)

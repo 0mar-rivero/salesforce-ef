@@ -431,6 +431,24 @@ Queries are sent in the request URL, which Salesforce limits to about 16,000 cha
 
 When the field list itself is too long (objects with hundreds of fields, such as `User` with its parents' fields), the query is split by fields instead. The first query keeps the filter, ordering, paging, subqueries and as many fields as fit. For each page of its results, further queries read the remaining fields of those records by Id, and the results are merged. That costs one or two extra requests per page; select fewer fields to avoid it. If a record is deleted or hidden between the parts, the query fails rather than returning nulls. A field-split query with a long `Contains()` list isn't split further.
 
+### Query plans
+
+On a large object, a filter that isn't selective scans the object, which can be slow or time out. To see how Salesforce would run a query, explain it without running it:
+
+```csharp
+var plan = await context.Database.ExplainAsync(context.Contacts.Where(c => c.Email == email));
+if (!plan.IsSelective) logger.LogWarning("Unindexed filter: {Plan}", plan);
+```
+
+- **What you get:** the plans, cheapest first. The first is the one Salesforce would use.
+- **For each plan:**
+  - its leading operation (`Index`, `TableScan`, ...) and the fields it uses
+  - its relative cost (1 or more means non-selective)
+  - the estimated rows
+  - notes on filters Salesforce couldn't use
+- **What's explained:** the query's SOQL, with the parameters' values in it. Bulk API queries are explained without starting a job. A query split into several statements returns its least selective plan. Queries of deleted records (`IncludeDeleted()`) have no plan.
+- **Without EF:** `ISalesforceClient.ExplainSoqlAsync(soql)` explains SOQL text.
+
 ### User mode
 
 `WithUserMode()` adds `WITH USER_MODE`: Salesforce explicitly checks the running user's object and field permissions and sharing for the query, and fails it (listing every inaccessible field) if it reads something the user can't access. REST API queries already run with the API user's access; user mode makes the check explicit and strict, as in Apex. The running user is the one the access token belongs to (the connected app's run-as user with client credentials). Recent API versions reject the older `WITH SECURITY_ENFORCED`. On `FromSoql`, it's added to the text unless the text has another `WITH` clause, in which case the query fails rather than dropping user mode.

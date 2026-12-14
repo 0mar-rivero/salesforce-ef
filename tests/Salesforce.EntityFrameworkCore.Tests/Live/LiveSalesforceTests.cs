@@ -1877,6 +1877,22 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Disputed = 2
     }
 
+    [LiveFact]
+    public async Task A_query_s_plan_is_explained()
+    {
+        await using var context = CreateContext();
+        var name = _runName;
+
+        var byId = await context.Database.ExplainAsync(context.Accounts.Where(a => a.Id == "001000000000001AAA"));
+        var byName = await context.Database.ExplainAsync(context.Accounts.Where(a => a.Name == name));
+        output.WriteLine(byId.ToString());
+        output.WriteLine(byName.ToString());
+
+        Assert.Equal("Index", byId.Chosen!.LeadingOperationType);
+        Assert.NotEmpty(byName.Plans);
+        Assert.All(byName.Plans, p => Assert.Equal("Account", p.ObjectName));
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();
