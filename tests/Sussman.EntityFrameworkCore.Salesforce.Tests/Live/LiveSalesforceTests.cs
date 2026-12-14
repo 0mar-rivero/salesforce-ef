@@ -2036,6 +2036,36 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Contains(suggested, a => a.Id == account.Id);
     }
 
+    [LiveFact]
+    public async Task A_partial_save_saves_what_Salesforce_accepts()
+    {
+        await using var context = CreateContext();
+        var good = new LiveAccount { Name = $"{_runName}-partial", Contacts = [new LiveContact { LastName = "Kept" }] };
+        var refused = new LiveAccount { Name = null, Contacts = [new LiveContact { LastName = "Orphan" }] };   // Name is required
+        context.Accounts.AddRange(good, refused);
+
+        var result = await context.SaveChangesPartialAsync();
+        if (good.Id is { Length: 18 })
+        {
+            _createdIds.Add(good.Id);
+        }
+
+        output.WriteLine(result.ToString());
+        Assert.Equal(2, result.Saved);
+        Assert.Contains(result.Failures, f => f.Entry.Entity == refused && f.Errors.Any(e => e.ErrorCode == "REQUIRED_FIELD_MISSING"));
+        Assert.Contains(result.Failures, f => f.Entry.Entity is LiveContact { LastName: "Orphan" });
+        Assert.Equal(EntityState.Unchanged, context.Entry(good).State);
+        Assert.Equal(EntityState.Added, context.Entry(refused).State);
+
+        // Large: through sObject Collections, each record on its own.
+        await using var large = CreateContext();
+        var many = Enumerable.Range(0, 30).Select(i => new LiveAccount { Name = i % 10 == 0 ? null : $"{_runName}-many-{i}" }).ToList();
+        large.Accounts.AddRange(many);
+        var bulk = await large.SaveChangesPartialAsync();
+        _createdIds.AddRange(many.Where(a => large.Entry(a).State == EntityState.Unchanged).Select(a => a.Id));
+        Assert.Equal((27, 3), (bulk.Saved, bulk.Failures.Count));
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

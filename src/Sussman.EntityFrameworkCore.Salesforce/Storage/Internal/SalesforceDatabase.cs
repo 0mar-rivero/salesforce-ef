@@ -65,6 +65,8 @@ public class SalesforceDatabase(
 
     private async Task<int> SaveChangesAsync(IList<IUpdateEntry> entries, bool async, CancellationToken cancellationToken)
     {
+        // SaveChangesPartialAsync: each record succeeds or fails on its own; refused ones are recorded, not thrown.
+        var partial = SalesforcePartialSave.Current;
         var toSave = entries.Where(IsSaved).ToList();
 
         // Children whose parent is deleted in this save through a cascading relationship: Salesforce deletes them with
@@ -119,7 +121,7 @@ public class SalesforceDatabase(
                || e.SharedIdentityEntry != null && GetConcurrencyHeaders(e.SharedIdentityEntry) != null;
 
         var conditional = isLarge && ordered.Any(IsChecked);
-        if (conditional && options?.UseCompositeGraph == true)
+        if (conditional && options?.UseCompositeGraph == true && partial == null)
         {
             var checkedEntry = ordered.First(IsChecked);
             var change = checkedEntry.SharedIdentityEntry != null ? "replaced" : checkedEntry.EntityState.ToString().ToLowerInvariant();
@@ -133,7 +135,7 @@ public class SalesforceDatabase(
         // A graph holds chains of up to 15 records referencing the one before (a parent inserted with its children, ...):
         // 16 fail, verified against an org.
         var tooDeep = isLarge && GraphDepth(ordered) > SalesforceClient.MaxGraphDepth;
-        if (tooDeep && options?.UseCompositeGraph == true)
+        if (tooDeep && options?.UseCompositeGraph == true && partial == null)
         {
             throw new InvalidOperationException(
                 $"Nothing was saved: UseCompositeGraphForLargeSaves() can't save records that reference each other more than "
@@ -150,7 +152,15 @@ public class SalesforceDatabase(
             ? Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false, StartsNewRequest)
             : null;
         List<SaveGroup> groups;
-        if (graphs != null && options?.UseCompositeGraph == true)
+        if (partial != null)
+        {
+            // Partial: requests that report each record (Composite, sObject Collections), not all-or-nothing graphs
+            // or Bulk API jobs.
+            groups = isLarge && options?.UseSObjectCollections != false
+                ? PlanCollections(ordered, StartsNewRequest)
+                : batches.Select(b => new SaveGroup(SaveKind.Composite, b)).ToList();
+        }
+        else if (graphs != null && options?.UseCompositeGraph == true)
         {
             groups = graphs.Select(b => new SaveGroup(SaveKind.Graph, b)).ToList();
         }
@@ -226,7 +236,8 @@ public class SalesforceDatabase(
         // Concurrency checks that can't run in the same transaction as their delete: cascaded children (never sent) and
         // deletes after the first request that deletes anything (an earlier request may already have deleted children).
         // They run first, so a conflict stops the save before anything is committed.
-        var firstDeletes = groups.FirstOrDefault(g => g.Entries.Any(e => e.EntityState == EntityState.Deleted))?.Entries ?? [];
+        // In a partial save, every checked delete is checked first: its guard and delete aren't one transaction there.
+        IEnumerable<IUpdateEntry> firstDeletes = partial != null ? [] : groups.FirstOrDefault(g => g.Entries.Any(e => e.EntityState == EntityState.Deleted))?.Entries ?? [];
         var preGuards = cascaded.Keys
             .Concat(ordered.Where(e => e.EntityState == EntityState.Deleted && !firstDeletes.Contains(e)))
             .Select(e => (Entry: e, Headers: GetConcurrencyHeaders(e)))
@@ -234,7 +245,30 @@ public class SalesforceDatabase(
             .ToList();
         if (preGuards.Count > 0)
         {
-            await CheckBeforeDeletingAsync(preGuards!).ConfigureAwait(false);
+            var conflicts = await CheckBeforeDeletingAsync(preGuards!).ConfigureAwait(false);
+            if (conflicts.Count > 0)
+            {
+                // A cascaded child changed since it was loaded: its (root) parent isn't deleted either, or Salesforce
+                // would delete the child with it.
+                foreach (var child in conflicts.Where(cascaded.ContainsKey).ToList())
+                {
+                    var root = child;
+                    while (cascaded.TryGetValue(root, out var parent))
+                    {
+                        root = parent;
+                    }
+
+                    if (conflicts.Add(root))
+                    {
+                        RecordFailure(root, [new SalesforceError("CHILD_CHANGED",
+                            $"A child that deleting it would delete ('{child.EntityType.DisplayName()}') was changed in Salesforce after it was loaded.")], conflict: true);
+                    }
+                }
+
+                groups = groups.Select(g => g with { Entries = g.Entries.Where(e => !conflicts.Contains(e)).ToList() })
+                    .Where(g => g.Entries.Count > 0)
+                    .ToList();
+            }
         }
 
         // Checked already: deleting their children first may change them legitimately (e.g. roll-up summaries).
@@ -282,10 +316,44 @@ public class SalesforceDatabase(
         }
 
         AddCascaded();
+        if (partial != null)
+        {
+            // EF Core doesn't accept a partial save's entries: the saved ones are accepted here, the refused ones stay.
+            AcceptChanges(savedEntries);
+        }
+
         return savedEntries.Count;
 
-        async Task CheckBeforeDeletingAsync(List<(IUpdateEntry Entry, Dictionary<string, string> Headers)> guards)
+        void RecordFailure(IUpdateEntry entry, IReadOnlyList<SalesforceError> errors, bool conflict)
+            => partial!.Add((entry, errors, conflict));
+
+        // A partial save's results: the refused records recorded, the others returned to be completed.
+        List<SaveOperation> KeepSucceeded(List<SaveOperation> batch, Dictionary<string, SalesforceCompositeSubresponse> resultsById)
         {
+            var succeeded = new List<SaveOperation>();
+            foreach (var operation in batch)
+            {
+                var result = resultsById.GetValueOrDefault(operation.Write.ReferenceId);
+                if (result is { IsSuccess: true })
+                {
+                    succeeded.Add(operation);
+                    continue;
+                }
+
+                var conflict = result != null && operation.State is EntityState.Modified or EntityState.Deleted && IsConcurrencyFailure(result);
+                IReadOnlyList<SalesforceError> errors = result?.Errors is { Count: > 0 } reported
+                    ? reported
+                    : [new SalesforceError(conflict ? "CONCURRENCY_CONFLICT" : "UNKNOWN_FAILURE",
+                        conflict ? "The record was changed or deleted in Salesforce after it was loaded." : "Salesforce reported no result for the record.")];
+                RecordFailure(operation.Entry, errors, conflict);
+            }
+
+            return succeeded;
+        }
+
+        async Task<HashSet<IUpdateEntry>> CheckBeforeDeletingAsync(List<(IUpdateEntry Entry, Dictionary<string, string> Headers)> guards)
+        {
+            var conflicts = new HashSet<IUpdateEntry>();
             foreach (var chunk in guards.Chunk(SalesforceClient.MaxCompositeSubrequests))
             {
                 var subrequests = chunk.Select((g, i) => new SalesforceCompositeSubrequest(
@@ -299,8 +367,8 @@ public class SalesforceDatabase(
                 try
                 {
                     results = await RunAsync(
-                        ct => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: true, ct),
-                        (c, ct) => c.ExecuteComposite(subrequests, allOrNone: true, ct)).ConfigureAwait(false);
+                        ct => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: partial == null, ct),
+                        (c, ct) => c.ExecuteComposite(subrequests, allOrNone: partial == null, ct)).ConfigureAwait(false);
                 }
                 catch (SalesforceApiException e)
                 {
@@ -308,6 +376,20 @@ public class SalesforceDatabase(
                 }
 
                 var failed = chunk.Zip(results).Where(p => !p.Second.IsSuccess).ToList();
+                if (partial != null)
+                {
+                    // Each checked on its own: a conflict leaves that record (not the save) unsaved.
+                    foreach (var ((refused, _), refusal) in failed)
+                    {
+                        conflicts.Add(refused);
+                        RecordFailure(refused, refusal.Errors is { Count: > 0 } reported ? reported
+                            : [new SalesforceError("CONCURRENCY_CONFLICT", "The record was changed or deleted in Salesforce after it was loaded.")],
+                            IsConcurrencyFailure(refusal));
+                    }
+
+                    continue;
+                }
+
                 if ((failed.FirstOrDefault(p => !p.Second.WasRolledBack) is { First.Entry: not null } cause ? cause : failed.FirstOrDefault())
                     is { First.Entry: { } entry, Second: { } result })
                 {
@@ -328,6 +410,8 @@ public class SalesforceDatabase(
                         [entry]);
                 }
             }
+
+            return conflicts;
         }
 
         // Records deleted by Salesforce's cascade count as saved once their (root) parent's delete is.
@@ -355,7 +439,19 @@ public class SalesforceDatabase(
             var batch = new List<SaveOperation>();
             foreach (var entry in batchEntries)
             {
-                if (CreateOperation(entry, operationIndex++, keys, recordTypeIds) is { } operation)
+                SaveOperation? created;
+                try
+                {
+                    created = CreateOperation(entry, operationIndex++, keys, recordTypeIds);
+                }
+                catch (InvalidOperationException e) when (partial != null && e.Message.Contains("hasn't been saved", StringComparison.Ordinal))
+                {
+                    // A new parent it references was refused: it isn't sent.
+                    RecordFailure(entry, [new SalesforceError("PARENT_NOT_SAVED", "A new record it references wasn't saved (see its failure).")], conflict: false);
+                    continue;
+                }
+
+                if (created is { } operation)
                 {
                     if (checkedEarlier.Contains(entry))
                     {
@@ -431,6 +527,12 @@ public class SalesforceDatabase(
                         }, null)
                         .ConfigureAwait(false);
             }
+            catch (SalesforceApiException e) when (partial != null && (int)e.StatusCode is >= 400 and < 500)
+            {
+                // Refused (not a failure of the request itself): recorded.
+                RecordFailure(entry, e.Errors, conflict: false);
+                return;
+            }
             catch (SalesforceApiException e)
             {
                 throw new DbUpdateException($"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{EarlierChangesNote(saved)}", e, [entry]);
@@ -487,7 +589,14 @@ public class SalesforceDatabase(
             }
 
             var resultsById = batch.Zip(results).ToDictionary(p => p.First.Write.ReferenceId, p => ToSubresponse(p.First, p.Second));
-            ThrowIfFailed(batch, resultsById, saved);
+            if (partial != null)
+            {
+                batch = KeepSucceeded(batch, resultsById);
+            }
+            else
+            {
+                ThrowIfFailed(batch, resultsById, saved);
+            }
 
             await RefreshAsync(batch, resultsById).ConfigureAwait(false);
             Complete(batch, resultsById);
@@ -701,8 +810,8 @@ public class SalesforceDatabase(
                 else
                 {
                     results = await RunAsync(
-                        ct => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: true, ct),
-                        (c, ct) => c.ExecuteComposite(subrequests, allOrNone: true, ct)).ConfigureAwait(false);
+                        ct => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: partial == null, ct),
+                        (c, ct) => c.ExecuteComposite(subrequests, allOrNone: partial == null, ct)).ConfigureAwait(false);
                 }
             }
             catch (SalesforceApiException e)
@@ -716,7 +825,14 @@ public class SalesforceDatabase(
             commandLogger.ExecutedSave(batch.Select(o => o.Describe(commandLogger.ShouldLogSensitiveData())).ToList(), stopwatch.Elapsed);
 
             var resultsById = results.ToDictionary(r => r.ReferenceId);
-            ThrowIfFailed(batch, resultsById, saved);
+            if (partial != null)
+            {
+                batch = KeepSucceeded(batch, resultsById);
+            }
+            else
+            {
+                ThrowIfFailed(batch, resultsById, saved);
+            }
 
             if (useGraph)
             {
@@ -768,13 +884,13 @@ public class SalesforceDatabase(
         }
 
         Task<IReadOnlyList<SalesforceRecordResult>> CreateRecords(List<SalesforceNewRecord> records)
-            => RunAsync(ct => salesforceClient.CreateRecordsAsync(records, allOrNone: true, ct), (c, ct) => c.CreateRecords(records, allOrNone: true, ct));
+            => RunAsync(ct => salesforceClient.CreateRecordsAsync(records, allOrNone: partial == null, ct), (c, ct) => c.CreateRecords(records, allOrNone: partial == null, ct));
 
         Task<IReadOnlyList<SalesforceRecordResult>> UpdateRecords(List<SalesforceRecord> records)
-            => RunAsync(ct => salesforceClient.UpdateRecordsAsync(records, allOrNone: true, ct), (c, ct) => c.UpdateRecords(records, allOrNone: true, ct));
+            => RunAsync(ct => salesforceClient.UpdateRecordsAsync(records, allOrNone: partial == null, ct), (c, ct) => c.UpdateRecords(records, allOrNone: partial == null, ct));
 
         Task<IReadOnlyList<SalesforceRecordResult>> DeleteRecords(List<string> ids)
-            => RunAsync(ct => salesforceClient.DeleteRecordsAsync(ids, allOrNone: true, ct), (c, ct) => c.DeleteRecords(ids, allOrNone: true, ct));
+            => RunAsync(ct => salesforceClient.DeleteRecordsAsync(ids, allOrNone: partial == null, ct), (c, ct) => c.DeleteRecords(ids, allOrNone: partial == null, ct));
 
         // Synchronous SaveChanges uses synchronous I/O when the client supports it (see SalesforceCalls).
         Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> call, Func<ISalesforceSyncClient, CancellationToken, T>? syncCall)
