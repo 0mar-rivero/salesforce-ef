@@ -608,6 +608,17 @@ var texasAndCo = picklists["BillingStateCode"].ValuesFor("US");
 - **Source:** values are read through the UI API (`GetPicklistValuesAsync` on the client) on each call. Cache them if you read them often.
 - **Testing:** with an in-memory org, set them with `org.SetPicklist(...)`.
 
+### Recently viewed records and record counts
+
+```csharp
+var recent = await context.Accounts.RecentlyViewedAsync(10);           // the API user's, last viewed first (tracked)
+var counts = await client.GetRecordCountsAsync(["Account", "Contact"]); // approximate counts, by object
+```
+
+- **Recently viewed:** the records come from Salesforce's `RecentlyViewed` (the user's recent items). A record counts as viewed when a user opens it, or when a query marks it (`FOR VIEW` in `FromSoql`). The client's `GetRecentlyViewedAsync(objectName?)` returns the items themselves (Id, name, object, when).
+- **Record counts:** they come from `limits/recordCount`. Salesforce refreshes them periodically, so use them for storage and limits planning, not logic.
+- **Testing:** an in-memory org lists records that have a `LastViewedDate`, and counts its records.
+
 ### Several queries in one request
 
 `QueryBatchAsync` runs several queries with one Composite API request (one per 5 queries, Salesforce's limit for queries in a Composite request) instead of one request each, e.g. for a page that loads several unrelated sets:

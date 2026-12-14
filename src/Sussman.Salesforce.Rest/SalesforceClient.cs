@@ -34,6 +34,12 @@ public interface ISalesforceClient
     Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// How many records objects hold (<c>limits/recordCount</c>), by object name: the given ones, or every object with
+    /// records. Salesforce refreshes these counts periodically, so they're approximate (for storage and limits, not logic).
+    /// </summary>
+    Task<IReadOnlyDictionary<string, long>> GetRecordCountsAsync(IReadOnlyList<string>? objectNames = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// The Ids of an object's records created or updated between <paramref name="start"/> and <paramref name="end"/>
     /// (<c>sobjects/{object}/updated</c>, for replication), at most 30 days back, to the minute. Resume the next sync from
     /// <see cref="SalesforceUpdatedRecords.LatestDateCovered"/>, which can be earlier than <paramref name="end"/>.
@@ -611,6 +617,38 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
         [property: JsonPropertyName("message")] string? Message,
         [property: JsonPropertyName("fields")] IReadOnlyList<string>? Fields);
 
+    public async Task<IReadOnlyDictionary<string, long>> GetRecordCountsAsync(IReadOnlyList<string>? objectNames = null, CancellationToken cancellationToken = default)
+    {
+        var uri = "limits/recordCount";
+        if (objectNames != null)
+        {
+            if (objectNames.Count == 0 || objectNames.Any(string.IsNullOrWhiteSpace))
+            {
+                throw new ArgumentException("Name the objects to count (or pass null for all).", nameof(objectNames));
+            }
+
+            uri += "?sObjects=" + string.Join(",", objectNames.Select(Uri.EscapeDataString));
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        var result = await ReadJsonAsync<RecordCountsDto>(response, sync: false, cancellationToken).ConfigureAwait(false);
+        var counts = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var count in result?.SObjects ?? [])
+        {
+            if (count.Name is { Length: > 0 } name)
+            {
+                counts[name] = count.Count;
+            }
+        }
+
+        return counts;
+    }
+
+    private sealed record RecordCountsDto([property: JsonPropertyName("sObjects")] IReadOnlyList<RecordCountDto>? SObjects);
+
+    private sealed record RecordCountDto([property: JsonPropertyName("name")] string? Name, [property: JsonPropertyName("count")] long Count);
+
     // nextRecordsUrl is server-relative, e.g. "/services/data/v67.0/query/01gXX-2000".
     public Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default)
         => GetQueryResultAsync(NotBlank(nextRecordsUrl), sync: false, cancellationToken).AsTask();
@@ -1178,6 +1216,7 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
 
     /// <summary>The REST client's JSON types (source-generated metadata, for trimmed and Native AOT apps).</summary>
     [JsonSerializable(typeof(SearchResponseDto))]
+    [JsonSerializable(typeof(RecordCountsDto))]
     [JsonSerializable(typeof(PicklistValuesDto))]
     [JsonSerializable(typeof(ListViewsDto))]
     [JsonSerializable(typeof(ApprovalProcessesDto))]

@@ -25,6 +25,8 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
   - `context.FindDuplicatesAsync(entity)` runs the org's duplicate rules.
   - An in-memory org runs them, with `AddDuplicateRule` for its rules.
 - `SalesforceDeployOptions` takes `RunTests` (for `RunSpecifiedTests`).
+- Recently viewed records and record counts: `context.Accounts.RecentlyViewedAsync(n)` returns the API user's recent records as entities, and `client.GetRecentlyViewedAsync(...)` the recent items. `client.GetRecordCountsAsync(objects?)` reads `limits/recordCount`.
+- `ISalesforceClient` has a new member, `GetRecordCountsAsync`: implementations of the interface must add it.
 
 ## 0.1.0-preview.1
 
