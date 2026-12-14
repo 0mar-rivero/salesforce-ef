@@ -111,6 +111,29 @@ jobs:
           dotnet pack salesforce-ef.slnx --no-build --configuration Release --output artifacts
           -p:Version=${{ steps.version.outputs.version }}
 
+      # The release notes: the version's section of CHANGELOG.md, from its heading ("## 1.2.3", "## 1.2.3 - date" or
+      # "## [1.2.3]") to the next version's, if it has one.
+      - name: Release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v version="$VERSION" '
+            function heading(line, rest) {
+              if (index(line, "## " version) == 1) rest = substr(line, length("## " version) + 1)
+              else if (index(line, "## [" version "]") == 1) rest = substr(line, length("## [" version "]") + 1)
+              else return 0
+              return rest == "" || substr(rest, 1, 1) == " "
+            }
+            { sub(/\r$/, "") }
+            !found && heading($0) { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > artifacts/release-notes.md
+          if [ ! -s artifacts/release-notes.md ]; then
+            echo "::warning::CHANGELOG.md has no section for $VERSION: the release gets generated notes."
+            rm artifacts/release-notes.md
+          fi
+
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
@@ -162,7 +185,8 @@ jobs:
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" artifacts/*.nupkg --clobber
           else
-            flags=(--title "$TAG" --generate-notes --verify-tag)
+            flags=(--title "$TAG" --verify-tag)
+            if [ -f artifacts/release-notes.md ]; then flags+=(--notes-file artifacts/release-notes.md); else flags+=(--generate-notes); fi
             if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
             gh release create "$TAG" artifacts/*.nupkg "${flags[@]}"
           fi
