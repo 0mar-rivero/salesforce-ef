@@ -153,6 +153,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
     {
         var options = internalServiceProvider.GetRequiredService<IDbContextOptions>();
 
+        options.FindExtension<SalesforceOptionsExtension>()?.ValidateConnection();
         if (options.FindExtension<SalesforceOptionsExtension>()?.Client is { } client)
         {
             return client;
@@ -178,6 +179,19 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
 
     public void Validate(IDbContextOptions options)
     {
+        if (Config != null && !Uri.TryCreate(Config.DomainUrl, UriKind.Absolute, out _))
+        {
+            throw new InvalidOperationException(
+                $"The Salesforce DomainUrl '{Config.DomainUrl}' is not an absolute URL, e.g. https://yourdomain.my.salesforce.com.");
+        }
+    }
+
+    /// <summary>
+    /// UseConnection(key) only picks one of the application's connections, with its own clients. Checked per context:
+    /// contexts over different connections share the internal service provider (and so <see cref="Validate"/>).
+    /// </summary>
+    internal void ValidateConnection()
+    {
         if (ConnectionKey != null && (Config != null || Client != null))
         {
             throw new InvalidOperationException(
@@ -191,12 +205,6 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
                 $"UseConnection(\"{ConnectionKey}\") uses the connection's own Bulk API client, so UseBulkClient(...) would send bulk saves elsewhere: "
                 + $"drop it, and add the bulk client to the connection (AddKeyedSalesforce(\"{ConnectionKey}\", ...).AddBulkClient()).");
         }
-
-        if (Config != null && !Uri.TryCreate(Config.DomainUrl, UriKind.Absolute, out _))
-        {
-            throw new InvalidOperationException(
-                $"The Salesforce DomainUrl '{Config.DomainUrl}' is not an absolute URL, e.g. https://yourdomain.my.salesforce.com.");
-        }
     }
 
     /// <summary>
@@ -205,7 +213,8 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
     /// </summary>
     internal void ValidateBulkClient(IDbContextOptions options)
     {
-        // UseBulkApi needs a bulk client for this connection; fail now rather than at the first large save.
+        ValidateConnection();
+
         if (BulkApiThreshold != null && Config == null && BulkClient == null && Client is not ISalesforceBulkClient)
         {
             if (Client != null)
