@@ -15,6 +15,8 @@ The first preview: the EF Core provider and the API clients, verified against a 
 
 **`Sussman.EntityFrameworkCore.Salesforce.PubSub`**: Change Data Capture as typed entity changes (`context.Accounts.SubscribeChangesAsync()`).
 
+**`Sussman.EntityFrameworkCore.Salesforce.Testing`**: an in-memory org for tests (`UseSalesforceInMemory(org)`): the same queries and saves against seeded records, with Salesforce's semantics, concurrency checks and validation rules.
+
 **.NET Aspire**: `Sussman.Aspire.Hosting.Salesforce` (the org as an AppHost resource), `Sussman.Aspire.Salesforce` (`AddSalesforceClient`) and `Sussman.Aspire.EntityFrameworkCore.Salesforce` (`AddSalesforceDbContext`), with health checks, tracing and metrics.
 
 **API clients** (no EF Core dependency): `Sussman.Salesforce.Core` (configuration, client credentials, JWT bearer and per-user authentication, retries, timeouts, API-limit tracking, errors that say what to check), `.Rest` (SOQL, SOSL, records, Composite, Collections, describe, limits, files), `.Bulk` (Bulk API 2.0 ingest and query jobs), `.PubSub` (Pub/Sub API: Change Data Capture, Platform Events, managed subscriptions), `.Tooling` (Tooling API, Change Data Capture setup, custom fields, field access, anonymous Apex), `.Analytics` (reports and dashboards).

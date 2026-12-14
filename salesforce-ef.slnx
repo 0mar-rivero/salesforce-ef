@@ -11,6 +11,7 @@
   <Project Path="src/Salesforce.EntityFrameworkCore/Salesforce.EntityFrameworkCore.csproj" />
   <Project Path="src/Salesforce.EntityFrameworkCore.Generators/Salesforce.EntityFrameworkCore.Generators.csproj" />
   <Project Path="src/Salesforce.EntityFrameworkCore.PubSub/Salesforce.EntityFrameworkCore.PubSub.csproj" />
+  <Project Path="src/Salesforce.EntityFrameworkCore.Testing/Salesforce.EntityFrameworkCore.Testing.csproj" />
   <Project Path="src/Salesforce.PubSub/Salesforce.PubSub.csproj" />
   <Project Path="src/Salesforce.Tooling/Salesforce.Tooling.csproj" />
   <Project Path="src/Salesforce.Analytics/Salesforce.Analytics.csproj" />
