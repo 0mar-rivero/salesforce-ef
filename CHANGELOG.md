@@ -11,6 +11,8 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 - Per-tenant connections:
   - `services.AddSalesforceConnections((sp, key) => config)` creates a connection per key (tenant) on first use, resolvable by key like `AddKeyedSalesforce`'s.
   - `UseConnection(sp => key)` picks a context's connection from its scope's services, e.g. the request's tenant.
+- List views: `await context.Accounts.FromListViewAsync("MyAccounts")` queries a list view as it's defined: its filters, scope and sort order, with the entity's fields. LINQ composes onto it as with `FromSoql`.
+- `ISalesforceClient` has two new members, `GetListViewsAsync` and `DescribeListViewAsync`: implementations of the interface must add them.
 
 ## 0.1.0-preview.1
 

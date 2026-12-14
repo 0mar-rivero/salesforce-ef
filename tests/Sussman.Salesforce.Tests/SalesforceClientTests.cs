@@ -690,6 +690,74 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task List_views_are_listed_and_described()
+    {
+        var paths = new List<string>();
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            var path = request.RequestUri!.PathAndQuery;
+            paths.Add(path);
+            // As Salesforce answers (verified against an org).
+            return path switch
+            {
+                "/services/data/v67.0/sobjects/Account/listviews" => Json(HttpStatusCode.OK, """
+                    {"done":false,"nextRecordsUrl":"/services/data/v67.0/sobjects/Account/listviews?offset=1","size":2,
+                     "listviews":[{"describeUrl":"d","developerName":"MyAccounts","id":"00B000000000001AAA","label":"My Accounts","resultsUrl":"r","soqlCompatible":true,"url":"u"}]}
+                    """),
+                "/services/data/v67.0/sobjects/Account/listviews?offset=1" => Json(HttpStatusCode.OK, """
+                    {"done":true,"nextRecordsUrl":null,"size":2,
+                     "listviews":[{"developerName":"Kanban","id":"00B000000000002AAA","label":"Kanban","soqlCompatible":false}]}
+                    """),
+                _ => Json(HttpStatusCode.OK, """
+                    {"columns":[{"fieldNameOrPath":"Name","hidden":false,"label":"Account Name","sortable":true},{"fieldNameOrPath":"Id","hidden":true,"label":"Account ID","sortable":false}],
+                     "id":"00B000000000001AAA","orderBy":[],"query":"SELECT Name, Id FROM Account USING SCOPE mine ORDER BY Name ASC NULLS LAST, Id ASC NULLS LAST",
+                     "scope":"mine","sobjectType":"Account","whereCondition":{"conditions":[],"conjunction":"and"}}
+                    """)
+            };
+        });
+        await using var services = BuildServices(handler);
+        var client = services.GetRequiredService<ISalesforceClient>();
+
+        var views = await client.GetListViewsAsync("Account");
+        var description = await client.DescribeListViewAsync("Account", views[0].Id);
+
+        Assert.Equal([("MyAccounts", "My Accounts", true), ("Kanban", "Kanban", false)], views.Select(v => (v.DeveloperName, v.Label, v.SoqlCompatible)));
+        Assert.Equal("/services/data/v67.0/sobjects/Account/listviews/00B000000000001AAA/describe", paths[^1]);
+        Assert.StartsWith("SELECT Name, Id FROM Account USING SCOPE mine", description.Query);
+        Assert.Equal(("mine", "Account Name", true), (description.Scope, description.Columns[0].Label, description.Columns[1].Hidden));
+    }
+
+    [Fact]
+    public async Task List_view_paging_stops_at_a_page_pointing_to_itself()
+    {
+        var requests = 0;
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            requests++;
+            return Json(HttpStatusCode.OK, """
+                {"done":false,"nextRecordsUrl":"/services/data/v67.0/sobjects/Account/listviews?offset=1",
+                 "listviews":[{"developerName":"MyAccounts","id":"00B000000000001AAA","label":"My Accounts","soqlCompatible":true}]}
+                """);
+        });
+        await using var services = BuildServices(handler);
+
+        var views = await services.GetRequiredService<ISalesforceClient>().GetListViewsAsync("Account");
+
+        Assert.Equal(2, requests);
+        Assert.Equal(2, views.Count);
+    }
+
+    [Fact]
     public async Task Api_usage_is_tracked_and_warned_about_once()
     {
         var used = 4400;

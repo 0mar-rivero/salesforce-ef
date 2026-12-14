@@ -2148,6 +2148,24 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal(LiveSettings.CreateConfig().DomainUrl, provider.GetRequiredKeyedService<SalesforceConfig>("live").DomainUrl);
     }
 
+    [LiveFact]
+    public async Task List_views_are_queried_as_defined()
+    {
+        var created = await CreateAccountAsync("listview");
+        await using var context = CreateContext();
+
+        // All Accounts, filtered further; My Accounts (USING SCOPE mine), counted; a view by label.
+        var all = await (await context.Accounts.FromListViewAsync("AllAccounts")).Where(a => a.Name == created.Name).ToListAsync();
+        var mine = await (await context.Accounts.FromListViewAsync("MyAccounts")).CountAsync();
+        var thisWeek = await (await context.Accounts.FromListViewAsync("New This Week")).Where(a => a.Id == created.Id).Select(a => a.Name).ToListAsync();
+
+        output.WriteLine($"mine: {mine}");
+        Assert.Equal(created.Id, Assert.Single(all).Id);
+        Assert.True(mine >= 1);   // the API user owns what it created
+        Assert.Equal([created.Name], thisWeek);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts.FromListViewAsync("NoSuchView"));
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();
