@@ -9,8 +9,12 @@ namespace Salesforce.Rest;
 /// </summary>
 public sealed record SalesforceQueryExplanation(
     [property: JsonPropertyName("sourceQuery")] string? SourceQuery,
-    [property: JsonPropertyName("plans")] IReadOnlyList<SalesforceQueryPlan> Plans)
+    IReadOnlyList<SalesforceQueryPlan>? Plans)
 {
+    /// <summary>The plans, cheapest first (none if Salesforce returned none).</summary>
+    [JsonPropertyName("plans")]
+    public IReadOnlyList<SalesforceQueryPlan> Plans { get; init; } = Plans ?? [];
+
     /// <summary>The plan Salesforce would choose: the cheapest.</summary>
     public SalesforceQueryPlan? Chosen => Plans.Count == 0 ? null : Plans[0];
 

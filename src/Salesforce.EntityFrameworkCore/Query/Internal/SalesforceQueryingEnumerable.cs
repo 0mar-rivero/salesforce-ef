@@ -268,7 +268,7 @@ public class SalesforceQueryingEnumerable<T>(
                     throw new NotSupportedException("A SOSL search has no query plan: only SOQL queries can be explained.");
                 }
 
-                explained.Add(batch.Text);
+                SalesforceExplainScope.Record(batch.Text, batch.Query.IncludeDeleted, _queryContext.Context, _queryContext.SalesforceClient);
                 return new SalesforceQueryResult(0, true, null, []);
             }
 
@@ -441,6 +441,15 @@ public class SalesforceQueryingEnumerable<T>(
             }
 
             _bulkText = new SalesforceQuerySqlGenerator().Generate(_soql, _queryContext.Parameters);
+
+            // context.Database.ExplainAsync(query): the job's SOQL is explained instead of run.
+            if (SalesforceExplainScope.Current != null)
+            {
+                SalesforceExplainScope.Record(_bulkText, _soql.IncludeDeleted, _queryContext.Context, _queryContext.SalesforceClient);
+                _bulkRows = NoBulkRows().GetAsyncEnumerator(cancellationToken);
+                return;
+            }
+
             var bulk = _queryContext.Context.GetService<Storage.Internal.SalesforceBulkClientAccessor>().Client;
             var options = new SalesforceBulkQueryOptions { IncludeDeleted = _soql.IncludeDeleted };
             if (_queryContext.Context.GetService<Microsoft.EntityFrameworkCore.Infrastructure.IDbContextOptions>()
@@ -454,6 +463,12 @@ public class SalesforceQueryingEnumerable<T>(
 
             _bulkStopwatch = Stopwatch.StartNew();
             _bulkRows = bulk.QueryAsync(_bulkText, options, cancellationToken).GetAsyncEnumerator(cancellationToken);
+        }
+
+        private static async IAsyncEnumerable<IReadOnlyDictionary<string, string?>> NoBulkRows()
+        {
+            await Task.CompletedTask.ConfigureAwait(false);
+            yield break;
         }
 
         private async Task<IReadOnlyList<JsonElement>> ReadBulkChunkAsync(bool async)

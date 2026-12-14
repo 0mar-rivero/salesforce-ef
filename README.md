@@ -446,7 +446,7 @@ if (!plan.IsSelective) logger.LogWarning("Unindexed filter: {Plan}", plan);
   - its relative cost (1 or more means non-selective)
   - the estimated rows
   - notes on filters Salesforce couldn't use
-- **What's explained:** the query's SOQL, with the parameters' values in it.
+- **What's explained:** the query's SOQL, with the parameters' values in it. Bulk API queries are explained without starting a job. A query split into several statements returns its least selective plan. Queries of deleted records (`IncludeDeleted()`) have no plan.
 - **Without EF:** `ISalesforceClient.ExplainSoqlAsync(soql)` explains SOQL text.
 
 ### User mode

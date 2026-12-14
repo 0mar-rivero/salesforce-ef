@@ -25,24 +25,51 @@ public static partial class SalesforceDatabaseFacadeExtensions
     /// whether its filters use an index, e.g. <c>(await context.Database.ExplainAsync(context.Accounts.Where(a =&gt; a.Name == name))).IsSelective</c>.
     /// </summary>
     /// <remarks>
-    /// The query isn't run: its SOQL, with the parameters' values, is explained instead. A query sent as several
-    /// statements (a long <c>Contains</c> list split up) is explained by its first.
+    /// The query isn't run: its SOQL, with the parameters' values, is explained instead (Bulk API queries too). A query
+    /// sent as several statements (a long <c>Contains</c> list split up) is explained statement by statement, and its
+    /// least selective plan is returned. Queries of deleted records (<c>IncludeDeleted()</c>) have no plan.
     /// </remarks>
     public static async Task<SalesforceQueryExplanation> ExplainAsync<T>(
         this DatabaseFacade database, IQueryable<T> query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(database);
         ArgumentNullException.ThrowIfNull(query);
-        var client = database.GetSalesforceClient();
+        var context = ((IInfrastructure<IServiceProvider>)database).Instance.GetService<Microsoft.EntityFrameworkCore.Infrastructure.ICurrentDbContext>()?.Context;
 
-        List<string> statements;
+        List<Query.Internal.SalesforceExplainScope.Statement> statements;
         using (Query.Internal.SalesforceExplainScope.Begin(out statements))
         {
             await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToListAsync(query, cancellationToken).ConfigureAwait(false);
         }
 
-        return statements.Count > 0
-            ? await client.ExplainSoqlAsync(statements[0], cancellationToken).ConfigureAwait(false)
-            : throw new InvalidOperationException("The query sends no SOQL to explain (it's evaluated without querying Salesforce).");
+        if (statements.Count == 0)
+        {
+            throw new InvalidOperationException("The query sends no SOQL to explain (it's evaluated without querying Salesforce).");
+        }
+
+        if (statements.Any(s => !ReferenceEquals(s.Context, context)))
+        {
+            throw new InvalidOperationException(
+                "The query is another context's: explain it through its own context's Database (each context may be another org's).");
+        }
+
+        // Explained by the client it would run through; of several statements, the least selective plan.
+        var explanations = new List<SalesforceQueryExplanation>(statements.Count);
+        foreach (var statement in statements)
+        {
+            SalesforceQueryExplanation explanation;
+            try
+            {
+                explanation = await statement.Client.ExplainSoqlAsync(statement.Soql, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SalesforceApiException e) when (Diagnostics.Internal.SalesforceModelMismatch.IsMismatch(e.Errors))
+            {
+                throw Diagnostics.Internal.SalesforceModelMismatch.WithHint(e);
+            }
+
+            explanations.Add(explanation);
+        }
+
+        return explanations.MaxBy(e => (e.IsSelective ? 0 : 1, e.Chosen?.RelativeCost ?? double.MaxValue))!;
     }
 }

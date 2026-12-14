@@ -6,19 +6,36 @@ namespace Salesforce.EntityFrameworkCore.Query.Internal;
 /// </summary>
 internal static class SalesforceExplainScope
 {
-    private static readonly AsyncLocal<List<string>?> Statements = new();
+    private static readonly AsyncLocal<List<Statement>?> Statements = new();
 
     /// <summary>The statements recorded in the current scope, or null outside one.</summary>
-    public static List<string>? Current => Statements.Value;
+    public static List<Statement>? Current => Statements.Value;
 
-    public static IDisposable Begin(out List<string> statements)
+    public static IDisposable Begin(out List<Statement> statements)
     {
         var previous = Statements.Value;
         Statements.Value = statements = [];
         return new Restore(previous);
     }
 
-    private sealed class Restore(List<string>? previous) : IDisposable
+    /// <summary>
+    /// Records a query's SOQL in the current scope, with the context and client it would run through. Salesforce
+    /// explains <c>query</c> requests only, not <c>queryAll</c> (deleted records) or searches.
+    /// </summary>
+    public static void Record(string soql, bool includeDeleted, Microsoft.EntityFrameworkCore.DbContext context, Salesforce.Rest.ISalesforceClient client)
+    {
+        if (includeDeleted)
+        {
+            throw new NotSupportedException(
+                "Salesforce explains only queries without deleted records: queryAll (IncludeDeleted()) has no query plan. Explain the query without IncludeDeleted().");
+        }
+
+        Current!.Add(new Statement(soql, context, client));
+    }
+
+    internal sealed record Statement(string Soql, Microsoft.EntityFrameworkCore.DbContext Context, Salesforce.Rest.ISalesforceClient Client);
+
+    private sealed class Restore(List<Statement>? previous) : IDisposable
     {
         public void Dispose() => Statements.Value = previous;
     }
