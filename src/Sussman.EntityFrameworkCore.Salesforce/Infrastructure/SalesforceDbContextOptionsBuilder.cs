@@ -34,6 +34,22 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
         return Update(extension => extension.WithConnectionKey(key));
     }
 
+    /// <summary>
+    /// Uses the application's Salesforce connection whose key <paramref name="selectKey"/> picks for each context, from the
+    /// context's application services (the request's scope), e.g. the tenant's in a multi-tenant app:
+    /// <c>o.UseSalesforce(s =&gt; s.UseConnection(sp =&gt; sp.GetRequiredService&lt;ITenant&gt;().Id))</c>, with the tenants'
+    /// connections registered by key (<c>AddKeyedSalesforce</c>) or created on first use (<c>AddSalesforceConnections</c>).
+    /// </summary>
+    /// <remarks>
+    /// Register the context with <c>AddDbContext</c> (scoped options: each context gets its scope's services). A pooled
+    /// context's options are shared, and resolve the key from the root services: use a factory per tenant instead.
+    /// </remarks>
+    public virtual SalesforceDbContextOptionsBuilder UseConnection(Func<IServiceProvider, object> selectKey)
+    {
+        ArgumentNullException.ThrowIfNull(selectKey);
+        return Update(extension => extension.WithConnectionKeySelector(selectKey));
+    }
+
     private SalesforceDbContextOptionsBuilder Update(Func<SalesforceOptionsExtension, SalesforceOptionsExtension> update)
     {
         var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();

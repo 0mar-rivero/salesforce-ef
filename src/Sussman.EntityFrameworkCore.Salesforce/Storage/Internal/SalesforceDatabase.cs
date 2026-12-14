@@ -1283,7 +1283,7 @@ public class SalesforceDatabase(
     {
         var application = contextOptions.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
         var version = options?.Config?.ApiVersion
-                      ?? (options?.ConnectionKey is { } key
+                      ?? (options?.FindConnectionKey(contextOptions) is { } key
                           ? application?.GetKeyedService<Sussman.Salesforce.Configuration.SalesforceConfig>(key)?.ApiVersion
                           : application?.GetService<Microsoft.Extensions.Options.IOptions<Sussman.Salesforce.Configuration.SalesforceConfig>>()?.Value.ApiVersion);
         return version == null || !decimal.TryParse(version, NumberStyles.Number, CultureInfo.InvariantCulture, out var number) || number >= 50m;

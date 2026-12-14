@@ -41,13 +41,44 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         BulkClient = copyFrom.BulkClient;
         MultipartBinaryThreshold = copyFrom.MultipartBinaryThreshold;
         ConnectionKey = copyFrom.ConnectionKey;
+        ConnectionKeySelector = copyFrom.ConnectionKeySelector;
     }
 
     /// <summary>The key of the application's connection to use (<c>AddKeyedSalesforce(key, ...)</c>), or null: the default one.</summary>
     public object? ConnectionKey { get; private set; }
 
     public SalesforceOptionsExtension WithConnectionKey(object key)
-        => new SalesforceOptionsExtension(this) { ConnectionKey = key };
+        => new SalesforceOptionsExtension(this) { ConnectionKey = key, ConnectionKeySelector = null };
+
+    /// <summary>Picks the key of the application's connection per context, from its application services (e.g. the tenant's).</summary>
+    public Func<IServiceProvider, object>? ConnectionKeySelector { get; private set; }
+
+    public SalesforceOptionsExtension WithConnectionKeySelector(Func<IServiceProvider, object> selector)
+        => new SalesforceOptionsExtension(this) { ConnectionKeySelector = selector, ConnectionKey = null };
+
+    /// <summary>Whether the context uses one of the application's connections by key (<c>UseConnection</c>).</summary>
+    public bool UsesConnectionKey => ConnectionKey != null || ConnectionKeySelector != null;
+
+    /// <summary>
+    /// The key of the context's connection: <see cref="ConnectionKey"/>, or what <see cref="ConnectionKeySelector"/> picks
+    /// from the context's application services; null for the default connection.
+    /// </summary>
+    public object? FindConnectionKey(IDbContextOptions options)
+    {
+        if (ConnectionKey != null || ConnectionKeySelector == null)
+        {
+            return ConnectionKey;
+        }
+
+        var application = options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider
+                          ?? throw new InvalidOperationException(
+                              "UseConnection(services => ...) picks the connection from the application's services: register the context with "
+                              + "AddDbContext (or AddDbContextFactory), so that EF Core has them.");
+        return ConnectionKeySelector(application)
+               ?? throw new InvalidOperationException(
+                   "The UseConnection(services => ...) selector returned null: return the key of a connection registered with "
+                   + "AddKeyedSalesforce(key, ...) or AddSalesforceConnections(...).");
+    }
 
     /// <summary>Binary content of at least this many bytes is saved in a multipart request of its own; null: never.</summary>
     public int? MultipartBinaryThreshold { get; private set; }
@@ -163,7 +194,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
 
         var applicationServiceProvider = options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
 
-        if (options.FindExtension<SalesforceOptionsExtension>()?.ConnectionKey is { } key)
+        if (options.FindExtension<SalesforceOptionsExtension>()?.FindConnectionKey(options) is { } key)
         {
             return applicationServiceProvider?.GetKeyedService<ISalesforceClient>(key)
                    ?? throw new InvalidOperationException(
@@ -194,18 +225,19 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
     /// </summary>
     internal void ValidateConnection()
     {
-        if (ConnectionKey != null && (Config != null || Client != null))
+        if (UsesConnectionKey && (Config != null || Client != null))
         {
             throw new InvalidOperationException(
                 "UseConnection(key) picks one of the application's connections, for UseSalesforce() without a configuration or client: "
                 + "drop it, or the configuration or client passed to UseSalesforce.");
         }
 
-        if (ConnectionKey != null && BulkClient != null)
+        if (UsesConnectionKey && BulkClient != null)
         {
+            var key = ConnectionKey != null ? $"\"{ConnectionKey}\"" : "...";
             throw new InvalidOperationException(
-                $"UseConnection(\"{ConnectionKey}\") uses the connection's own Bulk API client, so UseBulkClient(...) would send bulk saves elsewhere: "
-                + $"drop it, and add the bulk client to the connection (AddKeyedSalesforce(\"{ConnectionKey}\", ...).AddBulkClient()).");
+                $"UseConnection({key}) uses the connection's own Bulk API client, so UseBulkClient(...) would send bulk saves elsewhere: "
+                + $"drop it, and add the bulk client to the connection (AddKeyedSalesforce({key}, ...).AddBulkClient()).");
         }
     }
 
@@ -227,12 +259,13 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
 
             if (options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider is { } application)
             {
-                if (ConnectionKey != null
-                    ? application.GetService<IServiceProviderIsKeyedService>() is { } isKeyed && !isKeyed.IsKeyedService(typeof(ISalesforceBulkClient), ConnectionKey)
+                var connectionKey = FindConnectionKey(options);
+                if (connectionKey != null
+                    ? application.GetService<IServiceProviderIsKeyedService>() is { } isKeyed && !isKeyed.IsKeyedService(typeof(ISalesforceBulkClient), connectionKey)
                     : application.GetService<IServiceProviderIsService>() is { } isService && !isService.IsService(typeof(ISalesforceBulkClient)))
                 {
-                    throw new InvalidOperationException(ConnectionKey != null
-                        ? $"UseBulkApi() needs the connection's ISalesforceBulkClient: register it with services.AddKeyedSalesforce(\"{ConnectionKey}\", ...).AddRestClient().AddBulkClient()."
+                    throw new InvalidOperationException(connectionKey != null
+                        ? $"UseBulkApi() needs the connection's ISalesforceBulkClient: register it with services.AddKeyedSalesforce(\"{connectionKey}\", ...).AddRestClient().AddBulkClient()."
                         : "UseBulkApi() needs an ISalesforceBulkClient: register it with services.AddSalesforce().AddRestClient().AddBulkClient().");
                 }
             }

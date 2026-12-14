@@ -1030,6 +1030,26 @@ app.MapGet("/eu/limits", ([FromKeyedServices("eu")] ISalesforceClient eu) => eu.
 - **With Aspire:** `builder.AddKeyedSalesforceClient("eu")` reads `ConnectionStrings:eu` and adds a `salesforce-eu` health check. `builder.AddKeyedSalesforceDbContext<EuCrmContext>("eu")` registers a context over it.
 - **Without the app's services:** a context built with `UseSalesforce(config)` already has a connection of its own.
 
+### Per-tenant connections
+
+In a multi-tenant app, each tenant has its own org. When tenants aren't known at startup (they come from a tenant store), create their connections on first use. Then pick each context's connection from its request's tenant:
+
+```csharp
+builder.Services.AddScoped<ITenant, RequestTenant>();                    // the request's tenant, e.g. from its host name
+builder.Services.AddSalesforceConnections((sp, tenant) =>               // asked once per tenant; null: no such tenant
+        sp.GetRequiredService<ITenantStore>().FindSalesforceConfig((string)tenant))
+    .AddRestClient()
+    .AddBulkClient();
+
+builder.Services.AddDbContext<CrmContext>(o => o.UseSalesforce(s =>
+    s.UseConnection(sp => sp.GetRequiredService<ITenant>().Id)));        // per context, from its scope
+```
+
+- **What each tenant gets:** its own tokens, API-limit tracking and HTTP pipeline, as a keyed connection does. They're kept for the app's lifetime.
+- **Without EF:** resolve a tenant's clients by key: `GetRequiredKeyedService<ISalesforceClient>(tenantId)`.
+- **Tenants known at startup:** register each with `AddKeyedSalesforce(key, ...)`. A tenant registered that way takes precedence over the factory for its key.
+- **Pooled contexts:** use `AddDbContext`, which scopes the options. A pooled context's options are shared, and would pick the key from the root services.
+
 ## Testing without an org
 
 `Sussman.EntityFrameworkCore.Salesforce.Testing` gives tests an in-memory org: the context runs the same LINQ queries and saves against its records, with Salesforce's semantics (case-insensitive text, null rules, nulls sorted first, Ids such as `001...`, `CreatedDate`/`LastModifiedDate`, all-or-nothing requests, `If-Unmodified-Since` concurrency checks):
