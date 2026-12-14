@@ -1,0 +1,37 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Salesforce.Aspire;
+using Salesforce.Bulk;
+
+namespace Salesforce.EntityFrameworkCore.Aspire;
+
+/// <summary>The Salesforce EF Core integration for .NET Aspire.</summary>
+public static class SalesforceDbContextAspireExtensions
+{
+    /// <summary>
+    /// Registers <typeparamref name="TContext"/> over the Salesforce connection named <paramref name="connectionName"/>
+    /// (see <see cref="SalesforceAspireExtensions.AddSalesforceClient"/>: the REST and Bulk API clients, a health check,
+    /// tracing and metrics), e.g. <c>builder.AddSalesforceDbContext&lt;CrmContext&gt;("salesforce")</c>.
+    /// </summary>
+    /// <param name="configureSalesforce">The provider's options, e.g. <c>s =&gt; s.UseBulkApi()</c>.</param>
+    /// <param name="configureDbContextOptions">The context's other options, e.g. logging.</param>
+    public static IHostApplicationBuilder AddSalesforceDbContext<TContext>(
+        this IHostApplicationBuilder builder,
+        string connectionName,
+        Action<SalesforceClientSettings>? configureSettings = null,
+        Action<Salesforce.EntityFrameworkCore.Infrastructure.SalesforceDbContextOptionsBuilder>? configureSalesforce = null,
+        Action<DbContextOptionsBuilder>? configureDbContextOptions = null)
+        where TContext : DbContext
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+
+        builder.AddSalesforceClient(connectionName, configureSettings).AddBulkClient();
+        builder.Services.AddDbContext<TContext>(options =>
+        {
+            options.UseSalesforce(configureSalesforce);
+            configureDbContextOptions?.Invoke(options);
+        });
+        return builder;
+    }
+}

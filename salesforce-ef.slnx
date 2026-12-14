@@ -4,6 +4,7 @@
   <Project Path="samples/Salesforce.EntityFrameworkCore.Sample/Salesforce.EntityFrameworkCore.Sample.csproj" />
   <Project Path="samples/Salesforce.EntityFrameworkCore.Events.Sample/Salesforce.EntityFrameworkCore.Events.Sample.csproj" />
   <Project Path="samples/Salesforce.EntityFrameworkCore.WebApi.Sample/Salesforce.EntityFrameworkCore.WebApi.Sample.csproj" />
+  <Project Path="samples/Salesforce.Aspire.AppHost.Sample/Salesforce.Aspire.AppHost.Sample.csproj" />
   <Project Path="src/Salesforce.Bulk/Salesforce.Bulk.csproj" />
   <Project Path="src/Salesforce.Core/Salesforce.Core.csproj" />
   <Project Path="src/Salesforce.Rest/Salesforce.Rest.csproj" />
@@ -13,6 +14,9 @@
   <Project Path="src/Salesforce.PubSub/Salesforce.PubSub.csproj" />
   <Project Path="src/Salesforce.Tooling/Salesforce.Tooling.csproj" />
   <Project Path="src/Salesforce.Analytics/Salesforce.Analytics.csproj" />
+  <Project Path="src/Salesforce.Aspire/Salesforce.Aspire.csproj" />
+  <Project Path="src/Salesforce.Aspire.Hosting/Salesforce.Aspire.Hosting.csproj" />
+  <Project Path="src/Salesforce.EntityFrameworkCore.Aspire/Salesforce.EntityFrameworkCore.Aspire.csproj" />
   <Project Path="src/Salesforce.EntityFrameworkCore.Design/Salesforce.EntityFrameworkCore.Design.csproj" />
   <Project Path="src/Salesforce.EntityFrameworkCore.Tool/Salesforce.EntityFrameworkCore.Tool.csproj" />
   <Project Path="tests/Salesforce.Tests/Salesforce.Tests.csproj" />

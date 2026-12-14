@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore\Salesforce.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Salesforce.EntityFrameworkCore.Aspire\Salesforce.EntityFrameworkCore.Aspire.csproj" />
   </ItemGroup>
 
 </Project>
