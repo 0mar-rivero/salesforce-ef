@@ -22,6 +22,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Salesforce.Analytics\Salesforce.Analytics.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.Tooling\Salesforce.Tooling.csproj" />
+    <ProjectReference Include="..\..\src\Salesforce.GraphQL\Salesforce.GraphQL.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.PubSub\Salesforce.PubSub.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.Rest\Salesforce.Rest.csproj" />
     <ProjectReference Include="..\..\src\Salesforce.Bulk\Salesforce.Bulk.csproj" />

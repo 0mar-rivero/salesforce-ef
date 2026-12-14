@@ -14,6 +14,7 @@
   <Project Path="src/Salesforce.EntityFrameworkCore.Testing/Salesforce.EntityFrameworkCore.Testing.csproj" />
   <Project Path="src/Salesforce.PubSub/Salesforce.PubSub.csproj" />
   <Project Path="src/Salesforce.Tooling/Salesforce.Tooling.csproj" />
+  <Project Path="src/Salesforce.GraphQL/Salesforce.GraphQL.csproj" />
   <Project Path="src/Salesforce.Analytics/Salesforce.Analytics.csproj" />
   <Project Path="src/Salesforce.Aspire/Salesforce.Aspire.csproj" />
   <Project Path="src/Salesforce.Aspire.Hosting/Salesforce.Aspire.Hosting.csproj" />
