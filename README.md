@@ -1,5 +1,7 @@
 # Salesforce Entity Framework Core Provider
 
+[![CI](https://github.com/0mar-rivero/salesforce-ef/actions/workflows/ci.yml/badge.svg)](https://github.com/0mar-rivero/salesforce-ef/actions/workflows/ci.yml) [![NuGet](https://img.shields.io/nuget/vpre/Sussman.EntityFrameworkCore.Salesforce.svg)](https://www.nuget.org/packages/Sussman.EntityFrameworkCore.Salesforce) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 An Entity Framework Core provider for Salesforce, and .NET clients for its REST, Bulk, Pub/Sub, Tooling, GraphQL and Reports APIs: query the org with LINQ (translated to SOQL), save changes with change tracking, and scaffold a model from the org's objects. It's a preview (`0.1.0-preview.*`): the API may still change between versions ([changelog](https://github.com/0mar-rivero/salesforce-ef/blob/master/CHANGELOG.md)).
 
 ## Quick start
@@ -1063,6 +1065,10 @@ builder.Services.AddOpenTelemetry()
 builder.Services.AddHealthChecks().AddSalesforce(tags: ["ready"]);
 ```
 
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md), and report security issues privately as [SECURITY.md](SECURITY.md) describes.
+
 ## Development
 
 ### Building the Solution
@@ -1145,7 +1151,13 @@ The **Release** workflow publishes the packages:
 2. Push a tag with the version, e.g. `git tag v0.1.0-preview.2 && git push origin v0.1.0-preview.2`. The tag's version (without the `v`) is the packages' version; a version with a suffix (`-preview.2`) is a prerelease.
 3. The workflow builds, runs the unit and specification tests, packs the packages with that version, and pushes them to NuGet.org. Then it creates a GitHub release with the packages and the changelog's section as its notes (or generated notes, without one). Only tags on commits that are on `master` are published.
 
-It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push permission for the `Sussman.*` package IDs. The IDs were free on NuGet.org when chosen; if the `Sussman` prefix gets reserved, the key's account must own it or the push fails with 403. Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. To publish by hand (e.g. after a failed push), run it on the release's tag with "Publish" ticked; re-runs skip packages already on NuGet.org and update the existing GitHub release.
+It publishes with NuGet.org's [trusted publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so there's no API key to store or rotate. GitHub's OIDC token for the run is exchanged for a NuGet.org key valid for an hour. Set it up once:
+
+1. **On NuGet.org** (signed in as the account that will own the packages), open *Trusted Publishing*. Add a policy for GitHub Actions: owner `0mar-rivero`, repository `salesforce-ef`, workflow file `release.yml`, environment `nuget`. The first push creates the `Sussman.*` packages under that account. Reserving the `Sussman` ID prefix is optional (it's requested from NuGet.org); with it, only that account can publish `Sussman.*` IDs.
+2. **On GitHub**, in *Settings → Secrets and variables → Actions → Variables*, add `NUGET_USER`: the NuGet.org profile name. Then in *Settings → Environments*, create `nuget`. Add yourself as a required reviewer, so every publish waits for your approval, and limit it to tags matching `v*`.
+3. **Also on GitHub**, in *Settings → Code security*, enable *Private vulnerability reporting*. `SECURITY.md`, the code of conduct and the issue chooser send private reports there.
+
+Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. To publish by hand (e.g. after a failed push), run it on the release's tag with "Publish" ticked. Re-runs skip packages already on NuGet.org and update the existing GitHub release.
 
 ## Changes
 

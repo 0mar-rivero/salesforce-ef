@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Each target framework builds against its own major (EF Core 10 for net10.0, 11 for net11.0, set in
+      # Directory.Build.props): a major bump would break the other framework's build. Bump majors by hand.
+      - dependency-name: "Microsoft.EntityFrameworkCore*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      # Dependabot puts each package in the first group that matches: the test packages go first.
+      tests:
+        patterns: ["xunit*", "NSubstitute*", "coverlet*", "Microsoft.NET.Test.Sdk"]
+      microsoft:
+        patterns: ["Microsoft.*", "System.*"]
+        exclude-patterns: ["Microsoft.NET.Test.Sdk"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

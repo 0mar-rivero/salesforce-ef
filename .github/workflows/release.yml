@@ -141,15 +141,21 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
-  # Publishes the packages built above. Only this job can write (the GitHub release); it runs no project code.
+  # Publishes the packages built above. Only this job can write (the GitHub release) and sign in to NuGet.org; it runs no
+  # project code. The "nuget" environment can require an approval before it runs (Settings > Environments).
   publish:
     needs: build
     if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment:
+      name: nuget
+      url: https://www.nuget.org/packages?q=Sussman.
 
     permissions:
       contents: write
+      # NuGet.org trusted publishing: the run's OIDC token is exchanged for a short-lived API key.
+      id-token: write
 
     steps:
       - uses: actions/download-artifact@v4
@@ -161,16 +167,29 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Check the NuGet.org account
+        env:
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: |
+          if [ -z "$NUGET_USER" ]; then
+            echo "::error::Set the NUGET_USER repository variable to the NuGet.org account (profile name) whose trusted publishing policy covers this workflow."
+            exit 1
+          fi
+
+      # Trusted publishing (no long-lived API key): NuGet.org checks the token against the account's policy for this
+      # repository, this workflow file (release.yml) and the "nuget" environment, and returns a key valid for an hour.
+      - name: Sign in to NuGet.org
+        id: nuget
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
       # Symbol packages (.snupkg) next to the packages are pushed with them. Versions already on NuGet.org are skipped,
       # so the job can be re-run after a partial failure.
       - name: Push to NuGet.org
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
         run: |
-          if [ -z "$NUGET_API_KEY" ]; then
-            echo "::error::Set the NUGET_API_KEY repository secret (a NuGet.org API key that can push the Sussman.* packages)."
-            exit 1
-          fi
           dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" \
             --source https://api.nuget.org/v3/index.json --skip-duplicate
 
