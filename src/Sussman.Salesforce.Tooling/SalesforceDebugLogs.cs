@@ -40,16 +40,20 @@ public sealed record SalesforceDebugLog(
 /// </summary>
 public static class SalesforceDebugLogExtensions
 {
-    /// <summary>The debug level the trace flags use (a <c>DebugLevel</c> created, or updated, as needed).</summary>
-    public const string DebugLevelName = "Sussman_Debug";
+    /// <summary>
+    /// The prefix of the debug levels the trace flags use: one per set of levels (<c>Sussman_Debug_</c> and a hash of them),
+    /// created once and never changed, so flags with different levels don't change each other's.
+    /// </summary>
+    public const string DebugLevelPrefix = "Sussman_Debug_";
 
     /// <summary>The longest Salesforce lets logging run.</summary>
     public static readonly TimeSpan MaxDuration = TimeSpan.FromHours(24);
 
     /// <summary>
     /// Turns debug logging on for <paramref name="userId"/> (the API user by default) for <paramref name="duration"/> (30 minutes
-    /// by default, at most 24 hours), at <paramref name="levels"/>: its requests are logged until then. Updates the user's
-    /// existing user trace flag if there's one (Salesforce takes one per user).
+    /// by default, at most 24 hours), at <paramref name="levels"/>: its requests are logged until then. A flag this set up
+    /// before is updated; one set up otherwise (in Setup, by an admin) isn't touched: then this fails, saying until when the
+    /// user is logged already (read those logs with <see cref="GetDebugLogsAsync"/>).
     /// </summary>
     public static async Task<SalesforceTraceFlag> StartDebugLogsAsync(
         this ISalesforceToolingClient tooling, string? userId = null, TimeSpan? duration = null, SalesforceDebugLevels? levels = null,
@@ -64,64 +68,111 @@ public static class SalesforceDebugLogExtensions
 
         userId ??= await tooling.GetUserIdAsync(cancellationToken).ConfigureAwait(false);
         CheckId(userId, nameof(userId));
-        levels ??= new SalesforceDebugLevels();
+        var debugLevelId = await DebugLevelAsync(tooling, levels ?? new SalesforceDebugLevels(), cancellationToken).ConfigureAwait(false);
 
-        var levelFields = new Dictionary<string, object?>
-        {
-            ["ApexCode"] = levels.ApexCode, ["ApexProfiling"] = levels.ApexProfiling, ["Callout"] = levels.Callout, ["Database"] = levels.Database,
-            ["System"] = levels.System, ["Validation"] = levels.Validation, ["Visualforce"] = levels.Visualforce, ["Workflow"] = levels.Workflow
-        };
-        var existingLevel = (await tooling.QueryAsync($"SELECT Id FROM DebugLevel WHERE DeveloperName = '{DebugLevelName}'", cancellationToken).ConfigureAwait(false))
-            .Select(r => Text(r, "Id")).FirstOrDefault(id => id != null);
-        string debugLevelId;
-        if (existingLevel != null)
-        {
-            await tooling.UpdateAsync("DebugLevel", existingLevel, levelFields, cancellationToken).ConfigureAwait(false);
-            debugLevelId = existingLevel;
-        }
-        else
-        {
-            debugLevelId = await tooling.CreateAsync("DebugLevel",
-                new Dictionary<string, object?>(levelFields) { ["DeveloperName"] = DebugLevelName, ["MasterLabel"] = DebugLevelName }, cancellationToken).ConfigureAwait(false);
-        }
+        // One clock reading: from a minute back (a clock behind Salesforce's), within the 24 hours a flag may span.
+        var now = DateTimeOffset.UtcNow;
+        var start = now - (length + TimeSpan.FromMinutes(1) <= MaxDuration ? TimeSpan.FromMinutes(1) : MaxDuration - length);
+        var expiration = now + length;
+        var fields = new Dictionary<string, object?> { ["DebugLevelId"] = debugLevelId, ["StartDate"] = Format(start), ["ExpirationDate"] = Format(expiration) };
 
-        // Salesforce's clock decides; a minute back covers a clock behind it.
-        var start = DateTimeOffset.UtcNow.AddMinutes(-1);
-        var expiration = DateTimeOffset.UtcNow + length;
-        var flagFields = new Dictionary<string, object?>
+        for (var attempt = 0; ; attempt++)
         {
-            ["DebugLevelId"] = debugLevelId,
-            ["StartDate"] = Format(start),
-            ["ExpirationDate"] = Format(expiration)
-        };
-        var existingFlag = (await tooling.QueryAsync($"SELECT Id FROM TraceFlag WHERE TracedEntityId = '{userId}' AND LogType = 'USER_DEBUG'", cancellationToken).ConfigureAwait(false))
-            .Select(r => Text(r, "Id")).FirstOrDefault(id => id != null);
-        string flagId;
-        if (existingFlag != null)
-        {
-            await tooling.UpdateAsync("TraceFlag", existingFlag, flagFields, cancellationToken).ConfigureAwait(false);
-            flagId = existingFlag;
-        }
-        else
-        {
-            flagId = await tooling.CreateAsync("TraceFlag",
-                new Dictionary<string, object?>(flagFields) { ["TracedEntityId"] = userId, ["LogType"] = "USER_DEBUG" }, cancellationToken).ConfigureAwait(false);
-        }
+            // Salesforce takes one user trace flag at a time (overlapping dates): ours is updated, another's left alone.
+            var active = await ActiveFlagAsync(tooling, userId, cancellationToken).ConfigureAwait(false);
+            if (active is { Ours: true })
+            {
+                await tooling.UpdateAsync("TraceFlag", active.Value.Id, fields, cancellationToken).ConfigureAwait(false);
+                return new SalesforceTraceFlag(active.Value.Id, userId, expiration);
+            }
 
-        return new SalesforceTraceFlag(flagId, userId, expiration);
+            if (active is { } other)
+            {
+                throw new InvalidOperationException(
+                    $"The user {userId} is logged already, by a trace flag set up otherwise (in Setup > Debug Logs), at debug level '{other.Level}' until {other.Expiration:u}. "
+                    + "Read its logs with GetDebugLogsAsync, or remove it to log at other levels.");
+            }
+
+            try
+            {
+                var id = await tooling.CreateAsync("TraceFlag",
+                    new Dictionary<string, object?>(fields) { ["TracedEntityId"] = userId, ["LogType"] = "USER_DEBUG" }, cancellationToken).ConfigureAwait(false);
+                return new SalesforceTraceFlag(id, userId, expiration);
+            }
+            catch (SalesforceApiException e) when (e.ErrorCode == "FIELD_INTEGRITY_EXCEPTION" && attempt == 0)
+            {
+                // Another call created one meanwhile ("already being traced"): look again.
+            }
+        }
     }
 
-    /// <summary>Turns debug logging off for <paramref name="userId"/> (the API user by default): deletes its user trace flags.</summary>
+    /// <summary>
+    /// Turns debug logging off for <paramref name="userId"/> (the API user by default): deletes the user trace flags
+    /// <see cref="StartDebugLogsAsync"/> set up (one set up otherwise is left).
+    /// </summary>
     public static async Task StopDebugLogsAsync(this ISalesforceToolingClient tooling, string? userId = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(tooling);
         userId ??= await tooling.GetUserIdAsync(cancellationToken).ConfigureAwait(false);
         CheckId(userId, nameof(userId));
-        foreach (var flag in await tooling.QueryAsync($"SELECT Id FROM TraceFlag WHERE TracedEntityId = '{userId}' AND LogType = 'USER_DEBUG'", cancellationToken).ConfigureAwait(false))
+        foreach (var flag in await tooling.QueryAsync(
+                     $"SELECT Id FROM TraceFlag WHERE TracedEntityId = '{userId}' AND LogType = 'USER_DEBUG' AND DebugLevel.DeveloperName LIKE '{DebugLevelPrefix}%'",
+                     cancellationToken).ConfigureAwait(false))
         {
             if (Text(flag, "Id") is { } id)
             {
                 await tooling.DeleteAsync("TraceFlag", id, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>The user's current (not expired) user trace flag, if any, and whether it's one this set up.</summary>
+    private static async Task<(string Id, bool Ours, string? Level, DateTimeOffset Expiration)?> ActiveFlagAsync(
+        ISalesforceToolingClient tooling, string userId, CancellationToken cancellationToken)
+    {
+        var flags = await tooling.QueryAsync(
+            $"SELECT Id, ExpirationDate, DebugLevel.DeveloperName FROM TraceFlag WHERE TracedEntityId = '{userId}' AND LogType = 'USER_DEBUG' AND ExpirationDate > {Format(DateTimeOffset.UtcNow)}",
+            cancellationToken).ConfigureAwait(false);
+        foreach (var flag in flags)
+        {
+            if (Text(flag, "Id") is { } id)
+            {
+                var level = flag.TryGetProperty("DebugLevel", out var debugLevel) && debugLevel.ValueKind == JsonValueKind.Object ? Text(debugLevel, "DeveloperName") : null;
+                return (id, level?.StartsWith(DebugLevelPrefix, StringComparison.Ordinal) == true, level,
+                    Text(flag, "ExpirationDate") is { } expires ? Parse(expires) : default);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The debug level of these levels: <see cref="DebugLevelPrefix"/> and their hash, created if it isn't there.</summary>
+    private static async Task<string> DebugLevelAsync(ISalesforceToolingClient tooling, SalesforceDebugLevels levels, CancellationToken cancellationToken)
+    {
+        var fields = new Dictionary<string, object?>
+        {
+            ["ApexCode"] = levels.ApexCode, ["ApexProfiling"] = levels.ApexProfiling, ["Callout"] = levels.Callout, ["Database"] = levels.Database,
+            ["System"] = levels.System, ["Validation"] = levels.Validation, ["Visualforce"] = levels.Visualforce, ["Workflow"] = levels.Workflow
+        };
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(string.Join("|", fields.Select(f => $"{f.Key}={((string?)f.Value)?.ToUpperInvariant()}")))))[..10];
+        var name = DebugLevelPrefix + hash;
+        for (var attempt = 0; ; attempt++)
+        {
+            if ((await tooling.QueryAsync($"SELECT Id FROM DebugLevel WHERE DeveloperName = '{name}'", cancellationToken).ConfigureAwait(false))
+                .Select(r => Text(r, "Id")).FirstOrDefault(id => id != null) is { } existing)
+            {
+                return existing;
+            }
+
+            try
+            {
+                return await tooling.CreateAsync("DebugLevel",
+                    new Dictionary<string, object?>(fields) { ["DeveloperName"] = name, ["MasterLabel"] = name }, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SalesforceApiException) when (attempt == 0)
+            {
+                // Created by another call meanwhile (a duplicate name): look again.
             }
         }
     }

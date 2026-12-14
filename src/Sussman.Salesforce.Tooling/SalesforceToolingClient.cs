@@ -169,14 +169,21 @@ public sealed partial class SalesforceToolingClient(HttpClient httpClient) : ISa
             return null;
         }
 
-        // Text that isn't JSON (a debug log's body, ...) comes back as a JSON string.
+        // Text that isn't JSON (a debug log's body, ...) comes back as a JSON string: by its type, or if it doesn't parse.
         if (response.Content.Headers.ContentType?.MediaType is { } mediaType && !mediaType.Contains("json", StringComparison.OrdinalIgnoreCase))
         {
             return JsonSerializer.SerializeToElement(text, AsWritten.Info<string>());
         }
 
-        using var document = JsonDocument.Parse(text);
-        return document.RootElement.Clone();
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException) when (response.Content.Headers.ContentType == null)
+        {
+            return JsonSerializer.SerializeToElement(text, AsWritten.Info<string>());
+        }
     }
 
     /// <summary>Field names as written (<c>FullName</c>, <c>Metadata</c>): no camel-casing.</summary>

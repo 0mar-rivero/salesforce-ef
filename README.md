@@ -972,6 +972,7 @@ foreach (var coverage in run.Coverage)
 Turn on Apex debug logs for a while, e.g. to see why a trigger or a validation rule refuses a save, then read them:
 
 ```csharp
+var started = DateTimeOffset.UtcNow;
 var flag = await tooling.StartDebugLogsAsync(duration: TimeSpan.FromMinutes(15));   // the API user, by default
 // ... the requests to look at ...
 foreach (var log in await tooling.GetDebugLogsAsync(flag.UserId, since: started))
@@ -979,7 +980,8 @@ foreach (var log in await tooling.GetDebugLogsAsync(flag.UserId, since: started)
 await tooling.StopDebugLogsAsync(flag.UserId);
 ```
 
-- **The trace flag:** `StartDebugLogsAsync` sets the user's trace flag, for up to 24 hours, at the levels you pass (`SalesforceDebugLevels`: Apex code at `DEBUG` by default). It updates the user's existing flag if there is one, and uses a debug level of its own (`Sussman_Debug`).
+- **The trace flag:** `StartDebugLogsAsync` sets a user trace flag, for up to 24 hours, at the levels you pass (`SalesforceDebugLevels`: Apex code at `DEBUG` by default). Each set of levels gets a debug level of its own (`Sussman_Debug_...`), so flags with different levels don't change each other's.
+- **Existing flags:** a flag it set before is updated. A user already logged by a flag set up otherwise (in Setup, by an admin) is left alone, and starting fails, saying until when. `StopDebugLogsAsync` deletes only the flags it set up.
 - **Keeping logs:** Salesforce keeps logs for about a day, and a limited amount in total. Delete the ones you've read with `DeleteDebugLogsAsync`.
 
 ## GraphQL API

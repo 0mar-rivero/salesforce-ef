@@ -34,6 +34,10 @@ public class ToolingTests
 
         Assert.Equal("10:00:00.0 (1)|USER_DEBUG|[1]|DEBUG|marker", body);
         Assert.Equal("/services/data/v67.0/tooling/sobjects/ApexLog/07L000000000001AAA/Body", _requests.Single().Url);
+
+        // Without a content type: text that isn't JSON too.
+        _respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Encoding.UTF8.GetBytes("12:00|USER_DEBUG|x")) };
+        Assert.Equal("12:00|USER_DEBUG|x", await CreateClient().ReadDebugLogAsync("07L000000000001AAA"));
     }
 
     private static string Query(HttpRequestMessage request) => Uri.UnescapeDataString(request.RequestUri!.Query);
