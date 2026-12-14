@@ -2325,6 +2325,24 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Empty(await tooling.QueryAsync($"SELECT Id FROM TraceFlag WHERE TracedEntityId = '{flag.UserId}' AND LogType = 'USER_DEBUG'"));
     }
 
+    [LiveFact]
+    public async Task Metadata_is_retrieved_as_files()
+    {
+        await using var services = LiveSettings.CreateServices();
+        var tooling = services.GetRequiredService<Sussman.Salesforce.Tooling.ISalesforceToolingClient>();
+
+        // Read only: a standard object and a class that doesn't exist.
+        var result = await tooling.RetrieveMetadataAsync([new("CustomObject", "Account"), new("ApexClass", "SussmanNoSuchClass")]);
+
+        output.WriteLine($"{result.Id}: {string.Join(", ", result.Files.Select(f => $"{f.Path} ({f.Type})"))}; problems: {string.Join(" | ", result.Problems)}");
+        var account = result["objects/Account.object"];
+        Assert.NotNull(account);
+        Assert.Equal(("CustomObject", "Account"), (account.Type, account.FullName));
+        Assert.Contains("<CustomObject", account.Text);
+        Assert.NotNull(result["package.xml"]);
+        Assert.Contains(result.Problems, p => p.Contains("SussmanNoSuchClass", StringComparison.Ordinal));
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

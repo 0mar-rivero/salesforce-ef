@@ -951,6 +951,29 @@ if (!deployment.Success) { /* deployment.Failures: component, problem */ }
 
 Metadata changes need the API user's permissions (Customize Application, Modify All Data, Author Apex). Apex classes can be created this way in sandboxes and developer orgs, not in production.
 
+### Retrieving metadata
+
+Read components from the org as source files, e.g. to back them up or compare two orgs:
+
+```csharp
+var retrieved = await tooling.RetrieveMetadataAsync([new("ApexClass", "OrderService"), new("CustomObject", "Account"), new("Flow", "*")]);
+var source = retrieved["classes/OrderService.cls"]?.Text;
+var root = Path.GetFullPath("force-app");
+foreach (var file in retrieved.Files)                 // objects/Account.object, flows/..., package.xml
+{
+    var target = Path.GetFullPath(Path.Combine(root, file.Path));
+    if (!target.StartsWith(root + Path.DirectorySeparatorChar)) continue;   // only under the folder
+    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+    File.WriteAllBytes(target, file.Content);
+}
+foreach (var problem in retrieved.Problems)           // e.g. a component that doesn't exist
+    Console.WriteLine(problem);
+```
+
+- **Components:** each one is a Metadata API type and a name; `*` retrieves every component of the type.
+- **Results:** the files' paths are as in a project's source (`singlePackage`). Components that weren't retrieved are in `Problems`, not thrown. A retrieve that fails as a whole throws with Salesforce's reason.
+- **How it runs:** only the Metadata API's SOAP endpoint can retrieve, and the client calls it with the connection's sign-in. It waits for the retrieve, up to `Timeout` (10 minutes by default); a failed status check (a network error, a timeout) is checked again. Past the timeout, or when cancelled, it throws naming the retrieve, which keeps running in Salesforce.
+
 ### Running Apex tests
 
 Run the org's Apex tests and wait for them, e.g. in CI against a sandbox:

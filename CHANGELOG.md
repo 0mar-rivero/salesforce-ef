@@ -32,6 +32,9 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
   - `tooling.StartDebugLogsAsync(userId?, duration, levels)` and `StopDebugLogsAsync` turn Apex debug logging on and off for a user (a trace flag).
   - `GetDebugLogsAsync`, `ReadDebugLogAsync` and `DeleteDebugLogsAsync` list, read and delete the logs.
   - `SendDataAsync` returns a response that isn't JSON as a JSON string.
+- Retrieving metadata: `tooling.RetrieveMetadataAsync([new("ApexClass", "OrderService"), ...])` returns components as source files (with `package.xml`) and lists what couldn't be retrieved. It uses the Metadata API's SOAP `retrieve`, waited for.
+  - `ISalesforceToolingClient` has a new member for it. Its default implementation throws `NotSupportedException`, so your own implementations still compile.
+  - `SalesforceToolingClient` has a new `ApiVersion` property; `AddToolingClient()` sets it.
 
 ## 0.1.0-preview.1
 
