@@ -370,6 +370,89 @@ public class ReportsTests
         Assert.Equal((HttpMethod.Delete, "/services/data/v67.0/analytics/dashboards/01Z9"), (_requests[2].Method, _requests[2].Url));
     }
 
+    private const string SavedDashboard = """
+        {"attributes":{"dashboardId":"01Z1","type":"Dashboard"},"id":"01Z1","name":"Pipeline",
+         "components":[{"componentData":0,"header":"By industry","id":"01a1","properties":{"visualizationType":"Bar"},"reportId":"00O1","type":"Report"},
+                       {"componentData":1,"header":"Total","id":"01a2","properties":{"visualizationType":"Metric"},"reportId":"00O1","type":"Report"}],
+         "layout":{"components":[{"colspan":4,"column":0,"row":0,"rowspan":8},{"colspan":4,"column":4,"row":0,"rowspan":8}],"gridLayout":true,"numColumns":12,"rowHeight":36}}
+        """;
+
+    [Fact]
+    public async Task Dashboard_components_are_saved_on_a_grid_in_rows_of_three()
+    {
+        _respond = _ => Json(SavedDashboard);
+
+        var dashboard = await CreateClient().UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate
+        {
+            Name = "Pipeline",
+            Components =
+            [
+                new("00O1", SalesforceDashboardVisualization.Bar)
+                {
+                    Header = "By industry", Groupings = [new("INDUSTRY") { SortOrder = "desc", SortAggregate = "RowCount" }], MaxRows = 10
+                },
+                new("00O1", SalesforceDashboardVisualization.Metric) { Header = "Total" }
+            ]
+        });
+
+        var request = _requests.Single();
+        Assert.Equal((new HttpMethod("PATCH"), "/services/data/v67.0/analytics/dashboards/01Z1"), (request.Method, request.Url));
+        Assert.Equal(
+            """{"name":"Pipeline","components":[{"type":"Report","reportId":"00O1","header":"By industry","title":null,"footer":null,"properties":{"visualizationType":"Bar","aggregates":[{"name":"RowCount"}],"groupings":[{"name":"INDUSTRY","sortOrder":"Desc","sortAggregate":"RowCount"}],"useReportChart":false,"maxRows":10}},{"type":"Report","reportId":"00O1","header":"Total","title":null,"footer":null,"properties":{"visualizationType":"Metric","aggregates":[{"name":"RowCount"}],"groupings":[],"useReportChart":false}}],"layout":{"gridLayout":true,"numColumns":12,"rowHeight":36,"components":[{"column":0,"row":0,"colspan":4,"rowspan":8},{"column":4,"row":0,"colspan":4,"rowspan":8}]}}""",
+            request.Body);
+
+        // The saved components, with their new Ids and places.
+        Assert.Equal(["01a1", "01a2"], dashboard.Components.Select(c => c.Id));
+        Assert.Equal(new SalesforceDashboardPosition(4, 0, 4, 8), dashboard.Components[1].Position);
+    }
+
+    [Fact]
+    public async Task Dashboard_positions_are_sent_as_given_and_checked()
+    {
+        _respond = _ => Json(SavedDashboard);
+        var reports = CreateClient();
+        SalesforceDashboardComponentDefinition At(int column, int row, int width = 6, int height = 4)
+            => new("00O1", SalesforceDashboardVisualization.Donut) { Groupings = [new("TYPE")], Position = new(column, row, width, height) };
+
+        await reports.UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate { Components = [At(0, 0), At(6, 0), At(0, 4, 12)] });
+        Assert.Contains("\"components\":[{\"column\":0,\"row\":0,\"colspan\":6,\"rowspan\":4},{\"column\":6,\"row\":0,\"colspan\":6,\"rowspan\":4},{\"column\":0,\"row\":4,\"colspan\":12,\"rowspan\":4}]", _requests.Single().Body);
+
+        // Nothing is sent for a layout that can't be saved, or an update without changes.
+        Assert.Contains("overlap", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            reports.UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate { Components = [At(0, 0), At(3, 2)] }))).Message);
+        Assert.Contains("outside the grid", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            reports.UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate { Components = [At(8, 0)] }))).Message);
+        Assert.Contains("every component has a Position or none", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            reports.UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate { Components = [At(0, 0), new("00O1", SalesforceDashboardVisualization.Metric)] }))).Message);
+        Assert.Contains("use Asc or Desc", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            reports.UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate
+            {
+                Components = [new("00O1", SalesforceDashboardVisualization.Bar) { Groupings = [new("TYPE") { SortOrder = "Up" }] }]
+            }))).Message);
+        Assert.Contains("needs at least one aggregate", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            reports.UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate { Components = [new("00O1", SalesforceDashboardVisualization.Metric) { Aggregates = [] }] }))).Message);
+        await Assert.ThrowsAsync<ArgumentException>(() => reports.UpdateDashboardAsync("01Z1", new SalesforceDashboardUpdate()));
+        Assert.Single(_requests);
+    }
+
+    [Fact]
+    public async Task Dashboard_save_errors_read_the_nested_details()
+    {
+        _respond = _ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("""
+                [{"dashboardErrors":{"components":{"0":{"properties":{"groupings":{"groupingsLevel":"Dashboard component groupings can't be missing."}}}}},"errorCode":"BAD_REQUEST","message":null}]
+                """, Encoding.UTF8, "application/json")
+        };
+
+        var error = await Assert.ThrowsAsync<SalesforceApiException>(() => CreateClient().UpdateDashboardAsync("01Z1",
+            new SalesforceDashboardUpdate { Components = [new("00O1", SalesforceDashboardVisualization.Bar)] }));
+
+        Assert.Contains("BAD_REQUEST: dashboardErrors.components.0.properties.groupings.groupingsLevel: Dashboard component groupings can't be missing.", error.Message);
+
+        Assert.Single(_requests);
+    }
+
     [Fact]
     public async Task Matrix_reports_read_cells_by_group_down_and_across()
     {

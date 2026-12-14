@@ -72,7 +72,12 @@ public class SalesforceApiException : Exception
             // REST API errors: [{ "message": "...", "errorCode": "..." }]
             if (root.ValueKind == JsonValueKind.Array)
             {
-                return root.Deserialize<List<SalesforceError>>() ?? [];
+                return root.EnumerateArray()
+                    .Select(entry => entry.Deserialize<SalesforceError>() is { } parsed
+                        ? parsed with { Message = parsed.Message ?? Details(entry) }
+                        : null)
+                    .OfType<SalesforceError>()
+                    .ToList();
             }
 
             if (root.ValueKind == JsonValueKind.Object)
@@ -97,6 +102,52 @@ public class SalesforceApiException : Exception
         }
 
         return [];
+    }
+
+    /// <summary>
+    /// An error without a message, whose details are nested instead (the Analytics API's
+    /// <c>{"dashboardErrors":{"components":{"0":{"properties":{"groupings":{"0":{"name":"Select a sort order."}}}}}}}</c>):
+    /// each text as <c>path: text</c> (<c>dashboardErrors.components.0.properties.groupings.0.name: Select a sort order.</c>).
+    /// </summary>
+    private static string? Details(JsonElement entry)
+    {
+        if (entry.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var details = new List<string>();
+        foreach (var property in entry.EnumerateObject().Where(p => p.Name is not ("errorCode" or "message" or "fields")))
+        {
+            Collect(property.Value, property.Name, details);
+        }
+
+        return details.Count == 0 ? null : string.Join("; ", details);
+
+        static void Collect(JsonElement value, string path, List<string> details)
+        {
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.String when value.GetString() is { Length: > 0 } text:
+                    details.Add($"{path}: {text}");
+                    break;
+                case JsonValueKind.Object:
+                    foreach (var property in value.EnumerateObject())
+                    {
+                        Collect(property.Value, path + "." + property.Name, details);
+                    }
+
+                    break;
+                case JsonValueKind.Array:
+                    var index = 0;
+                    foreach (var item in value.EnumerateArray())
+                    {
+                        Collect(item, $"{path}.{index++}", details);
+                    }
+
+                    break;
+            }
+        }
     }
 
     private static string BuildMessage(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody)
