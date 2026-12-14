@@ -41,6 +41,37 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
             }
         }
 
+        // A record's files (GetFilesAsync).
+        if (FilesQuery().Match(soql) is { Success: true } files)
+        {
+            lock (Org.Lock)
+            {
+                var recordId = files.Groups["id"].Value;
+                var records = Org.RecordsOf("ContentDocumentLink", includeDeleted: false)
+                    .Where(l => l["LinkedEntityId"]?.GetValue<string>() is { } linked
+                                && string.Equals(linked[..Math.Min(15, linked.Length)], recordId[..Math.Min(15, recordId.Length)], StringComparison.Ordinal))
+                    .Select(l => (Link: l, Document: Org.RecordsOf("ContentDocument", false).FirstOrDefault(d => d.Id == l["ContentDocumentId"]?.GetValue<string>())))
+                    .Where(p => p.Document != null)
+                    .OrderBy(p => p.Document!["CreatedDate"]?.GetValue<string>(), StringComparer.Ordinal).ThenBy(p => p.Document!.Id, StringComparer.Ordinal)
+                    .Select(p => Serialize(new JsonObject
+                    {
+                        ["attributes"] = new JsonObject { ["type"] = "ContentDocumentLink" },
+                        ["ContentDocumentId"] = p.Document!.Id,
+                        ["ContentDocument"] = new JsonObject
+                        {
+                            ["attributes"] = new JsonObject { ["type"] = "ContentDocument" },
+                            ["Title"] = p.Document["Title"]?.DeepClone(),
+                            ["FileExtension"] = p.Document["FileExtension"]?.DeepClone(),
+                            ["ContentSize"] = p.Document["ContentSize"]?.DeepClone(),
+                            ["LatestPublishedVersionId"] = p.Document["LatestPublishedVersionId"]?.DeepClone(),
+                            ["CreatedDate"] = p.Document["CreatedDate"]?.DeepClone()
+                        }
+                    }))
+                    .ToList();
+                return Task.FromResult(new SalesforceQueryResult(records.Count, true, null, records));
+            }
+        }
+
         return Unsupported<SalesforceQueryResult>($"SOQL text ('{soql}', e.g. FromSoql)");
     }
 
@@ -510,6 +541,9 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
 
     [GeneratedRegex(@"^SELECT Id, DeveloperName FROM RecordType WHERE SobjectType = '(?<object>[^']+)'", RegexOptions.IgnoreCase)]
     private static partial Regex RecordTypeQuery();
+
+    [GeneratedRegex(@"^SELECT ContentDocumentId, ContentDocument\.Title, .* FROM ContentDocumentLink WHERE LinkedEntityId = '(?<id>\w+)'")]
+    private static partial Regex FilesQuery();
 
     [GeneratedRegex(@"@\{(?<ref>\w+)\.(?<field>\w+)\}")]
     private static partial Regex Reference();

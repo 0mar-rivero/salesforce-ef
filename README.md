@@ -506,6 +506,26 @@ options.UseSalesforce(config, o => o.UseMultipartUploadsForBinaryContent(minimum
 
 Such a save isn't atomic as a whole, since each file is a request of its own. Records with more than one binary property set, upserts, replaced records and concurrency-checked updates stay in composite requests.
 
+### Files on records
+
+Share a file with a record (it shows in the record's Files), then list, open or delete a record's files:
+
+```csharp
+await using (var pdf = File.OpenRead("contract.pdf"))
+    await context.AddFileAsync(account, "contract.pdf", pdf);          // a ContentVersion, linked to the account
+
+foreach (var file in await context.GetFilesAsync(account))           // Title, FileExtension, ContentSize, CreatedDate
+{
+    await using var content = await context.OpenFileAsync(file);     // streamed, not loaded into memory
+    // ...
+}
+```
+
+- **Uploading:** files go as multipart requests (up to 2 GB). The entity must be saved first, since it needs its Salesforce Id.
+- **Deleting:** `DeleteFileAsync(file)` deletes the file, with its versions and links.
+- **Without EF:** the same calls exist on the client (`client.AddFileAsync(recordId, ...)`).
+- **Testing:** an in-memory org links uploaded files to their records as Salesforce does.
+
 ### Search (SOSL)
 
 `Search` runs a SOSL search over the object's records, and the LINQ operators composed onto it go into its `RETURNING` clause:

@@ -2089,6 +2089,40 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Contains("isn't a picklist field", exception.Message);
     }
 
+    [LiveFact]
+    public async Task Files_are_shared_with_records()
+    {
+        await using var context = CreateContext();
+        var account = new LiveAccount { Name = $"{_runName}-files" };
+        context.Accounts.Add(account);
+        await context.SaveChangesAsync();
+        _createdIds.Add(account.Id);
+
+        var content = System.Text.Encoding.UTF8.GetBytes($"Contract for {_runName}");
+        var file = await context.AddFileAsync(account, "contract.txt", new MemoryStream(content));
+        try
+        {
+            output.WriteLine($"{file.ContentDocumentId} {file.LatestVersionId} {file.Title}.{file.FileExtension} {file.ContentSize} bytes {file.CreatedDate:O}");
+            Assert.Equal(("contract", "txt", (long)content.Length), (file.Title, file.FileExtension, file.ContentSize));
+
+            var files = await context.GetFilesAsync(account);
+            var listed = Assert.Single(files);
+            Assert.Equal((file.ContentDocumentId, file.LatestVersionId), (listed.ContentDocumentId, listed.LatestVersionId));
+            Assert.True(listed.CreatedDate > DateTimeOffset.UtcNow.AddHours(-1));
+
+            await using var stream = await context.OpenFileAsync(listed);
+            using var copy = new MemoryStream();
+            await stream.CopyToAsync(copy);
+            Assert.Equal(content, copy.ToArray());
+        }
+        finally
+        {
+            await context.DeleteFileAsync(file);
+        }
+
+        Assert.Empty(await context.GetFilesAsync(account));
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

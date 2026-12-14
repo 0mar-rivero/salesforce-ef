@@ -645,6 +645,51 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task Files_are_uploaded_to_a_record_and_listed()
+    {
+        var requests = new List<string>();
+        string? multipart = null;
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            var path = request.RequestUri!.PathAndQuery;
+            requests.Add($"{request.Method} {Uri.UnescapeDataString(path)}");
+            if (request.Method == HttpMethod.Post)
+            {
+                multipart = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return Json(HttpStatusCode.Created, """{"id":"068A00000000001AAA","success":true,"errors":[]}""");
+            }
+
+            return path.Contains("composite/sobjects", StringComparison.Ordinal)
+                ? Json(HttpStatusCode.OK, """[{"attributes":{"type":"ContentVersion"},"Id":"068A00000000001AAA","ContentDocumentId":"069A00000000001AAA","Title":"report","FileExtension":"pdf","ContentSize":3,"CreatedDate":"2026-12-14T10:00:00.000+0000"}]""")
+                : Json(HttpStatusCode.OK, """
+                    {"totalSize":1,"done":true,"records":[{"attributes":{"type":"ContentDocumentLink"},"ContentDocumentId":"069A00000000001AAA",
+                     "ContentDocument":{"attributes":{"type":"ContentDocument"},"Title":"report","FileExtension":"pdf","ContentSize":3,
+                     "LatestPublishedVersionId":"068A00000000001AAA","CreatedDate":"2026-12-14T10:00:00.000+0000"}}]}
+                    """);
+        });
+        await using var services = BuildServices(handler);
+        var client = services.GetRequiredService<ISalesforceClient>();
+
+        var file = await client.AddFileAsync("001A00000000001AAA", "report.pdf", new MemoryStream([1, 2, 3]));
+        var files = await client.GetFilesAsync("001A00000000001AAA");
+
+        Assert.StartsWith("POST /services/data/v67.0/sobjects/ContentVersion", requests[0]);
+        Assert.Contains("\"FirstPublishLocationId\":\"001A00000000001AAA\"", multipart);
+        Assert.Contains("\"PathOnClient\":\"report.pdf\"", multipart);
+        Assert.Equal(new SalesforceFile("069A00000000001AAA", "068A00000000001AAA", "report", "pdf", 3, new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero)), file);
+        Assert.Contains("FROM ContentDocumentLink WHERE LinkedEntityId = '001A00000000001AAA'", requests[^1]);
+        Assert.Equal([file], files);
+
+        // Ids only (they go into SOQL).
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetFilesAsync("001' OR Id != '"));
+    }
+
+    [Fact]
     public async Task Api_usage_is_tracked_and_warned_about_once()
     {
         var used = 4400;
