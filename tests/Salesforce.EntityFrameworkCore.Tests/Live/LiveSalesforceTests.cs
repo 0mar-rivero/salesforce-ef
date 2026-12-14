@@ -1447,10 +1447,90 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task By_default_a_large_mixed_save_is_one_graph()
+    {
+        var account = await CreateAccountAsync("mixed");
+        await using (var setup = CreateContext())
+        {
+            setup.Contacts.AddRange(Enumerable.Range(0, 20).Select(i => new LiveContact { LastName = $"Mixed-{i:00}", AccountId = account.Id }));
+            await setup.SaveChangesAsync();
+        }
+
+        // Updates and deletes (contacts have no concurrency token), and new parents with children: one graph.
+        await using var context = CreateContext();
+        var contacts = await context.Contacts.Where(c => c.AccountId == account.Id).OrderBy(c => c.LastName).ToListAsync();
+        contacts.Take(10).ToList().ForEach(c => c.LastName += "-updated");
+        context.Contacts.RemoveRange(contacts.Skip(15));
+        var parents = Enumerable.Range(0, 8).Select(i => new LiveAccount { Name = $"{_runName}-mixed-new-{i}" }).ToList();
+        context.Contacts.AddRange(parents.Select(p => new LiveContact { LastName = "Graph", Account = p }));
+
+        Assert.Equal(10 + 5 + 16, await context.SaveChangesAsync());
+        _createdIds.AddRange(parents.Select(p => p.Id));
+
+        await using (var check = CreateContext())
+        {
+            var names = await check.Contacts.Where(c => c.AccountId == account.Id).Select(c => c.LastName!).ToListAsync();
+            Assert.Equal(15, names.Count);
+            Assert.Equal(10, names.Count(n => n.EndsWith("-updated")));
+            Assert.Equal(8, await check.Contacts.CountAsync(c => c.Account!.Name!.StartsWith(_runName + "-mixed-new-")));
+        }
+
+        // A failing record fails the whole graph: the updates and inserts with it aren't saved.
+        contacts.Take(15).ToList().ForEach(c => c.LastName = "second graph");
+        context.Accounts.AddRange(Enumerable.Range(0, 15).Select(i => new LiveAccount { Name = $"{_runName}-mixed-rolledback-{i}" }));
+        context.Contacts.Add(new LiveContact { AccountId = account.Id });
+        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        await using var after = CreateContext();
+        Assert.Equal(0, await after.Contacts.CountAsync(c => c.AccountId == account.Id && c.LastName == "second graph"));
+        Assert.Equal(0, await after.Accounts.CountAsync(a => a.Name!.StartsWith(_runName + "-mixed-rolledback-")));
+    }
+
+    [LiveFact]
+    public async Task Large_saves_checked_for_concurrency_are_not_sent_as_graphs()
+    {
+        await using (var setup = CreateContext())
+        {
+            setup.Accounts.AddRange(Enumerable.Range(0, 30).Select(i => new LiveAccount { Name = $"{_runName}-checked-{i}" }));
+            await setup.SaveChangesAsync();
+            _createdIds.AddRange(setup.Accounts.Local.Select(a => a.Id));
+        }
+
+        // Accounts have a concurrency token: by default, the save uses requests that check it.
+        await using var context = CreateContext();
+        var accounts = await context.Accounts.Where(a => a.Name!.StartsWith(_runName + "-checked-")).ToListAsync();
+        accounts.ForEach(a => a.Description = "checked");
+        Assert.Equal(30, await context.SaveChangesAsync());
+
+        await using (var other = CreateContext())
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1.5));
+            var theirs = await other.Accounts.SingleAsync(a => a.Id == accounts[3].Id);
+            theirs.Description = "their change";
+            await other.SaveChangesAsync();
+        }
+
+        accounts.ForEach(a => a.Description = "checked again");
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => context.SaveChangesAsync());
+
+        // Asked for graphs: fails before sending anything, rather than as Salesforce's rejection of the graph.
+        await using var graphs = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
+            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseCompositeGraphForLargeSaves())
+            .Options);
+        var reloaded = await graphs.Accounts.Where(a => a.Name!.StartsWith(_runName + "-checked-")).ToListAsync();
+        reloaded.ForEach(a => a.Description = "in a graph");
+        Assert.Contains("can't save changes checked for concurrency", (await Assert.ThrowsAsync<InvalidOperationException>(() => graphs.SaveChangesAsync())).Message);
+    }
+
+    [LiveFact]
     public async Task Large_save_through_sObject_Collections()
     {
-        // 25 accounts with read-backs and 25 contacts exceed one composite request: collections, parents first.
-        await using var context = CreateContext();
+        // 25 accounts with read-backs and 25 contacts exceed one composite request: collections, parents first (graphs
+        // turned off: by default, a save this size is one graph).
+        await using var context = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
+            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseCompositeGraphForLargeSaves(false))
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
         var accounts = Enumerable.Range(0, 25).Select(i => new LiveAccount { Name = $"{_runName}-coll-{i}" }).ToList();
         var contacts = accounts.Select(a => new LiveContact { LastName = "Coll", Account = a }).ToList();
         context.Contacts.AddRange(contacts);

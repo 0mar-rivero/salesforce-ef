@@ -58,8 +58,11 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
 
     public ISalesforceClient? Client { get; private set; }
 
-    /// <summary>Save changes that don't fit one composite request as an all-or-nothing composite graph.</summary>
-    public bool UseCompositeGraph { get; private set; }
+    /// <summary>
+    /// Save changes that don't fit one composite request as all-or-nothing composite graphs: <c>true</c> always, <c>false</c>
+    /// never, <c>null</c> (the default) when they fit one graph.
+    /// </summary>
+    public bool? UseCompositeGraph { get; private set; }
 
     /// <summary>Save inserts, and updates and deletes without concurrency checks, of large saves 200 records per call.</summary>
     public bool UseSObjectCollections { get; private set; } = true;

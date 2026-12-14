@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using System.Net;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -67,8 +68,9 @@ public class SalesforceSaveTests
         return kind == "create" && result is { Success: true, Id: null } ? result with { Id = "a0NEW" + _created++ } : result;
     }
 
+    /// <param name="graph">Send large saves as composite graphs; null for the default (when they fit one graph).</param>
     /// <param name="collections">Send large saves through sObject Collections (the default outside these tests).</param>
-    private CrmContext CreateContext(bool graph = false, bool collections = false)
+    private CrmContext CreateContext(bool? graph = false, bool collections = false)
     {
         _client.CreateRecordsAsync(Arg.Any<IReadOnlyList<SalesforceNewRecord>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .Returns(call =>
@@ -111,7 +113,14 @@ public class SalesforceSaveTests
             });
 
         return new CrmContext(new DbContextOptionsBuilder<CrmContext>()
-            .UseSalesforce(_client, o => o.UseCompositeGraphForLargeSaves(graph).UseSObjectCollectionsForLargeSaves(collections))
+            .UseSalesforce(_client, o =>
+            {
+                o.UseSObjectCollectionsForLargeSaves(collections);
+                if (graph is { } useGraph)
+                {
+                    o.UseCompositeGraphForLargeSaves(useGraph);
+                }
+            })
             .LogTo(_logs.Add, Microsoft.Extensions.Logging.LogLevel.Information)
             .Options);
     }
@@ -538,6 +547,127 @@ public class SalesforceSaveTests
     }
 
     [Fact]
+    public async Task By_default_a_large_save_that_fits_one_graph_is_one_all_or_nothing_graph()
+    {
+        await using var context = CreateContext(graph: null, collections: true);
+        var accounts = Enumerable.Range(0, 250).Select(i => new Account { Name = "A" + i }).ToList();
+        context.Accounts.AddRange(accounts);
+
+        Assert.Equal(250, await context.SaveChangesAsync());
+
+        Assert.Equal(250, _graphs.Single().Count);
+        Assert.Empty(_calls);
+        Assert.Empty(_collections);
+        Assert.DoesNotContain(_logs, l => l.Contains("SaveSpansMultipleRequests"));
+        Assert.All(accounts, a => Assert.Equal(new DateTime(2024, 2, 1, 8, 0, 0, DateTimeKind.Utc), a.LastModifiedDate));
+    }
+
+    [Fact]
+    public async Task By_default_a_save_larger_than_one_graph_uses_sObject_Collections()
+    {
+        await using var context = CreateContext(graph: null, collections: true);
+        context.Invoices.AddRange(Enumerable.Range(0, 600).Select(i => new Invoice { Amount = i }));
+
+        Assert.Equal(600, await context.SaveChangesAsync());
+
+        Assert.Empty(_graphs);
+        Assert.Equal([200, 200, 200], _collections.Select(c => c.Records.Count));
+    }
+
+    [Fact]
+    public async Task By_default_small_saves_stay_one_composite_request()
+    {
+        await using var context = CreateContext(graph: null, collections: true);
+        context.Invoices.AddRange(Enumerable.Range(0, 20).Select(i => new Invoice { Amount = i }));
+
+        await context.SaveChangesAsync();
+
+        Assert.Single(_calls);
+        Assert.Empty(_graphs);
+    }
+
+    private TreeContext CreateTreeContext(bool? graph = null, string apiVersion = "67.0")
+    {
+        // The client's mocks.
+        CreateContext().Dispose();
+        return new TreeContext(new DbContextOptionsBuilder<TreeContext>()
+            .UseSalesforce(_client, o =>
+            {
+                if (graph is { } useGraph)
+                {
+                    o.UseCompositeGraphForLargeSaves(useGraph);
+                }
+            })
+            .UseApplicationServiceProvider(new ServiceCollection()
+                .Configure<Salesforce.Configuration.SalesforceConfig>(c => c.ApiVersion = apiVersion)
+                .BuildServiceProvider())
+            .Options);
+    }
+
+    private static List<Node> Chain(int length)
+    {
+        var nodes = new List<Node>();
+        for (var i = 0; i < length; i++)
+        {
+            nodes.Add(new Node { Name = "N" + i, Parent = i == 0 ? null : nodes[i - 1] });
+        }
+
+        return nodes;
+    }
+
+    [Theory]
+    [InlineData(15, true)]
+    [InlineData(16, false)]
+    public async Task By_default_a_graph_holds_chains_of_up_to_15_new_records(int length, bool graph)
+    {
+        await using var context = CreateTreeContext();
+        context.Nodes.AddRange(Chain(length));
+        context.Nodes.AddRange(Enumerable.Range(0, 20).Select(i => new Node { Name = "Leaf" + i }));
+
+        Assert.Equal(length + 20, await context.SaveChangesAsync());
+
+        // Deeper chains are inserted level by level through collections instead.
+        Assert.Equal(graph ? 1 : 0, _graphs.Count);
+        Assert.Equal(graph ? 0 : length, _collections.Count);
+    }
+
+    [Fact]
+    public async Task Asked_for_graphs_a_chain_deeper_than_a_graph_takes_fails_before_sending_anything()
+    {
+        await using var context = CreateTreeContext(graph: true);
+        context.Nodes.AddRange(Chain(16));
+        context.Nodes.AddRange(Enumerable.Range(0, 20).Select(i => new Node { Name = "Leaf" + i }));
+
+        Assert.Contains("more than 15 deep", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync())).Message);
+        Assert.Empty(_graphs);
+        Assert.Empty(_collections);
+    }
+
+    [Fact]
+    public async Task By_default_binary_content_is_not_sent_in_a_graph()
+    {
+        await using var context = CreateTreeContext();
+        context.Documents.AddRange(Enumerable.Range(0, 30).Select(i => new Document { Title = "D" + i, Body = [1, 2, 3] }));
+
+        await context.SaveChangesAsync();
+
+        Assert.Empty(_graphs);
+        Assert.Equal(2, _calls.Count);
+    }
+
+    [Fact]
+    public async Task By_default_API_versions_before_50_use_no_graphs()
+    {
+        await using var context = CreateTreeContext(apiVersion: "49.0");
+        context.Nodes.AddRange(Enumerable.Range(0, 30).Select(i => new Node { Name = "N" + i }));
+
+        await context.SaveChangesAsync();
+
+        Assert.Empty(_graphs);
+        Assert.Single(_collections);
+    }
+
+    [Fact]
     public async Task Large_saves_use_sObject_Collections_200_records_per_request()
     {
         await using var context = CreateContext(collections: true);
@@ -594,6 +724,54 @@ public class SalesforceSaveTests
         var patch = _calls.Single()[0];
         Assert.Equal(("PATCH", "sobjects/Account/001"), (patch.Method, patch.Url));
         Assert.NotNull(patch.Headers?["If-Unmodified-Since"]);
+    }
+
+    [Fact]
+    public async Task By_default_a_large_save_checked_for_concurrency_is_not_a_graph()
+    {
+        // Salesforce doesn't take conditional requests in a graph: planned as without graphs.
+        await using var context = CreateContext(graph: null, collections: true);
+        var account = await context.Accounts.SingleAsync();
+        var invoices = Enumerable.Range(0, 30).Select(i => new Invoice { Id = "a0X" + i, Amount = i }).ToList();
+        context.Invoices.AttachRange(invoices);
+        account.Phone = "555";
+        invoices.ForEach(i => i.Amount += 1);
+
+        await context.SaveChangesAsync();
+
+        Assert.Empty(_graphs);
+        Assert.Equal([("update", 30)], _collections.Select(c => (c.Kind, c.Records.Count)));
+        Assert.NotNull(_calls.Single()[0].Headers?["If-Unmodified-Since"]);
+    }
+
+    [Fact]
+    public async Task Asked_for_graphs_a_large_save_checked_for_concurrency_fails_before_sending_anything()
+    {
+        await using var context = CreateContext(graph: true);
+        var account = await context.Accounts.SingleAsync();
+        _calls.Clear();
+        context.Invoices.AddRange(Enumerable.Range(0, 30).Select(i => new Invoice { Amount = i }));
+        account.Phone = "555";
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("Nothing was saved", error.Message);
+        Assert.Contains("'Account' being modified", error.Message);
+        Assert.Empty(_graphs);
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public async Task Asked_for_graphs_a_replaced_record_is_named_as_replaced()
+    {
+        await using var context = CreateContext(graph: true);
+        var account = await context.Accounts.SingleAsync();
+        _calls.Clear();
+        context.Remove(account);
+        context.Add(new Account { Id = account.Id, Name = "Replacement" });
+        context.Invoices.AddRange(Enumerable.Range(0, 30).Select(i => new Invoice { Amount = i }));
+
+        Assert.Contains("'Account' being replaced", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync())).Message);
     }
 
     [Fact]
@@ -803,6 +981,39 @@ public class SalesforceSaveTests
                 b.Property(i => i.DueTime).HasSalesforceFieldName("Due_Time__c");
             });
         }
+    }
+
+    private class TreeContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Node> Nodes => Set<Node>();
+        public DbSet<Document> Documents => Set<Document>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Node>(b =>
+            {
+                b.ToSalesforceObject("Node__c");
+                b.Property(n => n.Name).HasSalesforceFieldName("Name");
+                b.HasOne(n => n.Parent).WithMany().HasForeignKey(n => n.ParentId);
+                b.Property(n => n.ParentId).HasSalesforceFieldName("Parent__c");
+            });
+            modelBuilder.Entity<Document>().ToSalesforceObject("Document__c");
+        }
+    }
+
+    private class Node
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? ParentId { get; set; }
+        public Node? Parent { get; set; }
+    }
+
+    private class Document
+    {
+        public string Id { get; set; } = null!;
+        public string? Title { get; set; }
+        public byte[]? Body { get; set; }
     }
 
     private class Contact
