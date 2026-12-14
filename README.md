@@ -441,6 +441,24 @@ Children can be projected too, shaped as needed, in one query: `context.Accounts
 
 Aggregates over child relationships work in projections, e.g. `a.Contacts.Count()` or `a.Opportunities.Where(o => o.IsWon).Sum(o => o.Amount)`. SOQL can't aggregate inside a child subquery, so the subquery selects one value per child (`(SELECT Amount FROM Opportunities WHERE IsWon = TRUE)`) and the aggregate is computed as rows are read. That fetches every matching child, so for large totals prefer a grouped query on the child object: `context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Total = g.Sum(o => o.Amount) })`.
 
+### Analyzer: untranslatable LINQ
+
+The provider's package includes an analyzer. It flags LINQ that SOQL can't express where it's written, rather than when the query runs:
+
+| ID | Flags | E.g. |
+|----|-------|------|
+| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
+| SFEF102 | Filters SOQL can't express | two fields compared, arithmetic, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `?:` over fields |
+| SFEF103 | `Last` without an order | `context.Contacts.Last()` |
+
+```csharp
+context.Accounts.Where(a => a.Name == a.Site)      // SFEF102: SOQL compares a field with a value, not with another field
+```
+
+- **What's checked:** only queries written directly on a context's `DbSet` (or `Set<T>()`).
+- **Which contexts:** in a project that references no other EF Core provider, every context. Otherwise, only contexts configured with `UseSalesforce` in the project (their `OnConfiguring`, or `AddDbContext<T>(o => o.UseSalesforce(...))` and the like).
+- **Turning it off:** the warnings are ordinary ones: suppress them with `<NoWarn>` or `.editorconfig` where a query is meant to fail.
+
 ### Long queries
 
 Queries are sent in the request URL, which Salesforce limits to about 16,000 characters. When a long `Contains()` list would exceed that, the query is split into several queries whose results are concatenated (or, for `Count`, summed). This is only done when it's equivalent: the query must not use `OrderBy`, `Take`/`Skip` or aggregates, and the `Contains()` must be combined with other filters using `&&`. Otherwise the query fails with an explanation instead of sending a request Salesforce would reject.

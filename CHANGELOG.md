@@ -15,6 +15,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 - `ISalesforceClient` has two new members, `GetListViewsAsync` and `DescribeListViewAsync`: implementations of the interface must add them.
 - Approval processes: `context.SubmitForApprovalAsync(entity, comments)` submits a record (optionally to a named process, skipping its entry criteria). `ApproveAsync` and `RejectAsync` act on its pending work item. On the client, `GetApprovalProcessesAsync` and `ProcessApprovalsAsync` (process/approvals).
 - `ISalesforceClient` has two new members, `GetApprovalProcessesAsync` and `ProcessApprovalsAsync`: implementations of the interface must add them.
+- An analyzer for untranslatable LINQ (warnings SFEF101–SFEF103): operators SOQL has nothing for, filters it can't express, and `Last` without an order, on Salesforce contexts' queries.
 
 ## 0.1.0-preview.1
 
