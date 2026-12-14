@@ -10,6 +10,7 @@
     <RepositoryType>git</RepositoryType>
     <PackageTags>salesforce;soql;entity-framework-core;efcore;ef-core-provider</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>https://github.com/0mar-rivero/salesforce-ef/blob/master/CHANGELOG.md</PackageReleaseNotes>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

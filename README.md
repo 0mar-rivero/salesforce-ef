@@ -1,6 +1,45 @@
 # Salesforce Entity Framework Core Provider
 
-This is a pet project for building an Entity Framework Core provider for Salesforce.
+An Entity Framework Core provider for Salesforce, and .NET clients for its REST, Bulk, Pub/Sub, Tooling and Reports APIs: query the org with LINQ (translated to SOQL), save changes with change tracking, and scaffold a model from the org's objects. It's a preview (`0.1.0-preview.*`): the API may still change between versions ([changelog](https://github.com/0mar-rivero/salesforce-ef/blob/master/CHANGELOG.md)).
+
+## Quick start
+
+```powershell
+dotnet add package Sussman.EntityFrameworkCore.Salesforce --prerelease
+dotnet user-secrets init
+dotnet user-secrets set "Salesforce:DomainUrl" "https://yourdomain.my.salesforce.com"
+dotnet user-secrets set "Salesforce:Authentication:ClientId" "<consumer key>"
+dotnet user-secrets set "Salesforce:Authentication:ClientSecret" "<consumer secret>"
+```
+
+The consumer key and secret come from a Connected App (or External Client App) with the client credentials flow and a Run As user: see [Getting started](#getting-started). Then map the objects (or scaffold them: `dotnet tool install -g Sussman.EntityFrameworkCore.Salesforce.Tool --prerelease`, then `salesforce-ef scaffold --objects Account,Contact` with the connection in `SALESFORCE_DOMAIN_URL`, `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET`), register the context, and query and save as with any EF Core provider:
+
+```csharp
+builder.Services.AddSalesforce().AddRestClient();          // the "Salesforce" configuration section
+builder.Services.AddDbContext<CrmContext>(o => o.UseSalesforce());
+
+public class CrmContext(DbContextOptions<CrmContext> options) : DbContext(options)
+{
+    public DbSet<Account> Accounts => Set<Account>();
+}
+
+public class Account
+{
+    public string Id { get; set; } = null!;
+    public string? Name { get; set; }
+    public string? Industry { get; set; }
+}
+
+// SELECT Id, Industry, Name FROM Account WHERE (Industry = 'Energy') ORDER BY Name ASC LIMIT 10
+var accounts = await context.Accounts.Where(a => a.Industry == "Energy").OrderBy(a => a.Name).Take(10).ToListAsync();
+
+context.Accounts.Add(new Account { Name = "Acme", Industry = "Energy" });
+await context.SaveChangesAsync();                          // POST sobjects/Account, the new Id read back
+```
+
+Classes map to objects by name and properties to fields (`Industry`, or `HasSalesforceFieldName("Region__c")` for custom ones); `await context.Database.ValidateSalesforceModelAsync()` checks the model against the org. [`samples/`](https://github.com/0mar-rivero/salesforce-ef/tree/master/samples) has a console app, a web API and an events app.
+
+## Packages
 
 | Package | Namespace | Contents |
 | --- | --- | --- |
@@ -888,32 +927,16 @@ Without the first three, the workflow is skipped with a notice. The upsert test'
 
 The **Release** workflow publishes the packages:
 
-1. Push a tag with the version, e.g. `git tag v0.1.0-preview.2 && git push origin v0.1.0-preview.2`. The tag's version (without the `v`) is the packages' version; a version with a suffix (`-preview.2`) is a prerelease.
-2. The workflow builds, runs the unit and specification tests, packs the four packages with that version, and pushes them to NuGet.org. Then it creates a GitHub release with the packages and generated notes. Only tags on commits that are on `master` are published.
+1. Add the version's section to `CHANGELOG.md` (`## 0.1.0-preview.2`), and set `<Version>` in `Directory.Build.props` to it, on `master`.
+2. Push a tag with the version, e.g. `git tag v0.1.0-preview.2 && git push origin v0.1.0-preview.2`. The tag's version (without the `v`) is the packages' version; a version with a suffix (`-preview.2`) is a prerelease.
+3. The workflow builds, runs the unit and specification tests, packs the packages with that version, and pushes them to NuGet.org. Then it creates a GitHub release with the packages and the changelog's section as its notes (or generated notes, without one). Only tags on commits that are on `master` are published.
 
 It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push permission for the `Sussman.*` package IDs. The IDs were free on NuGet.org when chosen; if the `Sussman` prefix gets reserved, the key's account must own it or the push fails with 403. Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. To publish by hand (e.g. after a failed push), run it on the release's tag with "Publish" ticked; re-runs skip packages already on NuGet.org and update the existing GitHub release.
 
-## Breaking changes
+## Changes
 
-Pre-release packages (`0.1.0-preview.*`) may still change their public API:
-
-- Errors Salesforce commonly returns on a first setup or a busy org (`invalid_client`, `invalid_grant`, `REQUEST_LIMIT_EXCEEDED`, `INVALID_FIELD`, ...) end their `SalesforceApiException` message with what to check; queries and saves that name a field or object the org doesn't have also point to the model's mapping and `ValidateSalesforceModelAsync()`. A token request that can't reach the domain throws an `HttpRequestException` naming `DomainUrl`. Code matching on whole messages may need updating.
-- `ISalesforceClient` gained `UpdateWithBlobAsync` (implementations and mocks of the interface need it).
-- `ScaffoldedFileOutcome` gained a `Merged` value (for the new `SalesforceScaffoldedFiles.WriteAsync` overload with `merge`): switches over it need a case.
-- Saves too large for one composite request, but within one Composite Graph (500 operations) and without concurrency-checked updates or deletes, are sent as one all-or-nothing graph by default, instead of through sObject Collections. Opt out with `UseCompositeGraphForLargeSaves(false)`. `UseCompositeGraphForLargeSaves()` now fails a large save checked for concurrency before sending it (Salesforce rejects conditional requests in graphs; such saves failed at Salesforce before, after earlier graphs had committed).
-- `ISalesforceReportsClient` gained `UpdateDashboardAsync` (implementations and mocks of the interface need it), and `SalesforceDashboardComponent` a `Position` parameter (optional, at the end). `SalesforceApiException` messages of errors without a message now list their nested details (the Analytics API's `dashboardErrors`).
-- The scaffolder maps compound addresses as an `Address` complex type (`BillingAddress.City`) instead of their component fields (`BillingCity`); scaffold with `--flat-addresses` (`FlattenAddresses`) to keep the old shape. Generated files carry a content hash, and the tool no longer overwrites edited files without `--force`. `ISalesforceClient` gained `DescribeGlobalAsync`, `CallApexAsync` and `InvokeActionAsync` (implementations and mocks of the interface need them).
-- The client is split into `Sussman.Salesforce.Core`, `.Rest` and `.Bulk`, with the namespaces `Salesforce` (configuration types are in `Salesforce.Configuration`, authentication in `Salesforce.Authentication`), `Salesforce.Rest` and `Salesforce.Bulk` instead of `Salesforce.Client`. Register clients with `services.AddSalesforce().AddRestClient()` (`AddSalesforceClient()` still works, and now returns the builder: chain `.Services` to keep configuring the service collection). The bulk client is `SalesforceBulkClient`, registered with `.AddBulkClient()`; `SalesforceClient` no longer implements `ISalesforceBulkClient`. The telemetry source and meter are named `Salesforce`.
-- The packages are published as `Sussman.*` (`Sussman.EntityFrameworkCore.Salesforce`, `Sussman.Salesforce.Core`, ...). Nothing was published under the earlier `Salesforce.*` IDs.
-- `ISalesforceClient` gained `ExecuteGraphAsync`, `CreateRecordsAsync`, `RetrieveRecordsAsync`, `DownloadBlobAsync`, `SearchAsync`, `GetLimitsAsync`, `OpenBlobAsync` and `CreateWithBlobAsync` (and `ISalesforceSyncClient` gained `Search`). Custom implementations must add them. (They're plain interface members rather than default implementations, so that mocking libraries can substitute them.)
-- `[Flags]` enums map to multi-select picklists (values separated by `;`, blank as `0`; only single-bit members are values). A `[Flags]` enum used for a single-select picklist must drop `[Flags]`: values such as `None = 0` no longer read. `ValidateSalesforceModelAsync` reports a multi-select picklist mapped to an enum without `[Flags]`, and a `[Flags]` enum or string collection mapped to another type of field. The scaffolder generates `string[]` for multi-select picklists instead of `string`.
-- Saves that don't fit one composite request now use sObject Collections by default. Store-generated values of those records are read back in a separate request after the write commits: if that read fails, the save still succeeds but the values (such as a `LastModifiedDate` concurrency token) aren't refreshed. Opt out with `UseSObjectCollectionsForLargeSaves(false)`.
-- Polymorphic lookups are union properties (`[SalesforcePolymorphic]`), replacing one navigation per parent type (`WhatAccount`, `WhatOpportunity`) and `IsSalesforcePolymorphic()`, which was removed. Re-scaffold, or replace the navigations with a union property.
-- Relationships default to `DeleteBehavior.ClientNoAction` instead of EF Core's Cascade-for-required-foreign-keys: whether children are deleted with their parent is up to Salesforce. Configure `OnDelete(DeleteBehavior.Cascade)` explicitly where Salesforce cascades; EF Core then also deletes tracked children with their parent.
-- When a parent and its children are deleted in separate requests, the concurrency checks of the later deletes run first, so a conflict stops the save before anything is deleted. Other failures of a parent's delete (e.g. a validation rule) still leave its children deleted.
-- Concurrency-checked deletes send an empty conditional `PATCH` before the `DELETE` in the same all-or-nothing request, since Salesforce fails `DELETE` with conditional headers (verified against an org).
-- Each `UseSalesforce` overload gained an optional `Action<SalesforceDbContextOptionsBuilder>` parameter. Source-compatible, but code compiled against the earlier version must be recompiled.
+Each release's changes, and any that affect the public API, are in the [changelog](https://github.com/0mar-rivero/salesforce-ef/blob/master/CHANGELOG.md).
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md).
+See [ROADMAP.md](https://github.com/0mar-rivero/salesforce-ef/blob/master/ROADMAP.md).
