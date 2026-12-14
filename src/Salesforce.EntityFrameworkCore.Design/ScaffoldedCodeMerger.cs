@@ -21,11 +21,11 @@ internal static partial class ScaffoldedCodeMerger
     /// Merges <paramref name="generated"/> into <paramref name="existing"/>; null when either doesn't parse (the file is then
     /// kept as it is).
     /// </summary>
-    /// <param name="addedMembers">
-    /// Each entity class's members added by this run (in any file), whose configuration lines are added to its existing
-    /// <c>modelBuilder.Entity&lt;T&gt;(b =&gt; ...)</c> block; the block's other lines stay as they are.
+    /// <param name="declaredElsewhere">
+    /// The types declared in the directory's other files, with their members (<see cref="Declarations"/>): a member moved to
+    /// a partial class there isn't added back.
     /// </param>
-    public static Result? Merge(string existing, string generated, IReadOnlyDictionary<string, IReadOnlySet<string>> addedMembers)
+    public static Result? Merge(string existing, string generated, IReadOnlyDictionary<string, IReadOnlySet<string>> declaredElsewhere)
     {
         var existingRoot = Parse(existing);
         var generatedRoot = Parse(generated);
@@ -34,7 +34,7 @@ internal static partial class ScaffoldedCodeMerger
             return null;
         }
 
-        var merge = new Merger(existing, DetectNewLine(existing), addedMembers);
+        var merge = new Merger(existing, DetectNewLine(existing), declaredElsewhere);
         var existingTypes = TopLevelTypes(existingRoot).ToList();
         var anchor = existingTypes.LastOrDefault();
         foreach (var type in TopLevelTypes(generatedRoot))
@@ -44,7 +44,7 @@ internal static partial class ScaffoldedCodeMerger
                 merge.Types(counterpart, type, Name(type));
                 anchor = counterpart;
             }
-            else
+            else if (!declaredElsewhere.ContainsKey(Name(type)))
             {
                 // A new type (an enum or union of a new field): after its predecessor, or at the end of the file.
                 merge.Insert(anchor?.FullSpan.End ?? existing.Length, (anchor == null ? merge.NewLine : "") + Block(type.ToFullString(), merge.NewLine));
@@ -55,26 +55,16 @@ internal static partial class ScaffoldedCodeMerger
         return new Result(merge.Apply(), merge.Added, merge.NotRegenerated);
     }
 
-    /// <summary>The names of the properties (and fields) of each type in the code, for telling which ones a run added.</summary>
-    public static IReadOnlyDictionary<string, IReadOnlySet<string>> MemberNames(string code)
-    {
-        var root = Parse(code);
-        return root == null
+    /// <summary>The types a file declares (by name), each with its members' identities; nothing for a file that doesn't parse.</summary>
+    public static IReadOnlyDictionary<string, IReadOnlySet<string>> Declarations(string code)
+        => Parse(code) is not { } root
             ? new Dictionary<string, IReadOnlySet<string>>()
-            : root.DescendantNodes().OfType<TypeDeclarationSyntax>()
+            : root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>()
                 .GroupBy(t => t.Identifier.ValueText)
                 .ToDictionary(
                     g => g.Key,
-                    g => (IReadOnlySet<string>)g.SelectMany(t => t.Members).SelectMany(MemberIdentifiers).ToHashSet(StringComparer.Ordinal));
-    }
-
-    private static IEnumerable<string> MemberIdentifiers(MemberDeclarationSyntax member)
-        => member switch
-        {
-            PropertyDeclarationSyntax p => [p.Identifier.ValueText],
-            FieldDeclarationSyntax f => f.Declaration.Variables.Select(v => v.Identifier.ValueText),
-            _ => []
-        };
+                    g => (IReadOnlySet<string>)g.SelectMany(t => t is TypeDeclarationSyntax type ? type.Members.Select(MemberKey).OfType<string>() : [])
+                        .ToHashSet(StringComparer.Ordinal));
 
     private static CompilationUnitSyntax? Parse(string code)
     {
@@ -173,14 +163,19 @@ internal static partial class ScaffoldedCodeMerger
             ? (generic.TypeArgumentList.Arguments.ToString().Split('.').Last().Trim(), body)
             : null;
 
-    // b.Property(e => e.Rating)..., b.HasOne(e => e.Owner)..., b.ComplexProperty(e => e.BillingAddress, ...): the member configured.
-    [GeneratedRegex(@"^\s*\w+\.\w+\(\s*\w+\s*=>\s*\w+\.(?<member>\w+)")]
+    // b.Property(e => e.Rating)..., b.HasOne(e => e.Owner)..., b.ComplexProperty(e => e.BillingAddress, ...): what is
+    // configured (Property, HasOne, ...) of which member.
+    [GeneratedRegex(@"^\s*\w+\.(?<method>\w+)\(\s*\w+\s*=>\s*\w+\.(?<member>\w+)")]
     private static partial Regex ConfiguredMemberPattern();
+
+    // A [Flags] value's bit: 1L << 3.
+    [GeneratedRegex(@"<<\s*(?<bit>\d+)")]
+    private static partial Regex FlagBitPattern();
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespacePattern();
 
-    private sealed class Merger(string text, string newLine, IReadOnlyDictionary<string, IReadOnlySet<string>> addedMembers)
+    private sealed class Merger(string text, string newLine, IReadOnlyDictionary<string, IReadOnlySet<string>> declaredElsewhere)
     {
         private readonly List<(int Position, int Order, string Text)> _insertions = [];
 
@@ -227,6 +222,7 @@ internal static partial class ScaffoldedCodeMerger
             var existingByKey = existing.Members.Select(m => (Key: MemberKey(m), Member: m)).Where(m => m.Key != null)
                 .GroupBy(m => m.Key!).ToDictionary(g => g.Key, g => g.First().Member);
             var generatedKeys = generated.Members.Select(MemberKey).OfType<string>().ToHashSet();
+            var elsewhere = declaredElsewhere.GetValueOrDefault(existing.Identifier.ValueText) ?? new HashSet<string>();
 
             // Each new member goes after the existing counterpart of the generated member before it.
             var anchor = existing.OpenBraceToken.FullSpan.End;
@@ -254,6 +250,12 @@ internal static partial class ScaffoldedCodeMerger
                     continue;
                 }
 
+                // Moved to another file (a partial class of the user's): not added back.
+                if (elsewhere.Contains(key))
+                {
+                    continue;
+                }
+
                 Insert(anchor, Block(member.ToFullString(), NewLine));
                 Added.Add(MemberLabel(label, member));
             }
@@ -273,8 +275,27 @@ internal static partial class ScaffoldedCodeMerger
                 return;
             }
 
+            // A [Flags] enum's values are bits numbered by position: a new one gets the next bit the enum doesn't use, as the
+            // generated one may be an existing value's (when the org removed or reordered values).
+            var isFlags = existing.AttributeLists.SelectMany(l => l.Attributes)
+                .Any(a => a.Name.ToString().Split('.').Last() is "Flags" or "FlagsAttribute");
+            var nextBit = existing.Members
+                .Select(m => m.EqualsValue != null && FlagBitPattern().Match(m.EqualsValue.Value.ToString()) is { Success: true } bit ? int.Parse(bit.Groups["bit"].Value) : -1)
+                .DefaultIfEmpty(-1).Max() + 1;
+            string Value(EnumMemberDeclarationSyntax member)
+            {
+                var full = member.ToFullString();
+                if (!isFlags || member.EqualsValue?.Value is not { } value || !FlagBitPattern().IsMatch(value.ToString()))
+                {
+                    return full;
+                }
+
+                var start = value.Span.Start - member.FullSpan.Start;
+                return full[..start] + "1L << " + nextBit++ + full[(start + value.Span.Length)..];
+            }
+
             // After the last value, which then needs a comma.
-            var code = string.Concat(missing.Select(m => Block(m.ToFullString().TrimEnd() + ",", NewLine)));
+            var code = string.Concat(missing.Select(m => Block(Value(m).TrimEnd() + ",", NewLine)));
             if (existing.Members.Count == 0)
             {
                 Insert(existing.OpenBraceToken.FullSpan.End, code);
@@ -293,7 +314,7 @@ internal static partial class ScaffoldedCodeMerger
 
         /// <summary>
         /// <c>OnModelCreating</c>: a new entity's configuration (or record type) is added; an existing entity's block gets the
-        /// lines that configure the members this run added to it, and keeps the rest as it is.
+        /// lines for what it doesn't configure yet (a member's Property, HasOne, ...), and keeps its own lines as they are.
         /// </summary>
         private void Configuration(BlockSyntax existing, BlockSyntax generated)
         {
@@ -308,10 +329,9 @@ internal static partial class ScaffoldedCodeMerger
                 if (existingByKey.TryGetValue(key, out var counterpart))
                 {
                     anchor = counterpart.FullSpan.End;
-                    if (EntityBlock(counterpart) is { } existingBlock && EntityBlock(statement) is { } generatedBlock
-                        && addedMembers.TryGetValue(generatedBlock.Entity, out var added))
+                    if (EntityBlock(counterpart) is { } existingBlock && EntityBlock(statement) is { } generatedBlock)
                     {
-                        EntityLines(existingBlock.Body, generatedBlock.Body, generatedBlock.Entity, added);
+                        EntityLines(existingBlock.Body, generatedBlock.Body, generatedBlock.Entity);
                     }
 
                     continue;
@@ -323,13 +343,19 @@ internal static partial class ScaffoldedCodeMerger
             }
         }
 
-        private void EntityLines(BlockSyntax existing, BlockSyntax generated, string entity, IReadOnlySet<string> added)
+        private void EntityLines(BlockSyntax existing, BlockSyntax generated, string entity)
         {
-            var present = existing.Statements.Select(s => Compact(s.ToString())).ToHashSet(StringComparer.Ordinal);
+            // What each line configures: a generated line for something the block already configures (perhaps edited) isn't added.
+            static string? Configures(StatementSyntax statement)
+                => ConfiguredMemberPattern().Match(statement.ToString()) is { Success: true } match
+                    ? match.Groups["method"].Value + ":" + match.Groups["member"].Value
+                    : null;
+
+            var configured = existing.Statements.Select(Configures).OfType<string>().ToHashSet(StringComparer.Ordinal);
             foreach (var statement in generated.Statements)
             {
-                if (ConfiguredMemberPattern().Match(statement.ToString()) is { Success: true } match && added.Contains(match.Groups["member"].Value)
-                    && !present.Contains(Compact(statement.ToString())))
+                if (Configures(statement) is { } what && configured.Add(what)
+                    && ConfiguredMemberPattern().Match(statement.ToString()) is { Success: true } match)
                 {
                     Insert(existing.CloseBraceToken.FullSpan.Start, Block(statement.ToFullString(), NewLine));
                     Added.Add($"{entity}.{match.Groups["member"].Value} configuration");

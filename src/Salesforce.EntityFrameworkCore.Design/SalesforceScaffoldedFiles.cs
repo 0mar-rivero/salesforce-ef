@@ -106,22 +106,34 @@ public static class SalesforceScaffoldedFiles
 
     /// <summary>
     /// Writes the files to <paramref name="directory"/>: new files, and generated files nobody edited since. Edited or
-    /// hand-written files of the same name are replaced only with <paramref name="force"/>; with <paramref name="merge"/>,
-    /// the new code is merged into edited generated files instead (see <see cref="ScaffoldedFileOutcome.Merged"/>). While
-    /// any file is kept, nothing is written, unless <paramref name="writePartially"/>. Generated files of the same context
-    /// in the directory that aren't among <paramref name="files"/> are reported as stale, not deleted.
+    /// hand-written files of the same name are replaced only with <paramref name="force"/>; while any is kept, nothing is
+    /// written, unless <paramref name="writePartially"/>. Generated files of the same context in the directory that
+    /// aren't among <paramref name="files"/> are reported as stale, not deleted.
     /// </summary>
-    public static async Task<IReadOnlyList<(string Path, ScaffoldedFileOutcome Outcome)>> WriteAsync(
+    public static Task<IReadOnlyList<(string Path, ScaffoldedFileOutcome Outcome)>> WriteAsync(
         IReadOnlyList<ScaffoldedFile> files,
         string directory,
         bool force = false,
         bool writePartially = false,
-        CancellationToken cancellationToken = default,
-        bool merge = false)
+        CancellationToken cancellationToken = default)
+        => WriteAsync(files, directory, force, writePartially, merge: false, cancellationToken);
+
+    /// <summary>
+    /// <see cref="WriteAsync(IReadOnlyList{ScaffoldedFile}, string, bool, bool, CancellationToken)"/>, and with
+    /// <paramref name="merge"/>, the new code is merged into edited generated files instead of keeping them as they are (see
+    /// <see cref="ScaffoldedFileOutcome.Merged"/>).
+    /// </summary>
+    public static async Task<IReadOnlyList<(string Path, ScaffoldedFileOutcome Outcome)>> WriteAsync(
+        IReadOnlyList<ScaffoldedFile> files,
+        string directory,
+        bool force,
+        bool writePartially,
+        bool merge,
+        CancellationToken cancellationToken = default)
         => (await WriteWithDetailsAsync(files, directory, force, writePartially, merge, cancellationToken).ConfigureAwait(false))
             .Select(r => (r.Path, r.Outcome)).ToList();
 
-    /// <inheritdoc cref="WriteAsync"/>
+    /// <inheritdoc cref="WriteAsync(IReadOnlyList{ScaffoldedFile}, string, bool, bool, bool, CancellationToken)"/>
     internal static async Task<IReadOnlyList<ScaffoldedFileResult>> WriteWithDetailsAsync(
         IReadOnlyList<ScaffoldedFile> files,
         string directory,
@@ -143,18 +155,16 @@ public static class SalesforceScaffoldedFiles
             }
         }
 
-        // The members this run adds to each class (new ones in every file, in any file): their configuration lines are
-        // merged into an edited context.
-        var addedMembers = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
-        if (merge)
+        // What the directory's other files declare (partial classes of the user's): members moved there aren't merged back.
+        var declaredElsewhere = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+        if (merge && Directory.Exists(directory))
         {
-            foreach (var file in files)
+            var written = files.Select(f => Path.GetFullPath(Path.Combine(directory, f.FileName))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in Directory.EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories).Where(p => !written.Contains(Path.GetFullPath(p))))
             {
-                existingFiles.TryGetValue(Path.Combine(directory, file.FileName), out var before);
-                var earlier = before == null ? new Dictionary<string, IReadOnlySet<string>>() : ScaffoldedCodeMerger.MemberNames(before);
-                foreach (var (type, members) in ScaffoldedCodeMerger.MemberNames(file.Content))
+                foreach (var (type, members) in ScaffoldedCodeMerger.Declarations(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false)))
                 {
-                    addedMembers[type] = members.Except(earlier.GetValueOrDefault(type) ?? new HashSet<string>()).ToHashSet(StringComparer.Ordinal);
+                    declaredElsewhere[type] = declaredElsewhere.TryGetValue(type, out var earlier) ? earlier.Union(members).ToHashSet(StringComparer.Ordinal) : members;
                 }
             }
         }
@@ -178,7 +188,7 @@ public static class SalesforceScaffoldedFiles
 
                 // Merged: kept as it is where it doesn't parse, and unchanged where the new code adds nothing.
                 if (outcome == ScaffoldedFileOutcome.SkippedEdited && merge
-                    && ScaffoldedCodeMerger.Merge(existing, file.Content, addedMembers) is { } merged)
+                    && ScaffoldedCodeMerger.Merge(existing, file.Content, declaredElsewhere) is { } merged)
                 {
                     (content, added, notRegenerated) = (merged.Content, merged.Added, merged.NotRegenerated);
                     outcome = merged.Added.Count == 0 ? ScaffoldedFileOutcome.Unchanged : ScaffoldedFileOutcome.Merged;

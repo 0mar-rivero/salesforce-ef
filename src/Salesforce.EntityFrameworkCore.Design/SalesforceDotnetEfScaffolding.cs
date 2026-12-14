@@ -214,7 +214,7 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
             _reporter?.WriteInformation($"Merged {result.Path}: added {string.Join(", ", result.Added)}.");
         }
 
-        foreach (var result in results.Where(r => r.NotRegenerated.Count > 0))
+        foreach (var result in results.Where(r => r.NotRegenerated.Count > 0 && r.Outcome is ScaffoldedFileOutcome.Merged or ScaffoldedFileOutcome.Unchanged))
         {
             _reporter?.WriteWarning($"{result.Path} has members the new code doesn't (kept; remove them if their fields are gone): {string.Join(", ", result.NotRegenerated)}.");
         }
@@ -229,8 +229,11 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
         {
             throw new OperationException(
                 "Nothing was written: these files were edited since they were generated, or weren't generated, and regenerating only "
-                + "part of the model may not compile. Add Merge=true to the connection string to merge the new code into them, or use "
-                + "--force to overwrite them:" + Environment.NewLine
+                + "part of the model may not compile. "
+                + (_merge
+                    ? "They couldn't be merged (they don't parse, or weren't generated): use --force to overwrite them:"
+                    : "Add Merge=true to the connection string to merge the new code into them, or use --force to overwrite them:")
+                + Environment.NewLine
                 + string.Join(Environment.NewLine, kept.Select(k => "  " + k.Path)));
         }
 

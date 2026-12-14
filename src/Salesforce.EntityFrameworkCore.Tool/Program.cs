@@ -173,7 +173,7 @@ foreach (var (path, outcome, added, notRegenerated) in results)
         ScaffoldedFileOutcome.NotWritten => $"Not written {path}: other files were kept",
         _ => $"Stale {path}: generated earlier, not by this run (delete it if its object is gone)"
     });
-    if (notRegenerated.Count > 0)
+    if (notRegenerated.Count > 0 && outcome is ScaffoldedFileOutcome.Merged or ScaffoldedFileOutcome.Unchanged)
     {
         Console.WriteLine($"  Not in the new code, kept (remove them if their fields are gone): {string.Join(", ", notRegenerated)}");
     }
@@ -184,7 +184,9 @@ if (skipped > 0)
 {
     Console.Error.WriteLine(flags.Contains("--keep-edited")
         ? $"{skipped} file(s) kept as they are; the generated code may not compile until they're merged or regenerated with --force."
-        : $"{skipped} file(s) would be overwritten, so nothing was written: --merge merges the new code into them, --force overwrites them, --keep-edited writes the other files.");
+        : flags.Contains("--merge")
+            ? $"{skipped} file(s) couldn't be merged (they don't parse, or weren't generated), so nothing was written: --force overwrites them, --keep-edited writes the other files."
+            : $"{skipped} file(s) would be overwritten, so nothing was written: --merge merges the new code into them, --force overwrites them, --keep-edited writes the other files.");
 }
 
 Console.WriteLine($"""
