@@ -1,8 +1,11 @@
-namespace Aspire.Hosting.ApplicationModel;
+using Aspire.Hosting.ApplicationModel;
+
+namespace Salesforce.Aspire.Hosting;
 
 /// <summary>
 /// A Salesforce org, reached through a connected app: its connection string is
-/// <c>DomainUrl={domain};ClientId={key};ClientSecret={secret}</c>, which <c>AddSalesforceClient</c> and
+/// <c>Flow=ClientCredentials;DomainUrl="{domain}";ClientId="{key}";ClientSecret="{secret}"</c> (quoted, so a value may hold
+/// <c>;</c> or spaces, though not <c>"</c>), which <c>AddSalesforceClient</c> and
 /// <c>AddSalesforceDbContext</c> read in the referencing projects.
 /// </summary>
 public sealed class SalesforceResource(string name, ParameterResource domainUrl, ParameterResource clientId, ParameterResource clientSecret)
@@ -18,5 +21,5 @@ public sealed class SalesforceResource(string name, ParameterResource domainUrl,
     public ParameterResource ClientSecret { get; } = clientSecret;
 
     public ReferenceExpression ConnectionStringExpression
-        => ReferenceExpression.Create($"DomainUrl={DomainUrl};ClientId={ClientId};ClientSecret={ClientSecret}");
+        => ReferenceExpression.Create($"Flow=ClientCredentials;DomainUrl=\"{DomainUrl}\";ClientId=\"{ClientId}\";ClientSecret=\"{ClientSecret}\"");
 }

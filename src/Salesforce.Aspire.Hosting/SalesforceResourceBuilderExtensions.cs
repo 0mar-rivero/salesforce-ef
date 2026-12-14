@@ -1,6 +1,7 @@
+using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 
-namespace Aspire.Hosting;
+namespace Salesforce.Aspire.Hosting;
 
 /// <summary>Adds a Salesforce org to an Aspire AppHost.</summary>
 public static class SalesforceResourceBuilderExtensions

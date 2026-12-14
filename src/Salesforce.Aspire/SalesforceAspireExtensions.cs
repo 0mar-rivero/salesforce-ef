@@ -3,11 +3,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
-using Salesforce;
-using Salesforce.Aspire;
+using Salesforce.Configuration;
 using Salesforce.Rest;
 
-namespace Microsoft.Extensions.Hosting;
+namespace Salesforce.Aspire;
 
 /// <summary>The Salesforce client integration for .NET Aspire.</summary>
 public static class SalesforceAspireExtensions
@@ -21,14 +20,31 @@ public static class SalesforceAspireExtensions
     /// <c>.AddPubSubClient()</c>, ...
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The connection string's values (domain, flow, keys) are applied over the <c>Salesforce</c> configuration section,
     /// which still holds the other settings (resilience, API version, telemetry).
+    /// </para>
+    /// <para>
+    /// An app has one Salesforce connection: calling this again (e.g. for a second context) with the same name reuses it,
+    /// and another name fails. Not to be confused with <c>services.AddSalesforceClient(section)</c> on the service
+    /// collection, which reads a configuration section without Aspire's connection string.
+    /// </para>
     /// </remarks>
     public static SalesforceBuilder AddSalesforceClient(
         this IHostApplicationBuilder builder, string connectionName, Action<SalesforceClientSettings>? configureSettings = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionName);
+
+        // Once per app: the connection's options are shared, and the health check's name must be unique.
+        if (builder.Services.FirstOrDefault(d => d.ServiceType == typeof(Registration))?.ImplementationInstance is Registration registered)
+        {
+            return string.Equals(registered.ConnectionName, connectionName, StringComparison.OrdinalIgnoreCase)
+                ? new SalesforceBuilder(builder.Services)
+                : throw new InvalidOperationException(
+                    $"The Salesforce connection '{registered.ConnectionName}' is registered already: an app has one Salesforce connection, so "
+                    + $"'{connectionName}' can't be added too. Use the same connection name for every client and context.");
+        }
 
         var settings = new SalesforceClientSettings();
         builder.Configuration.GetSection(SettingsSection).Bind(settings);
@@ -44,20 +60,29 @@ public static class SalesforceAspireExtensions
                 + $"AddSalesforce(\"{connectionName}\") reference does), the Salesforce configuration section, or the settings' ConnectionString.");
         }
 
-        var section = builder.Configuration.GetSection("Salesforce");
-        var salesforce = builder.Services.AddSalesforce(config =>
+        builder.Services.AddSingleton(new Registration(connectionName));
+
+        // The section as without Aspire (reloaded when it changes), then the connection string over it.
+        var salesforce = builder.Services.AddSalesforce();
+        if (!string.IsNullOrWhiteSpace(connectionString))
         {
-            section.Bind(config);
-            if (!string.IsNullOrWhiteSpace(connectionString))
-            {
-                SalesforceConnectionString.Apply(connectionString, config);
-            }
-        });
+            builder.Services.PostConfigure<SalesforceConfig>(config => SalesforceConnectionString.Apply(connectionString, config));
+        }
+
         salesforce.AddRestClient();
 
         if (!settings.DisableHealthChecks)
         {
             builder.Services.AddHealthChecks().AddSalesforce();
+
+            // An app that added the check itself already (AddHealthChecks().AddSalesforce()) keeps one: names must be unique.
+            builder.Services.PostConfigure<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckServiceOptions>(options =>
+            {
+                foreach (var duplicate in options.Registrations.Where(r => r.Name == "salesforce").Skip(1).ToList())
+                {
+                    options.Registrations.Remove(duplicate);
+                }
+            });
         }
 
         if (!settings.DisableTracing)
@@ -72,4 +97,7 @@ public static class SalesforceAspireExtensions
 
         return salesforce;
     }
+
+    /// <summary>The connection this app registered.</summary>
+    private sealed record Registration(string ConnectionName);
 }

@@ -45,9 +45,14 @@ internal static class SalesforceConnectionString
         var authentication = config.Authentication ?? new SalesforceAuthenticationConfig();
         if (Setting("Flow") is { } flow)
         {
-            authentication.Flow = Enum.TryParse<AuthenticationFlowType>(flow, ignoreCase: true, out var parsed)
-                ? parsed
+            authentication.Flow = Enum.GetNames<AuthenticationFlowType>().FirstOrDefault(n => string.Equals(n, flow, StringComparison.OrdinalIgnoreCase)) is { } name
+                ? Enum.Parse<AuthenticationFlowType>(name)
                 : throw new InvalidOperationException($"Flow={flow} in the Salesforce connection string must be ClientCredentials or JwtBearer.");
+        }
+        else if (Setting("ClientSecret") != null)
+        {
+            // A key and secret are the client credentials flow, whatever the section says.
+            authentication.Flow = AuthenticationFlowType.ClientCredentials;
         }
 
         authentication.ClientId = Setting("ClientId") ?? authentication.ClientId;

@@ -73,9 +73,9 @@ Classes map to objects by name and properties to fields (`Industry`, or `HasSale
 | `Sussman.Salesforce.Analytics` | `Salesforce.Analytics` | The Reports and Dashboards API client: list, create and run reports (with filters, synchronously or asynchronously), and read their rows, groups and totals, or map rows onto your own classes; refresh and read dashboards. |
 | `Sussman.Salesforce.PubSub` | `Salesforce.PubSub` | The Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events, publish Platform Events. |
 | `Sussman.EntityFrameworkCore.Salesforce.PubSub` | `Salesforce.EntityFrameworkCore` | Change Data Capture as typed entity changes: `context.Accounts.SubscribeChangesAsync()`. |
-| `Sussman.Aspire.Salesforce` | `Microsoft.Extensions.Hosting` | The .NET Aspire client integration: `builder.AddSalesforceClient("salesforce")` registers the API clients from the connection string, with a health check, tracing and metrics. |
-| `Sussman.Aspire.EntityFrameworkCore.Salesforce` | `Microsoft.Extensions.Hosting` | The same for the provider: `builder.AddSalesforceDbContext<CrmContext>("salesforce")`. |
-| `Sussman.Aspire.Hosting.Salesforce` | `Aspire.Hosting` | The AppHost resource: `builder.AddSalesforce("salesforce")`, the org's connection as parameters, for projects to reference. |
+| `Sussman.Aspire.Salesforce` | `Salesforce.Aspire` | The .NET Aspire client integration: `builder.AddSalesforceClient("salesforce")` registers the API clients from the connection string, with a health check, tracing and metrics. |
+| `Sussman.Aspire.EntityFrameworkCore.Salesforce` | `Salesforce.EntityFrameworkCore.Aspire` | The same for the provider: `builder.AddSalesforceDbContext<CrmContext>("salesforce")`. |
+| `Sussman.Aspire.Hosting.Salesforce` | `Salesforce.Aspire.Hosting` | The AppHost resource: `builder.AddSalesforce("salesforce")`, the org's connection as parameters, for projects to reference. |
 
 None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection:
 
@@ -835,17 +835,17 @@ It describes each mapped object once and reports every issue together. **Errors:
 In an Aspire AppHost, the org is a resource whose connection projects reference:
 
 ```csharp
-// AppHost (Sussman.Aspire.Hosting.Salesforce)
+// AppHost (Sussman.Aspire.Hosting.Salesforce; using Salesforce.Aspire.Hosting;)
 var salesforce = builder.AddSalesforce("salesforce");   // parameters salesforce-domain-url, -client-id, -client-secret (secret)
 builder.AddDotnetProject("api", "../Api/Api.csproj").WithReference(salesforce);
 ```
 
 ```csharp
-// The project (Sussman.Aspire.EntityFrameworkCore.Salesforce)
+// The project (Sussman.Aspire.EntityFrameworkCore.Salesforce; using Salesforce.EntityFrameworkCore.Aspire;)
 builder.AddSalesforceDbContext<CrmContext>("salesforce", configureSalesforce: s => s.UseBulkApi());
 ```
 
-The reference passes the connection string `DomainUrl=...;ClientId=...;ClientSecret=...` (`ConnectionStrings:salesforce`); outside an AppHost, set it yourself (the JWT bearer flow: `Flow=JwtBearer;Username=...;PrivateKeyFile=...`), or leave it out and use the `Salesforce` configuration section as without Aspire. Its values apply over that section, which keeps the other settings (resilience, API version). `AddSalesforceClient("salesforce")` (`Sussman.Aspire.Salesforce`) does the same for the API clients without EF Core and returns the builder for more of them (`.AddBulkClient()`, `.AddPubSubClient()`). Both register the `salesforce` health check and add the clients' traces and metrics to OpenTelemetry; turn either off with `Aspire:Salesforce:DisableHealthChecks`, `DisableTracing` or `DisableMetrics` (or the `configureSettings` callback). `samples/Salesforce.Aspire.AppHost.Sample` runs the web API sample this way.
+The reference passes the connection string `Flow=ClientCredentials;DomainUrl="...";ClientId="...";ClientSecret="..."` (`ConnectionStrings:salesforce`); outside an AppHost, set it yourself (the JWT bearer flow: `Flow=JwtBearer;Username=...;PrivateKeyFile=...`), or leave it out and use the `Salesforce` configuration section as without Aspire. Its values apply over that section, which keeps the other settings (resilience, API version). `AddSalesforceClient("salesforce")` (`Sussman.Aspire.Salesforce`) does the same for the API clients without EF Core and returns the builder for more of them (`.AddBulkClient()`, `.AddPubSubClient()`). Both register the `salesforce` health check and add the clients' traces and metrics to OpenTelemetry; turn either off with `Aspire:Salesforce:DisableHealthChecks`, `DisableTracing` or `DisableMetrics` (or the `configureSettings` callback). An app has one Salesforce connection: further clients and contexts reuse it (with one health check), and a second connection name fails. `samples/Salesforce.Aspire.AppHost.Sample` runs the web API sample this way.
 
 ## Logging and diagnostics
 

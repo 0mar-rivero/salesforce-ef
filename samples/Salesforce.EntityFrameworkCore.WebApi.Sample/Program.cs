@@ -18,6 +18,7 @@
 using Microsoft.EntityFrameworkCore;
 using Salesforce;
 using Salesforce.EntityFrameworkCore;
+using Salesforce.EntityFrameworkCore.Aspire;
 using Salesforce.EntityFrameworkCore.WebApi.Sample;
 
 var builder = WebApplication.CreateBuilder(args);

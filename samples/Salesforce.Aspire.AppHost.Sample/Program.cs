@@ -7,6 +7,8 @@
 // (or leave them out: the dashboard asks for them). Then `dotnet run`, and open the dashboard: the API's traces show
 // each Salesforce request, and its health check signs in to the org.
 
+using Salesforce.Aspire.Hosting;
+
 var builder = DistributedApplication.CreateBuilder(args);
 
 var salesforce = builder.AddSalesforce("salesforce");

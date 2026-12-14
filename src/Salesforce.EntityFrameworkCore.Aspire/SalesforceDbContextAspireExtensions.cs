@@ -1,10 +1,10 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Salesforce.Aspire;
 using Salesforce.Bulk;
-using Salesforce.EntityFrameworkCore;
 
-namespace Microsoft.Extensions.Hosting;
+namespace Salesforce.EntityFrameworkCore.Aspire;
 
 /// <summary>The Salesforce EF Core integration for .NET Aspire.</summary>
 public static class SalesforceDbContextAspireExtensions

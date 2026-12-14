@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Salesforce.Configuration;
+using Salesforce.EntityFrameworkCore.Aspire;
 using Salesforce.EntityFrameworkCore.Infrastructure.Internal;
 
 namespace Salesforce.EntityFrameworkCore.Tests;

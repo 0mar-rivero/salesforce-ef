@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Trace;
 using Salesforce.Configuration;
+using Salesforce.Aspire;
 using Salesforce.Bulk;
 using Salesforce.Rest;
 
@@ -57,6 +58,7 @@ public class AspireTests
     [Theory]
     [InlineData("DomainUrl=https://acme.my.salesforce.com;Password=x", "unknown keys (Password)")]
     [InlineData("DomainUrl=https://acme.my.salesforce.com;ClientId=key;Flow=Magic", "Flow=Magic")]
+    [InlineData("DomainUrl=https://acme.my.salesforce.com;ClientId=key;Flow=5", "Flow=5")]
     public void Wrong_connection_strings_fail_clearly(string connectionString, string message)
     {
         var builder = Builder(("ConnectionStrings:salesforce", connectionString));
@@ -64,6 +66,23 @@ public class AspireTests
         using var host = builder.Build();
 
         Assert.Contains(message, Assert.Throws<InvalidOperationException>(() => host.Services.GetRequiredService<IOptions<SalesforceConfig>>().Value).Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void A_second_client_or_context_reuses_the_connection_and_its_health_check()
+    {
+        var builder = Builder(("ConnectionStrings:salesforce", "DomainUrl=https://acme.my.salesforce.com;ClientId=key;ClientSecret=secret"));
+        builder.Services.AddHealthChecks().AddSalesforce();
+
+        builder.AddSalesforceClient("salesforce");
+        builder.AddSalesforceClient("salesforce").AddBulkClient();
+        using var host = builder.Build();
+
+        Assert.Single(host.Services.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value.Registrations, r => r.Name == "salesforce");
+        Assert.NotNull(host.Services.GetRequiredService<ISalesforceBulkClient>());
+
+        // Another org would share the one connection's options: refused.
+        Assert.Contains("an app has one Salesforce connection", Assert.Throws<InvalidOperationException>(() => builder.AddSalesforceClient("sandbox")).Message);
     }
 
     [Fact]
@@ -78,13 +97,20 @@ public class AspireTests
         var builder = global::Aspire.Hosting.DistributedApplication.CreateBuilder();
         builder.Configuration["Parameters:salesforce-domain-url"] = "https://acme.my.salesforce.com";
         builder.Configuration["Parameters:salesforce-client-id"] = "key";
-        builder.Configuration["Parameters:salesforce-client-secret"] = "secret";
+        builder.Configuration["Parameters:salesforce-client-secret"] = "se;cr et";
 
-        var salesforce = global::Aspire.Hosting.SalesforceResourceBuilderExtensions.AddSalesforce(builder, "salesforce");
+        var salesforce = global::Salesforce.Aspire.Hosting.SalesforceResourceBuilderExtensions.AddSalesforce(builder, "salesforce");
 
         Assert.True(salesforce.Resource.ClientSecret.Secret);
-        Assert.Equal("DomainUrl=https://acme.my.salesforce.com;ClientId=key;ClientSecret=secret",
-            await salesforce.Resource.ConnectionStringExpression.GetValueAsync(default));
+        var connectionString = await salesforce.Resource.ConnectionStringExpression.GetValueAsync(default);
+        Assert.Equal("Flow=ClientCredentials;DomainUrl=\"https://acme.my.salesforce.com\";ClientId=\"key\";ClientSecret=\"se;cr et\"", connectionString);
+
+        // The client reads it back intact, whatever flow its own section names.
+        var client = Builder(("ConnectionStrings:salesforce", connectionString), ("Salesforce:Authentication:Flow", "JwtBearer"));
+        client.AddSalesforceClient("salesforce");
+        using var host = client.Build();
+        var authentication = host.Services.GetRequiredService<IOptions<SalesforceConfig>>().Value.Authentication!;
+        Assert.Equal((AuthenticationFlowType.ClientCredentials, "se;cr et"), (authentication.Flow, authentication.ClientSecret));
     }
 #endif
 }
