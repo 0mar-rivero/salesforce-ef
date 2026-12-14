@@ -1072,6 +1072,30 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task Leads_are_converted_and_records_merged_through_the_Sussman_helper()
+    {
+        var (client, handler) = CreateClient(
+            _ => Json(HttpStatusCode.OK, """[{"success":true,"leadId":"00Q000000000001AAA","accountId":"001000000000001AAA","contactId":"003000000000001AAA","opportunityId":null,"errors":[]}]"""),
+            _ => Json(HttpStatusCode.OK, """{"success":false,"masterId":"001000000000001AAA","mergedIds":[],"updatedRelatedIds":[],"errors":[{"statusCode":"ENTITY_IS_LOCKED","message":"locked","fields":[]}]}"""),
+            _ => Json(HttpStatusCode.NotFound, """[{"errorCode":"NOT_FOUND","message":"Could not find a match for URL"}]"""));
+
+        var converted = await client.ConvertLeadsAsync([new SalesforceLeadConvert("00Q000000000001AAA") { CreateOpportunity = false, ConvertedStatus = "Qualified" }]);
+        var merged = await client.MergeAsync("001000000000001AAA", ["001000000000002AAA"]);
+        var missing = await Assert.ThrowsAsync<InvalidOperationException>(() => client.MergeAsync("001000000000001AAA", ["001000000000002AAA"]));
+
+        Assert.Equal("https://example.my.salesforce.com/services/apexrest/sussman/v1/leads/convert", handler.Requests[0].RequestUri!.AbsoluteUri);
+        Assert.Contains("\"leadId\":\"00Q000000000001AAA\"", handler.Bodies[0]);
+        Assert.Contains("\"createOpportunity\":false", handler.Bodies[0]);
+        Assert.Contains("\"convertedStatus\":\"Qualified\"", handler.Bodies[0]);
+        Assert.Equal(("001000000000001AAA", "003000000000001AAA", null), (converted[0].AccountId, converted[0].ContactId, converted[0].OpportunityId));
+        Assert.Equal("""{"masterId":"001000000000001AAA","duplicateIds":["001000000000002AAA"]}""", handler.Bodies[1]);
+        Assert.Equal((false, "ENTITY_IS_LOCKED"), (merged.IsSuccess, merged.Errors![0].StatusCode));
+        Assert.Contains("DeploySussmanHelpersAsync", missing.Message);
+        await Assert.ThrowsAsync<ArgumentException>(() => client.MergeAsync("001000000000001AAA", ["a", "b", "c"]));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.ConvertLeadsAsync([new SalesforceLeadConvert("x' OR")]));
+    }
+
+    [Fact]
     public async Task Apex_REST_takes_content_as_given_and_reads_JSON_elements()
     {
         // As a trimmed or Native AOT app calls it: its own JSON (serialized with its metadata) in, JSON elements out.

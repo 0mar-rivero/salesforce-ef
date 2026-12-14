@@ -206,7 +206,10 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
         => Unsupported<SalesforceQueryExplanation>("Query plans (ExplainAsync)");
 
     public Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
-        => Unsupported<TResult?>("Apex REST");
+        => method == HttpMethod.Post && path.TrimStart('/') is "sussman/v1/leads/convert" or "sussman/v1/merge"
+            ? Task.FromResult(JsonSerializer.Deserialize<TResult>(
+                Helper(path.TrimStart('/'), JsonSerializer.SerializeToElement(body, WebJson)).ToJsonString(), WebJson))
+            : Unsupported<TResult?>("Apex REST (other than the Sussman helper's lead conversion and merges)");
 
     public Task CallApexAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
         => Unsupported<object?>("Apex REST");

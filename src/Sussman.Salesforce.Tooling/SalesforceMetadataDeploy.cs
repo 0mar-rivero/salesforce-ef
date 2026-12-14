@@ -15,8 +15,11 @@ public sealed record SalesforceDeployOptions
     /// <summary>Undo everything if a component fails (required in production).</summary>
     public bool RollbackOnError { get; init; } = true;
 
-    /// <summary>Which tests run: <c>NoTestRun</c>, <c>RunLocalTests</c>, ... (null: Salesforce's default).</summary>
+    /// <summary>Which tests run: <c>NoTestRun</c>, <c>RunLocalTests</c>, <c>RunSpecifiedTests</c>, ... (null: Salesforce's default).</summary>
     public string? TestLevel { get; init; }
+
+    /// <summary>The test classes to run with <c>RunSpecifiedTests</c>.</summary>
+    public IReadOnlyList<string>? RunTests { get; init; }
 
     /// <summary>The first wait between checks of the deployment (it doubles, up to ten times this).</summary>
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
@@ -80,6 +83,11 @@ public static class SalesforceMetadataDeployExtensions
         if (options.TestLevel != null)
         {
             deployOptions["testLevel"] = options.TestLevel;
+        }
+
+        if (options.RunTests is { Count: > 0 } runTests)
+        {
+            deployOptions["runTests"] = runTests.ToList();
         }
 
         using var content = new MultipartFormDataContent();

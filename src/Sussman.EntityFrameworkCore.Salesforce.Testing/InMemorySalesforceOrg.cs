@@ -229,6 +229,9 @@ public sealed class InMemorySalesforceOrg
 
     internal Record? FindRecord(string id) => _byId.GetValueOrDefault(id);
 
+    /// <summary>Every record of every object (not deleted).</summary>
+    internal IEnumerable<Record> AllRecords() => _objects.Values.SelectMany(o => o.Values).Where(r => !r.IsDeleted);
+
     /// <summary>A copy of the store, to restore when an all-or-nothing request fails.</summary>
     internal object Snapshot()
         => (_objects.ToDictionary(o => o.Key, o => o.Value.ToDictionary(r => r.Key, r => r.Value.Clone()), StringComparer.OrdinalIgnoreCase), _now, _sequence);
