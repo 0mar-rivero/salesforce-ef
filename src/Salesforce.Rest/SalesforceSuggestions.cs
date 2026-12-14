@@ -13,7 +13,8 @@ public sealed record SalesforceSuggestions(
 {
     /// <summary>The suggested records' Ids, in Salesforce's order.</summary>
     public IReadOnlyList<string> Ids => Records
-        .Select(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("Id", out var id) ? id.GetString() : null)
+        .Select(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("Id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null)
         .OfType<string>()
+        .Distinct(StringComparer.Ordinal)
         .ToList();
 }

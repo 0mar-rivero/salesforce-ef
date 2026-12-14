@@ -26,9 +26,31 @@ public class SalesforceSuggestionTests
         Assert.Equal("INVALID_SEARCH", (await Assert.ThrowsAsync<SalesforceApiException>(() => context.Accounts.SuggestAsync("ze"))).ErrorCode);
     }
 
+    [Fact]
+    public async Task Each_typed_word_must_start_a_word_of_the_name()
+    {
+        var zebulon = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Zebulon Ultra" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Zebulon Basic" });
+        var doe = _org.Add("Contact", new Dictionary<string, object?> { ["FirstName"] = "Jane", ["LastName"] = "Doe" });
+        await using var context = CreateContext();
+
+        Assert.Equal([zebulon], (await context.Accounts.SuggestAsync("zeb ul")).Select(a => a.Id));
+        Assert.Equal([doe], (await context.Contacts.SuggestAsync("jan do")).Select(c => c.Id));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => context.Accounts.SuggestAsync("zeb", limit: 0));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => _org.Client.SuggestAsync("Account", "zeb", limit: 0));
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
+        public DbSet<Contact> Contacts => Set<Contact>();
+    }
+
+    private class Contact
+    {
+        public string Id { get; set; } = null!;
+        public string? FirstName { get; set; }
+        public string? LastName { get; set; }
     }
 
     private class Account
