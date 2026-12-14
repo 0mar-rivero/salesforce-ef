@@ -15,6 +15,7 @@ public class MetadataRetrieveTests
     private readonly List<(string Path, string Body)> _requests = [];
     private readonly Queue<string> _responses = new();
     private int _tokens;
+    private bool _failNext;
 
     private ServiceProvider BuildServices()
         => new ServiceCollection()
@@ -37,6 +38,12 @@ public class MetadataRetrieveTests
         }
 
         _requests.Add((request.RequestUri.AbsolutePath, request.Content!.ReadAsStringAsync().GetAwaiter().GetResult()));
+        if (_requests.Count > 1 && _failNext)
+        {
+            _failNext = false;
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("Service Unavailable", Encoding.UTF8, "text/plain") };
+        }
+
         return new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent($"""<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns="{Metadata}"><soapenv:Body>{_responses.Dequeue()}</soapenv:Body></soapenv:Envelope>""", Encoding.UTF8, "text/xml")
@@ -97,6 +104,27 @@ public class MetadataRetrieveTests
         Assert.Null(result["classes/OrderService.cls-meta.xml"]!.Type);
         Assert.Equal(3, result.Files.Count);
         Assert.Equal(["package.xml: Entity of type 'ApexClass' named 'Missing' cannot be found"], result.Problems);
+    }
+
+    [Fact]
+    public async Task A_failed_status_check_is_checked_again_and_a_canceled_retrieve_isn_t_a_success()
+    {
+        _responses.Enqueue("<retrieveResponse><result><done>false</done><id>09S000000000003AAA</id></result></retrieveResponse>");
+        _failNext = true;   // the first check: a 503 (not a fault)
+        _responses.Enqueue($"<checkRetrieveStatusResponse><result><done>true</done><id>09S000000000003AAA</id><messages><fileName>package.xml</fileName></messages><status>Succeeded</status><success>true</success><zipFile>{Zip(("package.xml", "<Package/>"))}</zipFile></result></checkRetrieveStatusResponse>");
+        _responses.Enqueue("<retrieveResponse><result><done>false</done><id>09S000000000004AAA</id></result></retrieveResponse>");
+        _responses.Enqueue("<checkRetrieveStatusResponse><result><done>true</done><id>09S000000000004AAA</id><status>Canceled</status><success>false</success></result></checkRetrieveStatusResponse>");
+        await using var services = BuildServices();
+        var tooling = Client(services);
+        var fast = new SalesforceRetrieveOptions { PollInterval = TimeSpan.FromMilliseconds(1) };
+
+        var result = await tooling.RetrieveMetadataAsync([new("ApexClass", "A")], fast);
+        var canceled = await Assert.ThrowsAsync<InvalidOperationException>(() => tooling.RetrieveMetadataAsync([new("ApexClass", "A")], fast));
+
+        // A message without a problem isn't one.
+        Assert.Equal((1, 0), (result.Files.Count, result.Problems.Count));
+        Assert.Contains("ended as Canceled", canceled.Message);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => tooling.RetrieveMetadataAsync([new("ApexClass", "A")], new SalesforceRetrieveOptions { PollInterval = TimeSpan.Zero }));
     }
 
     [Fact]

@@ -68,6 +68,8 @@ public sealed partial class SalesforceToolingClient
         }
 
         options ??= new SalesforceRetrieveOptions();
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.PollInterval, TimeSpan.Zero, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero, nameof(options));
         var tokens = Tokens ?? throw new InvalidOperationException(
             "Retrieving metadata goes through the Metadata API's SOAP endpoint, which needs the connection's tokens: register the client with services.AddSalesforce().AddToolingClient(), or set Tokens.");
         var version = ApiVersion ?? VersionFromBaseAddress()
@@ -91,34 +93,66 @@ public sealed partial class SalesforceToolingClient
 
         var deadline = DateTimeOffset.UtcNow + options.Timeout;
         var wait = options.PollInterval;
-        while (true)
+        var failedChecks = 0;
+        try
         {
-            var status = (await SalesforceSoap.CallAsync(httpClient, tokens, UserContext, path, Metadata,
-                    new XElement(Metadata + "checkRetrieveStatus", new XElement(Metadata + "asyncProcessId", id), new XElement(Metadata + "includeZip", "true")),
-                    cancellationToken, namespaces: [new XAttribute(XNamespace.Xmlns + "met", Metadata.NamespaceName)]).ConfigureAwait(false))
-                .Element(Metadata + "result") ?? throw new InvalidOperationException($"Salesforce returned no status for retrieve {id}.");
-            var state = status.Element(Metadata + "status")?.Value;
-            if (state == "Failed")
+            while (true)
             {
-                throw new InvalidOperationException($"Retrieve {id} failed: {status.Element(Metadata + "errorMessage")?.Value ?? "Salesforce gave no reason"}.");
-            }
+                XElement? status = null;
+                try
+                {
+                    status = (await SalesforceSoap.CallAsync(httpClient, tokens, UserContext, path, Metadata,
+                            new XElement(Metadata + "checkRetrieveStatus", new XElement(Metadata + "asyncProcessId", id), new XElement(Metadata + "includeZip", "true")),
+                            cancellationToken, namespaces: [new XAttribute(XNamespace.Xmlns + "met", Metadata.NamespaceName)]).ConfigureAwait(false))
+                        .Element(Metadata + "result") ?? throw new InvalidOperationException($"Salesforce returned no status for retrieve {id}.");
+                    failedChecks = 0;
+                }
+                catch (Exception e) when (IsTransient(e, cancellationToken) && ++failedChecks < 3)
+                {
+                    // A status check is a read (a SOAP POST, so the pipeline doesn't retry it): checked again at the next poll.
+                }
 
-            if (state == "Succeeded" || status.Element(Metadata + "done")?.Value == "true")
-            {
-                return Retrieved(id, status);
-            }
+                if (status != null)
+                {
+                    var state = status.Element(Metadata + "status")?.Value;
+                    if (state == "Succeeded")
+                    {
+                        return Retrieved(id, status);
+                    }
 
-            // Waits until the deadline at most, and gives up only once it has passed.
-            var left = deadline - DateTimeOffset.UtcNow;
-            if (left <= TimeSpan.Zero)
-            {
-                throw new TimeoutException($"Retrieve {id} didn't finish in {options.Timeout}.");
-            }
+                    // Failed, or done in any other state (canceled): not a retrieve of nothing.
+                    if (state == "Failed" || status.Element(Metadata + "done")?.Value == "true")
+                    {
+                        throw new InvalidOperationException(
+                            $"Retrieve {id} {(state == "Failed" ? "failed" : $"ended as {state ?? "unknown"}")}: {status.Element(Metadata + "errorMessage")?.Value ?? "Salesforce gave no reason"}.");
+                    }
+                }
 
-            await Task.Delay(wait < left ? wait : left, cancellationToken).ConfigureAwait(false);
-            wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, options.PollInterval.Ticks * 10));
+                // Waits until the deadline at most, and gives up only once it has passed.
+                var left = deadline - DateTimeOffset.UtcNow;
+                if (left <= TimeSpan.Zero)
+                {
+                    throw new TimeoutException($"Retrieve {id} didn't finish in {options.Timeout} (it keeps running in Salesforce).");
+                }
+
+                await Task.Delay(wait < left ? wait : left, cancellationToken).ConfigureAwait(false);
+                wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, options.PollInterval.Ticks * 10));
+            }
+        }
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException($"Waiting for retrieve {id} was cancelled (it keeps running in Salesforce).", e, cancellationToken);
         }
     }
+
+    // A failure of the request, not an answer: a network error, an attempt timing out, a server error that isn't a SOAP fault.
+    private static bool IsTransient(Exception exception, CancellationToken cancellationToken) => exception switch
+    {
+        SalesforceApiException api => (int)api.StatusCode >= 500 && SalesforceSoap.Fault(api) == null,
+        HttpRequestException or TimeoutException or Polly.Timeout.TimeoutRejectedException => true,
+        OperationCanceledException => !cancellationToken.IsCancellationRequested,
+        _ => false
+    };
 
     private static SalesforceRetrieveResult Retrieved(string id, XElement status)
     {
@@ -128,8 +162,11 @@ public sealed partial class SalesforceToolingClient
             .Where(p => p.Path != null)
             .GroupBy(p => p.Path!, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        // A message without a problem says nothing; one without a file is the problem alone.
         var problems = status.Elements(Metadata + "messages")
-            .Select(m => $"{m.Element(Metadata + "fileName")?.Value}: {m.Element(Metadata + "problem")?.Value}".TrimStart(':', ' '))
+            .Select(m => (File: m.Element(Metadata + "fileName")?.Value, Problem: m.Element(Metadata + "problem")?.Value))
+            .Where(m => !string.IsNullOrWhiteSpace(m.Problem))
+            .Select(m => string.IsNullOrWhiteSpace(m.File) ? m.Problem! : $"{m.File}: {m.Problem}")
             .ToList();
 
         var files = new List<SalesforceRetrievedFile>();
