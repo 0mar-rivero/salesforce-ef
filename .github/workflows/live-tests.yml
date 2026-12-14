@@ -43,7 +43,7 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.secrets.outputs.configured == 'true'
 
       - uses: actions/setup-dotnet@v4
