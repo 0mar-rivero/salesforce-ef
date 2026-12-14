@@ -794,6 +794,23 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task A_refused_approval_names_its_error()
+    {
+        var handler = new StubHandler(request => TokenResponse(request) ?? Json(HttpStatusCode.OK, """
+            [{"actorIds":null,"entityId":"006000000000001AAA","errors":[{"statusCode":"INVALID_OPERATION","message":"Not yours","fields":[]}],
+              "instanceId":null,"instanceStatus":null,"newWorkitemIds":null,"success":false}]
+            """));
+        await using var services = BuildServices(handler);
+        var client = services.GetRequiredService<ISalesforceClient>();
+
+        var result = Assert.Single(await client.ProcessApprovalsAsync([new SalesforceApprovalRequest(SalesforceApprovalAction.Approve, "04i000000000001AAA")]));
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(("INVALID_OPERATION", "Not yours"), (result.Errors[0].ErrorCode, result.Errors[0].Message));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.ProcessApprovalsAsync([null!]));
+    }
+
+    [Fact]
     public async Task Api_usage_is_tracked_and_warned_about_once()
     {
         var used = 4400;

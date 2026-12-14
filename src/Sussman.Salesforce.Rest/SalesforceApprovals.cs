@@ -47,6 +47,12 @@ public sealed record SalesforceApprovalResult(
     IReadOnlyList<string> ActorIds,
     IReadOnlyList<SalesforceError> Errors);
 
+/// <summary>A record's pending approval step for one approver (a <c>ProcessInstanceWorkitem</c>).</summary>
+/// <param name="Id">The work item's Id (<c>04i...</c>), which approval requests take.</param>
+/// <param name="ActorId">The user or queue it's assigned to.</param>
+/// <param name="CreatedDate">When the step was reached.</param>
+public sealed record SalesforceApprovalWorkitem(string Id, string? ActorId, DateTimeOffset CreatedDate);
+
 /// <summary>An active approval process (see <see cref="ISalesforceClient.GetApprovalProcessesAsync"/>).</summary>
 /// <param name="Id">Its Id (<c>04a...</c>).</param>
 /// <param name="Name">Its developer name, as <see cref="SalesforceApprovalRequest.ProcessDefinitionNameOrId"/> takes it.</param>

@@ -551,6 +551,11 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
 
         var payload = new ApprovalRequestsDto(requests.Select(r =>
         {
+            if (r is null)
+            {
+                throw new ArgumentException("An approval request is null.", nameof(requests));
+            }
+
             ArgumentException.ThrowIfNullOrWhiteSpace(r.ContextId, nameof(requests));
             return new ApprovalRequestDto(
                 r.Action.ToString(), r.ContextId, r.Comments, r.NextApproverIds, r.ProcessDefinitionNameOrId, r.SkipEntryCriteria);
@@ -563,8 +568,15 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         };
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         var results = await ReadJsonAsync<List<ApprovalResultDto>>(response, sync: false, cancellationToken).ConfigureAwait(false) ?? [];
+        if (results.Count != requests.Count)
+        {
+            throw new InvalidOperationException($"Salesforce returned {results.Count} approval results for {requests.Count} requests.");
+        }
+
         return results.Select(r => new SalesforceApprovalResult(
-            r.Success, r.EntityId, r.InstanceId, r.InstanceStatus, r.NewWorkitemIds ?? [], r.ActorIds ?? [], r.Errors ?? [])).ToList();
+            r.Success, r.EntityId, r.InstanceId, r.InstanceStatus, r.NewWorkitemIds ?? [], r.ActorIds ?? [],
+            // As in save results, a result's errors name their code statusCode.
+            r.Errors?.Select(e => new SalesforceError(e.ErrorCode ?? e.StatusCode, e.Message, e.Fields)).ToList() ?? [])).ToList();
     }
 
     private static readonly JsonSerializerOptions ApprovalSerializerOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
@@ -586,7 +598,13 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         [property: JsonPropertyName("instanceStatus")] string? InstanceStatus,
         [property: JsonPropertyName("newWorkitemIds")] IReadOnlyList<string>? NewWorkitemIds,
         [property: JsonPropertyName("actorIds")] IReadOnlyList<string>? ActorIds,
-        [property: JsonPropertyName("errors")] IReadOnlyList<SalesforceError>? Errors);
+        [property: JsonPropertyName("errors")] IReadOnlyList<ApprovalErrorDto>? Errors);
+
+    private sealed record ApprovalErrorDto(
+        [property: JsonPropertyName("statusCode")] string? StatusCode,
+        [property: JsonPropertyName("errorCode")] string? ErrorCode,
+        [property: JsonPropertyName("message")] string? Message,
+        [property: JsonPropertyName("fields")] IReadOnlyList<string>? Fields);
 
     // nextRecordsUrl is server-relative, e.g. "/services/data/v67.0/query/01gXX-2000".
     public Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default)

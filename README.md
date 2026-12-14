@@ -857,7 +857,8 @@ await context.RejectAsync(opportunity, "Too much");
 ```
 
 - **Who can act:** the API user must be able to approve (an assigned approver, or an administrator).
-- **Errors:** a request Salesforce refuses fails with its error, e.g. `NO_APPLICABLE_PROCESS`. A record with nothing pending fails before any request.
+- **Several approvers:** when a step has several approvers, each has a work item. Pass the one to act on (`workitemId`), from `GetPendingApprovalsAsync(entity)`.
+- **Errors:** a request Salesforce refuses fails with its error (a `SalesforceApiException`, e.g. `NO_APPLICABLE_PROCESS`). A record with nothing pending fails before any request.
 - **After acting:** submitting may lock the record or run field updates. Reload the entity to see them.
 - **On the client:** `GetApprovalProcessesAsync()` lists the active processes by object. `ProcessApprovalsAsync(requests)` sends several requests at once (`SalesforceApprovalRequest`: Submit, Approve, Reject).
 

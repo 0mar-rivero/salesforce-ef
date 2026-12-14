@@ -12,13 +12,16 @@ public class SalesforceApprovalTests
     private readonly ISalesforceClient _client = Substitute.For<ISalesforceClient>();
     private readonly List<SalesforceApprovalRequest> _requests = [];
     private string _workitems = "[]";
+    private bool _succeeds = true;
 
     public SalesforceApprovalTests()
     {
         _client.ProcessApprovalsAsync(Arg.Any<IReadOnlyList<SalesforceApprovalRequest>>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             _requests.AddRange(call.Arg<IReadOnlyList<SalesforceApprovalRequest>>());
-            return [new SalesforceApprovalResult(true, OpportunityId, "04g000000000001AAA", "Pending", [], [], [])];
+            return [_succeeds
+                ? new SalesforceApprovalResult(true, OpportunityId, "04g000000000001AAA", "Pending", [], [], [])
+                : new SalesforceApprovalResult(false, OpportunityId, null, null, [], [], [new Sussman.Salesforce.SalesforceError("INVALID_OPERATION", "Not yours")])];
         });
         _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(_ => JsonSerializer.Deserialize<SalesforceQueryResult>($$"""{"totalSize":1,"done":true,"records":{{_workitems}}}""")!);
@@ -34,7 +37,7 @@ public class SalesforceApprovalTests
         context.Attach(opportunity);
 
         await context.SubmitForApprovalAsync(opportunity, "Discount over 20%", process: "Discounts", skipEntryCriteria: true);
-        _workitems = """[{"Id":"04i000000000001AAA"}]""";
+        _workitems = """[{"Id":"04i000000000001AAA","ActorId":"005000000000001AAA","CreatedDate":"2026-12-14T10:00:00.000+0000"}]""";
         await context.ApproveAsync(opportunity, "OK");
         await context.RejectAsync(opportunity);
 
@@ -45,7 +48,7 @@ public class SalesforceApprovalTests
             new SalesforceApprovalRequest(SalesforceApprovalAction.Reject, "04i000000000001AAA")
         ], _requests);
         await _client.Received().ExecuteSoqlAsync(
-            $"SELECT Id FROM ProcessInstanceWorkitem WHERE ProcessInstance.TargetObjectId = '{OpportunityId}' AND ProcessInstance.Status = 'Pending' ORDER BY CreatedDate, Id LIMIT 1",
+            $"SELECT Id, ActorId, CreatedDate FROM ProcessInstanceWorkitem WHERE ProcessInstance.TargetObjectId = '{OpportunityId}' AND ProcessInstance.Status = 'Pending' ORDER BY CreatedDate, Id",
             Arg.Any<CancellationToken>());
     }
 
@@ -58,10 +61,43 @@ public class SalesforceApprovalTests
 
         Assert.Contains("has no pending approval to be approved", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.ApproveAsync(opportunity))).Message);
         await Assert.ThrowsAsync<ArgumentException>(() => context.SubmitForApprovalAsync(opportunity, skipEntryCriteria: true));
+        await Assert.ThrowsAsync<ArgumentException>(() => context.SubmitForApprovalAsync(opportunity, process: " ", skipEntryCriteria: true));
 
         var unsaved = context.Add(new Opportunity { Name = "New" }).Entity;
         Assert.Contains("call SaveChanges first", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.SubmitForApprovalAsync(unsaved))).Message);
         Assert.Empty(_requests);
+    }
+
+    [Fact]
+    public async Task A_step_with_several_approvers_needs_the_work_item()
+    {
+        await using var context = CreateContext();
+        var opportunity = new Opportunity { Id = OpportunityId };
+        context.Attach(opportunity);
+        _workitems = """
+            [{"Id":"04i000000000001AAA","ActorId":"005000000000001AAA","CreatedDate":"2026-12-14T10:00:00.000+0000"},
+             {"Id":"04i000000000002AAA","ActorId":"005000000000002AAA","CreatedDate":"2026-12-14T10:00:00.000+0000"}]
+            """;
+
+        var pending = await context.GetPendingApprovalsAsync(opportunity);
+        var ambiguous = await Assert.ThrowsAsync<InvalidOperationException>(() => context.ApproveAsync(opportunity));
+        await context.ApproveAsync(opportunity, workitemId: pending[1].Id);
+
+        Assert.Equal(("005000000000002AAA", new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero)), (pending[1].ActorId, pending[1].CreatedDate));
+        Assert.Contains("04i000000000002AAA for 005000000000002AAA", ambiguous.Message);
+        Assert.Equal("04i000000000002AAA", Assert.Single(_requests).ContextId);
+    }
+
+    [Fact]
+    public async Task A_refused_request_fails_with_Salesforce_s_error()
+    {
+        await using var context = CreateContext();
+        var opportunity = new Opportunity { Id = OpportunityId };
+        context.Attach(opportunity);
+        _succeeds = false;
+
+        var exception = await Assert.ThrowsAsync<Sussman.Salesforce.SalesforceApiException>(() => context.RejectAsync(opportunity, workitemId: "04i000000000001AAA"));
+        Assert.Equal("INVALID_OPERATION", exception.ErrorCode);
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)
