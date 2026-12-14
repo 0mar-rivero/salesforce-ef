@@ -63,6 +63,27 @@ public class QueryTests
     }
 
     [Fact]
+    public async Task A_field_the_org_doesn_t_have_points_to_the_mapping()
+    {
+        var mockClient = Substitute.For<ISalesforceClient>();
+        mockClient.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<SalesforceQueryResult>(_ => throw new SalesforceApiException(System.Net.HttpStatusCode.BadRequest,
+                [new SalesforceError("INVALID_FIELD", "No such column 'Nme' on entity 'Account'.")], null));
+        var options = new DbContextOptionsBuilder<TestContext>()
+            .UseInternalServiceProvider(new ServiceCollection().AddEntityFrameworkSalesforce().AddScoped(_ => mockClient).BuildServiceProvider())
+            .UseSalesforce()
+            .Options;
+        using var context = new TestContext(options);
+
+        // Still a SalesforceApiException, with what to check.
+        var exception = await Assert.ThrowsAnyAsync<SalesforceApiException>(() => context.Accounts.ToListAsync());
+
+        Assert.Equal("INVALID_FIELD", exception.ErrorCode);
+        Assert.Contains("No such column 'Nme'", exception.Message);
+        Assert.Contains("ValidateSalesforceModelAsync()", exception.Message);
+    }
+
+    [Fact]
     public async Task Query_execution_works_with_mocked_client()
     {
         var mockClient = Substitute.For<ISalesforceClient>();

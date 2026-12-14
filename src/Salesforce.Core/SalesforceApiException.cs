@@ -25,6 +25,15 @@ public class SalesforceApiException : Exception
         RawBody = rawBody;
     }
 
+    /// <summary>The same failure, with <paramref name="hint"/> (what to check) at the end of the message.</summary>
+    public SalesforceApiException(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody, string hint, Exception? innerException)
+        : base(BuildMessage(statusCode, errors, rawBody) + " " + hint, innerException)
+    {
+        StatusCode = statusCode;
+        Errors = errors;
+        RawBody = rawBody;
+    }
+
     public HttpStatusCode StatusCode { get; }
 
     public IReadOnlyList<SalesforceError> Errors { get; }
@@ -155,6 +164,22 @@ public class SalesforceApiException : Exception
         }
     }
 
+    /// <summary>What to check for the errors a first setup or a busy org runs into.</summary>
+    private static readonly Dictionary<string, string> Hints = new(StringComparer.Ordinal)
+    {
+        ["invalid_client"] = "Check the connected app's consumer key and secret (Authentication:ClientId and ClientSecret).",
+        ["invalid_client_id"] = "Check the connected app's consumer key (Authentication:ClientId).",
+        ["invalid_grant"] = "For the client credentials flow, the connected app needs the flow enabled and a Run As user; for the JWT "
+                            + "bearer flow, the user must be pre-authorized for the app (profile or permission set) and the key must "
+                            + "match the app's certificate.",
+        ["unsupported_grant_type"] = "Enable this OAuth flow in the connected app's settings.",
+        ["REQUEST_LIMIT_EXCEEDED"] = "The org's API request allocation for the last 24 hours is used up; requests work again as it frees "
+                                     + "up (GetLimitsAsync shows the usage).",
+        ["API_DISABLED_FOR_ORG"] = "API access isn't enabled for the org's edition, or the user lacks the API Enabled permission.",
+        ["INVALID_FIELD"] = "Check that the field exists on the object in this org and that the user can see it (field-level security).",
+        ["INVALID_TYPE"] = "Check that the object exists in this org and that the user can see it.",
+    };
+
     private static string BuildMessage(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody)
     {
         if (errors.Count > 0)
@@ -164,7 +189,9 @@ public class SalesforceApiException : Exception
                     ? $"{e.ErrorCode}: {e.Message} (fields: {string.Join(", ", e.Fields)})"
                     : $"{e.ErrorCode}: {e.Message}"));
 
-            return $"Salesforce API request failed with status {(int)statusCode} ({statusCode}). {details}";
+            var hints = errors.Select(e => e.ErrorCode is { } code ? Hints.GetValueOrDefault(code) : null).OfType<string>().Distinct().ToList();
+            return $"Salesforce API request failed with status {(int)statusCode} ({statusCode}). {details}"
+                   + string.Concat(hints.Select(h => " " + h));
         }
 
         return string.IsNullOrWhiteSpace(rawBody)

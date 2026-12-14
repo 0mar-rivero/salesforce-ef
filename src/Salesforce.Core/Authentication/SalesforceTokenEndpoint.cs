@@ -14,7 +14,21 @@ public static class SalesforceTokenEndpoint
         CancellationToken cancellationToken)
     {
         using var content = new FormUrlEncodedContent(form);
-        using var response = await httpClient.PostAsync("/services/oauth2/token", content, cancellationToken).ConfigureAwait(false);
+        HttpResponseMessage response;
+        try
+        {
+            response = await httpClient.PostAsync("/services/oauth2/token", content, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException e)
+        {
+            // An unknown host, a refused connection, a TLS failure: usually a wrong DomainUrl.
+            throw new HttpRequestException(
+                $"Couldn't reach Salesforce at {httpClient.BaseAddress} to sign in ({e.Message}). Check DomainUrl: the org's My Domain URL, "
+                + "e.g. https://acme.my.salesforce.com, or https://acme--dev.sandbox.my.salesforce.com for a sandbox.",
+                e, e.StatusCode);
+        }
+
+        using var _ = response;
 
         if (!response.IsSuccessStatusCode)
         {

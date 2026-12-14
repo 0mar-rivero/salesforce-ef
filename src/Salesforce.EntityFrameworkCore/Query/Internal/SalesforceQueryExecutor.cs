@@ -45,6 +45,19 @@ public interface ISalesforceQueryExecutor
 
 public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQueryExecutor
 {
+    // A field or object the org doesn't have: the error says how to find the mapping mistake.
+    private static async Task<T> WithMismatchHint<T>(Func<Task<T>> query)
+    {
+        try
+        {
+            return await query().ConfigureAwait(false);
+        }
+        catch (SalesforceApiException e) when (Diagnostics.Internal.SalesforceModelMismatch.IsMismatch(e.Errors))
+        {
+            throw Diagnostics.Internal.SalesforceModelMismatch.WithHint(e);
+        }
+    }
+
     /// <summary>The Composite API's limit on query (and queryAll) subrequests per request.</summary>
     public const int MaxCompositeQueries = 5;
 
@@ -62,14 +75,15 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
                 (b.Query.IsSearch ? "search" : b.Query.IncludeDeleted ? "queryAll" : "query") + "?q=" + Uri.EscapeDataString(b.Text),
                 "q" + i)).ToList();
 
-            var responses = await client.ExecuteCompositeAsync(subrequests, allOrNone: false, cancellationToken).ConfigureAwait(false);
+            var responses = await WithMismatchHint(() => client.ExecuteCompositeAsync(subrequests, allOrNone: false, cancellationToken)).ConfigureAwait(false);
             for (var i = 0; i < chunk.Count; i++)
             {
                 var response = responses.FirstOrDefault(r => r.ReferenceId == "q" + i)
                                ?? throw new InvalidOperationException($"The Composite response has no result for query {start + i + 1}.");
                 if (!response.IsSuccess)
                 {
-                    throw new SalesforceApiException((System.Net.HttpStatusCode)response.HttpStatusCode, response.Errors, response.Body.GetRawText());
+                    throw Diagnostics.Internal.SalesforceModelMismatch.WithHint(
+                        new SalesforceApiException((System.Net.HttpStatusCode)response.HttpStatusCode, response.Errors, response.Body.GetRawText()));
                 }
 
                 results.Add(ToQueryResult(response.Body, chunk[i].Query.IsSearch));
@@ -102,21 +116,33 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
         SoqlBatch batch,
         IReadOnlyDictionary<string, object?> parameterValues,
         CancellationToken cancellationToken)
-        => batch.Query.IsSearch
+        => WithMismatchHint(() => batch.Query.IsSearch
             ? client.SearchAsync(batch.Text, cancellationToken)
             : batch.Query.IncludeDeleted
                 ? client.ExecuteSoqlIncludingDeletedAsync(batch.Text, cancellationToken)
-                : client.ExecuteSoqlAsync(batch.Text, cancellationToken);
+                : client.ExecuteSoqlAsync(batch.Text, cancellationToken));
 
     public SalesforceQueryResult Execute(
         SoqlBatch batch,
         IReadOnlyDictionary<string, object?> parameterValues,
         CancellationToken cancellationToken)
-        => client is ISalesforceSyncClient { SupportsSynchronousIO: true } sync
-            ? batch.Query.IsSearch
+    {
+        if (client is not ISalesforceSyncClient { SupportsSynchronousIO: true } sync)
+        {
+            return Task.Run(() => ExecuteAsync(batch, parameterValues, cancellationToken), cancellationToken).GetAwaiter().GetResult();
+        }
+
+        try
+        {
+            return batch.Query.IsSearch
                 ? sync.Search(batch.Text, cancellationToken)
                 : batch.Query.IncludeDeleted
-                ? sync.ExecuteSoqlIncludingDeleted(batch.Text, cancellationToken)
-                : sync.ExecuteSoql(batch.Text, cancellationToken)
-            : Task.Run(() => ExecuteAsync(batch, parameterValues, cancellationToken), cancellationToken).GetAwaiter().GetResult();
+                    ? sync.ExecuteSoqlIncludingDeleted(batch.Text, cancellationToken)
+                    : sync.ExecuteSoql(batch.Text, cancellationToken);
+        }
+        catch (SalesforceApiException e) when (Diagnostics.Internal.SalesforceModelMismatch.IsMismatch(e.Errors))
+        {
+            throw Diagnostics.Internal.SalesforceModelMismatch.WithHint(e);
+        }
+    }
 }

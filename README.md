@@ -316,7 +316,7 @@ Saving a parent and its new children in one `SaveChanges` works: the children re
 
 ### 5. Samples
 
-`samples/Salesforce.EntityFrameworkCore.Sample` is a runnable console app over Account, Contact and Opportunity: configuration from user secrets, the org check, includes, aggregates and filtering through relationships. With `--write` it also creates, updates and bulk-deletes its own records (use a sandbox). `samples/Salesforce.Client.Sample` uses the REST client on its own. `samples/Salesforce.EntityFrameworkCore.Events.Sample` is a hosted app that prints Account changes (Change Data Capture, optionally through a managed subscription) and receives and publishes a Platform Event; `--setup` enables Change Data Capture and deploys the event.
+`samples/Salesforce.EntityFrameworkCore.Sample` is a runnable console app over Account, Contact and Opportunity: configuration from user secrets, the org check, includes, aggregates and filtering through relationships. With `--write` it also creates, updates and bulk-deletes its own records (use a sandbox). `samples/Salesforce.Client.Sample` uses the REST client on its own. `samples/Salesforce.EntityFrameworkCore.Events.Sample` is a hosted app that prints Account changes (Change Data Capture, optionally through a managed subscription) and receives and publishes a Platform Event; `--setup` enables Change Data Capture and deploys the event. `samples/Salesforce.EntityFrameworkCore.WebApi.Sample` is a small ASP.NET Core API over Accounts and their Contacts: paging and search, an account with its contacts in one query, creates, updates checked for concurrency (409 on a conflicting change), deletes, a health check, the org check at startup, and Salesforce's failures as HTTP problems (409, 422 for a rejected record, 503 when the API allocation is used up).
 
 ## Querying
 
@@ -354,6 +354,8 @@ For faster startup, generate a compiled model with `dotnet ef dbcontext optimize
 Anything else (`Distinct` after `Take`, arbitrary joins, returning whole groups, filtering after `Take`, methods without a SOQL equivalent) fails with EF Core's standard "could not be translated" exception. Add `AsEnumerable()` to evaluate the rest on the client.
 
 Note that SOQL string comparisons are case-insensitive, unlike C#.
+
+Children can be projected too, shaped as needed, in one query: `context.Accounts.Select(a => new { a.Name, Contacts = a.Contacts.Where(c => c.Email != null).OrderBy(c => c.LastName).Take(5).Select(c => new { c.LastName, c.Email }).ToList() })` sends `SELECT Name, (SELECT Email, LastName FROM Contacts WHERE (Email != null) ORDER BY LastName ASC LIMIT 5) FROM Account` (`ToList`, `ToArray` or `AsEnumerable`; the children may read their own parents' fields).
 
 Aggregates over child relationships work in projections, e.g. `a.Contacts.Count()` or `a.Opportunities.Where(o => o.IsWon).Sum(o => o.Amount)`. SOQL can't aggregate inside a child subquery, so the subquery selects one value per child (`(SELECT Amount FROM Opportunities WHERE IsWon = TRUE)`) and the aggregate is computed as rows are read. That fetches every matching child, so for large totals prefer a grouped query on the child object: `context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Total = g.Sum(o => o.Amount) })`.
 
@@ -895,6 +897,7 @@ It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push perm
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
+- Errors Salesforce commonly returns on a first setup or a busy org (`invalid_client`, `invalid_grant`, `REQUEST_LIMIT_EXCEEDED`, `INVALID_FIELD`, ...) end their `SalesforceApiException` message with what to check; queries and saves that name a field or object the org doesn't have also point to the model's mapping and `ValidateSalesforceModelAsync()`. A token request that can't reach the domain throws an `HttpRequestException` naming `DomainUrl`. Code matching on whole messages may need updating.
 - `ISalesforceClient` gained `UpdateWithBlobAsync` (implementations and mocks of the interface need it).
 - `ScaffoldedFileOutcome` gained a `Merged` value (for the new `SalesforceScaffoldedFiles.WriteAsync` overload with `merge`): switches over it need a case.
 - Saves too large for one composite request, but within one Composite Graph (500 operations) and without concurrency-checked updates or deletes, are sent as one all-or-nothing graph by default, instead of through sObject Collections. Opt out with `UseCompositeGraphForLargeSaves(false)`. `UseCompositeGraphForLargeSaves()` now fails a large save checked for concurrency before sending it (Salesforce rejects conditional requests in graphs; such saves failed at Salesforce before, after earlier graphs had committed).

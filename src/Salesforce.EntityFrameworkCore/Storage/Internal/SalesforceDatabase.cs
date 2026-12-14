@@ -1472,7 +1472,8 @@ public class SalesforceDatabase(
         throw new DbUpdateException(
             $"Saving {operation.State.ToString().ToLowerInvariant()} '{entry.EntityType.DisplayName()}' to Salesforce object "
             + $"'{entry.EntityType.GetSalesforceObjectName()}' failed: {apiException.Message} "
-            + "No changes were saved by this request." + EarlierChangesNote(savedBefore),
+            + "No changes were saved by this request." + EarlierChangesNote(savedBefore)
+            + (Diagnostics.Internal.SalesforceModelMismatch.IsMismatch(errors) ? " " + Diagnostics.Internal.SalesforceModelMismatch.Hint : ""),
             apiException,
             [entry]);
     }
