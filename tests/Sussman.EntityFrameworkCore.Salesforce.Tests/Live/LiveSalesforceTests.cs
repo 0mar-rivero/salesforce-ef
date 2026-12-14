@@ -2186,6 +2186,63 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Contains("no pending approval", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.ApproveAsync(account))).Message);
     }
 
+    [LiveFact]
+    public async Task The_Sussman_helpers_compile_and_pass_their_tests()
+    {
+        // Validation only (CheckOnly): Salesforce compiles the classes and runs their test, and saves nothing.
+        await using var services = LiveSettings.CreateServices();
+        var tooling = services.GetRequiredService<Sussman.Salesforce.Tooling.ISalesforceToolingClient>();
+
+        var result = await Sussman.Salesforce.Tooling.SalesforceHelpers.DeploySussmanHelpersAsync(tooling, new Sussman.Salesforce.Tooling.SalesforceDeployOptions { CheckOnly = true });
+
+        output.WriteLine($"{result.Id} {result.Status} {string.Join("; ", result.Failures.Select(f => $"{f.ComponentType} {f.FullName}: {f.Problem}"))}");
+        Assert.True(result.Success, string.Join("; ", result.Failures.Select(f => $"{f.ComponentType} {f.FullName}: {f.Problem}")));
+    }
+
+    [LiveFact]
+    public async Task Leads_are_converted_and_records_merged_where_the_helpers_are_deployed()
+    {
+        await using var services = LiveSettings.CreateServices();
+        var tooling = services.GetRequiredService<Sussman.Salesforce.Tooling.ISalesforceToolingClient>();
+        if ((await tooling.QueryAsync("SELECT Id FROM ApexClass WHERE Name = 'SussmanRecordService' AND NamespacePrefix = null")).Count == 0)
+        {
+            output.WriteLine("SussmanRecordService isn't deployed to this org (tooling.DeploySussmanHelpersAsync()): skipped.");
+            return;
+        }
+
+        await using var context = CreateContext();
+        var client = context.Database.GetSalesforceClient();
+        var leadId = await client.CreateAsync("Lead", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-lead", ["Company"] = $"{_runName}-company" });
+        try
+        {
+            var converted = (await client.ConvertLeadsAsync([new SalesforceLeadConvert(leadId) { CreateOpportunity = false }]))[0];
+            output.WriteLine($"converted: {converted.IsSuccess} {converted.AccountId} {converted.ContactId}");
+            Assert.True(converted.IsSuccess, string.Join("; ", converted.Errors?.Select(e => e.Message) ?? []));
+            _createdIds.Add(converted.AccountId!);
+            Assert.Null(converted.OpportunityId);
+
+            // A duplicate account with a contact: merged into the converted one.
+            var duplicate = await CreateAccountAsync("duplicate");
+            await client.CreateAsync("Contact", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-moved", ["AccountId"] = duplicate.Id });
+            var merged = await client.MergeAsync(converted.AccountId!, [duplicate.Id]);
+            Assert.True(merged.IsSuccess, string.Join("; ", merged.Errors?.Select(e => e.Message) ?? []));
+            Assert.Contains(duplicate.Id, merged.MergedIds!);
+            var moved = await client.ExecuteSoqlAsync($"SELECT Id FROM Contact WHERE AccountId = '{converted.AccountId}' AND LastName = '{_runName}-moved'");
+            Assert.Equal(1, moved.TotalSize);
+        }
+        finally
+        {
+            try
+            {
+                await client.DeleteAsync("Lead", leadId);
+            }
+            catch (SalesforceApiException)
+            {
+                // Converted leads can't be deleted through the API (they're kept with the records they became).
+            }
+        }
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

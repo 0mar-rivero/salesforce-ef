@@ -882,6 +882,25 @@ await context.RejectAsync(opportunity, "Too much");
 - **After acting:** submitting may lock the record or run field updates. Reload the entity to see them.
 - **On the client:** `GetApprovalProcessesAsync()` lists the active processes by object. `ProcessApprovalsAsync(requests)` sends several requests at once (`SalesforceApprovalRequest`: Submit, Approve, Reject).
 
+### Lead conversion and merges
+
+Salesforce's REST API can't convert leads or merge records. These go through a small Apex REST helper, `SussmanRecordService`, which you deploy once per org:
+
+```csharp
+var result = await tooling.DeploySussmanHelpersAsync();       // the class and its test (only its test runs)
+
+var converted = await context.ConvertLeadAsync(lead);           // a new account, contact and opportunity
+Console.WriteLine($"{converted.AccountId} {converted.ContactId} {converted.OpportunityId}");
+await context.ConvertLeadAsync(other, accountId: existing.Id, createOpportunity: false);
+
+await context.MergeAsync(account, duplicate);                   // up to two duplicates: deleted, their related records moved
+```
+
+- **Who it runs as:** the API user (`with sharing`). A refusal (a converted lead, a locked record) fails with Salesforce's error.
+- **Deploying:** it needs "Author Apex" (or "Modify All Data"). In production, deploy through your release process instead; the classes' source is in `SalesforceHelpers.Source(...)`.
+- **On the client:** `client.ConvertLeadsAsync([...])` (up to 100 leads, with per-lead results) and `client.MergeAsync(masterId, duplicateIds)`.
+- **Testing:** an in-memory org runs the helper as Salesforce does: it converts the lead, and a merge moves related records to the master.
+
 ## Setting up the org (Tooling API)
 
 `Sussman.Salesforce.Tooling` changes the org's setup from code, e.g. in a deployment step or test fixture:
