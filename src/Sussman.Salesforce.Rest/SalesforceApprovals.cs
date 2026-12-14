@@ -1,0 +1,61 @@
+using System.Text.Json.Serialization;
+
+namespace Sussman.Salesforce.Rest;
+
+/// <summary>What an approval request does (see <see cref="ISalesforceClient.ProcessApprovalsAsync"/>).</summary>
+public enum SalesforceApprovalAction
+{
+    /// <summary>Submits a record for approval (its <see cref="SalesforceApprovalRequest.ContextId"/> is the record's Id).</summary>
+    Submit,
+
+    /// <summary>Approves a pending work item (its <see cref="SalesforceApprovalRequest.ContextId"/> is the work item's Id, <c>04i...</c>).</summary>
+    Approve,
+
+    /// <summary>Rejects a pending work item.</summary>
+    Reject
+}
+
+/// <summary>An approval request: submit a record, or approve or reject a work item.</summary>
+/// <param name="Action">Submit, Approve or Reject.</param>
+/// <param name="ContextId">The record's Id to submit; the work item's (<c>ProcessInstanceWorkitem</c>) to approve or reject.</param>
+/// <param name="Comments">The comments, as approvers see them.</param>
+/// <param name="NextApproverIds">The next approver, where the process lets the submitter or approver choose.</param>
+/// <param name="ProcessDefinitionNameOrId">The approval process to submit to (its developer name or Id), rather than the first whose criteria the record meets.</param>
+/// <param name="SkipEntryCriteria">With <paramref name="ProcessDefinitionNameOrId"/>, submits even if the record doesn't meet the process's criteria.</param>
+public sealed record SalesforceApprovalRequest(
+    SalesforceApprovalAction Action,
+    string ContextId,
+    string? Comments = null,
+    IReadOnlyList<string>? NextApproverIds = null,
+    string? ProcessDefinitionNameOrId = null,
+    bool? SkipEntryCriteria = null);
+
+/// <summary>The outcome of an approval request.</summary>
+/// <param name="IsSuccess">Whether it was applied.</param>
+/// <param name="EntityId">The record's Id.</param>
+/// <param name="InstanceId">The approval's process instance (<c>04g...</c>).</param>
+/// <param name="InstanceStatus">Its status after the request: <c>Pending</c>, <c>Approved</c>, <c>Rejected</c>, ...</param>
+/// <param name="NewWorkitemIds">The work items it created (the next step's, for its approvers).</param>
+/// <param name="ActorIds">The users (or queues) the new work items are assigned to.</param>
+/// <param name="Errors">Why it wasn't applied.</param>
+public sealed record SalesforceApprovalResult(
+    bool IsSuccess,
+    string? EntityId,
+    string? InstanceId,
+    string? InstanceStatus,
+    IReadOnlyList<string> NewWorkitemIds,
+    IReadOnlyList<string> ActorIds,
+    IReadOnlyList<SalesforceError> Errors);
+
+/// <summary>An active approval process (see <see cref="ISalesforceClient.GetApprovalProcessesAsync"/>).</summary>
+/// <param name="Id">Its Id (<c>04a...</c>).</param>
+/// <param name="Name">Its developer name, as <see cref="SalesforceApprovalRequest.ProcessDefinitionNameOrId"/> takes it.</param>
+/// <param name="Object">The object whose records it approves.</param>
+/// <param name="SortOrder">The order in which Salesforce tries the object's processes on submission.</param>
+/// <param name="Description">Its description.</param>
+public sealed record SalesforceApprovalProcess(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("object")] string Object,
+    [property: JsonPropertyName("sortOrder")] int SortOrder = 0,
+    [property: JsonPropertyName("description")] string? Description = null);

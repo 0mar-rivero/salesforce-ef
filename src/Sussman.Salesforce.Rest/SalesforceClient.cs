@@ -75,6 +75,16 @@ public interface ISalesforceClient
     /// </summary>
     Task<SalesforceListViewDescription> DescribeListViewAsync(string objectName, string listViewId, CancellationToken cancellationToken = default);
 
+    /// <summary>The org's active approval processes the API user can see (<c>process/approvals</c>), by object.</summary>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>> GetApprovalProcessesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Submits records for approval, or approves or rejects their pending work items (<c>process/approvals</c>), as the
+    /// API user: one result per request, in order. A request Salesforce refuses (no applicable process, a work item
+    /// that isn't pending) fails the call with its error, e.g. <c>NO_APPLICABLE_PROCESS</c>.
+    /// </summary>
+    Task<IReadOnlyList<SalesforceApprovalResult>> ProcessApprovalsAsync(IReadOnlyList<SalesforceApprovalRequest> requests, CancellationToken cancellationToken = default);
+
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);
 
@@ -519,6 +529,64 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         return await ReadJsonAsync<SalesforceListViewDescription>(response, sync: false, cancellationToken).ConfigureAwait(false)
                ?? throw new InvalidOperationException($"Received an empty description of list view '{listViewId}' from Salesforce.");
     }
+
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>> GetApprovalProcessesAsync(CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "process/approvals/");
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        var result = await ReadJsonAsync<ApprovalProcessesDto>(response, sync: false, cancellationToken).ConfigureAwait(false);
+        return (result?.Approvals ?? []).ToDictionary(p => p.Key, p => (IReadOnlyList<SalesforceApprovalProcess>)p.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private sealed record ApprovalProcessesDto(
+        [property: JsonPropertyName("approvals")] Dictionary<string, List<SalesforceApprovalProcess>>? Approvals);
+
+    public async Task<IReadOnlyList<SalesforceApprovalResult>> ProcessApprovalsAsync(IReadOnlyList<SalesforceApprovalRequest> requests, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        if (requests.Count == 0)
+        {
+            return [];
+        }
+
+        var payload = new ApprovalRequestsDto(requests.Select(r =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(r.ContextId, nameof(requests));
+            return new ApprovalRequestDto(
+                r.Action.ToString(), r.ContextId, r.Comments, r.NextApproverIds, r.ProcessDefinitionNameOrId, r.SkipEntryCriteria);
+        }).ToList());
+
+        // A POST: never retried (a lost response may have submitted or approved already). Fields not given aren't sent.
+        using var request = new HttpRequestMessage(HttpMethod.Post, "process/approvals/")
+        {
+            Content = JsonContent.Create(payload, options: ApprovalSerializerOptions)
+        };
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        var results = await ReadJsonAsync<List<ApprovalResultDto>>(response, sync: false, cancellationToken).ConfigureAwait(false) ?? [];
+        return results.Select(r => new SalesforceApprovalResult(
+            r.Success, r.EntityId, r.InstanceId, r.InstanceStatus, r.NewWorkitemIds ?? [], r.ActorIds ?? [], r.Errors ?? [])).ToList();
+    }
+
+    private static readonly JsonSerializerOptions ApprovalSerializerOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
+    private sealed record ApprovalRequestsDto([property: JsonPropertyName("requests")] IReadOnlyList<ApprovalRequestDto> Requests);
+
+    private sealed record ApprovalRequestDto(
+        [property: JsonPropertyName("actionType")] string ActionType,
+        [property: JsonPropertyName("contextId")] string ContextId,
+        [property: JsonPropertyName("comments")] string? Comments,
+        [property: JsonPropertyName("nextApproverIds")] IReadOnlyList<string>? NextApproverIds,
+        [property: JsonPropertyName("processDefinitionNameOrId")] string? ProcessDefinitionNameOrId,
+        [property: JsonPropertyName("skipEntryCriteria")] bool? SkipEntryCriteria);
+
+    private sealed record ApprovalResultDto(
+        [property: JsonPropertyName("success")] bool Success,
+        [property: JsonPropertyName("entityId")] string? EntityId,
+        [property: JsonPropertyName("instanceId")] string? InstanceId,
+        [property: JsonPropertyName("instanceStatus")] string? InstanceStatus,
+        [property: JsonPropertyName("newWorkitemIds")] IReadOnlyList<string>? NewWorkitemIds,
+        [property: JsonPropertyName("actorIds")] IReadOnlyList<string>? ActorIds,
+        [property: JsonPropertyName("errors")] IReadOnlyList<SalesforceError>? Errors);
 
     // nextRecordsUrl is server-relative, e.g. "/services/data/v67.0/query/01gXX-2000".
     public Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default)

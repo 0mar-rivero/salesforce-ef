@@ -34,28 +34,5 @@ public static class SalesforceFileContextExtensions
         return context.Database.GetSalesforceClient().DeleteFileAsync(file, cancellationToken);
     }
 
-    private static string RecordId(DbContext context, object entity)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(entity);
-        EntityEntry entry;
-        try
-        {
-            entry = context.Entry(entity);
-        }
-        catch (InvalidOperationException e)
-        {
-            throw new ArgumentException($"'{entity.GetType().Name}' isn't an entity type of '{context.GetType().Name}'.", nameof(entity), e);
-        }
-
-        var entityType = entry.Metadata;
-        var key = entityType.FindPrimaryKey()?.Properties is [var keyProperty] && keyProperty.ClrType == typeof(string)
-                  && string.Equals(keyProperty.GetSalesforceFieldName(), "Id", StringComparison.OrdinalIgnoreCase)
-            ? entry.Property(keyProperty.Name)
-            : throw new ArgumentException($"'{entityType.DisplayName()}' has no Id key (a string), so files can't be shared with its records.", nameof(entity));
-        return key is { IsTemporary: false, CurrentValue: string { Length: > 0 } id } && entry.State != EntityState.Added
-            ? id
-            : throw new InvalidOperationException(
-                $"The '{entityType.DisplayName()}' isn't saved yet, so it has no Salesforce Id to share a file with: call SaveChanges first.");
-    }
+    private static string RecordId(DbContext context, object entity) => SalesforceEntityIds.RecordId(context, entity, "files can't be shared with its records");
 }

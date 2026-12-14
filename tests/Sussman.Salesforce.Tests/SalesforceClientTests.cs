@@ -758,6 +758,42 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task Approvals_are_submitted_and_processes_listed()
+    {
+        string? body = null;
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            if (request.Method == HttpMethod.Get)
+            {
+                return Json(HttpStatusCode.OK, """
+                    {"approvals":{"Opportunity":[{"description":"Big discounts","id":"04a000000000001AAA","name":"Discounts","object":"Opportunity","sortOrder":1}]}}
+                    """);
+            }
+
+            body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return Json(HttpStatusCode.OK, """
+                [{"actorIds":["005000000000001AAA"],"entityId":"006000000000001AAA","errors":null,"instanceId":"04g000000000001AAA",
+                  "instanceStatus":"Pending","newWorkitemIds":["04i000000000001AAA"],"success":true}]
+                """);
+        });
+        await using var services = BuildServices(handler);
+        var client = services.GetRequiredService<ISalesforceClient>();
+
+        var processes = await client.GetApprovalProcessesAsync();
+        var result = Assert.Single(await client.ProcessApprovalsAsync([new SalesforceApprovalRequest(SalesforceApprovalAction.Submit, "006000000000001AAA", "Please")]));
+
+        Assert.Equal(("Discounts", 1), (processes["opportunity"][0].Name, processes["Opportunity"][0].SortOrder));
+        Assert.Equal("""{"requests":[{"actionType":"Submit","contextId":"006000000000001AAA","comments":"Please"}]}""", body);
+        Assert.Equal((true, "Pending", "04i000000000001AAA"), (result.IsSuccess, result.InstanceStatus, result.NewWorkitemIds.Single()));
+        Assert.Empty(result.Errors);
+    }
+
+    [Fact]
     public async Task Api_usage_is_tracked_and_warned_about_once()
     {
         var used = 4400;

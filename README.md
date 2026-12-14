@@ -844,6 +844,23 @@ await client.InvokeActionAsync("standard/chatterPost", inputs);
 
 Apex REST errors throw `SalesforceApiException`; invocable actions report each input's success or errors in its result, so one bad input doesn't fail the others.
 
+### Approval processes
+
+Submit a record for approval, then approve or reject its pending step, as the API user:
+
+```csharp
+await context.SubmitForApprovalAsync(opportunity, "Discount over 20%");      // the first process whose criteria it meets
+await context.SubmitForApprovalAsync(opportunity, process: "Discounts", skipEntryCriteria: true);
+
+await context.ApproveAsync(opportunity, "Approved by finance");               // its oldest pending work item
+await context.RejectAsync(opportunity, "Too much");
+```
+
+- **Who can act:** the API user must be able to approve (an assigned approver, or an administrator).
+- **Errors:** a request Salesforce refuses fails with its error, e.g. `NO_APPLICABLE_PROCESS`. A record with nothing pending fails before any request.
+- **After acting:** submitting may lock the record or run field updates. Reload the entity to see them.
+- **On the client:** `GetApprovalProcessesAsync()` lists the active processes by object. `ProcessApprovalsAsync(requests)` sends several requests at once (`SalesforceApprovalRequest`: Submit, Approve, Reject).
+
 ## Setting up the org (Tooling API)
 
 `Sussman.Salesforce.Tooling` changes the org's setup from code, e.g. in a deployment step or test fixture:
