@@ -34,6 +34,19 @@ public interface ISalesforceClient
     Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The Ids of an object's records created or updated between <paramref name="start"/> and <paramref name="end"/>
+    /// (<c>sobjects/{object}/updated</c>, for replication), at most 30 days back, to the minute. Resume the next sync from
+    /// <see cref="SalesforceUpdatedRecords.LatestDateCovered"/>, which can be earlier than <paramref name="end"/>.
+    /// </summary>
+    Task<SalesforceUpdatedRecords> GetUpdatedAsync(string objectName, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// An object's records deleted between <paramref name="start"/> and <paramref name="end"/>
+    /// (<c>sobjects/{object}/deleted</c>): their Ids and deletion times, while in the Recycle Bin (about 15 days).
+    /// </summary>
+    Task<SalesforceDeletedRecords> GetDeletedAsync(string objectName, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// How Salesforce would run a SOQL query, without running it (<c>query?explain=</c>): its plans, cheapest first,
     /// with whether each uses an index or scans the object, its relative cost and notes on unused filters.
     /// </summary>
@@ -354,6 +367,28 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         {
             return null;
         }
+    }
+
+    public Task<SalesforceUpdatedRecords> GetUpdatedAsync(string objectName, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default)
+        => GetReplicationAsync<SalesforceUpdatedRecords>(objectName, "updated", start, end, cancellationToken);
+
+    public Task<SalesforceDeletedRecords> GetDeletedAsync(string objectName, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default)
+        => GetReplicationAsync<SalesforceDeletedRecords>(objectName, "deleted", start, end, cancellationToken);
+
+    private async Task<T> GetReplicationAsync<T>(string objectName, string resource, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        if (end <= start)
+        {
+            throw new ArgumentException($"The window's end ({end:O}) must be after its start ({start:O}).", nameof(end));
+        }
+
+        static string Format(DateTimeOffset value) => Uri.EscapeDataString(value.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture));
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            $"sobjects/{Uri.EscapeDataString(objectName)}/{resource}/?start={Format(start)}&end={Format(end)}");
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        return await ReadJsonAsync<T>(response, sync: false, cancellationToken).ConfigureAwait(false)
+               ?? throw new InvalidOperationException($"Received an empty {resource} records response from Salesforce.");
     }
 
     public async Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default)

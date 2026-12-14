@@ -175,6 +175,8 @@ public class SalesforceApiException : Exception
                             + "have expired or been revoked.",
         ["unsupported_grant_type"] = "Enable this OAuth flow in the connected app's settings.",
         ["API_DISABLED_FOR_ORG"] = "API access isn't enabled for the org's edition, or the user lacks the API Enabled permission.",
+        ["INVALID_REPLICATION_DATE"] = "Salesforce lists changes of the last 30 days only (deletions while in the Recycle Bin): "
+                                       + "for an older sync, read all the records again and resume from now.",
         ["INVALID_FIELD"] = "Check that the field exists on the object in this org and that the user can see it (field-level security).",
         ["INVALID_TYPE"] = "Check that the object exists in this org and that the user can see it.",
     };
