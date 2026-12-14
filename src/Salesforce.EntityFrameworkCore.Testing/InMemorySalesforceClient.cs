@@ -1,0 +1,392 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Salesforce.Rest;
+
+namespace Salesforce.EntityFrameworkCore.Testing;
+
+/// <summary>
+/// The in-memory org as an <see cref="ISalesforceClient"/>: the REST API's record operations (sObject, Composite,
+/// Composite Graph and Collections requests, upserts, files) over the org's records. Queries are evaluated from the
+/// provider's translated query (see <c>UseSalesforceInMemory</c>), not from SOQL text.
+/// </summary>
+internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org) : ISalesforceClient
+{
+    public InMemorySalesforceOrg Org { get; } = org;
+
+    private static Task<T> Unsupported<T>(string what)
+        => Task.FromException<T>(new NotSupportedException(
+            $"{what} isn't available in the in-memory Salesforce org (Sussman.EntityFrameworkCore.Salesforce.Testing): test it against a sandbox."));
+
+    // --- Queries: only the provider's own record type lookup comes as text; LINQ queries are evaluated from their tree. ---
+
+    public Task<SalesforceQueryResult> ExecuteSoqlAsync(string soql, CancellationToken cancellationToken = default)
+    {
+        if (RecordTypeQuery().Match(soql) is { Success: true } match)
+        {
+            lock (Org.Lock)
+            {
+                var records = Org.RecordsOf("RecordType", includeDeleted: false)
+                    .Where(r => string.Equals(r["SobjectType"]?.GetValue<string>(), match.Groups["object"].Value, StringComparison.OrdinalIgnoreCase)
+                                && r["IsActive"]?.GetValue<bool>() != false)
+                    .Select(r => Serialize(new JsonObject
+                    {
+                        ["attributes"] = new JsonObject { ["type"] = "RecordType" },
+                        ["Id"] = r.Id,
+                        ["DeveloperName"] = r["DeveloperName"]?.DeepClone()
+                    }))
+                    .ToList();
+                return Task.FromResult(new SalesforceQueryResult(records.Count, true, null, records));
+            }
+        }
+
+        return Unsupported<SalesforceQueryResult>($"SOQL text ('{soql}', e.g. FromSoql)");
+    }
+
+    public Task<SalesforceQueryResult> ExecuteSoqlIncludingDeletedAsync(string soql, CancellationToken cancellationToken = default)
+        => Unsupported<SalesforceQueryResult>($"SOQL text ('{soql}')");
+
+    public Task<SalesforceQueryResult> SearchAsync(string sosl, CancellationToken cancellationToken = default)
+        => Unsupported<SalesforceQueryResult>("SOSL search");
+
+    public Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default)
+        => Unsupported<SalesforceQueryResult>("Query paging");
+
+    public Task<SalesforceObjectDescription> DescribeAsync(string objectName, CancellationToken cancellationToken = default)
+        => Unsupported<SalesforceObjectDescription>("Describe (ValidateSalesforceModelAsync, scaffolding)");
+
+    public Task<IReadOnlyList<SalesforceObjectSummary>> DescribeGlobalAsync(CancellationToken cancellationToken = default)
+        => Unsupported<IReadOnlyList<SalesforceObjectSummary>>("Describe");
+
+    public Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyDictionary<string, SalesforceOrgLimit>>(new Dictionary<string, SalesforceOrgLimit>());
+
+    public Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
+        => Unsupported<TResult?>("Apex REST");
+
+    public Task CallApexAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
+        => Unsupported<object?>("Apex REST");
+
+    public Task<IReadOnlyList<SalesforceActionResult>> InvokeActionAsync(
+        string action, IReadOnlyList<IReadOnlyDictionary<string, object?>> inputs, CancellationToken cancellationToken = default)
+        => Unsupported<IReadOnlyList<SalesforceActionResult>>("Flows and invocable actions");
+
+    // --- Records ---
+
+    public Task<string> CreateAsync(string objectName, IReadOnlyDictionary<string, object?> fields, CancellationToken cancellationToken = default)
+        => Run(() => Org.Insert(objectName, InMemorySalesforceOrg.ToNodes(fields)).Id);
+
+    public Task UpdateAsync(string objectName, string id, IReadOnlyDictionary<string, object?> fields, CancellationToken cancellationToken = default)
+        => Run(() => Org.Update(objectName, id, InMemorySalesforceOrg.ToNodes(fields), null));
+
+    public Task DeleteAsync(string objectName, string id, CancellationToken cancellationToken = default)
+        => Run(() => { Org.Existing(objectName, id); Org.Delete(id, null); return true; });
+
+    public Task<SalesforceUpsertResult> UpsertAsync(
+        string objectName, string externalIdField, string externalIdValue, IReadOnlyDictionary<string, object?> fields, CancellationToken cancellationToken = default)
+        => Run(() =>
+        {
+            var (record, created) = Upsert(objectName, externalIdField, externalIdValue, InMemorySalesforceOrg.ToNodes(fields), null);
+            return new SalesforceUpsertResult(record.Id, created);
+        });
+
+    public Task<IReadOnlyList<JsonElement>> RetrieveRecordsAsync(
+        string objectName, IReadOnlyList<string> ids, IReadOnlyList<string> fields, CancellationToken cancellationToken = default)
+    {
+        lock (Org.Lock)
+        {
+            IReadOnlyList<JsonElement> records = ids.Select(id => Org.FindRecord(id) is { IsDeleted: false } record
+                    ? Serialize(Fields(record, fields))
+                    : JsonSerializer.SerializeToElement<object?>(null))
+                .ToList();
+            return Task.FromResult(records);
+        }
+    }
+
+    public Task<IReadOnlyList<SalesforceRecordResult>> CreateRecordsAsync(
+        IReadOnlyList<SalesforceNewRecord> records, bool allOrNone = true, CancellationToken cancellationToken = default)
+        => Collection(records, allOrNone, r => Org.Insert(r.ObjectName, InMemorySalesforceOrg.ToNodes(r.Fields)).Id);
+
+    public Task<IReadOnlyList<SalesforceRecordResult>> UpdateRecordsAsync(
+        IReadOnlyList<SalesforceRecord> records, bool allOrNone = true, CancellationToken cancellationToken = default)
+        => Collection(records, allOrNone, r => Org.Update(r.ObjectName, r.Id, InMemorySalesforceOrg.ToNodes(r.Fields), null).Id);
+
+    public Task<IReadOnlyList<SalesforceRecordResult>> DeleteRecordsAsync(
+        IReadOnlyList<string> ids, bool allOrNone = true, CancellationToken cancellationToken = default)
+        => Collection(ids, allOrNone, id => { Org.Delete(id, null); return id; });
+
+    public Task<IReadOnlyList<SalesforceCompositeSubresponse>> ExecuteCompositeAsync(
+        IReadOnlyList<SalesforceCompositeSubrequest> subrequests, bool allOrNone = true, CancellationToken cancellationToken = default)
+        => Task.FromResult(Composite(subrequests, allOrNone).Responses);
+
+    public Task<SalesforceGraphResult> ExecuteGraphAsync(IReadOnlyList<SalesforceCompositeSubrequest> subrequests, CancellationToken cancellationToken = default)
+    {
+        if (subrequests.FirstOrDefault(r => r.Headers is { Count: > 0 }) is { } conditional)
+        {
+            // As Salesforce: "HttpHeaders are not supported in Graph API".
+            return Task.FromException<SalesforceGraphResult>(new SalesforceApiException(System.Net.HttpStatusCode.BadRequest,
+                [new SalesforceError("JSON_PARSER_ERROR", $"Found httpHeaders in subrequest with ref id {conditional.ReferenceId}. HttpHeaders are not supported in Graph API.")], null));
+        }
+
+        var (responses, succeeded) = Composite(subrequests, allOrNone: true);
+        return Task.FromResult(new SalesforceGraphResult(succeeded, responses));
+    }
+
+    // --- Files: the content is the field's value (base64), as the REST API stores it. ---
+
+    public Task<byte[]> DownloadBlobAsync(string blobUrl, CancellationToken cancellationToken = default)
+    {
+        var parts = blobUrl.TrimEnd('/').Split('/');
+        return OpenContent(parts[^3], parts[^2], parts[^1]) is { } content
+            ? Task.FromResult(content)
+            : Task.FromException<byte[]>(new SalesforceApiException(System.Net.HttpStatusCode.NotFound, [new SalesforceError("NOT_FOUND", "The requested resource does not exist")], null));
+    }
+
+    public Task<Stream> OpenBlobAsync(string objectName, string id, string fieldName, CancellationToken cancellationToken = default)
+        => OpenContent(objectName, id, fieldName) is { } content
+            ? Task.FromResult<Stream>(new MemoryStream(content, writable: false))
+            : Task.FromException<Stream>(new SalesforceApiException(System.Net.HttpStatusCode.NotFound, [new SalesforceError("NOT_FOUND", "The requested resource does not exist")], null));
+
+    public Task<string> CreateWithBlobAsync(
+        string objectName, IReadOnlyDictionary<string, object?> fields, string blobFieldName, Stream content, string fileName, CancellationToken cancellationToken = default)
+    {
+        var nodes = InMemorySalesforceOrg.ToNodes(fields);
+        nodes[blobFieldName] = Convert.ToBase64String(ReadAll(content));
+        return Run(() => Org.Insert(objectName, nodes).Id);
+    }
+
+    public Task UpdateWithBlobAsync(
+        string objectName, string id, IReadOnlyDictionary<string, object?> fields, string blobFieldName, Stream content, string fileName,
+        CancellationToken cancellationToken = default)
+    {
+        var nodes = InMemorySalesforceOrg.ToNodes(fields);
+        nodes[blobFieldName] = Convert.ToBase64String(ReadAll(content));
+        return Run(() => Org.Update(objectName, id, nodes, null));
+    }
+
+    private byte[]? OpenContent(string objectName, string id, string fieldName)
+    {
+        lock (Org.Lock)
+        {
+            return Org.FindRecord(id) is { IsDeleted: false } record && string.Equals(record.ObjectName, objectName, StringComparison.OrdinalIgnoreCase)
+                                                             && record[fieldName]?.GetValue<string>() is { } base64
+                ? Convert.FromBase64String(base64)
+                : null;
+        }
+    }
+
+    private static byte[] ReadAll(Stream content)
+    {
+        using var copy = new MemoryStream();
+        content.CopyTo(copy);
+        return copy.ToArray();
+    }
+
+    // --- Requests ---
+
+    /// <summary>One request: under the org's lock, a failure as Salesforce's error.</summary>
+    private Task<T> Run<T>(Func<T> write)
+    {
+        lock (Org.Lock)
+        {
+            try
+            {
+                return Task.FromResult(write());
+            }
+            catch (InMemorySaveException e)
+            {
+                return Task.FromException<T>(new SalesforceApiException((System.Net.HttpStatusCode)e.Status, [new SalesforceError(e.ErrorCode, e.Message)], null));
+            }
+        }
+    }
+
+    private Task<IReadOnlyList<SalesforceRecordResult>> Collection<T>(IReadOnlyList<T> items, bool allOrNone, Func<T, string> write)
+    {
+        lock (Org.Lock)
+        {
+            var snapshot = Org.Snapshot();
+            var results = new List<SalesforceRecordResult>();
+            foreach (var item in items)
+            {
+                try
+                {
+                    results.Add(new SalesforceRecordResult(write(item), true, []));
+                }
+                catch (InMemorySaveException e)
+                {
+                    results.Add(new SalesforceRecordResult(null, false, [new SalesforceError(e.ErrorCode, e.Message)]));
+                }
+            }
+
+            if (allOrNone && results.Any(r => !r.Success))
+            {
+                Org.Restore(snapshot);
+                results = results.Select(r => r.Success ? new SalesforceRecordResult(null, false, [new SalesforceError("ALL_OR_NONE_OPERATION_ROLLED_BACK", "Record rolled back because not all records were valid and the request was using AllOrNone header")]) : r).ToList();
+            }
+
+            return Task.FromResult<IReadOnlyList<SalesforceRecordResult>>(results);
+        }
+    }
+
+    private (IReadOnlyList<SalesforceCompositeSubresponse> Responses, bool Succeeded) Composite(IReadOnlyList<SalesforceCompositeSubrequest> subrequests, bool allOrNone)
+    {
+        lock (Org.Lock)
+        {
+            var snapshot = Org.Snapshot();
+            var results = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+            var responses = new List<SalesforceCompositeSubresponse>();
+            var failed = false;
+            foreach (var request in subrequests)
+            {
+                if (failed && allOrNone)
+                {
+                    responses.Add(Error(request.ReferenceId, 400, "PROCESSING_HALTED", "The transaction was rolled back since another operation in the same transaction failed."));
+                    continue;
+                }
+
+                try
+                {
+                    var (status, body) = Execute(request, results);
+                    if (body is JsonObject result)
+                    {
+                        results[request.ReferenceId] = result;
+                    }
+
+                    responses.Add(new SalesforceCompositeSubresponse(request.ReferenceId, status, body == null ? default : Serialize(body)));
+                }
+                catch (InMemorySaveException e)
+                {
+                    failed = true;
+                    responses.Add(Error(request.ReferenceId, e.Status, e.ErrorCode, e.Message));
+                }
+            }
+
+            if (failed && allOrNone)
+            {
+                Org.Restore(snapshot);
+
+                // The operations before the failure were rolled back too.
+                responses = responses.Select(r => r.IsSuccess
+                        ? Error(r.ReferenceId, 400, "PROCESSING_HALTED", "The transaction was rolled back since another operation in the same transaction failed.")
+                        : r)
+                    .ToList();
+            }
+
+            return (responses, !failed);
+        }
+    }
+
+    private (int Status, JsonNode? Body) Execute(SalesforceCompositeSubrequest request, Dictionary<string, JsonObject> results)
+    {
+        var url = Resolve(request.Url, results);
+        var q = url.IndexOf('?');
+        var query = q >= 0 ? url[(q + 1)..] : null;
+        var path = (q >= 0 ? url[..q] : url).Trim('/');
+        var segments = path.Split('/').Select(Uri.UnescapeDataString).ToArray();
+        if (segments is not ["sobjects", var objectName, ..])
+        {
+            throw new InMemorySaveException(400, "NOT_SUPPORTED", $"The in-memory org doesn't handle '{request.Method} {request.Url}'.");
+        }
+
+        var fields = request.Body == null
+            ? new Dictionary<string, JsonNode?>(StringComparer.OrdinalIgnoreCase)
+            : Resolve(InMemorySalesforceOrg.ToNodes(ToDictionary(request.Body)), results);
+        var ifUnmodifiedSince = request.Headers?.FirstOrDefault(h => string.Equals(h.Key, "If-Unmodified-Since", StringComparison.OrdinalIgnoreCase)).Value;
+
+        switch (request.Method.ToUpperInvariant(), segments.Length)
+        {
+            case ("POST", 2):
+                return (201, new JsonObject { ["id"] = Org.Insert(objectName, fields).Id, ["success"] = true, ["errors"] = new JsonArray() });
+
+            case ("PATCH", 3):
+                Org.Update(objectName, segments[2], fields, ifUnmodifiedSince);
+                return (204, null);
+
+            case ("PATCH", 4):
+            {
+                var (record, created) = Upsert(objectName, segments[2], segments[3], fields, ifUnmodifiedSince);
+                return (created ? 201 : 200, new JsonObject { ["id"] = record.Id, ["success"] = true, ["created"] = created, ["errors"] = new JsonArray() });
+            }
+
+            case ("DELETE", 3):
+                Org.Existing(objectName, segments[2]);
+                Org.Delete(segments[2], ifUnmodifiedSince);
+                return (204, null);
+
+            case ("GET", 3):
+            {
+                var record = Org.Existing(objectName, segments[2]);
+                var names = query?.Split('&').Select(p => p.Split('=', 2)).FirstOrDefault(p => p[0] == "fields")?[1].Split(',').Select(Uri.UnescapeDataString).ToList();
+                return (200, Fields(record, names));
+            }
+
+            default:
+                throw new InMemorySaveException(400, "NOT_SUPPORTED", $"The in-memory org doesn't handle '{request.Method} {request.Url}'.");
+        }
+    }
+
+    private (InMemorySalesforceOrg.Record Record, bool Created) Upsert(
+        string objectName, string externalIdField, string externalIdValue, Dictionary<string, JsonNode?> fields, string? ifUnmodifiedSince)
+    {
+        var matches = Org.RecordsOf(objectName, includeDeleted: false)
+            .Where(r => string.Equals(r[externalIdField]?.ToString(), externalIdValue, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        switch (matches.Count)
+        {
+            case 0:
+                fields[externalIdField] = externalIdValue;
+                return (Org.Insert(objectName, fields), true);
+            case 1:
+                return (Org.Update(objectName, matches[0].Id, fields, ifUnmodifiedSince), false);
+            default:
+                throw new InMemorySaveException(300, "MULTIPLE_CHOICES", $"More than one record has {externalIdField} '{externalIdValue}'.");
+        }
+    }
+
+    private static JsonObject Fields(InMemorySalesforceOrg.Record record, IReadOnlyList<string>? names)
+    {
+        var result = new JsonObject { ["attributes"] = new JsonObject { ["type"] = record.ObjectName } };
+        foreach (var name in names ?? record.Fields.Keys.ToList())
+        {
+            result[name] = record[name]?.DeepClone();
+        }
+
+        result["Id"] ??= record.Id;
+        return result;
+    }
+
+    // @{referenceId.field}: an earlier operation's result in this request.
+    private static string Resolve(string text, Dictionary<string, JsonObject> results)
+        => Reference().Replace(text, m => results.TryGetValue(m.Groups["ref"].Value, out var result) && result[m.Groups["field"].Value] is { } value
+            ? value.ToString()
+            : throw new InMemorySaveException(400, "INVALID_REFERENCE", $"The reference {m.Value} doesn't match an earlier operation's result."));
+
+    private static Dictionary<string, JsonNode?> Resolve(Dictionary<string, JsonNode?> fields, Dictionary<string, JsonObject> results)
+    {
+        foreach (var key in fields.Keys.ToList())
+        {
+            if (fields[key] is JsonValue value && value.GetValueKind() == JsonValueKind.String && value.GetValue<string>() is var text && text.Contains("@{", StringComparison.Ordinal))
+            {
+                fields[key] = Resolve(text, results);
+            }
+        }
+
+        return fields;
+    }
+
+    private static IReadOnlyDictionary<string, object?> ToDictionary(object body)
+        => body as IReadOnlyDictionary<string, object?>
+           ?? JsonSerializer.SerializeToNode(body)?.AsObject().ToDictionary(p => p.Key, p => (object?)p.Value, StringComparer.OrdinalIgnoreCase)
+           ?? new Dictionary<string, object?>();
+
+    private static SalesforceCompositeSubresponse Error(string referenceId, int status, string code, string message)
+        => new(referenceId, status, Serialize(new JsonArray(new JsonObject { ["errorCode"] = code, ["message"] = message })));
+
+    internal static JsonElement Serialize(JsonNode node) => JsonSerializer.SerializeToElement(node);
+
+    [GeneratedRegex(@"^SELECT Id, DeveloperName FROM RecordType WHERE SobjectType = '(?<object>[^']+)'", RegexOptions.IgnoreCase)]
+    private static partial Regex RecordTypeQuery();
+
+    [GeneratedRegex(@"@\{(?<ref>\w+)\.(?<field>\w+)\}")]
+    private static partial Regex Reference();
+}

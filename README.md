@@ -73,6 +73,7 @@ Classes map to objects by name and properties to fields (`Industry`, or `HasSale
 | `Sussman.Salesforce.Analytics` | `Salesforce.Analytics` | The Reports and Dashboards API client: list, create and run reports (with filters, synchronously or asynchronously), and read their rows, groups and totals, or map rows onto your own classes; refresh and read dashboards. |
 | `Sussman.Salesforce.PubSub` | `Salesforce.PubSub` | The Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events, publish Platform Events. |
 | `Sussman.EntityFrameworkCore.Salesforce.PubSub` | `Salesforce.EntityFrameworkCore` | Change Data Capture as typed entity changes: `context.Accounts.SubscribeChangesAsync()`. |
+| `Sussman.EntityFrameworkCore.Salesforce.Testing` | `Salesforce.EntityFrameworkCore.Testing` | An in-memory org for tests: `options.UseSalesforceInMemory(org)` runs the same queries and saves against seeded records. |
 | `Sussman.Aspire.Salesforce` | `Salesforce.Aspire` | The .NET Aspire client integration: `builder.AddSalesforceClient("salesforce")` registers the API clients from the connection string, with a health check, tracing and metrics. |
 | `Sussman.Aspire.EntityFrameworkCore.Salesforce` | `Salesforce.EntityFrameworkCore.Aspire` | The same for the provider: `builder.AddSalesforceDbContext<CrmContext>("salesforce")`. |
 | `Sussman.Aspire.Hosting.Salesforce` | `Salesforce.Aspire.Hosting` | The AppHost resource: `builder.AddSalesforce("salesforce")`, the org's connection as parameters, for projects to reference. |
@@ -831,6 +832,22 @@ result.ThrowIfInvalid();   // or inspect result.Issues
 ```
 
 It describes each mapped object once and reports every issue together. **Errors:** missing objects or fields (including fields the API user can't see), incompatible types, writes to fields Salesforce won't accept on insert, external Ids that aren't External ID fields, and wrong parent or child relationship names (with the right name when it can be found). **Warnings:** non-nullable properties for fields that can be blank, and fields that can't be changed after creation.
+
+## Testing without an org
+
+`Sussman.EntityFrameworkCore.Salesforce.Testing` gives tests an in-memory org: the context runs the same LINQ queries and saves against its records, with Salesforce's semantics (case-insensitive text, null rules, nulls sorted first, Ids such as `001...`, `CreatedDate`/`LastModifiedDate`, all-or-nothing requests, `If-Unmodified-Since` concurrency checks):
+
+```csharp
+var org = new InMemorySalesforceOrg();
+var acme = org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["Industry"] = "Energy" });   // as the REST API stores it
+org.AddValidationRule("Contact", c => c["Email"] is string e && !e.Contains('@') ? "Email isn't valid" : null);
+
+await using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(org).Options);
+// ... the code under test: queries, SaveChanges, ExecuteUpdate/ExecuteDelete, upserts ...
+Assert.Single(org.Records("Contact"));
+```
+
+Queries cover filters, ordering and paging, projections (parent paths, child collections, aggregates and grouping), `Include`, semi-joins, multi-select picklists, date literals (on the org's clock), record types and polymorphic parents. Saves cover composite requests (new parents with children), Composite Graphs, sObject Collections, upserts by external Id and binary content. The org's clock moves a second per write (from a fixed start, if you give one), so a record changed after it was read always fails a concurrency check. What needs an org (raw SOQL with `FromSoql`, SOSL search, the Bulk API, describe and `ValidateSalesforceModelAsync`, Apex, Flows) fails with a `NotSupportedException` saying so: test those against a sandbox.
 
 ## .NET Aspire
 
