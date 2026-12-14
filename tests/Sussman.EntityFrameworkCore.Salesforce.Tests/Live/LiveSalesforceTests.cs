@@ -2166,6 +2166,26 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts.FromListViewAsync("NoSuchView"));
     }
 
+    [LiveFact]
+    public async Task Approvals_fail_clearly_where_no_process_applies()
+    {
+        // The developer org has no approval process: the listing works, and submitting or approving fails as Salesforce says.
+        var created = await CreateAccountAsync("approval");
+        await using var context = CreateContext();
+        var account = await context.Accounts.SingleAsync(a => a.Id == created.Id);
+
+        var processes = await context.Database.GetSalesforceClient().GetApprovalProcessesAsync();
+        output.WriteLine($"approval processes: {string.Join(", ", processes.SelectMany(p => p.Value.Select(v => $"{p.Key}.{v.Name}")))}");
+        if (processes.ContainsKey("Account"))
+        {
+            return;   // an org with Account approvals: not this test's
+        }
+
+        var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => context.SubmitForApprovalAsync(account, "live test"));
+        Assert.Equal("NO_APPLICABLE_PROCESS", refused.ErrorCode);
+        Assert.Contains("no pending approval", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.ApproveAsync(account))).Message);
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

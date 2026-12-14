@@ -87,6 +87,12 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     public Task<SalesforceListViewDescription> DescribeListViewAsync(string objectName, string listViewId, CancellationToken cancellationToken = default)
         => Unsupported<SalesforceListViewDescription>("List views");
 
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>> GetApprovalProcessesAsync(CancellationToken cancellationToken = default)
+        => Unsupported<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>>("Approval processes");
+
+    public Task<IReadOnlyList<SalesforceApprovalResult>> ProcessApprovalsAsync(IReadOnlyList<SalesforceApprovalRequest> requests, CancellationToken cancellationToken = default)
+        => Unsupported<IReadOnlyList<SalesforceApprovalResult>>("Approval processes");
+
     public Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default)
         => Unsupported<SalesforceQueryResult>("Query paging");
 
