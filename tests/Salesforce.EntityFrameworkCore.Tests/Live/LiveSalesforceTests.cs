@@ -1019,13 +1019,15 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         {
             // Narrowed to this run's records, synchronously and as an asynchronous instance.
             var filter = new SalesforceReportFilter("ACCOUNT.NAME", "startsWith", _runName + "-report-");
-            var result = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions { Filters = [filter] });
+            // The rows and their employee counts (a second write) both shown.
+            static bool Complete(SalesforceReportResult r) => r.Rows.Count == 3 && r.RowsAs<ReportRow>().All(x => x.Staff != null);
+            var result = await RunUntilAsync(() => reports.RunReportAsync(reportId, new SalesforceReportRunOptions { Filters = [filter] }), Complete);
             var rows = result.RowsAs<ReportRow>().OrderBy(r => r.AccountName).ToList();
             Assert.Equal(accounts.Select(a => a.Name), rows.Select(r => r.AccountName));
             Assert.Equal([10, 20, 30], rows.Select(r => r.Staff));
             Assert.Equal(3, result.Aggregates[result.AggregateNames.ToList().IndexOf("RowCount")].As<int>());
 
-            var later = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions { Filters = [filter], Asynchronous = true });
+            var later = await RunUntilAsync(() => reports.RunReportAsync(reportId, new SalesforceReportRunOptions { Filters = [filter], Asynchronous = true }), Complete);
             Assert.Equal(3, later.Rows.Count);
             var described = await reports.DescribeReportAsync(reportId);
             Assert.Equal(_runName, described.GetProperty("reportMetadata").GetProperty("name").GetString());
@@ -1097,6 +1099,30 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         public bool IsWon { get; set; }
     }
 
+    /// <summary>
+    /// Runs a report until it shows the records just written, for about 20 seconds (the last run may take longer):
+    /// Salesforce's report engine can lag behind a write by a few seconds. Fails saying so if it never does.
+    /// </summary>
+    private static async Task<T> RunUntilAsync<T>(Func<Task<T>> run, Func<T, bool> ready)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (true)
+        {
+            var result = await run();
+            if (ready(result))
+            {
+                return result;
+            }
+
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("The report didn't show the records just written within 20 seconds (the report engine lags behind writes).");
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2));
+        }
+    }
+
     [LiveFact]
     public async Task Matrix_reports_from_typed_metadata_read_their_cells()
     {
@@ -1124,7 +1150,12 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         });
         try
         {
-            var result = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions { IncludeDetails = false });
+            // All three accounts' industry and type (an update after the insert) shown.
+            static bool Complete(SalesforceReportResult r)
+                => r.Cell(null, null).Aggregates[0].As<int>() == 3
+                   && r.Groupings.Select(g => g.Label).Order().SequenceEqual(["Energy", "Media"])
+                   && r.GroupingsAcross.Select(g => g.Label).Order().SequenceEqual(["Customer - Direct", "Prospect"]);
+            var result = await RunUntilAsync(() => reports.RunReportAsync(reportId, new SalesforceReportRunOptions { IncludeDetails = false }), Complete);
             int Count(string industry, string? type)
                 => result.Cell(result.Groupings.Single(g => g.Label == industry), type == null ? null : result.GroupingsAcross.Single(g => g.Label == type))
                     .Aggregates[0].As<int>();
@@ -1134,7 +1165,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             Assert.Equal(3, result.Cell(null, null).Aggregates[0].As<int>());
 
             // With details: the rows are at the crossings.
-            var detailed = await reports.RunReportAsync(reportId);
+            var detailed = await RunUntilAsync(() => reports.RunReportAsync(reportId), r => Complete(r) && r.Rows.Count == 3);
             Assert.Equal(3, detailed.Rows.Count);
             Assert.Equal(2, detailed.Groupings.Single(g => g.Label == "Energy").Rows.Count);
         }
