@@ -35,6 +35,7 @@ public interface ISalesforceToolingClient
     /// Sends a request to the data API (<c>sobjects/...</c>, <c>query</c>) on the same connection, for the setup objects
     /// that live there (permission sets, field permissions). Relative to <c>/services/data/vXX.X/</c>. The body is sent as
     /// JSON, or as given if it's an <see cref="HttpContent"/> (a multipart deployment), which the call then owns and disposes.
+    /// A response that isn't JSON (e.g. plain text) comes back as a JSON string.
     /// </summary>
     Task<JsonElement?> SendDataAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default);
 }
@@ -168,8 +169,21 @@ public sealed partial class SalesforceToolingClient(HttpClient httpClient) : ISa
             return null;
         }
 
-        using var document = JsonDocument.Parse(text);
-        return document.RootElement.Clone();
+        // Text that isn't JSON (a debug log's body, ...) comes back as a JSON string: by its type, or if it doesn't parse.
+        if (response.Content.Headers.ContentType?.MediaType is { } mediaType && !mediaType.Contains("json", StringComparison.OrdinalIgnoreCase))
+        {
+            return JsonSerializer.SerializeToElement(text, AsWritten.Info<string>());
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException) when (response.Content.Headers.ContentType == null)
+        {
+            return JsonSerializer.SerializeToElement(text, AsWritten.Info<string>());
+        }
     }
 
     /// <summary>Field names as written (<c>FullName</c>, <c>Metadata</c>): no camel-casing.</summary>

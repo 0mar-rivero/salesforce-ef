@@ -2282,6 +2282,49 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
     }
 
+    [LiveFact]
+    public async Task Debug_logs_are_turned_on_read_and_deleted()
+    {
+        await using var services = LiveSettings.CreateServices();
+        var tooling = services.GetRequiredService<Sussman.Salesforce.Tooling.ISalesforceToolingClient>();
+        var flag = await tooling.StartDebugLogsAsync(duration: TimeSpan.FromMinutes(5));
+        try
+        {
+            // Starting again (as another session would) updates the same flag.
+            Assert.Equal(flag.Id, (await tooling.StartDebugLogsAsync(duration: TimeSpan.FromMinutes(5))).Id);
+
+            // Anonymous Apex (nothing stored in the org) logs a marker.
+            var started = DateTimeOffset.UtcNow.AddMinutes(-1);
+            var marker = $"{_runName}-marker";
+            var executed = await tooling.ExecuteAnonymousAsync($"System.debug('{marker}');");
+            Assert.True(executed.Success, executed.CompileProblem ?? executed.ExceptionMessage);
+
+            // Until the anonymous Apex's log is there (the API user's other requests are logged too).
+            IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceDebugLog> logs = [];
+            var found = false;
+            for (var attempt = 0; attempt < 15 && !found; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2));
+                logs = await tooling.GetDebugLogsAsync(flag.UserId, since: started);
+                foreach (var log in logs.Where(l => l.Operation?.Contains("executeAnonymous", StringComparison.OrdinalIgnoreCase) == true))
+                {
+                    found |= (await tooling.ReadDebugLogAsync(log.Id)).Contains(marker, StringComparison.Ordinal);
+                }
+            }
+
+            output.WriteLine($"{logs.Count} logs: {string.Join(", ", logs.Select(l => $"{l.Operation} {l.Status} {l.Length}b"))}");
+            Assert.True(found, "The anonymous Apex's log, with its marker, wasn't found.");
+            await tooling.DeleteDebugLogsAsync(logs.Select(l => l.Id).ToList());
+            Assert.Empty((await tooling.GetDebugLogsAsync(flag.UserId, since: started)).Where(l => logs.Any(d => d.Id == l.Id)));
+        }
+        finally
+        {
+            await tooling.StopDebugLogsAsync(flag.UserId);
+        }
+
+        Assert.Empty(await tooling.QueryAsync($"SELECT Id FROM TraceFlag WHERE TracedEntityId = '{flag.UserId}' AND LogType = 'USER_DEBUG'"));
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();
