@@ -81,10 +81,38 @@ public class SalesforceRollupTests
     [Fact]
     public void Grouping_works_without_subtotals_too()
     {
+        // Salesforce takes GROUPING with a plain GROUP BY (verified against an org): 0 in every row.
         using var context = CreateContext();
 
         Assert.Equal("SELECT Industry g0, GROUPING(Industry) a1 FROM Account GROUP BY Industry",
             context.Accounts.GroupBy(a => a.Industry).Select(g => new { g.Key, Total = EF.Functions.Grouping(g.Key) }).ToQueryString());
+    }
+
+    [Fact]
+    public async Task A_non_nullable_key_reads_as_its_default_in_subtotal_rows_and_a_nullable_one_as_null()
+    {
+        await using var context = CreateContext();
+        // The rows' g0 are null (the subtotals), "Energy" and "Media": read as years, that's 0 or null.
+        _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_ => JsonSerializer.Deserialize<SalesforceQueryResult>("""
+            {"totalSize":2,"done":true,"records":[{"g0":null,"a1":4},{"g0":2026,"a1":4}]}
+            """)!);
+
+        var years = await context.Accounts.GroupBy(a => EF.Functions.Rollup(a.CreatedDate.Year)).Select(g => new { g.Key, Count = g.Count() }).ToListAsync();
+        var nullable = await context.Accounts.GroupBy(a => EF.Functions.Rollup((int?)a.CreatedDate.Year)).Select(g => new { g.Key, Count = g.Count() }).ToListAsync();
+
+        Assert.Equal([0, 2026], years.Select(y => y.Key));
+        Assert.Equal([null, 2026], nullable.Select(y => y.Key));
+        Assert.Equal("SELECT CALENDAR_YEAR(CreatedDate) g0, COUNT(Id) a1 FROM Account GROUP BY ROLLUP(CALENDAR_YEAR(CreatedDate))", _soql[1]);
+    }
+
+    [Fact]
+    public void A_field_twice_in_the_key_is_grouped_once()
+    {
+        using var context = CreateContext();
+
+        Assert.StartsWith("SELECT Industry g0, COUNT(Id) a1 FROM Account GROUP BY ROLLUP(Industry)",
+            context.Accounts.GroupBy(a => EF.Functions.Rollup(new { a.Industry, Again = a.Industry }))
+                .Select(g => new { g.Key.Industry, g.Key.Again, Count = g.Count() }).ToQueryString());
     }
 
     [Fact]

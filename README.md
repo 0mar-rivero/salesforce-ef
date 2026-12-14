@@ -405,7 +405,7 @@ Supported LINQ, translated to SOQL:
 | `o.Amount > EF.Functions.Currency("USD", 5000)` | `Amount > USD5000`: compared after converting to each record's currency (multi-currency orgs) |
 | `Sum`, `Min`, `Max`, `Average` | `SELECT SUM(Amount) ...` |
 | `GroupBy(...).Select(g => new { g.Key, Count = g.Count(), Total = g.Sum(...) })` | `GROUP BY`; a `Where`/`OrderBy` after the `Select` becomes `HAVING` / `ORDER BY COUNT(Id)` |
-| `GroupBy(a => EF.Functions.Rollup(new { a.Industry, a.Type }))`, `EF.Functions.Cube(...)` | `GROUP BY ROLLUP(Industry, Type)` / `CUBE(...)`: the groups plus subtotal rows (up to 3 fields), in which the rolled-up fields are null; `EF.Functions.Grouping(g.Key.Industry)` in the `Select` (`GROUPING(Industry)`) is true in the rows that subtotal over it, telling them from a group whose value is null |
+| `GroupBy(a => EF.Functions.Rollup(new { a.Industry, a.Type }))`, `EF.Functions.Cube(...)` | `GROUP BY ROLLUP(Industry, Type)` / `CUBE(...)`: the groups plus subtotal rows (up to 3 fields), in which the rolled-up fields are null (a non-nullable key, e.g. `a.CreatedDate.Year`, reads as its default there: write `(int?)a.CreatedDate.Year` to see the null); `EF.Functions.Grouping(g.Key.Industry)` in the `Select` (`GROUPING(Industry)`) is true in the rows that subtotal over it, telling them from a group whose value is null |
 | `.Year`, `.Month`, `.Day`, `.DayOfYear`, `.Hour`, `.Date` of date fields | `CALENDAR_YEAR(CreatedDate)`, ..., `DAY_ONLY(CreatedDate)` (UTC) |
 | `EF.Functions.ConvertTimezone(o.CreatedDate).Hour` (any date part) | `HOUR_IN_DAY(convertTimezone(CreatedDate))`: in the user's time zone |
 | `EF.Functions.DateLiteral("LAST_N_DAYS:30")` | the date literal; wrap in `DateOnly.FromDateTime(...)` for `DateOnly` properties |
