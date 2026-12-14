@@ -115,7 +115,7 @@ public static class SalesforceChangeDataCaptureExtensions
     {
         var entityType = set.EntityType;
         await using var scope = PubSubScope(set);
-        var pubSub = scope.ServiceProvider.GetRequiredService<ISalesforcePubSubClient>();
+        var pubSub = PubSubClient(set, scope);
         await foreach (var e in subscribe(pubSub, cancellationToken).ConfigureAwait(false))
         {
             if (e.ChangeEventHeader is { } header)
@@ -132,24 +132,37 @@ public static class SalesforceChangeDataCaptureExtensions
     internal static AsyncServiceScope PubSubScope<TEntity>(DbSet<TEntity> set)
         where TEntity : class
     {
-        var applicationServices = set.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
+        var options = set.GetService<IDbContextOptions>();
+        var applicationServices = options.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider;
+        var key = options.FindExtension<Salesforce.EntityFrameworkCore.Infrastructure.Internal.SalesforceOptionsExtension>()?.ConnectionKey;
         if (applicationServices?.GetService<IServiceScopeFactory>() is not { } scopes)
         {
-            throw MissingClient();
+            throw MissingClient(key);
         }
 
         var scope = scopes.CreateAsyncScope();
-        if (scope.ServiceProvider.GetService<ISalesforcePubSubClient>() == null)
+        if (PubSubClient(scope.ServiceProvider, key) == null)
         {
             scope.Dispose();
-            throw MissingClient();
+            throw MissingClient(key);
         }
 
         return scope;
 
-        static InvalidOperationException MissingClient() => new(
-            "The Pub/Sub API needs its client: register it with services.AddSalesforce().AddPubSubClient(), and the context with AddDbContext.");
+        static InvalidOperationException MissingClient(object? key) => new(key != null
+            ? $"The Pub/Sub API needs the connection's client: register it with services.AddKeyedSalesforce(\"{key}\", ...).AddPubSubClient(), and the context with AddDbContext."
+            : "The Pub/Sub API needs its client: register it with services.AddSalesforce().AddPubSubClient(), and the context with AddDbContext.");
     }
+
+    /// <summary>The Pub/Sub client of the context's connection (<c>UseConnection(key)</c>), or the default one.</summary>
+    internal static ISalesforcePubSubClient? PubSubClient(IServiceProvider services, object? key)
+        => key != null ? services.GetKeyedService<ISalesforcePubSubClient>(key) : services.GetService<ISalesforcePubSubClient>();
+
+    /// <summary>The Pub/Sub client of the context's connection, from a scope of <see cref="PubSubScope{TEntity}"/>.</summary>
+    internal static ISalesforcePubSubClient PubSubClient<TEntity>(DbSet<TEntity> set, AsyncServiceScope scope)
+        where TEntity : class
+        => PubSubClient(scope.ServiceProvider,
+               set.GetService<IDbContextOptions>().FindExtension<Salesforce.EntityFrameworkCore.Infrastructure.Internal.SalesforceOptionsExtension>()?.ConnectionKey)!;
 
     /// <summary>
     /// A new entity with the given fields' values (by field name, as Pub/Sub delivers them: dates as days, date/times as

@@ -167,22 +167,31 @@ public sealed class SalesforceClientMetrics : IDisposable
     private readonly Meter _meter;
     private readonly bool _ownsMeter;
     private readonly Histogram<double> _duration;
+    private readonly KeyValuePair<string, object?>[] _connectionTags;
 
     public SalesforceClientMetrics(SalesforceApiLimits limits, IMeterFactory? meterFactory = null)
+        : this(limits, meterFactory, null)
     {
+    }
+
+    /// <param name="connection">A keyed connection's key: its meter and measurements are tagged <c>salesforce.connection</c>.</param>
+    internal SalesforceClientMetrics(SalesforceApiLimits limits, IMeterFactory? meterFactory, string? connection)
+    {
+        _connectionTags = connection == null ? [] : [new("salesforce.connection", connection)];
+        var meterOptions = new MeterOptions(SalesforceTelemetry.MeterName) { Tags = _connectionTags };
         _ownsMeter = meterFactory == null;
-        _meter = meterFactory?.Create(SalesforceTelemetry.MeterName) ?? new Meter(SalesforceTelemetry.MeterName);
+        _meter = meterFactory?.Create(meterOptions) ?? new Meter(meterOptions);
 
         _duration = _meter.CreateHistogram<double>(
             "salesforce.client.request.duration", "s", "Duration of Salesforce API requests, retries included.");
 
         _meter.CreateObservableGauge(
             "salesforce.client.api.usage",
-            () => limits.Used is { } used ? [new Measurement<int>(used)] : Array.Empty<Measurement<int>>(),
+            () => limits.Used is { } used ? [new Measurement<int>(used, _connectionTags)] : Array.Empty<Measurement<int>>(),
             "{request}", "The org's API requests in the last 24 hours, as last reported by Salesforce.");
         _meter.CreateObservableGauge(
             "salesforce.client.api.limit",
-            () => limits.Max is { } max ? [new Measurement<int>(max)] : Array.Empty<Measurement<int>>(),
+            () => limits.Max is { } max ? [new Measurement<int>(max, _connectionTags)] : Array.Empty<Measurement<int>>(),
             "{request}", "The org's daily API request limit, as last reported by Salesforce.");
     }
 
@@ -193,7 +202,7 @@ public sealed class SalesforceClientMetrics : IDisposable
             return;
         }
 
-        var tags = new TagList { { "db.operation.name", operation } };
+        var tags = new TagList(_connectionTags) { { "db.operation.name", operation } };
         if (status != null)
         {
             tags.Add("http.response.status_code", status);

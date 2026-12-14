@@ -34,11 +34,12 @@ public static class SalesforceDbContextAspireExtensions
         if (SalesforceAspireExtensions.IsAnotherThanTheDefault(builder.Services, connectionName))
         {
             builder.AddKeyedSalesforceClient(connectionName, configureSettings).AddBulkClient();
+            var key = SalesforceAspireExtensions.KeyedName(builder.Services, connectionName) ?? connectionName;
             builder.Services.AddDbContext<TContext>(options =>
             {
                 options.UseSalesforce(salesforce =>
                 {
-                    salesforce.UseConnection(connectionName);
+                    salesforce.UseConnection(key);
                     configureSalesforce?.Invoke(salesforce);
                 });
                 configureDbContextOptions?.Invoke(options);

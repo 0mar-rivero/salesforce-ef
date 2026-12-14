@@ -185,6 +185,13 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
                 + "drop it, or the configuration or client passed to UseSalesforce.");
         }
 
+        if (ConnectionKey != null && BulkClient != null)
+        {
+            throw new InvalidOperationException(
+                $"UseConnection(\"{ConnectionKey}\") uses the connection's own Bulk API client, so UseBulkClient(...) would send bulk saves elsewhere: "
+                + $"drop it, and add the bulk client to the connection (AddKeyedSalesforce(\"{ConnectionKey}\", ...).AddBulkClient()).");
+        }
+
         if (Config != null && !Uri.TryCreate(Config.DomainUrl, UriKind.Absolute, out _))
         {
             throw new InvalidOperationException(

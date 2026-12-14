@@ -22,6 +22,7 @@
     <InternalsVisibleTo Include="Salesforce.Tooling" />
     <InternalsVisibleTo Include="Salesforce.Analytics" />
     <InternalsVisibleTo Include="Salesforce.PubSub" />
+    <InternalsVisibleTo Include="Salesforce.Aspire" />
     <InternalsVisibleTo Include="Salesforce.Tests" />
     <InternalsVisibleTo Include="Salesforce.EntityFrameworkCore" />
   </ItemGroup>

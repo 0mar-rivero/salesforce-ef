@@ -133,18 +133,66 @@ public class KeyedConnectionTests
     }
 
     [Fact]
-    public async Task The_connection_is_disposed_with_the_app()
+    public async Task The_connection_is_hosted_per_app_provider_and_disposed_with_it()
     {
-        var services = BuildServices();
-        await using (var scope = services.CreateAsyncScope())
+        var collection = new ServiceCollection();
+        collection.AddKeyedSalesforceClient("eu", c => Configure(c, "eu.my.salesforce.com"))
+            .Services.ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new StubHandler(Respond)));
+        var first = collection.BuildServiceProvider();
+        await using var second = collection.BuildServiceProvider();
+
+        var host = first.GetRequiredKeyedService<SalesforceKeyedConnectionHost>("eu");
+        await using (var scope = first.CreateAsyncScope())
         {
             await scope.ServiceProvider.GetRequiredKeyedService<ISalesforceClient>("eu").ExecuteSoqlAsync("SELECT Name FROM Account");
         }
 
-        var connection = services.GetRequiredKeyedService<SalesforceKeyedConnection>("eu");
-        await services.DisposeAsync();
+        await first.DisposeAsync();
+        Assert.Throws<ObjectDisposedException>(() => host.Services);
 
-        Assert.Throws<ObjectDisposedException>(() => connection.Provider(services));
+        // Another provider of the same services (e.g. a second test host) has a connection of its own.
+        await using var other = second.CreateAsyncScope();
+        await other.ServiceProvider.GetRequiredKeyedService<ISalesforceClient>("eu").ExecuteSoqlAsync("SELECT Name FROM Account");
+    }
+
+    [Fact]
+    public async Task Each_connection_s_metrics_are_tagged_with_its_key()
+    {
+        await using var services = BuildServices(s => s.AddMetrics());
+        var usage = new List<(int Value, string? Connection)>();
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Name == "salesforce.client.api.usage")
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<int>((_, value, tags, _) =>
+        {
+            string? connection = null;
+            foreach (var tag in tags)
+            {
+                connection = tag.Key == "salesforce.connection" ? tag.Value as string : connection;
+            }
+
+            usage.Add((value, connection));
+        });
+        listener.Start();
+
+        await using (var scope = services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<ISalesforceClient>().ExecuteSoqlAsync("SELECT Name FROM Account");
+            await scope.ServiceProvider.GetRequiredKeyedService<ISalesforceClient>("eu").ExecuteSoqlAsync("SELECT Name FROM Account");
+        }
+
+        // The connections' metrics exist once used (their providers are built on first use).
+        services.GetRequiredService<SalesforceClientMetrics>();
+        services.GetRequiredKeyedService<SalesforceKeyedConnectionHost>("eu").Services.GetRequiredService<SalesforceClientMetrics>();
+        listener.RecordObservableInstruments();
+
+        Assert.Contains((20, (string?)null), usage);
+        Assert.Contains((10, "eu"), usage);
     }
 
     private sealed class FixedUser(string name) : ISalesforceUserContext

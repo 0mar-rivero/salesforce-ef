@@ -72,7 +72,7 @@ public static class SalesforcePlatformEventExtensions
     {
         var entityType = set.EntityType;
         await using var scope = SalesforceChangeDataCaptureExtensions.PubSubScope(set);
-        var pubSub = scope.ServiceProvider.GetRequiredService<ISalesforcePubSubClient>();
+        var pubSub = SalesforceChangeDataCaptureExtensions.PubSubClient(set, scope);
         await foreach (var e in subscribe(pubSub, cancellationToken).ConfigureAwait(false))
         {
             yield return new SalesforceEventMessage<TEntity>(SalesforceChangeDataCaptureExtensions.ReadEntity<TEntity>(entityType, e.Fields), e);
@@ -103,7 +103,7 @@ public static class SalesforcePlatformEventExtensions
         }
 
         await using var scope = SalesforceChangeDataCaptureExtensions.PubSubScope(set);
-        return await scope.ServiceProvider.GetRequiredService<ISalesforcePubSubClient>()
+        return await SalesforceChangeDataCaptureExtensions.PubSubClient(set, scope)
             .PublishAsync(topic, payloads, cancellationToken).ConfigureAwait(false);
     }
 

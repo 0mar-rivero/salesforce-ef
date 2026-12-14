@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Salesforce.Bulk;
 using Salesforce.EntityFrameworkCore.Aspire;
+using NSubstitute;
 using Salesforce.Rest;
 
 namespace Salesforce.EntityFrameworkCore.Tests;
@@ -103,6 +104,82 @@ public class SalesforceKeyedConnectionTests
         Assert.Equal(["salesforce", "salesforce-eu"],
             host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckServiceOptions>>()
                 .Value.Registrations.Select(r => r.Name).Order());
+    }
+
+    [Fact]
+    public async Task Pub_Sub_goes_through_the_context_s_connection()
+    {
+        var eu = NSubstitute.Substitute.For<Salesforce.PubSub.ISalesforcePubSubClient>();
+        var us = NSubstitute.Substitute.For<Salesforce.PubSub.ISalesforcePubSubClient>();
+        await using var provider = new ServiceCollection()
+            .AddScoped(_ => us)
+            .AddKeyedScoped("eu", (_, _) => eu)
+            .AddKeyedScoped("eu", (_, _) => NSubstitute.Substitute.For<ISalesforceClient>())
+            .AddDbContext<EventContext>(o => o.UseSalesforce(s => s.UseConnection("eu")))
+            .BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+
+        await scope.ServiceProvider.GetRequiredService<EventContext>().Shipments.PublishAsync([new Shipped { Number = "1" }]);
+
+        await eu.ReceivedWithAnyArgs(1).PublishAsync(default!, default!, default);
+        await us.DidNotReceiveWithAnyArgs().PublishAsync(default!, default!, default);
+    }
+
+    [Fact]
+    public void A_bulk_client_of_its_own_beside_a_connection_is_refused()
+    {
+        var options = new DbContextOptionsBuilder<EuContext>()
+            .UseSalesforce(s => s.UseConnection("eu").UseBulkClient(NSubstitute.Substitute.For<ISalesforceBulkClient>())).Options;
+
+        Assert.Contains("uses the connection's own Bulk API client", Assert.Throws<InvalidOperationException>(() => new EuContext(options).Accounts.ToQueryString()).Message);
+    }
+
+    [Fact]
+    public void Aspire_names_are_case_insensitive_and_a_check_added_by_the_app_is_kept_once()
+    {
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:us"] = "DomainUrl=https://us.my.salesforce.com;ClientId=key;ClientSecret=secret",
+            ["ConnectionStrings:Eu"] = "DomainUrl=https://eu.my.salesforce.com;ClientId=key;ClientSecret=secret"
+        });
+
+        builder.AddSalesforceDbContext<UsContext>("us");
+        builder.AddSalesforceDbContext<EuContext>("Eu");
+        builder.Services.AddHealthChecks().AddSalesforce("Eu", "salesforce-Eu");
+        builder.AddSalesforceDbContext<OtherEuContext>("eu");
+        using var host = builder.Build();
+        using var scope = host.Services.CreateScope();
+
+        // The third context is over the same connection, as it was registered ("Eu").
+        Assert.Equal("SELECT Id, Name FROM Account", scope.ServiceProvider.GetRequiredService<OtherEuContext>().Accounts.ToQueryString());
+        Assert.Equal("https://eu.my.salesforce.com", host.Services.GetRequiredKeyedService<Configuration.SalesforceConfig>("Eu").DomainUrl);
+        Assert.Equal(["salesforce", "salesforce-Eu"],
+            host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckServiceOptions>>()
+                .Value.Registrations.Select(r => r.Name).Order());
+    }
+
+    private class EventContext(DbContextOptions<EventContext> options) : DbContext(options)
+    {
+        public DbSet<Shipped> Shipments => Set<Shipped>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Shipped>(b =>
+            {
+                b.ToSalesforceObject("Order_Shipped__e");
+                b.Property(e => e.Number).HasSalesforceFieldName("Order_Number__c");
+            });
+    }
+
+    private class Shipped
+    {
+        public string? Id { get; set; }
+        public string? Number { get; set; }
+    }
+
+    private class OtherEuContext(DbContextOptions<OtherEuContext> options) : DbContext(options)
+    {
+        public DbSet<Account> Accounts => Set<Account>();
     }
 
     private class UsContext(DbContextOptions<UsContext> options) : DbContext(options)

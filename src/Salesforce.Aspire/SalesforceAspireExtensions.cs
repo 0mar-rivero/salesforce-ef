@@ -74,15 +74,7 @@ public static class SalesforceAspireExtensions
         if (!settings.DisableHealthChecks)
         {
             builder.Services.AddHealthChecks().AddSalesforce();
-
-            // An app that added the check itself already (AddHealthChecks().AddSalesforce()) keeps one: names must be unique.
-            builder.Services.PostConfigure<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckServiceOptions>(options =>
-            {
-                foreach (var duplicate in options.Registrations.Where(r => r.Name == "salesforce").Skip(1).ToList())
-                {
-                    options.Registrations.Remove(duplicate);
-                }
-            });
+            RemoveDuplicateHealthChecks(builder.Services, "salesforce");
         }
 
         if (!settings.DisableTracing)
@@ -114,10 +106,11 @@ public static class SalesforceAspireExtensions
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionName);
 
-        if (builder.Services.Any(d => d.ImplementationInstance is KeyedRegistration registered
-                                      && string.Equals(registered.ConnectionName, connectionName, StringComparison.OrdinalIgnoreCase)))
+        // Registered already (another context over it): the same connection, under the name it was registered with.
+        if (KeyedName(builder.Services, connectionName) is { } registeredName
+            && builder.Services.FindKeyedSalesforce(registeredName) is { } existing)
         {
-            return builder.Services.AddKeyedSalesforce(connectionName, _ => { });
+            return new SalesforceBuilder(existing.Services, builder.Services, existing);
         }
 
         var settings = new SalesforceClientSettings();
@@ -149,7 +142,9 @@ public static class SalesforceAspireExtensions
 
         if (!settings.DisableHealthChecks)
         {
-            builder.Services.AddHealthChecks().AddSalesforce(connectionName, $"salesforce-{connectionName}");
+            var name = $"salesforce-{connectionName}";
+            builder.Services.AddHealthChecks().AddSalesforce(connectionName, name);
+            RemoveDuplicateHealthChecks(builder.Services, name);
         }
 
         if (!settings.DisableTracing)
@@ -164,6 +159,21 @@ public static class SalesforceAspireExtensions
 
         return salesforce;
     }
+
+    /// <summary>The name a keyed connection was registered with (names are case-insensitive, as connection strings), or null.</summary>
+    internal static string? KeyedName(IServiceCollection services, string connectionName)
+        => services.Select(d => d.ImplementationInstance).OfType<KeyedRegistration>()
+            .FirstOrDefault(r => string.Equals(r.ConnectionName, connectionName, StringComparison.OrdinalIgnoreCase))?.ConnectionName;
+
+    /// <summary>An app that added a check of the same name itself already keeps one: names must be unique.</summary>
+    private static void RemoveDuplicateHealthChecks(IServiceCollection services, string name)
+        => services.PostConfigure<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckServiceOptions>(options =>
+        {
+            foreach (var duplicate in options.Registrations.Where(r => r.Name == name).Skip(1).ToList())
+            {
+                options.Registrations.Remove(duplicate);
+            }
+        });
 
     /// <summary>
     /// Whether the app's default connection is another one than <paramref name="connectionName"/>, so that one goes

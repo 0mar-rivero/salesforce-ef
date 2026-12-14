@@ -85,7 +85,7 @@ public static class SalesforceHealthCheckBuilderExtensions
                 name,
                 sp =>
                 {
-                    var services = connection.Provider(sp);
+                    var services = sp.GetRequiredKeyedService<SalesforceKeyedConnectionHost>(connection.Key).Services;
                     return new SalesforceHealthCheck(
                         new SalesforceClient(services.GetRequiredService<IHttpClientFactory>().CreateClient(SalesforceBuilder.HttpClientName<ISalesforceClient>())),
                         services.GetRequiredService<IOptions<SalesforceConfig>>());
