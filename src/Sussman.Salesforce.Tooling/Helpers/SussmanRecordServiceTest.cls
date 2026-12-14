@@ -12,13 +12,19 @@ private class SussmanRecordServiceTest {
         return RestContext.response.responseBody.toString();
     }
 
+    private static String ok(String path, String body) {
+        String response = post(path, body);
+        System.assert(RestContext.response.statusCode == null || RestContext.response.statusCode == 200, response);
+        return response;
+    }
+
     @IsTest
     static void convertsLeads() {
         Lead lead = new Lead(LastName = 'Sussman Test', Company = 'Sussman Test Co ' + Crypto.getRandomInteger());
         insert lead;
 
         List<SussmanRecordService.ConvertResult> results = (List<SussmanRecordService.ConvertResult>) JSON.deserialize(
-            post('leads/convert', '[{"leadId":"' + lead.Id + '"}]'), List<SussmanRecordService.ConvertResult>.class);
+            ok('leads/convert', '[{"leadId":"' + lead.Id + '"}]'), List<SussmanRecordService.ConvertResult>.class);
 
         System.assert(results[0].success, JSON.serialize(results[0].errors));
         System.assertNotEquals(null, results[0].accountId);
@@ -33,7 +39,7 @@ private class SussmanRecordServiceTest {
         insert new Contact(LastName = 'Sussman Child', AccountId = duplicate.Id);
 
         SussmanRecordService.MergeResult result = (SussmanRecordService.MergeResult) JSON.deserialize(
-            post('merge', '{"masterId":"' + master.Id + '","duplicateIds":["' + duplicate.Id + '"]}'), SussmanRecordService.MergeResult.class);
+            ok('merge', '{"masterId":"' + master.Id + '","duplicateIds":["' + duplicate.Id + '"]}'), SussmanRecordService.MergeResult.class);
 
         System.assert(result.success, JSON.serialize(result.errors));
         System.assertEquals(1, [SELECT COUNT() FROM Contact WHERE AccountId = :master.Id]);

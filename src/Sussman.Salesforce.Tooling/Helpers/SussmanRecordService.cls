@@ -105,16 +105,26 @@ global with sharing class SussmanRecordService {
         MergeResult result = new MergeResult();
         result.masterId = r.masterId;
         SObject master = r.masterId.getSObjectType().newSObject(r.masterId);
-        Database.MergeResult merged = Database.merge(master, r.duplicateIds, false);
-        result.success = merged.isSuccess();
-        result.mergedIds = merged.getMergedRecordIds();
-        result.updatedRelatedIds = merged.getUpdatedRelatedIds();
-        result.errors = errors(merged.getErrors());
+        result.success = true;
+        result.mergedIds = new List<Id>();
+        result.updatedRelatedIds = new List<Id>();
+        result.errors = new List<Error>();
+        // One result per duplicate.
+        for (Database.MergeResult merged : Database.merge(master, r.duplicateIds, false)) {
+            result.success &= merged.isSuccess();
+            // Lists Salesforce leaves null when there's nothing in them.
+            if (merged.getMergedRecordIds() != null) { result.mergedIds.addAll(merged.getMergedRecordIds()); }
+            if (merged.getUpdatedRelatedIds() != null) { result.updatedRelatedIds.addAll(merged.getUpdatedRelatedIds()); }
+            result.errors.addAll(errors(merged.getErrors()));
+        }
         return result;
     }
 
     private static List<Error> errors(List<Database.Error> failures) {
         List<Error> errors = new List<Error>();
+        if (failures == null) {
+            return errors;
+        }
         for (Database.Error failure : failures) {
             Error error = new Error();
             error.statusCode = String.valueOf(failure.getStatusCode());
