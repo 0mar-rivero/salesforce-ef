@@ -1725,6 +1725,38 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.True(await context.Accounts.AnyAsync(a => a.Id == account.Id && EF.Functions.ToLabel(a.Industry) == row.Label));
     }
 
+    [LiveFact]
+    public async Task Rollup_and_cube_return_subtotals()
+    {
+        await using var context = new LabelContext(new DbContextOptionsBuilder<LabelContext>()
+            .UseSalesforce(LiveSettings.CreateConfig())
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+        var name = $"{_runName}-rollup";
+        var accounts = new[] { "Energy", "Energy", "Media" }.Select(i => new LabeledAccount { Name = name, Industry = i, AnnualRevenue = 100 }).ToList();
+        context.Accounts.AddRange(accounts);
+        await context.SaveChangesAsync();
+        _createdIds.AddRange(accounts.Select(a => a.Id));
+
+        var rows = await context.Accounts
+            .Where(a => a.Name == name)
+            .GroupBy(a => EF.Functions.Rollup(a.Industry))
+            .Select(g => new { Industry = g.Key, Count = g.Count(), Revenue = g.Sum(a => a.AnnualRevenue), IsTotal = EF.Functions.Grouping(g.Key) })
+            .ToListAsync();
+
+        Assert.Equal([("Energy", 2, false), ("Media", 1, false), (null, 3, true)],
+            rows.OrderBy(r => r.IsTotal).ThenBy(r => r.Industry).Select(r => (r.Industry, r.Count, r.IsTotal)));
+        Assert.Equal(300, rows.Single(r => r.IsTotal).Revenue);
+
+        var cube = await context.Accounts
+            .Where(a => a.Name == name)
+            .GroupBy(a => EF.Functions.Cube(new { a.Industry, a.Name }))
+            .Select(g => new { g.Key.Industry, Count = g.Count(), AllIndustries = EF.Functions.Grouping(g.Key.Industry), AllNames = EF.Functions.Grouping(g.Key.Name) })
+            .ToListAsync();
+        Assert.Equal(3, cube.Single(r => r.AllIndustries && r.AllNames).Count);
+        Assert.Equal(3, cube.Single(r => r.AllIndustries && !r.AllNames).Count);
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

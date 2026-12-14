@@ -73,9 +73,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         {
             if (soql.IsAggregate)
             {
-                var groups = soql.GroupBy.Count == 0
-                    ? [rows]
-                    : rows.GroupBy(r => new GroupKey(soql.GroupBy.Select(f => Value(f, soql, r, null)).ToArray())).Select(g => g.ToList()).ToList();
+                var groups = soql.GroupBy.Count == 0 ? [rows] : Groups(soql, rows);
                 var results = groups
                     .Where(g => soql.Having == null || Test(soql.Having, soql, g.FirstOrDefault(), g))
                     .Select(g => (Row: g.FirstOrDefault(), Group: (List<Record>?)g))
@@ -85,6 +83,43 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
             var ordered = Order(rows.Select(r => (Row: (Record?)r, Group: (List<Record>?)null)).ToList(), soql);
             return Page(ordered, soql).Select(r => Serialize(soql, r.Row, null)).ToList();
+        }
+
+        /// <summary>
+        /// The groups of <c>GROUP BY</c>; with <c>ROLLUP</c>, also the subtotals over the last fields, then the first ones;
+        /// with <c>CUBE</c>, over every combination of them (a <see cref="Subtotal"/>, whose rolled-up fields read as null).
+        /// </summary>
+        private List<List<Record>> Groups(SoqlExpression soql, List<Record> rows)
+        {
+            var fields = soql.GroupBy;
+            var all = Enumerable.Range(0, fields.Count).ToArray();
+            IEnumerable<int[]> sets = soql.GroupByModifier switch
+            {
+                "ROLLUP" => Enumerable.Range(0, fields.Count + 1).Select(n => all[..(fields.Count - n)]),
+                "CUBE" => Enumerable.Range(0, 1 << fields.Count)
+                    .Select(mask => all.Where(i => (mask & (1 << i)) == 0).ToArray())
+                    .OrderByDescending(kept => kept.Length),
+                _ => [all]
+            };
+
+            return sets.SelectMany(kept =>
+            {
+                var rolledUp = all.Except(kept).Select(i => fields[i].Expression).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (kept.Length == 0)
+                {
+                    return rows.Count == 0 ? [] : new List<List<Record>> { new Subtotal(rows, rolledUp) };
+                }
+
+                return rows.GroupBy(r => new GroupKey(kept.Select(i => Value(fields[i], soql, r, null)).ToArray()))
+                    .Select(g => rolledUp.Count == 0 ? g.ToList() : new Subtotal(g, rolledUp))
+                    .ToList();
+            }).ToList();
+        }
+
+        /// <summary>A subtotal row's records, and the grouped fields it rolls up (null in it, GROUPING 1).</summary>
+        private sealed class Subtotal(IEnumerable<Record> rows, HashSet<string> rolledUp) : List<Record>(rows)
+        {
+            public HashSet<string> RolledUp { get; } = rolledUp;
         }
 
         private IEnumerable<T> Page<T>(IEnumerable<T> rows, SoqlExpression soql)
@@ -313,6 +348,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 var values = (group ?? []).Select(r => Value(plain, soql, r, null)).Where(v => v != null).ToList();
                 return field.Function?.ToUpperInvariant() switch
                 {
+                    "GROUPING" => group is Subtotal subtotal && subtotal.RolledUp.Contains(plain.Expression) ? 1 : 0,
                     "COUNT" => values.Count,
                     "COUNT_DISTINCT" => values.Distinct(new ValueComparer()).Count(),
                     "SUM" => values.Count == 0 ? null : values.Sum(v => Convert.ToDecimal(v, CultureInfo.InvariantCulture)),
@@ -323,7 +359,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 };
             }
 
-            if (row == null || field.Subquery != null)
+            if (row == null || field.Subquery != null || (group is Subtotal rolled && rolled.RolledUp.Contains(field.Expression)))
             {
                 return null;
             }
@@ -500,7 +536,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                     continue;
                 }
 
-                if (field.IsAggregate || field.Function != null || row == null)
+                if (field.IsAggregate || field.Function != null || row == null || group is Subtotal)
                 {
                     var value = Value(field, soql, row, group);
                     Set(record, field.ResultName.Split('.'), [], value == null ? null : JsonValue.Create(Format(value)));

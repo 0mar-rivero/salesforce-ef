@@ -184,6 +184,32 @@ public class InMemoryOrgTests
     }
 
     [Fact]
+    public async Task Rollup_and_cube_subtotals_are_evaluated()
+    {
+        foreach (var (industry, name) in new[] { ("Energy", "A"), ("Energy", "B"), ("Media", "A"), (null, "A") })
+        {
+            _org.Add("Account", new Dictionary<string, object?> { ["Name"] = name, ["Industry"] = industry, ["AnnualRevenue"] = 10 });
+        }
+
+        await using var context = CreateContext();
+        var rollup = await context.Accounts
+            .GroupBy(a => EF.Functions.Rollup(a.Industry))
+            .Select(g => new { Industry = g.Key, Count = g.Count(), Total = EF.Functions.Grouping(g.Key) })
+            .ToListAsync();
+        // A null industry's group and the grand total are told apart by GROUPING, as in Salesforce.
+        Assert.Equal([(null, 4, true), (null, 1, false), ("Energy", 2, false), ("Media", 1, false)],
+            rollup.OrderByDescending(r => r.Total).ThenBy(r => r.Industry).Select(r => (r.Industry, r.Count, r.Total)));
+
+        var cube = await context.Accounts
+            .GroupBy(a => EF.Functions.Cube(new { a.Industry, a.Name }))
+            .Select(g => new { g.Key.Industry, g.Key.Name, Revenue = g.Sum(a => a.AnnualRevenue), AllIndustries = EF.Functions.Grouping(g.Key.Industry), AllNames = EF.Functions.Grouping(g.Key.Name) })
+            .Where(g => g.Revenue > 10)
+            .ToListAsync();
+        Assert.Equal([(null, null, 40m, true, true), (null, "A", 30m, true, false), ("Energy", null, 20m, false, true)],
+            cube.OrderBy(r => r.Industry).ThenBy(r => r.Name).Select(r => (r.Industry, r.Name, r.Revenue, r.AllIndustries, r.AllNames)));
+    }
+
+    [Fact]
     public async Task What_the_org_doesn_t_model_fails_clearly()
     {
         await using var context = CreateContext();

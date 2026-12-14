@@ -148,6 +148,14 @@ public class SoqlTranslator(
                 reportError?.Invoke(HighlightOnlyInResults);
                 return null;
 
+            // Subtotals exist only as a GroupBy key, and GROUPING only in the grouped Select.
+            case MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Rollup) or nameof(SalesforceDbFunctionsExtensions.Cube) or nameof(SalesforceDbFunctionsExtensions.Grouping) } subtotals
+                when subtotals.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions):
+                reportError?.Invoke(subtotals.Method.Name == nameof(SalesforceDbFunctionsExtensions.Grouping)
+                    ? "EF.Functions.Grouping can only be selected from a group, e.g. GroupBy(a => EF.Functions.Rollup(a.Industry)).Select(g => new { g.Key, IsSubtotal = EF.Functions.Grouping(g.Key), Count = g.Count() })."
+                    : $"EF.Functions.{subtotals.Method.Name} can only be the whole key of GroupBy, e.g. GroupBy(a => EF.Functions.{subtotals.Method.Name}(new {{ a.Industry, a.Type }})).");
+                return null;
+
             // A projected read defaulted when null (a polymorphic parent's non-nullable member): the field it reads.
             case BinaryExpression { NodeType: ExpressionType.Coalesce, Right: DefaultExpression } coalesce:
                 return Resolve(coalesce.Left);
@@ -566,6 +574,13 @@ public class SoqlTranslator(
     private SoqlNode? TranslateMethodCall(MethodCallExpression call)
     {
         var method = call.Method;
+
+        // EF.Functions.Grouping in a filter: Resolve says where it goes.
+        if (method is { Name: nameof(SalesforceDbFunctionsExtensions.Grouping) } && method.DeclaringType == typeof(SalesforceDbFunctionsExtensions))
+        {
+            Resolve(call);
+            return null;
+        }
 
         // values.Any(v => c.Interests.Contains(v)) over a variable's values => Interests INCLUDES ('a', 'b', ...)
         if (method is { Name: nameof(Enumerable.Any), DeclaringType: var anyType } && anyType == typeof(Enumerable)

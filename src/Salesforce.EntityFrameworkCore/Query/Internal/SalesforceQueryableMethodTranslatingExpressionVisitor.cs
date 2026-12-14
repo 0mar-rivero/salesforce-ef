@@ -437,6 +437,15 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 return CreateRead(Soql, item, index, node.Type);
             }
 
+            // Rollup/Cube/Grouping outside of a GroupBy key or its Select: the translator says where they go.
+            if (node is MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Rollup) or nameof(SalesforceDbFunctionsExtensions.Cube) or nameof(SalesforceDbFunctionsExtensions.Grouping) } subtotals
+                && subtotals.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions))
+            {
+                visitor.Translator(Soql).TranslateField(subtotals);
+                Failed = true;
+                return node;
+            }
+
             // EF.Functions.ToLabel(a.Industry) => toLabel(Industry) tl0, EF.Functions.Format(a.AnnualRevenue) => FORMAT(AnnualRevenue) fm0
             if (node is MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.ToLabel) or nameof(SalesforceDbFunctionsExtensions.Format) } labelCall
                 && labelCall.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions))
@@ -788,16 +797,33 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         }
 
         var keyBody = Body(keySelector, source.ShaperExpression);
+
+        // GroupBy(a => EF.Functions.Rollup(new { a.Industry, a.Type })) => GROUP BY ROLLUP(Industry, Type)
+        string? modifier = null;
+        if (keyBody is MethodCallExpression { Method.Name: nameof(SalesforceDbFunctionsExtensions.Rollup) or nameof(SalesforceDbFunctionsExtensions.Cube) } subtotals
+            && subtotals.Method.DeclaringType == typeof(SalesforceDbFunctionsExtensions))
+        {
+            modifier = subtotals.Method.Name.ToUpperInvariant();
+            keyBody = subtotals.Arguments[1];
+        }
+
         var keyFields = new List<SoqlField>();
         if (!CollectKeyFields(keyBody, Translator(soql), keyFields))
         {
             return null;
         }
 
+        if (modifier != null && keyFields.Count > 3)
+        {
+            AddTranslationErrorDetails(
+                $"SOQL's GROUP BY {modifier} takes at most 3 fields, not {keyFields.Count}. Group by fewer fields, or compute the other subtotals in another query or on the client.");
+            return null;
+        }
+
         var elementBody = elementSelector == null ? source.ShaperExpression : Body(elementSelector, source.ShaperExpression);
         var grouping = new SoqlGroupingExpression(
             keyBody, elementBody, typeof(IGrouping<,>).MakeGenericType(keyBody.Type, elementBody.Type));
-        var grouped = soql.WithGroupBy(keyFields);
+        var grouped = soql.WithGroupBy(keyFields, modifier);
 
         if (resultSelector == null)
         {
@@ -850,7 +876,8 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return false;
         }
 
-        if (!fields.Contains(reference.Field))
+        // Once per field, as SOQL groups by it (and ROLLUP's levels are counted).
+        if (!fields.Any(f => string.Equals(f.Expression, reference.Field.Expression, StringComparison.OrdinalIgnoreCase)))
         {
             fields.Add(reference.Field);
         }
@@ -918,6 +945,13 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
             var method = node.Method;
+
+            // EF.Functions.Grouping(g.Key.Industry) => GROUPING(Industry): 1 in the subtotal rows over the field.
+            if (method.DeclaringType == typeof(SalesforceDbFunctionsExtensions) && method.Name == nameof(SalesforceDbFunctionsExtensions.Grouping))
+            {
+                return AddGrouping(node);
+            }
+
             if ((method.DeclaringType != typeof(Enumerable) && method.DeclaringType != typeof(Queryable)) || node.Arguments.Count == 0)
             {
                 return base.VisitMethodCall(node);
@@ -1020,6 +1054,64 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return read.Type == type ? read : Expression.Convert(read, type);
         }
 
+        private Expression AddGrouping(MethodCallExpression node)
+        {
+            var argument = KeyPart(node.Arguments[1]) ?? node.Arguments[1];
+            var field = translator.Resolve(argument) is { IsOuter: false } reference ? reference.Field : null;
+            if (field == null || !soql.GroupBy.Any(f => string.Equals(f.Expression, field.Expression, StringComparison.OrdinalIgnoreCase)))
+            {
+                translator.Report($"EF.Functions.Grouping needs a field of the group's key, e.g. EF.Functions.Grouping(g.Key.Industry), not '{node.Arguments[1]}'.");
+                Failed = true;
+                return node;
+            }
+
+            if (field.Function != null)
+            {
+                translator.Report($"SOQL's GROUPING takes a field, not {field.Expression}. Tell subtotal rows of a date function's key by its null value, "
+                                  + "reading it as nullable, e.g. EF.Functions.Rollup((int?)a.CreatedDate.Year).");
+                Failed = true;
+                return node;
+            }
+
+            Items.Add(field with
+            {
+                Function = "GROUPING",
+                IsAggregate = true,
+                Alias = "a" + Items.Count,
+                Property = null,
+                IsOptional = true,
+                ProviderClrType = typeof(int)
+            });
+
+            Expression read = Expression.Call(
+                SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(typeof(int)), Binding(soql, 0), Expression.Constant(Items.Count - 1));
+            return Expression.Equal(read, Expression.Constant(1));
+        }
+
+        /// <summary><c>g.Key.Industry</c>: the key selector's part it reads (<c>a.Industry</c>), or null.</summary>
+        private Expression? KeyPart(Expression expression)
+        {
+            expression = SoqlTranslator.StripConvert(expression);
+            if (expression is not MemberExpression { Expression: { } inner } member)
+            {
+                return null;
+            }
+
+            if (inner == grouping && member.Member.Name == "Key")
+            {
+                return grouping.KeySelector;
+            }
+
+            return KeyPart(inner) switch
+            {
+                NewExpression { Members: { } members } @new when members.IndexOf(member.Member) is var i and >= 0 => @new.Arguments[i],
+                MemberInitExpression init when init.Bindings.OfType<MemberAssignment>().FirstOrDefault(b => b.Member == member.Member) is { } binding
+                    => binding.Expression,
+                { } resolved => member.Update(resolved),
+                null => null
+            };
+        }
+
         public Expression AddGroupField(SoqlField field, Type type)
         {
             var index = Items.FindIndex(i => !i.IsAggregate && i.Expression == field.Expression);
@@ -1027,6 +1119,13 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             {
                 Items.Add(field with { Alias = "g" + Items.Count, IsOptional = true });
                 index = Items.Count - 1;
+            }
+
+            // In ROLLUP/CUBE's subtotal rows, the rolled-up key is null: a non-nullable key reads as its default there
+            // (read it as nullable, e.g. (int?)a.CreatedDate.Year, to see the null).
+            if (soql.GroupByModifier != null && type.IsValueType && Nullable.GetUnderlyingType(type) == null)
+            {
+                return Expression.Coalesce(CreateRead(soql, Items[index], index, typeof(Nullable<>).MakeGenericType(type)), Expression.Default(type));
             }
 
             return CreateRead(soql, Items[index], index, type);
