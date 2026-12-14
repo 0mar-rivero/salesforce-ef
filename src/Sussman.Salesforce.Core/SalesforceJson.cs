@@ -56,7 +56,10 @@ internal static class SalesforceJson
     }
 }
 
-/// <summary>The core's JSON types, and the values a client may send in a record's fields or a request's body.</summary>
+/// <summary>
+/// The core's JSON types, and the values a client may send in a record's fields or a request's body (in a trimmed or AOT
+/// app, only these: an enum or an app's own type there is converted first, e.g. with <c>ToString()</c>).
+/// </summary>
 [JsonSerializable(typeof(SalesforceToken))]
 [JsonSerializable(typeof(SalesforceError))]
 [JsonSerializable(typeof(List<SalesforceError>))]
@@ -94,4 +97,37 @@ internal static class SalesforceJson
 [JsonSerializable(typeof(byte[]))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(List<string>))]
+[JsonSerializable(typeof(uint))]
+[JsonSerializable(typeof(ulong))]
+[JsonSerializable(typeof(ushort))]
+[JsonSerializable(typeof(sbyte))]
+[JsonSerializable(typeof(char))]
+[JsonSerializable(typeof(Uri))]
+[JsonSerializable(typeof(int[]))]
+[JsonSerializable(typeof(long[]))]
+[JsonSerializable(typeof(decimal[]))]
+[JsonSerializable(typeof(double[]))]
+[JsonSerializable(typeof(bool[]))]
+[JsonSerializable(typeof(Guid[]))]
+[JsonSerializable(typeof(DateTime[]))]
+[JsonSerializable(typeof(DateOnly[]))]
+[JsonSerializable(typeof(List<int>))]
+[JsonSerializable(typeof(List<long>))]
+[JsonSerializable(typeof(List<decimal>))]
+[JsonSerializable(typeof(List<double>))]
+[JsonSerializable(typeof(List<bool>))]
+[JsonSerializable(typeof(List<Guid>))]
+[JsonSerializable(typeof(List<DateTime>))]
+[JsonSerializable(typeof(List<DateOnly>))]
+[JsonSerializable(typeof(Dictionary<string, int>))]
+[JsonSerializable(typeof(Dictionary<string, long>))]
+[JsonSerializable(typeof(Dictionary<string, bool>))]
+[JsonSerializable(typeof(Dictionary<string, decimal>))]
+[JsonSerializable(typeof(Dictionary<string, double>))]
+[JsonSerializable(typeof(Dictionary<string, DateTime>))]
+[JsonSerializable(typeof(Dictionary<string, List<string>>))]
+[JsonSerializable(typeof(Dictionary<string, string[]>))]
+[JsonSerializable(typeof(List<Dictionary<string, string>>))]
+[JsonSerializable(typeof(List<Dictionary<string, object>>))]
+[JsonSerializable(typeof(DayOfWeek))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext;

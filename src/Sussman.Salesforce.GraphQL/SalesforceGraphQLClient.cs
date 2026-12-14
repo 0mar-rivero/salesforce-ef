@@ -107,7 +107,7 @@ public static class SalesforceGraphQLRecords
     public static JsonElement Flatten(JsonElement node)
     {
         var flat = FlattenNode(node);
-        return JsonSerializer.SerializeToElement(flat, SalesforceJson.Write.Info<JsonNode>());
+        return JsonSerializer.SerializeToElement(flat, SalesforceJson.Write.Info<JsonNode?>());
     }
 
     private static JsonNode? FlattenNode(JsonElement node)

@@ -129,8 +129,8 @@ public interface ISalesforceClient
     /// <summary>
     /// Calls an Apex REST endpoint (a class with <c>@RestResource(urlMapping='/orders/*')</c>), e.g.
     /// <c>CallApexAsync&lt;Order&gt;(HttpMethod.Get, "orders/42")</c>: <c>/services/apexrest/orders/42</c>, with
-    /// <paramref name="body"/> sent as JSON. Returns the JSON response read as <typeparamref name="TResult"/>, or default
-    /// for an empty one.
+    /// <paramref name="body"/> sent as JSON (or as given, an <see cref="HttpContent"/>, which the call disposes). Returns the
+    /// JSON response read as <typeparamref name="TResult"/>, or default for an empty one.
     /// </summary>
     Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default);
 
@@ -305,11 +305,13 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
 
     public async Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
     {
+        // Resolved first: a result type a trimmed or AOT app has no metadata for fails before the request is sent (and applied).
+        var resultType = WebJson.Info<TResult>();
         using var response = await SendApexAsync(method, path, body, cancellationToken).ConfigureAwait(false);
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
         // As the body was written (web defaults): camelCase JSON binds to the same DTO.
-        return string.IsNullOrWhiteSpace(text) ? default : JsonSerializer.Deserialize(text, WebJson.Info<TResult>());
+        return string.IsNullOrWhiteSpace(text) ? default : JsonSerializer.Deserialize(text, resultType);
     }
 
     public async Task CallApexAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
@@ -338,7 +340,7 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
         using var request = new HttpRequestMessage(method, target);
         if (body != null)
         {
-            // Content as given (e.g. JSON a trimmed app serialized with its own metadata), or the body as JSON.
+            // Content as given (e.g. JSON a trimmed app serialized with its own metadata: the request owns and disposes it), or the body as JSON.
             request.Content = body as HttpContent ?? JsonContent.Create(body, WebJson.GetTypeInfo(body.GetType()));
         }
 

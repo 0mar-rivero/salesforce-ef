@@ -78,6 +78,15 @@ jobs:
           --logger "trx;LogFilePrefix=no-reflection"
           --results-directory TestResults
 
+      # A trimmed app over the clients (reflection-based JSON off, as in trimmed and Native AOT apps) must publish without
+      # trim warnings in the clients, and run.
+      - name: Trimmed app over the clients
+        run: |
+          dotnet publish eng/TrimSmoke --configuration Release -r linux-x64 --self-contained -p:PublishTrimmed=true -o trim-smoke 2>&1 | tee trim.log
+          if grep -E "warning IL[0-9]+: Sussman\." trim.log; then echo "::error::Trim warnings in the Sussman.Salesforce clients"; exit 1; fi
+          ./trim-smoke/TrimSmoke | tee trim-run.log
+          grep -q " OK$" trim-run.log
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4

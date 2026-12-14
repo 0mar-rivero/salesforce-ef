@@ -1056,6 +1056,21 @@ public class SalesforceClientTests
         Assert.Equal(new OrderResult("801A", "Approved"), result.GetOutput<OrderResult>("result"));
     }
 
+    [ReflectionFact]
+    public async Task An_app_s_own_types_are_serialized_by_reflection_where_it_s_enabled()
+    {
+        // Anonymous objects and DTOs as bodies, as JIT apps write them (the README's examples).
+        var (client, handler) = CreateClient(
+            _ => Json(HttpStatusCode.OK, """{"compositeResponse":[{"referenceId":"a","httpStatusCode":201,"body":{"id":"001A"}}]}"""),
+            _ => Json(HttpStatusCode.OK, "{}"));
+
+        await client.ExecuteCompositeAsync([new SalesforceCompositeSubrequest("POST", "sobjects/Account", "a", new { Name = "Acme", NumberOfEmployees = 12 })]);
+        await client.CallApexAsync(HttpMethod.Post, "orders", new { accountId = "001A", amount = 12.5m });
+
+        Assert.Contains("\"body\":{\"Name\":\"Acme\",\"NumberOfEmployees\":12}", handler.Bodies[0]);
+        Assert.Equal("""{"accountId":"001A","amount":12.5}""", handler.Bodies[1]);
+    }
+
     [Fact]
     public async Task Apex_REST_takes_content_as_given_and_reads_JSON_elements()
     {
