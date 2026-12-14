@@ -61,6 +61,20 @@ public interface ISalesforceClient
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Replaces the content of an existing record's binary field (e.g. an Attachment's <c>Body</c>, a Document's) from a
+    /// stream, as a multipart request, with <paramref name="fields"/> updated too. A ContentVersion's <c>VersionData</c> can't
+    /// be replaced (Salesforce refuses it): a file's new content is a new ContentVersion of its ContentDocumentId.
+    /// </summary>
+    Task UpdateWithBlobAsync(
+        string objectName,
+        string id,
+        IReadOnlyDictionary<string, object?> fields,
+        string blobFieldName,
+        Stream content,
+        string fileName,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Calls an Apex REST endpoint (a class with <c>@RestResource(urlMapping='/orders/*')</c>), e.g.
     /// <c>CallApexAsync&lt;Order&gt;(HttpMethod.Get, "orders/42")</c>: <c>/services/apexrest/orders/42</c>, with
     /// <paramref name="body"/> sent as JSON. Returns the JSON response read as <typeparamref name="TResult"/>, or default
@@ -411,27 +425,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
-        ArgumentNullException.ThrowIfNull(content);
-        ArgumentException.ThrowIfNullOrWhiteSpace(blobFieldName);
-        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
-
-        // The record's fields as JSON (in a part named after the object: entity_content for ContentVersion), then the file.
-        var entityPart = objectName.Equals("ContentVersion", StringComparison.OrdinalIgnoreCase)
-            ? "entity_content"
-            : "entity_" + objectName.ToLowerInvariant();
-        var multipart = new MultipartFormDataContent("salesforce-" + Guid.NewGuid().ToString("N"))
-        {
-            { JsonContent.Create(fields, options: SerializerOptions), entityPart },
-        };
-        // The caller owns the stream: disposing the request mustn't dispose it.
-        var file = new StreamContent(new NonDisposingStream(content));
-        file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
-        multipart.Add(file, blobFieldName, fileName);
-
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"sobjects/{EscapeSegment(objectName)}/") { Content = multipart };
-
-        // The stream can only be sent once: authentication mustn't retry it after a 401.
-        request.Options.Set(SalesforceRequestOptions.NotReplayable, true);
+        using var request = BlobRequest(HttpMethod.Post, $"sobjects/{EscapeSegment(objectName)}/", objectName, fields, blobFieldName, content, fileName);
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
 
         var result = await ReadJsonAsync<SalesforceSaveResult>(response, sync: false, cancellationToken).ConfigureAwait(false)
@@ -440,6 +434,54 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         return result is { Success: true, Id: { Length: > 0 } id }
             ? id
             : throw new SalesforceApiException(response.StatusCode, result.Errors ?? [], null);
+    }
+
+    public async Task UpdateWithBlobAsync(
+        string objectName,
+        string id,
+        IReadOnlyDictionary<string, object?> fields,
+        string blobFieldName,
+        Stream content,
+        string fileName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        using var request = BlobRequest(
+            HttpMethod.Patch, $"sobjects/{EscapeSegment(objectName)}/{EscapeSegment(id)}", objectName, fields, blobFieldName, content, fileName);
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A multipart request: the record's fields as JSON (in a part named after the object: <c>entity_content</c> for
+    /// ContentVersion), then the file.
+    /// </summary>
+    private static HttpRequestMessage BlobRequest(
+        HttpMethod method, string path, string objectName, IReadOnlyDictionary<string, object?> fields, string blobFieldName, Stream content, string fileName)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentException.ThrowIfNullOrWhiteSpace(blobFieldName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
+        var entityPart = objectName.Equals("ContentVersion", StringComparison.OrdinalIgnoreCase)
+            ? "entity_content"
+            : "entity_" + objectName.ToLowerInvariant();
+        var multipart = new MultipartFormDataContent("salesforce-" + Guid.NewGuid().ToString("N"))
+        {
+            { JsonContent.Create(fields, options: SerializerOptions), entityPart },
+        };
+
+        // The caller owns the stream: disposing the request mustn't dispose it.
+        var file = new StreamContent(new NonDisposingStream(content));
+        file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+        multipart.Add(file, blobFieldName, fileName);
+
+        var request = new HttpRequestMessage(method, path) { Content = multipart };
+
+        // The stream can only be sent once: neither authentication (after a 401) nor the retry policy may resend it.
+        request.Options.Set(SalesforceRequestOptions.NotReplayable, true);
+        return request;
     }
 
     /// <summary>A caller's stream, read by a request without being disposed with it.</summary>

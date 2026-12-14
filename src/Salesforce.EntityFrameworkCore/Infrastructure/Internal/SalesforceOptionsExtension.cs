@@ -38,7 +38,14 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         BulkApiThreshold = copyFrom.BulkApiThreshold;
         BulkOptions = copyFrom.BulkOptions;
         BulkClient = copyFrom.BulkClient;
+        MultipartBinaryThreshold = copyFrom.MultipartBinaryThreshold;
     }
+
+    /// <summary>Binary content of at least this many bytes is saved in a multipart request of its own; null: never.</summary>
+    public int? MultipartBinaryThreshold { get; private set; }
+
+    public SalesforceOptionsExtension WithMultipartBinaryThreshold(int? minimumBytes)
+        => new SalesforceOptionsExtension(this) { MultipartBinaryThreshold = minimumBytes };
 
     /// <summary>The Bulk API client to use with an explicit <see cref="Client"/> (<c>UseBulkClient</c>).</summary>
     public ISalesforceBulkClient? BulkClient { get; private set; }

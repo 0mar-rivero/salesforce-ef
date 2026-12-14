@@ -394,6 +394,16 @@ await content.CopyToAsync(destination);
 
 `AddWithBinaryAsync` creates the record immediately, not in `SaveChanges`; the binary property stays null, and store-generated fields (such as `ContentDocumentId`) aren't read back, so query them if needed. A streamed upload is sent once: it isn't retried, even after an expired session (the next request gets a new token). The stream stays open (it's the caller's), the entity must be new and untracked, and parents must already be saved. Uploads use `Resilience.UploadTimeout` (1 hour) instead of the per-request timeouts.
 
+`UpdateBinaryAsync` replaces an existing record's content the same way, e.g. `await context.Attachments.UpdateBinaryAsync(id, a => a.Body, file, "q3.pdf")`; if the record is tracked, its store-generated values (a `LastModifiedDate` concurrency token) are read back. A ContentVersion's content can't be replaced (Salesforce refuses it): add a new ContentVersion with its `ContentDocumentId` instead.
+
+To send `byte[]` content set in `SaveChanges` as files too (a third smaller than base64, and not limited to what fits in a JSON request), turn on multipart uploads: content of at least that many bytes goes in a request of its own, where the save would have sent it (before the children that reference it, after its parents), and so does new content of a saved record:
+
+```csharp
+options.UseSalesforce(config, o => o.UseMultipartUploadsForBinaryContent(minimumBytes: 1024 * 1024));
+```
+
+Such a save isn't atomic as a whole, since each file is a request of its own. Records with more than one binary property set, upserts, replaced records and concurrency-checked updates stay in composite requests.
+
 ### Search (SOSL)
 
 `Search` runs a SOSL search over the object's records, and the LINQ operators composed onto it go into its `RETURNING` clause:
@@ -885,6 +895,7 @@ It needs a `NUGET_API_KEY` repository secret: a NuGet.org API key with push perm
 
 Pre-release packages (`0.1.0-preview.*`) may still change their public API:
 
+- `ISalesforceClient` gained `UpdateWithBlobAsync` (implementations and mocks of the interface need it).
 - `ScaffoldedFileOutcome` gained a `Merged` value (for the new `SalesforceScaffoldedFiles.WriteAsync` overload with `merge`): switches over it need a case.
 - Saves too large for one composite request, but within one Composite Graph (500 operations) and without concurrency-checked updates or deletes, are sent as one all-or-nothing graph by default, instead of through sObject Collections. Opt out with `UseCompositeGraphForLargeSaves(false)`. `UseCompositeGraphForLargeSaves()` now fails a large save checked for concurrency before sending it (Salesforce rejects conditional requests in graphs; such saves failed at Salesforce before, after earlier graphs had committed).
 - `ISalesforceReportsClient` gained `UpdateDashboardAsync` (implementations and mocks of the interface need it), and `SalesforceDashboardComponent` a `Position` parameter (optional, at the end). `SalesforceApiException` messages of errors without a message now list their nested details (the Analytics API's `dashboardErrors`).

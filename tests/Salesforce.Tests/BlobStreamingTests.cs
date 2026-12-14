@@ -77,6 +77,23 @@ public class BlobStreamingTests
     }
 
     [Fact]
+    public async Task A_record_s_blob_is_replaced_with_a_multipart_PATCH()
+    {
+        _respond = _ => new HttpResponseMessage(HttpStatusCode.NoContent);
+        await using var services = BuildServices();
+
+        await services.GetRequiredService<ISalesforceClient>().UpdateWithBlobAsync(
+            "Attachment", "00PA", new Dictionary<string, object?> { ["Name"] = "v2.txt" }, "Body", new MemoryStream(Encoding.UTF8.GetBytes("second")), "v2.txt");
+
+        var request = _requests.Single();
+        Assert.Equal((HttpMethod.Patch, "/services/data/v67.0/sobjects/Attachment/00PA", "multipart/form-data"), (request.Method, request.Path, request.ContentType));
+        Assert.Contains("name=entity_attachment", request.Body);
+        Assert.Contains("""{"Name":"v2.txt"}""", request.Body);
+        Assert.Contains("name=Body; filename=v2.txt", request.Body);
+        Assert.Contains("second", request.Body);
+    }
+
+    [Fact]
     public async Task A_streamed_upload_is_not_resent_after_a_401()
     {
         _respond = _ => Json(HttpStatusCode.Unauthorized, """[{"message":"Session expired or invalid","errorCode":"INVALID_SESSION_ID"}]""");
