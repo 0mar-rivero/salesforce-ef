@@ -175,6 +175,12 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
     /// <summary>The Composite Graph API's limit on operations per graph.</summary>
     public const int MaxGraphNodes = 500;
 
+    /// <summary>
+    /// The longest chain of operations in a graph that each reference the one before (<c>@{ref.id}</c>): 15, verified
+    /// against an org (16 fail).
+    /// </summary>
+    public const int MaxGraphDepth = 15;
+
     /// <summary>The sObject Collections API's limit on records per call.</summary>
     public const int MaxCollectionRecords = 200;
 

@@ -121,16 +121,31 @@ public class SalesforceDatabase(
         if (conditional && options?.UseCompositeGraph == true)
         {
             var checkedEntry = ordered.First(IsChecked);
+            var change = checkedEntry.SharedIdentityEntry != null ? "replaced" : checkedEntry.EntityState.ToString().ToLowerInvariant();
             throw new InvalidOperationException(
                 $"Nothing was saved: UseCompositeGraphForLargeSaves() can't save changes checked for concurrency (e.g. the "
-                + $"'{checkedEntry.EntityType.DisplayName()}' being {checkedEntry.EntityState.ToString().ToLowerInvariant()}), since Salesforce's "
-                + "Composite Graph API doesn't take the conditional requests that check them. Save those changes separately, or turn graphs "
-                + "off for this context (UseCompositeGraphForLargeSaves(false)).");
+                + $"'{checkedEntry.EntityType.DisplayName()}' being {change}), since Salesforce's Composite Graph API doesn't take the "
+                + "conditional requests that check them. Save those changes separately, or turn graphs off for this context "
+                + "(UseCompositeGraphForLargeSaves(false)).");
+        }
+
+        // A graph holds chains of up to 15 records referencing the one before (a parent inserted with its children, ...):
+        // 16 fail, verified against an org.
+        var tooDeep = isLarge && GraphDepth(ordered) > SalesforceClient.MaxGraphDepth;
+        if (tooDeep && options?.UseCompositeGraph == true)
+        {
+            throw new InvalidOperationException(
+                $"Nothing was saved: UseCompositeGraphForLargeSaves() can't save records that reference each other more than "
+                + $"{SalesforceClient.MaxGraphDepth} deep (a hierarchy of new parents and children, ...): Salesforce's Composite Graph API "
+                + "doesn't take deeper chains. Save the hierarchy in parts, or turn graphs off for this context (UseCompositeGraphForLargeSaves(false)).");
         }
 
         // A large save goes out as all-or-nothing composite graphs: always with UseCompositeGraphForLargeSaves(), and by
-        // default when it fits one graph (500 operations) and isn't checked for concurrency, so that it's atomic in one request.
-        var graphs = isLarge && !conditional && options?.UseCompositeGraph != false
+        // default when it fits one graph (500 operations), so that it's atomic in one request. Not by default for binary
+        // content (kept on composite requests, whose size limit is documented for it), or before API version 50.0.
+        var graphs = isLarge && !conditional && !tooDeep
+                     && (options?.UseCompositeGraph == true
+                         || options?.UseCompositeGraph == null && !HasBinaryContent(ordered) && SupportsGraphs(options))
             ? Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false, StartsNewRequest)
             : null;
         List<SaveGroup> groups;
@@ -921,6 +936,61 @@ public class SalesforceDatabase(
                     + "Change that entity instead of upserting another instance.");
             }
         }
+    }
+
+    /// <summary>
+    /// The longest chain of records in the save that reference a record inserted by it (a new parent's new child's new
+    /// child, ...), counting the first: what a graph's references would nest.
+    /// </summary>
+    private static int GraphDepth(List<IUpdateEntry> ordered)
+    {
+        var insertsByKey = new Dictionary<string, IUpdateEntry>();
+        foreach (var entry in ordered.Where(e => e.EntityState == EntityState.Added))
+        {
+            if (TemporaryKey(entry) is { } key)
+            {
+                insertsByKey[key] = entry;
+            }
+        }
+
+        var depths = new Dictionary<IUpdateEntry, int>();
+        int Depth(IUpdateEntry entry, int guard)
+        {
+            if (depths.TryGetValue(entry, out var depth))
+            {
+                return depth;
+            }
+
+            // Cycles can't be saved anyway: cut off rather than recurse forever.
+            depth = guard > 1000
+                ? 1
+                : 1 + entry.EntityType.GetForeignKeys()
+                    .Select(fk => entry.GetCurrentValue(fk.Properties[0]) is string value && insertsByKey.TryGetValue(value, out var parent) && parent != entry
+                        ? Depth(parent, guard + 1)
+                        : 0)
+                    .DefaultIfEmpty(0)
+                    .Max();
+            depths[entry] = depth;
+            return depth;
+        }
+
+        return ordered.Where(e => e.EntityState != EntityState.Deleted).Select(e => Depth(e, 0)).DefaultIfEmpty(0).Max();
+    }
+
+    /// <summary>Whether the save writes binary content (base64 in the request).</summary>
+    private static bool HasBinaryContent(List<IUpdateEntry> ordered)
+        => ordered.Any(e => e.EntityState != EntityState.Deleted && e.EntityType.GetFlattenedProperties().Any(p => p.ClrType == typeof(byte[])));
+
+    /// <summary>
+    /// Whether the connection's API version has the Composite Graph API (50.0 and later); assumed when it isn't known (a
+    /// client passed to UseSalesforce).
+    /// </summary>
+    private bool SupportsGraphs(Infrastructure.Internal.SalesforceOptionsExtension? options)
+    {
+        var version = options?.Config?.ApiVersion
+                      ?? contextOptions.FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider
+                          ?.GetService<Microsoft.Extensions.Options.IOptions<Salesforce.Configuration.SalesforceConfig>>()?.Value.ApiVersion;
+        return version == null || !decimal.TryParse(version, NumberStyles.Number, CultureInfo.InvariantCulture, out var number) || number >= 50m;
     }
 
     /// <summary>
