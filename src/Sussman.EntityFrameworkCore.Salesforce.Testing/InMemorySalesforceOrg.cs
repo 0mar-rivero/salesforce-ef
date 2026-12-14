@@ -292,7 +292,58 @@ public sealed class InMemorySalesforceOrg
 
         records[record.Id] = record;
         _byId[record.Id] = record;
+        if (string.Equals(objectName, "ContentVersion", StringComparison.OrdinalIgnoreCase))
+        {
+            AddVersion(record, timestamp);
+        }
+
         return record;
+    }
+
+    /// <summary>
+    /// As Salesforce: a new ContentVersion without a ContentDocumentId creates its document, linked to the record in its
+    /// FirstPublishLocationId; one with it is the document's new latest version.
+    /// </summary>
+    private void AddVersion(Record version, JsonNode? timestamp)
+    {
+        var path = version["PathOnClient"]?.GetValue<string>();
+        var extension = Path.GetExtension(path ?? "").TrimStart('.') is { Length: > 0 } ext ? ext.ToLowerInvariant() : null;
+        var size = version["VersionData"] is JsonValue data && data.GetValueKind() == JsonValueKind.String
+            ? Convert.FromBase64String(data.GetValue<string>()).LongLength
+            : 0;
+        version.Fields["FileExtension"] = extension;
+        version.Fields["ContentSize"] = size;
+        version.Fields["IsLatest"] = true;
+        version.Fields["Title"] ??= Path.GetFileNameWithoutExtension(path);
+
+        var documentId = version["ContentDocumentId"]?.GetValue<string>();
+        Record document;
+        if (documentId != null && _byId.TryGetValue(documentId, out var existing) && !existing.IsDeleted)
+        {
+            document = existing;
+            foreach (var older in RecordsOf("ContentVersion", false).Where(v => v != version && v["ContentDocumentId"]?.GetValue<string>() == documentId))
+            {
+                older.Fields["IsLatest"] = false;
+            }
+        }
+        else
+        {
+            document = Insert("ContentDocument", new Dictionary<string, JsonNode?>(), validate: false);
+            version.Fields["ContentDocumentId"] = document.Id;
+            if (version["FirstPublishLocationId"]?.GetValue<string>() is { } recordId)
+            {
+                Insert("ContentDocumentLink", new Dictionary<string, JsonNode?>
+                {
+                    ["ContentDocumentId"] = document.Id, ["LinkedEntityId"] = recordId, ["ShareType"] = "V", ["Visibility"] = "AllUsers"
+                }, validate: false);
+            }
+        }
+
+        document.Fields["Title"] = version["Title"]?.DeepClone();
+        document.Fields["FileExtension"] = extension;
+        document.Fields["ContentSize"] = size;
+        document.Fields["LatestPublishedVersionId"] = version.Id;
+        document.Fields["LastModifiedDate"] = timestamp?.DeepClone();
     }
 
     internal Record Update(string objectName, string id, Dictionary<string, JsonNode?> fields, string? ifUnmodifiedSince)
@@ -330,6 +381,18 @@ public sealed class InMemorySalesforceOrg
         record.DeletedAt = ReadTimestamp(Tick());
         record.IsDeleted = true;
         record.Fields["IsDeleted"] = true;
+
+        // A document goes with its versions and the links to records.
+        if (string.Equals(record.ObjectName, "ContentDocument", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var part in RecordsOf("ContentVersion", false).Concat(RecordsOf("ContentDocumentLink", false))
+                         .Where(r => r["ContentDocumentId"]?.GetValue<string>() == id).ToList())
+            {
+                part.DeletedAt = record.DeletedAt;
+                part.IsDeleted = true;
+                part.Fields["IsDeleted"] = true;
+            }
+        }
     }
 
     internal Record Existing(string objectName, string id)
