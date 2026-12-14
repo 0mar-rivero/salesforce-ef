@@ -38,7 +38,7 @@ public static class SalesforceTokenEndpoint
             throw await SalesforceApiException.FromResponseAsync(response, cancellationToken).ConfigureAwait(false);
         }
 
-        var token = await response.Content.ReadFromJsonAsync<SalesforceToken>(cancellationToken).ConfigureAwait(false);
+        var token = await response.Content.ReadFromJsonAsync(SalesforceJson.Read.Info<SalesforceToken>(), cancellationToken).ConfigureAwait(false);
 
         return token is { AccessToken.Length: > 0 }
             ? token

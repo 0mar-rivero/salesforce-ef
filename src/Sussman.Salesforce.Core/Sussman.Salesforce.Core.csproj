@@ -6,6 +6,8 @@
     <Nullable>enable</Nullable>
     <PackageId>Sussman.Salesforce.Core</PackageId>
     <RootNamespace>Sussman.Salesforce</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
     <Description>Shared infrastructure of the Sussman.Salesforce.* API clients: configuration, OAuth authentication (client credentials, JWT bearer, per-user), the HTTP pipeline (retries, timeouts, API-limit tracking, tracing and metrics) and errors.</Description>
   </PropertyGroup>
 
@@ -14,7 +16,6 @@
     <PackageReference Include="Microsoft.Extensions.Http" Version="$(MicrosoftExtensionsVersion)" />
     <PackageReference Include="Microsoft.Extensions.Http.Resilience" Version="$(MicrosoftExtensionsLibrariesVersion)" />
     <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="$(MicrosoftExtensionsVersion)" />
-    <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" Version="$(MicrosoftExtensionsVersion)" />
   </ItemGroup>
 
   <ItemGroup>

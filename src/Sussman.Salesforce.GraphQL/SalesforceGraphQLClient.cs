@@ -107,7 +107,7 @@ public static class SalesforceGraphQLRecords
     public static JsonElement Flatten(JsonElement node)
     {
         var flat = FlattenNode(node);
-        return JsonSerializer.SerializeToElement(flat);
+        return JsonSerializer.SerializeToElement(flat, SalesforceJson.Write.Info<JsonNode?>());
     }
 
     private static JsonNode? FlattenNode(JsonElement node)
@@ -139,7 +139,7 @@ public static class SalesforceGraphQLRecords
 }
 
 /// <summary><see cref="ISalesforceGraphQLClient"/> over the GraphQL endpoint of the connection.</summary>
-public sealed class SalesforceGraphQLClient(HttpClient httpClient) : ISalesforceGraphQLClient
+public sealed partial class SalesforceGraphQLClient(HttpClient httpClient) : ISalesforceGraphQLClient
 {
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
     public ISalesforceUserContext? UserContext { get; init; }
@@ -160,9 +160,9 @@ public sealed class SalesforceGraphQLClient(HttpClient httpClient) : ISalesforce
         }
 
         // Variables as written: GraphQL names are case-sensitive ($Name), so no camelCase.
-        using var request = new HttpRequestMessage(HttpMethod.Post, "graphql") { Content = JsonContent.Create(body, options: AsWritten) };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "graphql") { Content = JsonContent.Create(body, AsWritten.Info<Dictionary<string, object?>>()) };
         using var response = await SalesforceHttp.SendAsync(httpClient, request, UserContext, sync: false, cancellationToken).ConfigureAwait(false);
-        var result = await SalesforceHttp.ReadJsonAsync<GraphQLResult>(response, sync: false, cancellationToken).ConfigureAwait(false)
+        var result = await SalesforceHttp.ReadJsonAsync<GraphQLResult>(response, sync: false, Read, cancellationToken).ConfigureAwait(false)
                      ?? throw new InvalidOperationException("Received an empty GraphQL response from Salesforce.");
 
         if (result.Errors is { Count: > 0 } errors)
@@ -179,7 +179,12 @@ public sealed class SalesforceGraphQLClient(HttpClient httpClient) : ISalesforce
         return new SalesforceGraphQLResponse(result.Data);
     }
 
-    private static readonly JsonSerializerOptions AsWritten = new();
+    // Source-generated metadata (trimmed and Native AOT apps); variables as written.
+    private static readonly JsonSerializerOptions AsWritten = SalesforceJson.Options(GraphQLJsonContext.Default);
+    private static readonly JsonSerializerOptions Read = SalesforceJson.Options(GraphQLJsonContext.Default, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+    [JsonSerializable(typeof(GraphQLResult))]
+    private sealed partial class GraphQLJsonContext : JsonSerializerContext;
 
     private sealed record GraphQLResult(
         [property: JsonPropertyName("data")] JsonElement Data,

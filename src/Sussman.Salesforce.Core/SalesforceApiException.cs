@@ -112,7 +112,7 @@ public class SalesforceApiException : Exception
     private static List<SalesforceError> Entries(JsonElement array)
         => array.EnumerateArray()
             .Where(entry => entry.ValueKind == JsonValueKind.Object)
-            .Select(entry => entry.Deserialize<SalesforceError>() is { } parsed
+            .Select(entry => entry.Deserialize(CoreJsonContext.Default.SalesforceError) is { } parsed
                 ? parsed with { Message = string.IsNullOrEmpty(parsed.Message) ? Details(entry) ?? parsed.Message : parsed.Message }
                 : null)
             .OfType<SalesforceError>()

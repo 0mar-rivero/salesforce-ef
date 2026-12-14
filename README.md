@@ -1137,6 +1137,35 @@ builder.EnrichSalesforceDbContext<ReportingContext>();
 
 The reference passes the connection string `Flow=ClientCredentials;DomainUrl="...";ClientId="...";ClientSecret="..."` (`ConnectionStrings:salesforce`); outside an AppHost, set it yourself (the JWT bearer flow: `Flow=JwtBearer;Username=...;PrivateKeyFile=...`), or leave it out and use the `Salesforce` configuration section as without Aspire. Its values apply over that section, which keeps the other settings (resilience, API version). `AddSalesforceClient("salesforce")` (`Sussman.Aspire.Salesforce`) does the same for the API clients without EF Core and returns the builder for more of them (`.AddBulkClient()`, `.AddPubSubClient()`). Both register the `salesforce` health check and add the clients' traces and metrics to OpenTelemetry; turn either off with `Aspire:Salesforce:DisableHealthChecks`, `DisableTracing` or `DisableMetrics` (or the `configureSettings` callback). `AddSalesforceClient` and `AddSalesforceDbContext` are over the app's default connection: further calls with its name reuse it (with one health check), and another name fails. Other connections go beside it with the `Keyed` methods, each with its own `salesforce-{name}` check. `samples/Sussman.Aspire.Salesforce.AppHost.Sample` runs the web API sample this way.
 
+## Trimming and Native AOT
+
+The API clients (`Sussman.Salesforce.*`: Core, REST, Bulk, Pub/Sub, Tooling, GraphQL, Analytics) are trimming- and Native AOT-compatible (`IsAotCompatible`). Their JSON comes from source-generated metadata, so a trimmed or AOT app (a worker, a function) can use them without reflection. The EF Core provider isn't, as EF Core itself isn't.
+
+- **Your own types:** where the clients take or return your types, they use reflection only where it's enabled (not in a trimmed or AOT app). This covers:
+  - an Apex REST body or result (`CallApexAsync<T>`)
+  - an action's output (`GetOutput<T>`)
+  - GraphQL variables
+  - a Tooling record
+  - a composite subrequest's body
+  - a report's metadata (`CreateReportAsync(object)`)
+
+  In a trimmed or AOT app, pass and read JSON instead:
+
+  ```csharp
+  var body = JsonContent.Create(order, MyJsonContext.Default.Order);          // your source-generated metadata
+  var result = await client.CallApexAsync<JsonElement>(HttpMethod.Post, "orders", body);
+  var created = result.Deserialize(MyJsonContext.Default.OrderResult);
+  ```
+
+  `JsonElement` and `JsonNode` work everywhere, as do report rows (`RowsAs<T>` keeps `T`'s properties). So do dictionaries of values, for record fields, inputs and variables, where the values are:
+  - strings, numbers, booleans, dates and times, `Guid`, `Uri` or byte arrays
+  - lists and arrays of these, or nested dictionaries
+
+  An enum, or a type of your own, needs converting first (e.g. `ToString()`).
+- **Build warnings:** HybridCache, which caches tokens, reports trim warnings of its own default serializer. The clients register a source-generated one for their tokens, so those warnings don't affect them.
+- **Pub/Sub:** its client depends on Apache Avro and gRPC, which aren't annotated for trimming. A trimmed app over the clients publishes without trim warnings from them, and runs (CI checks it), but test your own app's use.
+- **CI:** the client tests also run with reflection-based JSON off, as these apps run them. A trimmed app over the clients (`eng/TrimSmoke`) must publish without trim warnings in them, and run.
+
 ## Logging and diagnostics
 
 The provider logs through EF Core's logging (`LogTo`, `ILoggerFactory`, diagnostic listeners):

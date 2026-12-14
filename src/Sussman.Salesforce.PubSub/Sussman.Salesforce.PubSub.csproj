@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Sussman.Salesforce.PubSub</PackageId>
+    <IsAotCompatible>true</IsAotCompatible>
     <Description>A Salesforce Pub/Sub API client (gRPC): subscribe to Change Data Capture and Platform Events as decoded events with replay, and publish Platform Events.</Description>
     <!-- Generated gRPC code isn't documented. -->
     <NoWarn>$(NoWarn);CS1591</NoWarn>

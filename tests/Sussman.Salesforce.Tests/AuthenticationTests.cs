@@ -22,7 +22,7 @@ public class AuthenticationTests
         => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
     private static HttpResponseMessage Token(string instanceUrl = "https://example.my.salesforce.com")
-        => Json(HttpStatusCode.OK, JsonSerializer.Serialize(new { access_token = "jwt-token", instance_url = instanceUrl, token_type = "Bearer" }));
+        => Json(HttpStatusCode.OK, $$"""{"access_token":"jwt-token","instance_url":"{{instanceUrl}}","token_type":"Bearer"}""");
 
     [Fact]
     public void Jwt_assertion_is_signed_with_RS256_and_has_the_required_claims()
@@ -220,7 +220,7 @@ public class AuthenticationTests
     [Fact]
     public void Token_with_only_an_access_token_deserializes()
     {
-        var token = JsonSerializer.Deserialize<SalesforceToken>("""{"access_token":"abc"}""")!;
+        var token = JsonSerializer.Deserialize("""{"access_token":"abc"}""", SalesforceJson.Read.Info<SalesforceToken>())!;
 
         Assert.Equal("abc", token.AccessToken);
         Assert.Null(token.InstanceUrl);

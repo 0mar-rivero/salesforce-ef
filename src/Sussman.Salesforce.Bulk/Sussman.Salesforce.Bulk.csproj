@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>Sussman.Salesforce.Bulk</PackageId>
+    <IsAotCompatible>true</IsAotCompatible>
     <Description>A Salesforce Bulk API 2.0 client: ingest jobs (insert, update, upsert, delete) and query jobs for millions of records.</Description>
   </PropertyGroup>
 

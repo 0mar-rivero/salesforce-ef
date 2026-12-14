@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Runtime.CompilerServices;
 using System.Globalization;
 using System.Net.Http.Json;
@@ -152,7 +153,7 @@ public interface ISalesforceBulkClient
 /// <see cref="ISalesforceBulkClient"/> over the Bulk API 2.0 REST resources (<c>jobs/ingest</c>). Register it with
 /// <c>services.AddSalesforce().AddBulkClient()</c>.
 /// </summary>
-public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
+public partial class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
 {
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
     public ISalesforceUserContext? UserContext { get; init; }
@@ -185,7 +186,15 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
     internal const int PageReadAttempts = 3;
 
     private static ValueTask<T?> ReadJsonAsync<T>(HttpResponseMessage response, bool sync, CancellationToken cancellationToken)
-        => SalesforceHttp.ReadJsonAsync<T>(response, sync, cancellationToken);
+        => SalesforceHttp.ReadJsonAsync<T>(response, sync, Json, cancellationToken);
+
+    // Source-generated metadata (trimmed and Native AOT apps): the job's requests and responses.
+    private static readonly JsonSerializerOptions Json = SalesforceJson.Options(BulkJsonContext.Default, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+    [JsonSerializable(typeof(BulkJobInfo))]
+    [JsonSerializable(typeof(ResultPages))]
+    [JsonSerializable(typeof(Dictionary<string, string>))]
+    private sealed partial class BulkJsonContext : JsonSerializerContext;
 
     private static string EscapeSegment(string segment) => SalesforceHttp.EscapeSegment(segment);
 
@@ -318,7 +327,7 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
                        ["contentType"] = "CSV",
                        ["lineEnding"] = "LF",
                        ["columnDelimiter"] = "COMMA"
-                   })
+                   }, Json.Info<Dictionary<string, string>>())
                })
         {
             // Not canceled midway: a job created without its Id read back couldn't be aborted.
@@ -603,7 +612,7 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
         {
             using var request = new HttpRequestMessage(HttpMethod.Patch, $"jobs/{kind}/{EscapeSegment(jobId)}/")
             {
-                Content = JsonContent.Create(new Dictionary<string, string> { ["state"] = "Aborted" })
+                Content = JsonContent.Create(new Dictionary<string, string> { ["state"] = "Aborted" }, Json.Info<Dictionary<string, string>>())
             };
             using var _ = await SendAsync(request, sync: false, CancellationToken.None).ConfigureAwait(false);
         }
@@ -636,7 +645,7 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
                                           ?? throw new ArgumentException("An upsert job needs ExternalIdFieldName.", nameof(job));
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, "jobs/ingest/") { Content = JsonContent.Create(body) };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "jobs/ingest/") { Content = JsonContent.Create(body, Json.Info<Dictionary<string, object?>>()) };
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         var info = await ReadJsonAsync<BulkJobInfo>(response, sync: false, cancellationToken).ConfigureAwait(false);
         return info?.Id ?? throw new InvalidOperationException("Salesforce didn't return the new Bulk API job's Id.");
@@ -646,7 +655,7 @@ public class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
     {
         using var request = new HttpRequestMessage(HttpMethod.Patch, $"jobs/ingest/{EscapeSegment(jobId)}/")
         {
-            Content = JsonContent.Create(new Dictionary<string, string> { ["state"] = state })
+            Content = JsonContent.Create(new Dictionary<string, string> { ["state"] = state }, Json.Info<Dictionary<string, string>>())
         };
         using var _ = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
     }

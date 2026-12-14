@@ -129,8 +129,8 @@ public interface ISalesforceClient
     /// <summary>
     /// Calls an Apex REST endpoint (a class with <c>@RestResource(urlMapping='/orders/*')</c>), e.g.
     /// <c>CallApexAsync&lt;Order&gt;(HttpMethod.Get, "orders/42")</c>: <c>/services/apexrest/orders/42</c>, with
-    /// <paramref name="body"/> sent as JSON. Returns the JSON response read as <typeparamref name="TResult"/>, or default
-    /// for an empty one.
+    /// <paramref name="body"/> sent as JSON (or as given, an <see cref="HttpContent"/>, which the call disposes). Returns the
+    /// JSON response read as <typeparamref name="TResult"/>, or default for an empty one.
     /// </summary>
     Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default);
 
@@ -233,7 +233,7 @@ public interface ISalesforceClient
 /// <see cref="HttpClient.BaseAddress"/> set to the versioned data endpoint
 /// (e.g. <c>https://example.my.salesforce.com/services/data/v67.0/</c>) and must attach authentication.
 /// </summary>
-public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISalesforceSyncClient
+public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISalesforceSyncClient
 {
     /// <summary>The Composite API's limit on subrequests per call.</summary>
     public const int MaxCompositeSubrequests = 25;
@@ -260,10 +260,13 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
     public ISalesforceUserContext? UserContext { get; init; }
 
-    private static readonly JsonSerializerOptions SerializerOptions = new()
+    private static readonly JsonSerializerOptions SerializerOptions = SalesforceJson.Options(RestJsonContext.Default, new JsonSerializerOptions
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.Never
-    };
+    });
+
+    /// <summary>Responses, and Apex REST bodies (web defaults: case-insensitive names, camelCase).</summary>
+    internal static readonly JsonSerializerOptions WebJson = SalesforceJson.Options(RestJsonContext.Default, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
     public Task<SalesforceQueryResult> ExecuteSoqlAsync(string soql, CancellationToken cancellationToken = default)
         => GetQueryResultAsync(QueryUri("query", soql), sync: false, cancellationToken).AsTask();
@@ -302,11 +305,13 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
 
     public async Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
     {
+        // Resolved first: a result type a trimmed or AOT app has no metadata for fails before the request is sent (and applied).
+        var resultType = WebJson.Info<TResult>();
         using var response = await SendApexAsync(method, path, body, cancellationToken).ConfigureAwait(false);
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
         // As the body was written (web defaults): camelCase JSON binds to the same DTO.
-        return string.IsNullOrWhiteSpace(text) ? default : JsonSerializer.Deserialize<TResult>(text, WebJson);
+        return string.IsNullOrWhiteSpace(text) ? default : JsonSerializer.Deserialize(text, resultType);
     }
 
     public async Task CallApexAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
@@ -335,7 +340,8 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         using var request = new HttpRequestMessage(method, target);
         if (body != null)
         {
-            request.Content = JsonContent.Create(body, body.GetType());
+            // Content as given (e.g. JSON a trimmed app serialized with its own metadata: the request owns and disposes it), or the body as JSON.
+            request.Content = body as HttpContent ?? JsonContent.Create(body, WebJson.GetTypeInfo(body.GetType()));
         }
 
         return await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
@@ -363,7 +369,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "actions/" + string.Join('/', segments.Select(EscapeSegment)))
         {
-            Content = JsonContent.Create(new Dictionary<string, object> { ["inputs"] = inputs })
+            Content = JsonContent.Create(new Dictionary<string, object> { ["inputs"] = inputs }, WebJson.Info<Dictionary<string, object>>())
         };
         try
         {
@@ -378,8 +384,6 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         }
     }
 
-    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
-
     /// <summary>A body of per-input action results (each with <c>isSuccess</c>), or null.</summary>
     private static List<SalesforceActionResult>? ActionResults(string? body)
     {
@@ -393,7 +397,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
             using var document = JsonDocument.Parse(body);
             return document.RootElement.ValueKind == JsonValueKind.Array && document.RootElement.GetArrayLength() > 0
                    && document.RootElement.EnumerateArray().All(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("isSuccess", out _))
-                ? document.RootElement.Deserialize<List<SalesforceActionResult>>(WebJson)
+                ? document.RootElement.Deserialize(WebJson.Info<List<SalesforceActionResult>>())
                 : null;
         }
         catch (JsonException)
@@ -564,7 +568,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         // A POST: never retried (a lost response may have submitted or approved already). Fields not given aren't sent.
         using var request = new HttpRequestMessage(HttpMethod.Post, "process/approvals/")
         {
-            Content = JsonContent.Create(payload, options: ApprovalSerializerOptions)
+            Content = JsonContent.Create(payload, ApprovalSerializerOptions.Info<ApprovalRequestsDto>())
         };
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         var results = await ReadJsonAsync<List<ApprovalResultDto>>(response, sync: false, cancellationToken).ConfigureAwait(false) ?? [];
@@ -579,7 +583,8 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
             r.Errors?.Select(e => new SalesforceError(e.ErrorCode ?? e.StatusCode, e.Message, e.Fields)).ToList() ?? [])).ToList();
     }
 
-    private static readonly JsonSerializerOptions ApprovalSerializerOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    private static readonly JsonSerializerOptions ApprovalSerializerOptions = SalesforceJson.Options(
+        RestJsonContext.Default, new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull });
 
     private sealed record ApprovalRequestsDto([property: JsonPropertyName("requests")] IReadOnlyList<ApprovalRequestDto> Requests);
 
@@ -717,7 +722,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
             : "entity_" + objectName.ToLowerInvariant();
         var multipart = new MultipartFormDataContent("salesforce-" + Guid.NewGuid().ToString("N"))
         {
-            { JsonContent.Create(fields, options: SerializerOptions), entityPart },
+            { JsonContent.Create(fields, SerializerOptions.Info<IReadOnlyDictionary<string, object?>>()), entityPart },
         };
 
         // The caller owns the stream: disposing the request mustn't dispose it.
@@ -794,7 +799,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         const bool sync = false;
         using var request = new HttpRequestMessage(HttpMethod.Post, $"sobjects/{EscapeSegment(objectName)}/")
         {
-            Content = JsonContent.Create(fields, options: SerializerOptions)
+            Content = JsonContent.Create(fields, SerializerOptions.Info<IReadOnlyDictionary<string, object?>>())
         };
 
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
@@ -821,7 +826,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
 
         using var request = new HttpRequestMessage(HttpMethod.Patch, $"sobjects/{EscapeSegment(objectName)}/{EscapeSegment(id)}")
         {
-            Content = JsonContent.Create(fields, options: SerializerOptions)
+            Content = JsonContent.Create(fields, SerializerOptions.Info<IReadOnlyDictionary<string, object?>>())
         };
 
         using var _ = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
@@ -841,7 +846,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
             HttpMethod.Patch,
             $"sobjects/{EscapeSegment(objectName)}/{EscapeSegment(externalIdField)}/{EscapeSegment(externalIdValue)}")
         {
-            Content = JsonContent.Create(fields, options: SerializerOptions)
+            Content = JsonContent.Create(fields, SerializerOptions.Info<IReadOnlyDictionary<string, object?>>())
         };
 
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
@@ -904,7 +909,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         var payload = new GraphRequestDto([new GraphDto("graph0", ToDtos(subrequests))]);
         using var request = new HttpRequestMessage(HttpMethod.Post, "composite/graph")
         {
-            Content = JsonContent.Create(payload, options: CompositeSerializerOptions)
+            Content = JsonContent.Create(payload, CompositeSerializerOptions.GetTypeInfo(payload.GetType()))
         };
 
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
@@ -961,7 +966,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "composite/sobjects")
         {
-            Content = JsonContent.Create(payload, options: SerializerOptions)
+            Content = JsonContent.Create(payload, SerializerOptions.Info<Dictionary<string, object?>>())
         };
 
         return await ReadCollectionResultsAsync(request, sync, cancellationToken).ConfigureAwait(false);
@@ -1027,7 +1032,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
 
         using var request = new HttpRequestMessage(HttpMethod.Patch, "composite/sobjects")
         {
-            Content = JsonContent.Create(payload, options: SerializerOptions)
+            Content = JsonContent.Create(payload, SerializerOptions.Info<Dictionary<string, object?>>())
         };
 
         return await ReadCollectionResultsAsync(request, sync, cancellationToken).ConfigureAwait(false);
@@ -1105,7 +1110,7 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "composite")
         {
-            Content = JsonContent.Create(payload, options: CompositeSerializerOptions)
+            Content = JsonContent.Create(payload, CompositeSerializerOptions.GetTypeInfo(payload.GetType()))
         };
 
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
@@ -1130,10 +1135,10 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
             r.Headers)).ToList();
     }
 
-    private static readonly JsonSerializerOptions CompositeSerializerOptions = new()
+    private static readonly JsonSerializerOptions CompositeSerializerOptions = SalesforceJson.Options(RestJsonContext.Default, new JsonSerializerOptions
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.Never
-    };
+    });
 
     private sealed record CompositeRequest(
         [property: JsonPropertyName("allOrNone")] bool AllOrNone,
@@ -1169,7 +1174,61 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         => SalesforceHttp.SendAsync(httpClient, request, UserContext, sync, cancellationToken, completionOption);
 
     private static ValueTask<T?> ReadJsonAsync<T>(HttpResponseMessage response, bool sync, CancellationToken cancellationToken)
-        => SalesforceHttp.ReadJsonAsync<T>(response, sync, cancellationToken);
+        => SalesforceHttp.ReadJsonAsync<T>(response, sync, WebJson, cancellationToken);
+
+    /// <summary>The REST client's JSON types (source-generated metadata, for trimmed and Native AOT apps).</summary>
+    [JsonSerializable(typeof(SearchResponseDto))]
+    [JsonSerializable(typeof(PicklistValuesDto))]
+    [JsonSerializable(typeof(ListViewsDto))]
+    [JsonSerializable(typeof(ApprovalProcessesDto))]
+    [JsonSerializable(typeof(ApprovalRequestsDto))]
+    [JsonSerializable(typeof(List<ApprovalResultDto>))]
+    [JsonSerializable(typeof(GlobalDescribe))]
+    [JsonSerializable(typeof(GraphRequestDto))]
+    [JsonSerializable(typeof(GraphResponseDto))]
+    [JsonSerializable(typeof(CompositeRequest))]
+    [JsonSerializable(typeof(CompositeResponseDto))]
+    [JsonSerializable(typeof(List<CollectionResultDto>))]
+    [JsonSerializable(typeof(SalesforceQueryResult))]
+    [JsonSerializable(typeof(SalesforceSaveResult))]
+    [JsonSerializable(typeof(SalesforceObjectDescription))]
+    [JsonSerializable(typeof(SalesforceSuggestions))]
+    [JsonSerializable(typeof(SalesforceQueryExplanation))]
+    [JsonSerializable(typeof(Dictionary<string, SalesforceOrgLimit>))]
+    [JsonSerializable(typeof(SalesforceListViewDescription))]
+    [JsonSerializable(typeof(List<SalesforceActionResult>))]
+    [JsonSerializable(typeof(SalesforceUpdatedRecords))]
+    [JsonSerializable(typeof(SalesforceDeletedRecords))]
+    [JsonSerializable(typeof(List<JsonElement>))]
+    [JsonSerializable(typeof(List<SalesforceError>))]
+    [JsonSerializable(typeof(IReadOnlyDictionary<string, object?>))]
+    [JsonSerializable(typeof(Dictionary<string, object?>))]
+    [JsonSerializable(typeof(Dictionary<string, object>))]
+    [JsonSerializable(typeof(Dictionary<string, string>))]
+    [JsonSerializable(typeof(List<Dictionary<string, object?>>))]
+    [JsonSerializable(typeof(List<IReadOnlyDictionary<string, object?>>))]
+    [JsonSerializable(typeof(IReadOnlyList<IReadOnlyDictionary<string, object?>>))]
+    [JsonSerializable(typeof(List<object?>))]
+    [JsonSerializable(typeof(List<string>))]
+    [JsonSerializable(typeof(string[]))]
+    [JsonSerializable(typeof(JsonElement))]
+    [JsonSerializable(typeof(System.Text.Json.Nodes.JsonNode))]
+    [JsonSerializable(typeof(System.Text.Json.Nodes.JsonObject))]
+    [JsonSerializable(typeof(System.Text.Json.Nodes.JsonArray))]
+    [JsonSerializable(typeof(string))]
+    [JsonSerializable(typeof(bool))]
+    [JsonSerializable(typeof(int))]
+    [JsonSerializable(typeof(long))]
+    [JsonSerializable(typeof(decimal))]
+    [JsonSerializable(typeof(double))]
+    [JsonSerializable(typeof(float))]
+    [JsonSerializable(typeof(DateTime))]
+    [JsonSerializable(typeof(DateTimeOffset))]
+    [JsonSerializable(typeof(DateOnly))]
+    [JsonSerializable(typeof(TimeOnly))]
+    [JsonSerializable(typeof(Guid))]
+    [JsonSerializable(typeof(byte[]))]
+    private sealed partial class RestJsonContext : JsonSerializerContext;
 
     private static string EscapeSegment(string segment) => SalesforceHttp.EscapeSegment(segment);
 

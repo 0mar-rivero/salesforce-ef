@@ -189,7 +189,7 @@ public class ReportsTests
         var reports = CreateClient();
 
         Assert.Empty(await reports.ListReportsAsync());
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CreateReportAsync(new { name = "x" }));
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CreateReportAsync(new Dictionary<string, object?> { ["name"] = "x" }));
         Assert.Contains("was empty", exception.Message);
         await Assert.ThrowsAsync<ArgumentNullException>(() => reports.RunReportAsync("00O1", new SalesforceReportRunOptions { Filters = null! }));
     }
@@ -257,7 +257,10 @@ public class ReportsTests
         var reports = CreateClient();
 
         var list = await reports.ListReportsAsync();
-        var id = await reports.CreateReportAsync(new { name = "New", reportFormat = "TABULAR", reportType = new { type = "AccountList" }, detailColumns = new[] { "ACCOUNT.NAME" } });
+        var id = await reports.CreateReportAsync(new Dictionary<string, object?>
+        {
+            ["name"] = "New", ["reportFormat"] = "TABULAR", ["reportType"] = new Dictionary<string, string> { ["type"] = "AccountList" }, ["detailColumns"] = new[] { "ACCOUNT.NAME" }
+        });
         await reports.DeleteReportAsync(id);
 
         Assert.Equal("Accounts", list.Single().Name);

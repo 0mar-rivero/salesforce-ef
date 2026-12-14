@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net.Http.Json;
 using System.Reflection;
@@ -66,7 +67,8 @@ public sealed record SalesforceReportCell(string? Label, JsonElement Value)
     /// The value as <typeparamref name="T"/>: numbers, dates, booleans and text, currency amounts (their <c>amount</c>),
     /// and lookups (their Id) — default for an empty cell.
     /// </summary>
-    public T? As<T>() => (T?)SalesforceReportValues.Convert(Value, typeof(T));
+    public T? As<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] T>()
+        => (T?)SalesforceReportValues.Convert(Value, typeof(T));
 }
 
 /// <summary>A detail row: a cell per column, in the columns' order.</summary>
@@ -121,10 +123,10 @@ public sealed record SalesforceReportMetadata(
 
     // The API's shapes of Format and ReportType.
     [JsonInclude, JsonPropertyName("reportFormat")]
-    private string ReportFormatName => Format.ToString().ToUpperInvariant();
+    internal string ReportFormatName => Format.ToString().ToUpperInvariant();
 
     [JsonInclude, JsonPropertyName("reportType")]
-    private IReadOnlyDictionary<string, string> ReportTypeReference => new Dictionary<string, string> { ["type"] = ReportType };
+    internal IReadOnlyDictionary<string, string> ReportTypeReference => new Dictionary<string, string> { ["type"] = ReportType };
 
     /// <summary>
     /// The detail rows' columns, e.g. <c>ACCOUNT.NAME</c>. Left out, the report type's default columns, which mustn't
@@ -308,7 +310,7 @@ public sealed class SalesforceReportResult
     /// A lookup column (a record's name, e.g. <c>Account Name</c>) gives a <see cref="string"/> property the name shown;
     /// its cells' <see cref="SalesforceReportCell.Value"/> is the record's Id.
     /// </summary>
-    public IReadOnlyList<T> RowsAs<T>()
+    public IReadOnlyList<T> RowsAs<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] T>()
         where T : new()
     {
         var properties = typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance)
@@ -411,6 +413,7 @@ public sealed class SalesforceReportColumnAttribute(string name) : Attribute
 /// <summary>Report cell values as .NET values.</summary>
 internal static class SalesforceReportValues
 {
+    [UnconditionalSuppressMessage("Trimming", "IL2067", Justification = "A value type's default instance needs no constructor kept.")]
     public static object? Convert(JsonElement value, Type type)
     {
         var target = Nullable.GetUnderlyingType(type) ?? type;
@@ -468,7 +471,8 @@ internal static class SalesforceReportValues
             return System.Convert.ChangeType(text, target, CultureInfo.InvariantCulture);
         }
 
-        return value.Deserialize(target);
+        // Other types (the app's own) from the clients' metadata, or by reflection where it's enabled.
+        return value.Deserialize(SalesforceReportsClient.Read.GetTypeInfo(target));
     }
 }
 
@@ -535,7 +539,22 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
     public ISalesforceUserContext? UserContext { get; init; }
 
-    private static readonly JsonSerializerOptions AsWritten = new();
+    // Source-generated metadata (trimmed and Native AOT apps); bodies as written (Analytics names are camelCase already).
+    private static readonly JsonSerializerOptions AsWritten = SalesforceJson.Options(AnalyticsJsonContext.Default);
+    internal static readonly JsonSerializerOptions Read = SalesforceJson.Options(AnalyticsJsonContext.Default, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+    [JsonSerializable(typeof(List<SalesforceReportSummary>))]
+    [JsonSerializable(typeof(List<SalesforceDashboardSummary>))]
+    [JsonSerializable(typeof(SalesforceReportMetadata))]
+    [JsonSerializable(typeof(SalesforceReportFilter))]
+    [JsonSerializable(typeof(IReadOnlyList<SalesforceReportFilter>))]
+    [JsonSerializable(typeof(SalesforceReportGroupingSpec))]
+    [JsonSerializable(typeof(IReadOnlyDictionary<string, string>))]
+    [JsonSerializable(typeof(Dictionary<string, int>))]
+    [JsonSerializable(typeof(List<Dictionary<string, int>>))]
+    [JsonSerializable(typeof(List<Dictionary<string, string>>))]
+    [JsonSerializable(typeof(List<Dictionary<string, object?>>))]
+    private sealed partial class AnalyticsJsonContext : JsonSerializerContext;
 
     private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken, bool noRetry = false)
     {
@@ -552,7 +571,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
         using var request = new HttpRequestMessage(method, path);
         if (body != null)
         {
-            request.Content = JsonContent.Create(body, body.GetType(), options: AsWritten);
+            request.Content = JsonContent.Create(body, AsWritten.GetTypeInfo(body.GetType()));
         }
 
         if (noRetry)
@@ -573,7 +592,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
 
     public async Task<IReadOnlyList<SalesforceReportSummary>> ListReportsAsync(CancellationToken cancellationToken = default)
         => await SendAsync(HttpMethod.Get, "analytics/reports", null, cancellationToken).ConfigureAwait(false) is { ValueKind: JsonValueKind.Array } list
-            ? list.Deserialize<List<SalesforceReportSummary>>() ?? []
+            ? list.Deserialize(AsWritten.Info<List<SalesforceReportSummary>>()) ?? []
             : [];
 
     public Task<JsonElement> DescribeReportAsync(string reportId, CancellationToken cancellationToken = default)
@@ -593,7 +612,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
         if (options.Filters.Count > 0 || options.BooleanFilter != null)
         {
             var describe = await DescribeReportAsync(reportId, cancellationToken).ConfigureAwait(false);
-            var metadata = JsonSerializer.Deserialize<Dictionary<string, object?>>(describe.GetProperty("reportMetadata").GetRawText())!;
+            var metadata = JsonSerializer.Deserialize(describe.GetProperty("reportMetadata").GetRawText(), AsWritten.Info<Dictionary<string, object?>>())!;
             var filters = describe.GetProperty("reportMetadata").TryGetProperty("reportFilters", out var existing) && existing.ValueKind == JsonValueKind.Array
                 ? existing.EnumerateArray().Select(f => (object)f.Clone()).ToList()
                 : [];

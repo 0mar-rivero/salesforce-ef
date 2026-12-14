@@ -50,7 +50,7 @@ public class UserContextAndHealthTests
                         _tokenRequestsFor.Add(subject);
                     }
 
-                    return Json(HttpStatusCode.OK, JsonSerializer.Serialize(new { access_token = "token-" + subject, instance_url = "https://acme.my.salesforce.com" }));
+                    return Json(HttpStatusCode.OK, $$"""{"access_token":"token-{{subject}}","instance_url":"https://acme.my.salesforce.com"}""");
                 }
 
                 lock (_dataAuthorizations)

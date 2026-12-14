@@ -243,8 +243,8 @@ public class SalesforceClientTests
 
         var result = await client.ExecuteGraphAsync(
         [
-            new SalesforceCompositeSubrequest("POST", "sobjects/Account", "op0", new { Name = "A" }),
-            new SalesforceCompositeSubrequest("POST", "sobjects/Contact", "op1", new { AccountId = "@{op0.id}" })
+            new SalesforceCompositeSubrequest("POST", "sobjects/Account", "op0", new Dictionary<string, object?> { ["Name"] = "A" }),
+            new SalesforceCompositeSubrequest("POST", "sobjects/Contact", "op1", new Dictionary<string, object?> { ["AccountId"] = "@{op0.id}" })
         ]);
 
         Assert.Equal(BaseAddress + "composite/graph", handler.Requests.Single().RequestUri!.AbsoluteUri);
@@ -275,15 +275,8 @@ public class SalesforceClientTests
             if (request.RequestUri!.AbsolutePath == "/services/oauth2/token")
             {
                 tokensIssued++;
-                return Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
-                {
-                    access_token = $"token-{tokensIssued}",
-                    instance_url = "https://example.my.salesforce.com",
-                    id = "id",
-                    token_type = "Bearer",
-                    issued_at = "0",
-                    signature = "sig"
-                }));
+                return Json(HttpStatusCode.OK,
+                    $$"""{"access_token":"token-{{tokensIssued}}","instance_url":"https://example.my.salesforce.com","id":"id","token_type":"Bearer","issued_at":"0","signature":"sig"}""");
             }
 
             return request.Headers.Authorization?.Parameter == "token-1"
@@ -439,8 +432,8 @@ public class SalesforceClientTests
 
         var results = await client.ExecuteCompositeAsync(
         [
-            new SalesforceCompositeSubrequest("POST", "sobjects/Account", "r0", new { Name = "A" }),
-            new SalesforceCompositeSubrequest("POST", "sobjects/Account", "r1", new { })
+            new SalesforceCompositeSubrequest("POST", "sobjects/Account", "r0", new Dictionary<string, object?> { ["Name"] = "A" }),
+            new SalesforceCompositeSubrequest("POST", "sobjects/Account", "r1", new Dictionary<string, object?>())
         ]);
 
         Assert.True(results[0].WasRolledBack);
@@ -496,7 +489,7 @@ public class SalesforceClientTests
         var client = services.GetRequiredService<ISalesforceClient>();
 
         var exception = await Assert.ThrowsAsync<SalesforceApiException>(() =>
-            client.ExecuteCompositeAsync([new SalesforceCompositeSubrequest("POST", "sobjects/Account", "r0", new { Name = "A" })]));
+            client.ExecuteCompositeAsync([new SalesforceCompositeSubrequest("POST", "sobjects/Account", "r0", new Dictionary<string, object?> { ["Name"] = "A" })]));
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, exception.StatusCode);
         Assert.Equal(1, writeAttempts);
@@ -1053,7 +1046,7 @@ public class SalesforceClientTests
         Assert.Equal("NOT_FOUND", exception.ErrorCode);
     }
 
-    [Fact]
+    [ReflectionFact]
     public void Outputs_bind_to_DTOs_whatever_their_case()
     {
         var result = JsonSerializer.Deserialize<SalesforceActionResult>("""
@@ -1063,7 +1056,34 @@ public class SalesforceClientTests
         Assert.Equal(new OrderResult("801A", "Approved"), result.GetOutput<OrderResult>("result"));
     }
 
+    [ReflectionFact]
+    public async Task An_app_s_own_types_are_serialized_by_reflection_where_it_s_enabled()
+    {
+        // Anonymous objects and DTOs as bodies, as JIT apps write them (the README's examples).
+        var (client, handler) = CreateClient(
+            _ => Json(HttpStatusCode.OK, """{"compositeResponse":[{"referenceId":"a","httpStatusCode":201,"body":{"id":"001A"}}]}"""),
+            _ => Json(HttpStatusCode.OK, "{}"));
+
+        await client.ExecuteCompositeAsync([new SalesforceCompositeSubrequest("POST", "sobjects/Account", "a", new { Name = "Acme", NumberOfEmployees = 12 })]);
+        await client.CallApexAsync(HttpMethod.Post, "orders", new { accountId = "001A", amount = 12.5m });
+
+        Assert.Contains("\"body\":{\"Name\":\"Acme\",\"NumberOfEmployees\":12}", handler.Bodies[0]);
+        Assert.Equal("""{"accountId":"001A","amount":12.5}""", handler.Bodies[1]);
+    }
+
     [Fact]
+    public async Task Apex_REST_takes_content_as_given_and_reads_JSON_elements()
+    {
+        // As a trimmed or Native AOT app calls it: its own JSON (serialized with its metadata) in, JSON elements out.
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK, """{"id":"42","amount":12.5}"""));
+
+        var order = await client.CallApexAsync<JsonElement>(HttpMethod.Post, "orders", new StringContent("""{"amount":12.5}""", System.Text.Encoding.UTF8, "application/json"));
+
+        Assert.Equal(("42", 12.5m), (order.GetProperty("id").GetString(), order.GetProperty("amount").GetDecimal()));
+        Assert.Equal("""{"amount":12.5}""", handler.Bodies[0]);
+    }
+
+    [ReflectionFact]
     public async Task Apex_REST_calls_go_to_services_apexrest_with_a_JSON_body()
     {
         var (client, handler) = CreateClient(

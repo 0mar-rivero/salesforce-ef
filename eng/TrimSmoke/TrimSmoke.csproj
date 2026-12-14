@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A trimmed app over the API clients (not part of the solution): published by CI with PublishTrimmed, it checks that
+    they work with reflection-based JSON off and lists the trim warnings of what they depend on.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.Rest\Sussman.Salesforce.Rest.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.Bulk\Sussman.Salesforce.Bulk.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.PubSub\Sussman.Salesforce.PubSub.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.Tooling\Sussman.Salesforce.Tooling.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.GraphQL\Sussman.Salesforce.GraphQL.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.Analytics\Sussman.Salesforce.Analytics.csproj" />
+  </ItemGroup>
+
+</Project>
