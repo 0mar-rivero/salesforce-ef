@@ -49,13 +49,39 @@ public class SalesforceFilterTests
         Assert.Equal(1, await context.Accounts.CountAsync(a => a.Name!.Equals("ACME", StringComparison.OrdinalIgnoreCase)));
         Assert.Equal(1, await context.Accounts.CountAsync(a => string.Equals(a.Name, "acme", StringComparison.InvariantCultureIgnoreCase)));
 
-        Assert.EndsWith("WHERE (Name < 'B')", context.Accounts.Where(a => string.Compare(a.Name, "B") < 0).ToQueryString());
+        Assert.EndsWith("WHERE ((Name < 'B') OR (Name = null))", context.Accounts.Where(a => string.Compare(a.Name, "B") < 0).ToQueryString());
         Assert.Equal(["Beta_Co"], await context.Accounts.Where(a => a.Name!.CompareTo("B") >= 0).Select(a => a.Name).ToListAsync());
 
         Assert.EndsWith("WHERE ((Industry = 'None') OR (Industry = null))", context.Accounts.Where(a => (a.Industry ?? "None") == "None").ToQueryString());
         Assert.Equal(["Acme"], await context.Accounts.Where(a => (a.Industry ?? "None") == "None").Select(a => a.Name).ToListAsync());
         Assert.Equal(["Beta_Co"], await context.Accounts.Where(a => (a.Industry ?? "None") != "None").Select(a => a.Name).ToListAsync());
         Assert.Equal(["Beta_Co"], await context.Accounts.Where(a => (a.Industry ?? "None") == "Energy").Select(a => a.Name).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Coalesce_Compare_and_Like_keep_LINQ_s_meaning()
+    {
+        Seed();
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = null, ["Industry"] = "Media" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = @"C:\files", ["Industry"] = "Media" });
+        await using var context = CreateContext();
+
+        // Industry null reads as "None", which differs from "Energy": != keeps it (SOQL's != includes nulls).
+        Assert.EndsWith("WHERE (Industry != 'Energy')", context.Accounts.Where(a => (a.Industry ?? "None") != "Energy").ToQueryString());
+        Assert.Equal(["Acme"], await context.Accounts.Where(a => (a.Industry ?? "None") != "Energy" && (a.Industry ?? "None") != "Media").Select(a => a.Name).ToListAsync());
+        Assert.Equal(0, await context.Accounts.CountAsync(a => (a.Industry ?? "None") == null));
+        Assert.Equal(4, await context.Accounts.CountAsync(a => (a.Industry ?? "None") != null));
+        Assert.Equal(["Acme"], await context.Accounts.Where(a => "None" == (a.Industry ?? "None")).Select(a => a.Name).ToListAsync());
+
+        // A null Name compares less than "B", as in LINQ; the constant may be on either side.
+        Assert.Equal(["Acme", null], (await context.Accounts.Where(a => string.Compare(a.Name, "B") < 0).Select(a => a.Name).ToListAsync()).OrderBy(n => n is null).ThenBy(n => n));
+        Assert.Equal(["Beta_Co", @"C:\files"], await context.Accounts.Where(a => 0 < string.Compare(a.Name, "B")).OrderBy(a => a.Name).Select(a => a.Name).ToListAsync());
+
+        // \\ is a backslash, then % a wildcard; a lone backslash is a backslash; \% is a percent sign.
+        Assert.EndsWith(@"WHERE Name LIKE 'C:\\%'", context.Accounts.Where(a => EF.Functions.Like(a.Name!, @"C:\\%")).ToQueryString());
+        Assert.Equal([@"C:\files"], await context.Accounts.Where(a => EF.Functions.Like(a.Name!, @"C:\\%")).Select(a => a.Name).ToListAsync());
+        Assert.Empty(await context.Accounts.Where(a => EF.Functions.Like(a.Name!, @"C:\%")).ToListAsync());
+        Assert.Equal([@"C:\files"], await context.Accounts.Where(a => EF.Functions.Like(a.Name!, @"C:\f%")).Select(a => a.Name).ToListAsync());
     }
 
     [Fact]
@@ -75,6 +101,9 @@ public class SalesforceFilterTests
         Assert.Contains("conditional (?:)", Error(a => (a.AnnualRevenue > 5 ? "big" : "small") == "big"));
         Assert.Contains("case-sensitive string.Contains()", Error(a => a.Name!.Contains("cm", StringComparison.Ordinal)));
         Assert.Contains("case-insensitively already", Error(a => a.Name!.ToLower() == "acme"));
+        Assert.Contains("can't compute with fields", Error(a => 10 < a.AnnualRevenue * 2));
+        var comparison = StringComparison.OrdinalIgnoreCase;
+        Assert.Contains("must be written in the query", Error(a => a.Name!.StartsWith("ac", comparison)));
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

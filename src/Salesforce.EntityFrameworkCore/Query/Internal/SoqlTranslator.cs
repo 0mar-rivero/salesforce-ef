@@ -474,17 +474,36 @@ public class SoqlTranslator(
         => StripConvert(comparison) is ConstantExpression { Value: StringComparison value }
            && value is StringComparison.OrdinalIgnoreCase or StringComparison.CurrentCultureIgnoreCase or StringComparison.InvariantCultureIgnoreCase;
 
+    /// <summary>Why a StringComparison can't be translated: case-sensitive, or not known before the query runs.</summary>
+    private static string CaseComparisonError(Expression comparison, string method)
+        => StripConvert(comparison) is ConstantExpression
+            ? $"SOQL compares text case-insensitively, so a case-sensitive {method} can't be translated: use StringComparison.OrdinalIgnoreCase "
+              + "(or no comparison), or compare on the client."
+            : $"The StringComparison of {method} must be written in the query (e.g. StringComparison.OrdinalIgnoreCase), not passed in a variable: "
+              + "SOQL can only compare case-insensitively, which has to be known when the query is translated.";
+
     private SoqlNode? TranslateComparison(Expression leftExpression, Expression rightExpression, string op)
     {
+        // 0 > string.Compare(...), "None" == (a.Industry ?? "None"): as written the other way round.
+        if (StripConvert(leftExpression) is ConstantExpression && StripConvert(rightExpression) is MethodCallExpression or BinaryExpression { NodeType: ExpressionType.Coalesce })
+        {
+            return TranslateComparison(rightExpression, leftExpression, Mirror(op));
+        }
+
         // string.Compare(a.Name, "B") < 0, a.Name.CompareTo("B") < 0: Name < 'B'.
         if (StripConvert(rightExpression) is ConstantExpression { Value: 0 }
             && StripConvert(leftExpression) is MethodCallExpression { Method.Name: nameof(string.Compare) or nameof(string.CompareTo) } compare
             && compare.Method.DeclaringType == typeof(string)
             && (compare is { Object: null, Arguments.Count: 2 } || compare is { Object: not null, Arguments.Count: 1 }))
         {
-            return compare.Object == null
-                ? TranslateComparison(compare.Arguments[0], compare.Arguments[1], op)
-                : TranslateComparison(compare.Object, compare.Arguments[0], op);
+            var (first, second) = compare.Object == null ? (compare.Arguments[0], compare.Arguments[1]) : (compare.Object, compare.Arguments[0]);
+            var comparison = TranslateComparison(first, second, op);
+
+            // A null string compares less than any other: a null field matches when it's on the smaller side.
+            var (field, fieldOp) = Resolve(first) is { IsOuter: false } ? (first, op) : (second, Mirror(op));
+            return comparison != null && fieldOp is "<" or "<=" && TranslateComparison(field, Expression.Constant(null, typeof(string)), "=") is { } isNull
+                ? new SoqlBinary("OR", comparison, isNull)
+                : comparison;
         }
 
         // (a.Industry ?? "None") == "None": Industry = 'None' OR Industry = null.
@@ -492,13 +511,28 @@ public class SoqlTranslator(
             && StripConvert(coalesce.Right) is ConstantExpression fallback && StripConvert(rightExpression) is ConstantExpression compared
             && Resolve(coalesce.Left) is { IsOuter: false })
         {
-            var direct = TranslateComparison(coalesce.Left, rightExpression, op);
-            if (direct == null || !Equals(fallback.Value, compared.Value))
+            if (fallback.Value == null)
             {
-                // The fallback differs from the value: only the field can match (it isn't null then).
-                return op == "=" || direct == null
-                    ? direct
-                    : new SoqlBinary("AND", direct, TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), "!=")!);
+                return TranslateComparison(coalesce.Left, rightExpression, op);
+            }
+
+            // Never null: (x ?? c) == null is false, != null true.
+            if (compared.Value == null)
+            {
+                return new SoqlBool(op == "!=");
+            }
+
+            var direct = TranslateComparison(coalesce.Left, rightExpression, op);
+            if (direct == null)
+            {
+                return null;
+            }
+
+            // The fallback differs from the value: a null field reads as the fallback, so it doesn't equal the value
+            // (=: only the field matches) and differs from it (!=: SOQL's != includes nulls already).
+            if (!Equals(fallback.Value, compared.Value))
+            {
+                return direct;
             }
 
             var isNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), op == "=" ? "=" : "!=");
@@ -560,7 +594,9 @@ public class SoqlTranslator(
         var reason = left is { } leftOperand && right is { } rightOperand
             ? $"SOQL compares a field with a value, not with another field ({leftOperand.Field.Expression} {op} {rightOperand.Field.Expression}): add a formula field "
               + "that compares them (a checkbox) and filter by it, or filter on the client."
-            : Untranslatable(left == null ? leftExpression : rightExpression);
+            : left == null && right == null
+                ? Untranslatable(leftExpression) ?? Untranslatable(rightExpression)
+                : Untranslatable(left == null ? leftExpression : rightExpression);
         if (reason != null)
         {
             reportError?.Invoke(reason);
@@ -741,9 +777,7 @@ public class SoqlTranslator(
         {
             if (!IgnoresCase(comparison))
             {
-                reportError?.Invoke(
-                    $"SOQL compares text case-insensitively, so a case-sensitive string.{method.Name}() can't be translated: use StringComparison.OrdinalIgnoreCase "
-                    + "(or no comparison), or compare on the client.");
+                reportError?.Invoke(CaseComparisonError(comparison, $"string.{method.Name}()"));
                 return null;
             }
 
@@ -760,7 +794,7 @@ public class SoqlTranslator(
         {
             if (!IgnoresCase(staticComparison))
             {
-                reportError?.Invoke("SOQL compares text case-insensitively, so a case-sensitive string.Equals() can't be translated: use StringComparison.OrdinalIgnoreCase, or compare on the client.");
+                reportError?.Invoke(CaseComparisonError(staticComparison, "string.Equals()"));
                 return null;
             }
 
