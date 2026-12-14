@@ -146,12 +146,14 @@ public static class SalesforceMetadataDeployExtensions
                 return new SalesforceDeployResult(id, state, failures);
             }
 
-            if (DateTimeOffset.UtcNow + delay > deadline)
+            // Waits until the deadline at most, and gives up only once it has passed.
+            var left = deadline - DateTimeOffset.UtcNow;
+            if (left <= TimeSpan.Zero)
             {
                 throw new TimeoutException($"Deployment {id} didn't finish within {options.Timeout}. It keeps running; check it in Setup > Deployment Status.");
             }
 
-            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(delay < left ? delay : left, cancellationToken).ConfigureAwait(false);
             delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, options.PollInterval.Ticks * 10));
         }
     }

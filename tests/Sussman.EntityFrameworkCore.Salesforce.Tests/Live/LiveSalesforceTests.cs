@@ -2243,6 +2243,45 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.True(counts.ContainsKey("Account"));
     }
 
+    [LiveFact]
+    public async Task Apex_tests_run_with_their_results_and_coverage()
+    {
+        // A throwaway class and its test (one passing, one failing method), deployed for this test and deleted after (as approved).
+        await using var services = LiveSettings.CreateServices();
+        var tooling = services.GetRequiredService<Sussman.Salesforce.Tooling.ISalesforceToolingClient>();
+        const string Package = """<?xml version="1.0" encoding="UTF-8"?><Package xmlns="http://soap.sforce.com/2006/04/metadata"><types><members>SussmanLiveCode</members><members>SussmanLiveTest</members><name>ApexClass</name></types><version>62.0</version></Package>""";
+        const string Meta = """<?xml version="1.0" encoding="UTF-8"?><ApexClass xmlns="http://soap.sforce.com/2006/04/metadata"><apiVersion>62.0</apiVersion><status>Active</status></ApexClass>""";
+        var deployed = await tooling.DeployMetadataAsync(new Dictionary<string, string>
+        {
+            ["package.xml"] = Package,
+            ["classes/SussmanLiveCode.cls"] = "public class SussmanLiveCode {\n    public static Integer twice(Integer x) {\n        return x * 2;\n    }\n    public static Integer unused(Integer x) {\n        return x + 1;\n    }\n}",
+            ["classes/SussmanLiveCode.cls-meta.xml"] = Meta,
+            ["classes/SussmanLiveTest.cls"] = "@IsTest\nprivate class SussmanLiveTest {\n    @IsTest static void passes() { System.assertEquals(4, SussmanLiveCode.twice(2)); }\n    @IsTest static void fails() { System.assertEquals(5, SussmanLiveCode.twice(2), 'two twice is four'); }\n}",
+            ["classes/SussmanLiveTest.cls-meta.xml"] = Meta
+        }, new Sussman.Salesforce.Tooling.SalesforceDeployOptions { TestLevel = "NoTestRun" });
+        Assert.True(deployed.Success, string.Join("; ", deployed.Failures.Select(f => f.Problem)));
+        try
+        {
+            var run = await tooling.RunTestsAsync(["SussmanLiveTest"]);
+
+            output.WriteLine($"{run.JobId}: {string.Join(", ", run.Results.Select(r => $"{r.MethodName}={r.Outcome}"))}; {string.Join(", ", run.Coverage.Select(c => $"{c.Name} {c.Percent:0}%"))}");
+            Assert.False(run.Succeeded);
+            Assert.Contains("two twice is four", Assert.Single(run.Failures).Message);
+            Assert.Contains(run.Results, r => r is { MethodName: "passes", Outcome: Sussman.Salesforce.Tooling.SalesforceTestOutcome.Pass });
+            var coverage = Assert.Single(run.Coverage, c => c.Name == "SussmanLiveCode");
+            Assert.True(coverage.LinesCovered > 0 && coverage.LinesUncovered > 0, $"{coverage.LinesCovered} covered, {coverage.LinesUncovered} not");
+        }
+        finally
+        {
+            var removed = await tooling.DeployMetadataAsync(new Dictionary<string, string>
+            {
+                ["package.xml"] = """<?xml version="1.0" encoding="UTF-8"?><Package xmlns="http://soap.sforce.com/2006/04/metadata"><version>62.0</version></Package>""",
+                ["destructiveChanges.xml"] = Package
+            }, new Sussman.Salesforce.Tooling.SalesforceDeployOptions { TestLevel = "NoTestRun" });
+            output.WriteLine($"removed: {removed.Status}");
+        }
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

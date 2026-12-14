@@ -951,6 +951,22 @@ if (!deployment.Success) { /* deployment.Failures: component, problem */ }
 
 Metadata changes need the API user's permissions (Customize Application, Modify All Data, Author Apex). Apex classes can be created this way in sandboxes and developer orgs, not in production.
 
+### Running Apex tests
+
+Run the org's Apex tests and wait for them, e.g. in CI against a sandbox:
+
+```csharp
+var run = await tooling.RunTestsAsync(["OrderServiceTest", "InvoiceTest"]);   // or tooling.RunLocalTestsAsync()
+foreach (var failure in run.Failures)
+    Console.WriteLine($"{failure.ClassName}.{failure.MethodName}: {failure.Message} ({failure.StackTrace})");
+foreach (var coverage in run.Coverage)
+    Console.WriteLine($"{coverage.Name}: {coverage.Percent:0}%");
+```
+
+- **Failing tests don't throw:** check `run.Succeeded`. It's false if a test failed, a class couldn't run (it didn't compile, or the run was aborted: `run.Errors`), or no test ran.
+- **Timeout and cancellation:** a run past `Timeout` (10 minutes by default) throws a `TimeoutException` naming its job. A cancelled call throws an `OperationCanceledException` naming it too. Either way the run keeps going in Salesforce (see Setup > Apex Test Execution).
+- **Coverage** is the test classes' latest coverage, merged per class: a line any of their tests covered counts as covered. Salesforce keeps only the latest per test method, so a run of the same classes finishing right after this one would show its own. Set `IncludeCoverage = false` to skip reading it.
+
 ## GraphQL API
 
 `Sussman.Salesforce.GraphQL` runs GraphQL queries: several objects, their parents and children, filters, ordering, cursors and aggregates in one request, as the calling user sees them (field-level security and sharing apply):

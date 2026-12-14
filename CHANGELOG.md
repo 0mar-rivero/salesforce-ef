@@ -27,6 +27,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 - `SalesforceDeployOptions` takes `RunTests` (for `RunSpecifiedTests`).
 - Recently viewed records and record counts: `context.Accounts.RecentlyViewedAsync(n)` returns the API user's recent records as entities, and `client.GetRecentlyViewedAsync(...)` the recent items. `client.GetRecordCountsAsync(objects?)` reads `limits/recordCount`.
 - `ISalesforceClient` has a new member, `GetRecordCountsAsync`: implementations of the interface must add it.
+- Running Apex tests: `tooling.RunTestsAsync(classes)` and `tooling.RunLocalTestsAsync()` run the org's tests through `runTestsAsynchronous`. They wait for the run and return each method's outcome (failures with message and stack trace) and the coverage reached.
 
 ## 0.1.0-preview.1
 
