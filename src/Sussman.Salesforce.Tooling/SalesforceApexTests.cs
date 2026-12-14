@@ -43,10 +43,14 @@ public sealed record SalesforceCodeCoverage(string Name, int LinesCovered, int L
 
 /// <summary>The outcome of an Apex test run.</summary>
 /// <param name="JobId">The run's job (<c>AsyncApexJob</c>), as Setup &gt; Apex Test Execution shows it.</param>
-public sealed record SalesforceTestRunResult(string JobId, IReadOnlyList<SalesforceTestResult> Results, IReadOnlyList<SalesforceCodeCoverage> Coverage)
+/// <param name="Results">Each test method's result.</param>
+/// <param name="Coverage">The test classes' latest coverage, merged per class.</param>
+/// <param name="Errors">Classes that couldn't run (they didn't compile, or the run was aborted), with Salesforce's reason.</param>
+public sealed record SalesforceTestRunResult(
+    string JobId, IReadOnlyList<SalesforceTestResult> Results, IReadOnlyList<SalesforceCodeCoverage> Coverage, IReadOnlyList<string> Errors)
 {
-    /// <summary>Whether every test passed (or was skipped).</summary>
-    public bool Succeeded => Results.All(r => r.Outcome is SalesforceTestOutcome.Pass or SalesforceTestOutcome.Skip);
+    /// <summary>Whether tests ran, and every one passed (or was skipped), with no class that couldn't run.</summary>
+    public bool Succeeded => Results.Count > 0 && Errors.Count == 0 && Results.All(r => r.Outcome is SalesforceTestOutcome.Pass or SalesforceTestOutcome.Skip);
 
     /// <summary>The tests that failed or didn't compile.</summary>
     public IReadOnlyList<SalesforceTestResult> Failures => Results.Where(r => r.Outcome is SalesforceTestOutcome.Fail or SalesforceTestOutcome.CompileFail).ToList();
@@ -64,6 +68,7 @@ public static class SalesforceApexTestExtensions
     public static Task<SalesforceTestRunResult> RunTestsAsync(
         this ISalesforceToolingClient tooling, IReadOnlyList<string> testClasses, SalesforceTestRunOptions? options = null, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(tooling);
         ArgumentNullException.ThrowIfNull(testClasses);
         if (testClasses.Count == 0 || testClasses.Any(c => string.IsNullOrWhiteSpace(c) || !c.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '.')))
         {
@@ -78,7 +83,10 @@ public static class SalesforceApexTestExtensions
     /// </summary>
     public static Task<SalesforceTestRunResult> RunLocalTestsAsync(
         this ISalesforceToolingClient tooling, SalesforceTestRunOptions? options = null, CancellationToken cancellationToken = default)
-        => RunAsync(tooling, new Dictionary<string, object?> { ["testLevel"] = "RunLocalTests" }, options, cancellationToken);
+    {
+        ArgumentNullException.ThrowIfNull(tooling);
+        return RunAsync(tooling, new Dictionary<string, object?> { ["testLevel"] = "RunLocalTests" }, options, cancellationToken);
+    }
 
     private static async Task<SalesforceTestRunResult> RunAsync(
         ISalesforceToolingClient tooling, Dictionary<string, object?> request, SalesforceTestRunOptions? options, CancellationToken cancellationToken)
@@ -96,22 +104,38 @@ public static class SalesforceApexTestExtensions
         // Done when every queued class is: completed, failed (didn't compile) or aborted.
         var deadline = DateTimeOffset.UtcNow + options.Timeout;
         var wait = options.PollInterval;
-        while (true)
+        IReadOnlyList<JsonElement> queue;
+        try
         {
-            var queue = await tooling.QueryAsync($"SELECT Status, ExtendedStatus FROM ApexTestQueueItem WHERE ParentJobId = '{jobId}'", cancellationToken).ConfigureAwait(false);
-            if (queue.Count > 0 && queue.All(q => Text(q, "Status") is "Completed" or "Failed" or "Aborted"))
+            while (true)
             {
-                break;
-            }
+                queue = await tooling.QueryAsync($"SELECT ApexClass.Name, Status, ExtendedStatus FROM ApexTestQueueItem WHERE ParentJobId = '{jobId}'", cancellationToken).ConfigureAwait(false);
+                if (queue.Count > 0 && queue.All(q => Text(q, "Status") is "Completed" or "Failed" or "Aborted"))
+                {
+                    break;
+                }
 
-            if (DateTimeOffset.UtcNow + wait > deadline)
-            {
-                throw new TimeoutException($"Apex test run {jobId} didn't finish in {options.Timeout} (it keeps running: see Setup > Apex Test Execution).");
-            }
+                // Waits until the deadline at most, and gives up only once it has passed.
+                var left = deadline - DateTimeOffset.UtcNow;
+                if (left <= TimeSpan.Zero)
+                {
+                    throw new TimeoutException($"Apex test run {jobId} didn't finish in {options.Timeout} (it keeps running: see Setup > Apex Test Execution).");
+                }
 
-            await Task.Delay(wait, cancellationToken).ConfigureAwait(false);
-            wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, options.PollInterval.Ticks * 10));
+                await Task.Delay(wait < left ? wait : left, cancellationToken).ConfigureAwait(false);
+                wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, options.PollInterval.Ticks * 10));
+            }
         }
+        catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException($"Waiting for Apex test run {jobId} was cancelled (it keeps running: see Setup > Apex Test Execution).", e, cancellationToken);
+        }
+
+        // Classes that ended without running (a compile failure, an abort), with Salesforce's reason.
+        var errors = queue.Where(q => Text(q, "Status") is "Failed" or "Aborted")
+            .Select(q => $"{(q.TryGetProperty("ApexClass", out var queued) && queued.ValueKind == JsonValueKind.Object ? Text(queued, "Name") : null) ?? "A class"}: "
+                         + $"{Text(q, "Status")}{(Text(q, "ExtendedStatus") is { Length: > 0 } detail ? $" ({detail})" : "")}")
+            .ToList();
 
         var rows = await tooling.QueryAsync(
             $"SELECT ApexClassId, ApexClass.Name, MethodName, Outcome, Message, StackTrace, RunTime FROM ApexTestResult WHERE AsyncApexJobId = '{jobId}' ORDER BY ApexClass.Name, MethodName",
@@ -119,7 +143,7 @@ public static class SalesforceApexTestExtensions
         var results = rows.Select(r => new SalesforceTestResult(
                 r.TryGetProperty("ApexClass", out var apexClass) && apexClass.ValueKind == JsonValueKind.Object ? Text(apexClass, "Name") ?? "" : "",
                 Text(r, "MethodName") ?? "",
-                Enum.TryParse<SalesforceTestOutcome>(Text(r, "Outcome"), ignoreCase: true, out var outcome) ? outcome : SalesforceTestOutcome.Fail,
+                Outcome(Text(r, "Outcome")),
                 Text(r, "Message"),
                 Text(r, "StackTrace"),
                 TimeSpan.FromMilliseconds(r.TryGetProperty("RunTime", out var runTime) && runTime.ValueKind == JsonValueKind.Number ? runTime.GetDouble() : 0)))
@@ -128,12 +152,21 @@ public static class SalesforceApexTestExtensions
         var coverage = options.IncludeCoverage
             ? await CoverageAsync(tooling, rows.Select(r => Text(r, "ApexClassId")).OfType<string>().Distinct().ToList(), cancellationToken).ConfigureAwait(false)
             : [];
-        return new SalesforceTestRunResult(jobId, results, coverage);
+        return new SalesforceTestRunResult(jobId, results, coverage, errors);
     }
 
+    // Salesforce's outcomes; anything else counts as a failure (so it's reported, not hidden).
+    private static SalesforceTestOutcome Outcome(string? outcome) => outcome switch
+    {
+        "Pass" => SalesforceTestOutcome.Pass,
+        "Skip" => SalesforceTestOutcome.Skip,
+        "CompileFail" => SalesforceTestOutcome.CompileFail,
+        _ => SalesforceTestOutcome.Fail
+    };
+
     /// <summary>
-    /// The lines the test classes' latest runs covered (ApexCodeCoverage: one row per test method and class covered), merged
-    /// per class: a line covered by any test is covered.
+    /// The lines the test classes' latest runs covered (ApexCodeCoverage: one row per test method and class covered, the latest
+    /// run's only), merged per class: a line covered by any test is covered.
     /// </summary>
     private static async Task<IReadOnlyList<SalesforceCodeCoverage>> CoverageAsync(ISalesforceToolingClient tooling, List<string> testClassIds, CancellationToken cancellationToken)
     {

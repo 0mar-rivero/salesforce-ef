@@ -51,6 +51,32 @@ public class ApexTestRunTests
     }
 
     [Fact]
+    public async Task A_run_whose_classes_couldn_t_run_hasn_t_succeeded()
+    {
+        _tooling.QueryAsync(Arg.Is<string>(q => q.Contains("FROM ApexTestQueueItem")), Arg.Any<CancellationToken>())
+            .Returns(Rows("""[{"ApexClass":{"Name":"OrderTest"},"Status":"Aborted","ExtendedStatus":"Aborted by a user"}]"""));
+        _tooling.QueryAsync(Arg.Is<string>(q => q.Contains("FROM ApexTestResult")), Arg.Any<CancellationToken>()).Returns(Rows("[]"));
+
+        var run = await _tooling.RunTestsAsync(["OrderTest"], new SalesforceTestRunOptions { PollInterval = TimeSpan.FromMilliseconds(1) });
+
+        Assert.False(run.Succeeded);
+        Assert.Equal(["OrderTest: Aborted (Aborted by a user)"], run.Errors);
+    }
+
+    [Fact]
+    public async Task A_poll_interval_longer_than_the_timeout_still_waits_for_it_and_cancelling_names_the_job()
+    {
+        // Processing at the first check, done at the second: it waits out the (short) timeout instead of giving up at once.
+        var run = await _tooling.RunTestsAsync(["OrderTest"], new SalesforceTestRunOptions { PollInterval = TimeSpan.FromMinutes(1), Timeout = TimeSpan.FromMilliseconds(50) });
+        Assert.Equal(2, run.Results.Count);
+
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
+        _tooling.QueryAsync(Arg.Is<string>(q => q.Contains("FROM ApexTestQueueItem")), Arg.Any<CancellationToken>()).Returns(Rows("""[{"Status":"Queued"}]"""));
+        var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _tooling.RunLocalTestsAsync(new SalesforceTestRunOptions { PollInterval = TimeSpan.FromSeconds(5) }, cancel.Token));
+        Assert.Contains("707g80000155W8q", cancelled.Message);
+    }
+
+    [Fact]
     public async Task Local_tests_run_by_test_level_and_slow_runs_time_out()
     {
         _tooling.QueryAsync(Arg.Is<string>(q => q.Contains("FROM ApexTestQueueItem")), Arg.Any<CancellationToken>()).Returns(Rows("""[{"Status":"Queued"}]"""));

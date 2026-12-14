@@ -958,14 +958,14 @@ Run the org's Apex tests and wait for them, e.g. in CI against a sandbox:
 ```csharp
 var run = await tooling.RunTestsAsync(["OrderServiceTest", "InvoiceTest"]);   // or tooling.RunLocalTestsAsync()
 foreach (var failure in run.Failures)
-    Console.WriteLine($"{failure.ClassName}.{failure.MethodName}: {failure.Message}
-{failure.StackTrace}");
+    Console.WriteLine($"{failure.ClassName}.{failure.MethodName}: {failure.Message} ({failure.StackTrace})");
 foreach (var coverage in run.Coverage)
     Console.WriteLine($"{coverage.Name}: {coverage.Percent:0}%");
 ```
 
-- **Failing tests don't throw:** check `run.Succeeded`. A run past `Timeout` (10 minutes by default) throws a `TimeoutException` naming its job, and keeps running in Salesforce.
-- **Coverage** is the lines the run's tests covered, merged per class: a line any of them covered counts as covered. Set `IncludeCoverage = false` to skip reading it.
+- **Failing tests don't throw:** check `run.Succeeded`. It's false if a test failed, a class couldn't run (it didn't compile, or the run was aborted: `run.Errors`), or no test ran.
+- **Timeout and cancellation:** a run past `Timeout` (10 minutes by default) throws a `TimeoutException` naming its job. A cancelled call throws an `OperationCanceledException` naming it too. Either way the run keeps going in Salesforce (see Setup > Apex Test Execution).
+- **Coverage** is the test classes' latest coverage, merged per class: a line any of their tests covered counts as covered. Salesforce keeps only the latest per test method, so a run of the same classes finishing right after this one would show its own. Set `IncludeCoverage = false` to skip reading it.
 
 ## GraphQL API
 
