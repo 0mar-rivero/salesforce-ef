@@ -31,6 +31,24 @@ public sealed class SalesforceApiLimits
             UpdatedAt = now;
         }
     }
+
+    private DateTimeOffset? _lastRecheck;
+
+    /// <summary>Whether this request may go through to re-read usage: one per <paramref name="interval"/> since the last reading.</summary>
+    internal bool TryClaimRecheck(DateTimeOffset now, TimeSpan interval)
+    {
+        lock (_lock)
+        {
+            var last = _lastRecheck is { } recheck && recheck > UpdatedAt ? recheck : UpdatedAt;
+            if (last is { } since && now - since < interval)
+            {
+                return false;
+            }
+
+            _lastRecheck = now;
+            return true;
+        }
+    }
 }
 
 /// <summary>
@@ -46,10 +64,50 @@ public sealed partial class SalesforceLimitInfoHandler(
     private readonly ILogger _logger = logger ?? NullLogger<SalesforceLimitInfoHandler>.Instance;
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        => Track(await base.SendAsync(request, cancellationToken).ConfigureAwait(false));
+    {
+        CheckBudget(request);
+        return Track(await base.SendAsync(request, cancellationToken).ConfigureAwait(false));
+    }
 
     protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
-        => Track(base.Send(request, cancellationToken));
+    {
+        CheckBudget(request);
+        return Track(base.Send(request, cancellationToken));
+    }
+
+    /// <summary>
+    /// <see cref="SalesforceResilienceConfig.ApiUsageLimit"/>: past it, requests fail without being sent, except one per
+    /// <see cref="SalesforceResilienceConfig.ApiUsageRecheckInterval"/>, which reads the usage again.
+    /// </summary>
+    private void CheckBudget(HttpRequestMessage request)
+    {
+        var resilience = options.Value.Resilience;
+        if (resilience.ApiUsageLimit is not { } limit || limits.UsageRatio is not { } ratio || ratio < limit)
+        {
+            return;
+        }
+
+        // The limits resource (what health checks read) is how usage is checked: never refused.
+        if (request.RequestUri?.AbsolutePath.TrimEnd('/').EndsWith("/limits", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return;
+        }
+
+        if (limits.TryClaimRecheck(DateTimeOffset.UtcNow, resilience.ApiUsageRecheckInterval))
+        {
+            return;
+        }
+
+        throw new SalesforceApiException(
+            System.Net.HttpStatusCode.TooManyRequests,
+            [
+                new SalesforceError("API_BUDGET_EXCEEDED",
+                    $"The org's daily API usage ({limits.Used} of {limits.Max} requests, {ratio:P0}) is at the limit this app allows itself "
+                    + $"(Resilience:ApiUsageLimit = {limit:P0}), so the request wasn't sent. Usage is read again every "
+                    + $"{resilience.ApiUsageRecheckInterval.TotalMinutes:0.#} minutes, and requests go on once it's below the limit; raise or remove the limit to go on now.")
+            ],
+            null);
+    }
 
     private HttpResponseMessage Track(HttpResponseMessage response)
     {

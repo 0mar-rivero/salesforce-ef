@@ -882,6 +882,7 @@ builder.Services.AddOpenTelemetry()
 - **Retries:** queries (GET) are retried on transient failures (5xx, 408, 429, network errors) with exponential backoff, 3 attempts by default. Writes are **never** retried, because a lost response doesn't mean the write didn't happen.
 - **Timeouts:** 2 minutes per attempt and 5 minutes overall by default.
 - **API limits:** the org's daily API usage from the `Sforce-Limit-Info` header is available from the `SalesforceApiLimits` service (`context.GetService<SalesforceApiLimits>()` when using `UseSalesforce(config)`). A warning is logged when usage crosses `ApiUsageWarningThreshold` (90% by default). `ISalesforceClient.GetLimitsAsync()` reads all of the org's limits.
+- **An API budget:** with `ApiUsageLimit` (e.g. `0.95`, off by default), the app stops sending requests once the org's daily usage reaches that share of the limit, leaving the rest to other integrations and users: requests then fail with a `SalesforceApiException` (`API_BUDGET_EXCEEDED`, status 429) without being sent, and `SaveChanges` with a `DbUpdateException`. Usage is read from responses, so while requests are refused, one goes through every `ApiUsageRecheckInterval` (5 minutes) to read it again, and requests go on once it's below the limit; the `limits` resource (the health check's) is never refused.
 
 ### Health checks
 

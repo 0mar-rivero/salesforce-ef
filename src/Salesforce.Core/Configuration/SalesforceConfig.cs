@@ -82,6 +82,21 @@ public record SalesforceResilienceConfig
     public double ApiUsageWarningThreshold { get; set; } = 0.9;
 
     /// <summary>
+    /// Stops sending requests once the org's daily API usage (as last reported by Salesforce) reaches this fraction of the
+    /// limit, e.g. 0.95, leaving the rest to other integrations and users: requests then fail with a
+    /// <see cref="SalesforceApiException"/> (<c>API_BUDGET_EXCEEDED</c>) without being sent. Off (null) by default.
+    /// </summary>
+    /// <remarks>
+    /// Usage is read from responses, so while requests are refused, one is let through every
+    /// <see cref="ApiUsageRecheckInterval"/> to read it again; they go on once it's below the limit (Salesforce frees
+    /// requests over a rolling 24 hours).
+    /// </remarks>
+    public double? ApiUsageLimit { get; set; }
+
+    /// <summary>How often a request is let through to re-read usage while <see cref="ApiUsageLimit"/> refuses requests.</summary>
+    public TimeSpan ApiUsageRecheckInterval { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
     /// Timeout of a streamed upload (<c>CreateWithBlobAsync</c>, <c>UpdateWithBlobAsync</c>, and the provider's multipart saves),
     /// which sends the whole file within the request: used instead of <see cref="AttemptTimeout"/> and <see cref="TotalTimeout"/>.
     /// </summary>
