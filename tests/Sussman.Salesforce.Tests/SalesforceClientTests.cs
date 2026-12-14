@@ -596,6 +596,49 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task Picklist_values_are_read_for_a_record_type()
+    {
+        string? uri = null;
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            uri = request.RequestUri!.PathAndQuery;
+            // As the UI API answers (verified against an org).
+            return Json(HttpStatusCode.OK, """
+                {"eTag":"e","picklistFieldValues":{
+                  "Industry":{"controllerValues":{},"defaultValue":{"attributes":null,"label":"Banking","validFor":[],"value":"Banking"},"eTag":"1","url":"u",
+                    "values":[{"attributes":null,"label":"Agriculture","validFor":[],"value":"Agriculture"},{"attributes":null,"label":"Banking","validFor":[],"value":"Banking"}]},
+                  "BillingStateCode":{"controllerValues":{"AU":0,"US":1},"defaultValue":null,"eTag":"2","url":"u",
+                    "values":[{"attributes":null,"label":"Victoria","validFor":[0],"value":"VIC"},{"attributes":null,"label":"Texas","validFor":[1],"value":"TX"},{"attributes":null,"label":"Georgia","validFor":[1],"value":"GA"}]}}}
+                """);
+        });
+        await using var services = BuildServices(handler);
+
+        var picklists = await services.GetRequiredService<ISalesforceClient>().GetPicklistValuesAsync("Account", "012A");
+
+        Assert.Equal("/services/data/v67.0/ui-api/object-info/Account/picklist-values/012A", uri);
+        var industry = picklists["industry"];
+        Assert.Equal(["Agriculture", "Banking"], industry.Values.Select(v => v.Value));
+        Assert.Equal(("Banking", false), (industry.DefaultValue, industry.IsDependent));
+        Assert.Equal(industry.Values, industry.ValuesFor("anything"));
+
+        var states = picklists["BillingStateCode"];
+        Assert.True(states.IsDependent);
+        Assert.Equal(["TX", "GA"], states.ValuesFor("US").Select(v => v.Value));
+        Assert.Equal(["VIC"], states.ValuesFor("au").Select(v => v.Value));
+        Assert.Empty(states.ValuesFor("FR"));
+        Assert.Empty(states.ValuesFor(null));
+        Assert.Equal("Texas", states.LabelOf("TX"));
+
+        await services.GetRequiredService<ISalesforceClient>().GetPicklistValuesAsync("Account");
+        Assert.EndsWith("/picklist-values/012000000000000AAA", uri);
+    }
+
+    [Fact]
     public async Task Api_usage_is_tracked_and_warned_about_once()
     {
         var used = 4400;

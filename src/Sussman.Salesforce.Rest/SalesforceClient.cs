@@ -59,6 +59,13 @@ public interface ISalesforceClient
     /// </summary>
     Task<SalesforceSuggestions> SuggestAsync(string objectName, string text, int? limit = null, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// The values of an object's picklist fields for a record type, as users see them (<c>ui-api/object-info/{object}/picklist-values/{recordType}</c>):
+    /// labels in the API user's language, the record type's default, and which values a dependent picklist allows for
+    /// each value of its controlling field. By field name; <paramref name="recordTypeId"/> is the master record type by default.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default);
+
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);
 
@@ -397,6 +404,39 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         return await ReadJsonAsync<T>(response, sync: false, cancellationToken).ConfigureAwait(false)
                ?? throw new InvalidOperationException($"Received an empty {resource} records response from Salesforce.");
     }
+
+    /// <summary>The Id of an object's master record type (every object has one, even without record types).</summary>
+    public const string MasterRecordTypeId = "012000000000000AAA";
+
+    public async Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            $"ui-api/object-info/{EscapeSegment(objectName)}/picklist-values/{EscapeSegment(recordTypeId ?? MasterRecordTypeId)}");
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        var result = await ReadJsonAsync<PicklistValuesDto>(response, sync: false, cancellationToken).ConfigureAwait(false);
+        return (result?.PicklistFieldValues ?? []).ToDictionary(
+            f => f.Key,
+            f => new SalesforcePicklistField(
+                f.Key,
+                f.Value.Values?.Select(v => new SalesforcePicklistEntry(v.Value, v.Label ?? v.Value, v.ValidFor ?? [])).ToList() ?? [],
+                f.Value.DefaultValue?.Value,
+                f.Value.ControllerValues ?? new Dictionary<string, int>()),
+            StringComparer.OrdinalIgnoreCase);
+    }
+
+    private sealed record PicklistValuesDto(
+        [property: JsonPropertyName("picklistFieldValues")] Dictionary<string, PicklistFieldDto>? PicklistFieldValues);
+
+    private sealed record PicklistFieldDto(
+        [property: JsonPropertyName("values")] IReadOnlyList<PicklistValueDto>? Values,
+        [property: JsonPropertyName("defaultValue")] PicklistValueDto? DefaultValue,
+        [property: JsonPropertyName("controllerValues")] Dictionary<string, int>? ControllerValues);
+
+    private sealed record PicklistValueDto(
+        [property: JsonPropertyName("value")] string Value,
+        [property: JsonPropertyName("label")] string? Label,
+        [property: JsonPropertyName("validFor")] IReadOnlyList<int>? ValidFor);
 
     public async Task<SalesforceSuggestions> SuggestAsync(string objectName, string text, int? limit = null, CancellationToken cancellationToken = default)
     {

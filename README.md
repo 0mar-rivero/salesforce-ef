@@ -549,6 +549,24 @@ var accounts = await context.Accounts.SuggestAsync("acm", limit: 10);   // at le
 - **Freshness:** unlike `Search()`, recently created records are suggested at once.
 - **Without EF:** `ISalesforceClient.SuggestAsync(object, text)` returns the Ids and names.
 
+### Picklist values
+
+Read a picklist's values from the org, for a dropdown or for validation. They come with the labels users see (in the API user's language), the default, and the dependencies:
+
+```csharp
+var industries = await context.Accounts.GetPicklistAsync(a => a.Industry);
+foreach (var value in industries.Values)
+    Console.WriteLine($"{value.Value}: {value.Label}");
+
+// A dependent picklist: the values its controlling field's value allows.
+var picklists = await context.Accounts.GetPicklistsAsync();          // every picklist of the object, in one request
+var texasAndCo = picklists["BillingStateCode"].ValuesFor("US");
+```
+
+- **Record type:** the values are the entity type's record type's (`HasSalesforceRecordType`), or pass a `recordTypeId`. Otherwise they're the master record type's.
+- **Source:** values are read through the UI API (`GetPicklistValuesAsync` on the client) on each call. Cache them if you read them often.
+- **Testing:** with an in-memory org, set them with `org.SetPicklist(...)`.
+
 ### Several queries in one request
 
 `QueryBatchAsync` runs several queries with one Composite API request (one per 5 queries, Salesforce's limit for queries in a Composite request) instead of one request each, e.g. for a page that loads several unrelated sets:

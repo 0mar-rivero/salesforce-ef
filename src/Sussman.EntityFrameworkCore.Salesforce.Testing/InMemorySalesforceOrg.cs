@@ -31,6 +31,7 @@ public sealed class InMemorySalesforceOrg
     private readonly Dictionary<string, Record> _byId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<Func<IReadOnlyDictionary<string, object?>, string?>>> _rules = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _customPrefixes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(string Object, string RecordType), Dictionary<string, Sussman.Salesforce.Rest.SalesforcePicklistField>> _picklists = new();
     private readonly bool _realTime;
     private long _sequence;
     private DateTime _now;
@@ -88,6 +89,46 @@ public sealed class InMemorySalesforceOrg
         {
             ["SobjectType"] = objectName, ["DeveloperName"] = developerName, ["Name"] = label ?? developerName, ["IsActive"] = true
         });
+
+    /// <summary>
+    /// Sets a picklist field's values (what <c>GetPicklistValuesAsync</c> returns), for a record type (its Id, from
+    /// <see cref="AddRecordType"/>) or, by default, for the master record type, which record types without their own fall back to.
+    /// </summary>
+    public void SetPicklist(string objectName, Sussman.Salesforce.Rest.SalesforcePicklistField picklist, string? recordTypeId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        ArgumentNullException.ThrowIfNull(picklist);
+        lock (_lock)
+        {
+            var key = (objectName.ToUpperInvariant(), recordTypeId ?? Sussman.Salesforce.Rest.SalesforceClient.MasterRecordTypeId);
+            if (!_picklists.TryGetValue(key, out var fields))
+            {
+                _picklists[key] = fields = new Dictionary<string, Sussman.Salesforce.Rest.SalesforcePicklistField>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            fields[picklist.FieldName] = picklist;
+        }
+    }
+
+    internal IReadOnlyDictionary<string, Sussman.Salesforce.Rest.SalesforcePicklistField> Picklists(string objectName, string? recordTypeId)
+    {
+        lock (_lock)
+        {
+            var master = Sussman.Salesforce.Rest.SalesforceClient.MasterRecordTypeId;
+            var result = new Dictionary<string, Sussman.Salesforce.Rest.SalesforcePicklistField>(
+                _picklists.GetValueOrDefault((objectName.ToUpperInvariant(), master)) ?? [], StringComparer.OrdinalIgnoreCase);
+            if (recordTypeId != null && recordTypeId != master
+                && _picklists.TryGetValue((objectName.ToUpperInvariant(), recordTypeId), out var own))
+            {
+                foreach (var (field, picklist) in own)
+                {
+                    result[field] = picklist;
+                }
+            }
+
+            return result;
+        }
+    }
 
     /// <summary>
     /// Adds a rule that saves of <paramref name="objectName"/> must pass, like a validation rule: it gets the record's fields

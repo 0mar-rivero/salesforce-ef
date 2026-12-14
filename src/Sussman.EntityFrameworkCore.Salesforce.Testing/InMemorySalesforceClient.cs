@@ -94,6 +94,12 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     /// As Salesforce suggests: records whose name (Name; for Contacts and Leads, FirstName and LastName; for Cases,
     /// CaseNumber) has, for each typed word, a word starting with it (at least 3 characters in all).
     /// </summary>
+    public Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        return Task.FromResult(Org.Picklists(objectName, recordTypeId));
+    }
+
     public Task<SalesforceSuggestions> SuggestAsync(string objectName, string text, int? limit = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
