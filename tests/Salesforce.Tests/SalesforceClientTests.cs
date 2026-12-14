@@ -331,6 +331,49 @@ public class SalesforceClientTests
         var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => client.ExecuteSoqlAsync("SELECT Id FROM Account"));
         Assert.Equal("invalid_client", exception.ErrorCode);
         Assert.Contains("invalid client credentials", exception.Message);
+        Assert.Contains("Check the connected app's consumer key and secret", exception.Message);
+    }
+
+    [Fact]
+    public async Task An_unreachable_domain_names_DomainUrl()
+    {
+        var handler = new StubHandler(_ => throw new HttpRequestException(HttpRequestError.NameResolutionError, "No such host is known."));
+
+        await using var services = new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://typo.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" };
+            }).Services
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => handler))
+            .BuildServiceProvider();
+
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(() => services.GetRequiredService<ISalesforceClient>().ExecuteSoqlAsync("SELECT Id FROM Account"));
+
+        Assert.Contains("Couldn't reach Salesforce at https://typo.my.salesforce.com/ to sign in (No such host is known.)", exception.Message);
+        Assert.Contains("Check DomainUrl", exception.Message);
+        Assert.Equal(HttpRequestError.NameResolutionError, exception.HttpRequestError);
+    }
+
+    [Theory]
+    [InlineData("REQUEST_LIMIT_EXCEEDED", "API request allocation for the last 24 hours is used up")]
+    [InlineData("REQUEST_LIMIT_EXCEEDED", "Too many long-running requests", "ConcurrentPerOrgLongTxn Limit exceeded.")]
+    [InlineData("API_DISABLED_FOR_ORG", "API Enabled permission")]
+    [InlineData("INVALID_FIELD", "field-level security")]
+    [InlineData("SOMETHING_ELSE", null)]
+    public void Common_errors_say_what_to_check(string code, string? hint, string message = "Salesforce's message.")
+    {
+        var exception = new SalesforceApiException(HttpStatusCode.Forbidden, [new SalesforceError(code, message)], null);
+
+        Assert.StartsWith($"Salesforce API request failed with status 403 (Forbidden). {code}: {message}", exception.Message);
+        if (hint == null)
+        {
+            Assert.EndsWith(message, exception.Message);
+        }
+        else
+        {
+            Assert.Contains(hint, exception.Message);
+        }
     }
 
     private static ServiceProvider BuildServices(HttpMessageHandler handler, ILoggerProvider? loggerProvider = null)

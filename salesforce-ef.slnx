@@ -3,6 +3,7 @@
   <Project Path="samples/Salesforce.Client.Sample/Salesforce.Client.Sample.csproj" />
   <Project Path="samples/Salesforce.EntityFrameworkCore.Sample/Salesforce.EntityFrameworkCore.Sample.csproj" />
   <Project Path="samples/Salesforce.EntityFrameworkCore.Events.Sample/Salesforce.EntityFrameworkCore.Events.Sample.csproj" />
+  <Project Path="samples/Salesforce.EntityFrameworkCore.WebApi.Sample/Salesforce.EntityFrameworkCore.WebApi.Sample.csproj" />
   <Project Path="src/Salesforce.Bulk/Salesforce.Bulk.csproj" />
   <Project Path="src/Salesforce.Core/Salesforce.Core.csproj" />
   <Project Path="src/Salesforce.Rest/Salesforce.Rest.csproj" />

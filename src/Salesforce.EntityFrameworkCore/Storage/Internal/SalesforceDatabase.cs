@@ -303,7 +303,7 @@ public class SalesforceDatabase(
                 }
                 catch (SalesforceApiException e)
                 {
-                    throw new DbUpdateException($"Saving changes to Salesforce failed: {e.Message}", e, chunk.Select(g => g.Entry).ToList());
+                    throw new DbUpdateException($"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}", e, chunk.Select(g => g.Entry).ToList());
                 }
 
                 var failed = chunk.Zip(results).Where(p => !p.Second.IsSuccess).ToList();
@@ -432,7 +432,7 @@ public class SalesforceDatabase(
             }
             catch (SalesforceApiException e)
             {
-                throw new DbUpdateException($"Saving changes to Salesforce failed: {e.Message}{EarlierChangesNote(saved)}", e, [entry]);
+                throw new DbUpdateException($"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{EarlierChangesNote(saved)}", e, [entry]);
             }
 
             commandLogger.ExecutedSave(batch.Select(o => o.Describe(commandLogger.ShouldLogSensitiveData())).ToList(), stopwatch.Elapsed);
@@ -470,7 +470,7 @@ public class SalesforceDatabase(
             catch (SalesforceApiException e)
             {
                 throw new DbUpdateException(
-                    $"Saving changes to Salesforce failed: {e.Message}{EarlierChangesNote(saved)}",
+                    $"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{EarlierChangesNote(saved)}",
                     e,
                     batch.Select(o => o.Entry).ToList());
             }
@@ -546,7 +546,7 @@ public class SalesforceDatabase(
             catch (Exception e) when (e is SalesforceApiException or InvalidOperationException or HttpRequestException)
             {
                 throw new DbUpdateException(
-                    $"Saving {batch.Count} {objectName} records through the Bulk API failed: {e.Message}" + EarlierChangesNote(savedBefore),
+                    $"Saving {batch.Count} {objectName} records through the Bulk API failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}" + EarlierChangesNote(savedBefore),
                     e, batch.Select(o => o.Entry).ToList());
             }
 
@@ -707,7 +707,7 @@ public class SalesforceDatabase(
             catch (SalesforceApiException e)
             {
                 throw new DbUpdateException(
-                    $"Saving changes to Salesforce failed: {e.Message}{EarlierChangesNote(saved)}",
+                    $"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{EarlierChangesNote(saved)}",
                     e,
                     batch.Select(o => o.Entry).ToList());
             }
@@ -1472,7 +1472,8 @@ public class SalesforceDatabase(
         throw new DbUpdateException(
             $"Saving {operation.State.ToString().ToLowerInvariant()} '{entry.EntityType.DisplayName()}' to Salesforce object "
             + $"'{entry.EntityType.GetSalesforceObjectName()}' failed: {apiException.Message} "
-            + "No changes were saved by this request." + EarlierChangesNote(savedBefore),
+            + "No changes were saved by this request." + EarlierChangesNote(savedBefore)
+            + (Diagnostics.Internal.SalesforceModelMismatch.IsMismatch(errors) ? " " + Diagnostics.Internal.SalesforceModelMismatch.Hint : ""),
             apiException,
             [entry]);
     }

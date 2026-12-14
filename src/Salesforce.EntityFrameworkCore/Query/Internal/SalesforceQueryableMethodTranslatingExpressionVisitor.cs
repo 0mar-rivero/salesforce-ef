@@ -491,6 +491,25 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         /// </summary>
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
+            // a.Contacts.Select(c => new { c.LastName }).ToList(): the children, shaped, from a child relationship subquery.
+            if (node.Method is { IsGenericMethod: true, Name: nameof(Enumerable.ToList) or nameof(Enumerable.ToArray) or nameof(Enumerable.AsEnumerable) }
+                && node.Method.DeclaringType == typeof(Enumerable)
+                && node.Arguments is [var children]
+                && typeof(IQueryable).IsAssignableFrom(children.Type)
+                && FindChildNavigation(children) is { } childNavigation)
+            {
+                var elementType = node.Method.GetGenericArguments()[0];
+                var rows = TranslateCollection(children, childNavigation, typeof(IEnumerable<>).MakeGenericType(elementType), forInclude: false, elementType);
+                if (Failed)
+                {
+                    return node;
+                }
+
+                return node.Method.Name == nameof(Enumerable.AsEnumerable)
+                    ? rows
+                    : Expression.Call(typeof(Enumerable).GetMethod(node.Method.Name)!.MakeGenericMethod(elementType), rows);
+            }
+
             if (!ChildAggregates.Contains(node.Method.Name)
                 || (node.Method.DeclaringType != typeof(Queryable) && node.Method.DeclaringType != typeof(Enumerable))
                 || !node.Method.IsGenericMethod
