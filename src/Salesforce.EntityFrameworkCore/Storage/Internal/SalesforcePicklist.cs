@@ -54,6 +54,13 @@ public static class SalesforcePicklist
             : SalesforceMultiSelect.Join(selected);
     }
 
+    /// <summary>The picklist values of an enum (for a [Flags] enum, its single-bit members'), in declaration order.</summary>
+    public static IReadOnlyList<string> Values(Type enumType)
+    {
+        var map = GetMap(enumType);
+        return map.IsFlags ? map.Flags.Select(f => f.Name).ToList() : map.ToValue.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
     /// <summary>The enum member for a picklist value read from Salesforce (matched case-insensitively).</summary>
     public static object FromValue(Type enumType, string value)
     {

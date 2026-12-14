@@ -834,6 +834,34 @@ result.ThrowIfInvalid();   // or inspect result.Issues
 
 It describes each mapped object once and reports every issue together. **Errors:** missing objects or fields (including fields the API user can't see), incompatible types, writes to fields Salesforce won't accept on insert, external Ids that aren't External ID fields, and wrong parent or child relationship names (with the right name when it can be found). **Warnings:** non-nullable properties for fields that can be blank, and fields that can't be changed after creation.
 
+### Creating the schema in a sandbox
+
+In a sandbox or developer org, what the model maps and the org lacks can be created from the model itself, e.g. in a test fixture or a dev environment's startup:
+
+```csharp
+var tooling = services.GetRequiredService<ISalesforceToolingClient>();   // AddSalesforce().AddToolingClient()
+var result = await context.Database.EnsureSalesforceSchemaAsync(tooling);
+Console.WriteLine(result);   // created objects and fields, and what was skipped
+```
+
+**What it creates:**
+- custom objects (`__c`), with their fields
+- custom fields on existing objects
+
+**How field types follow the properties:**
+- text, or long text past 255 characters (the model's max length)
+- number (with the model's precision), checkbox, date, date/time, time
+- an enum becomes a picklist (`[Flags]`: a multi-select) of its API values
+- external Ids
+- a relationship becomes a lookup, named by the navigation's child relationship
+- a `SalesforceGeolocation` becomes a location field
+
+**How it's deployed:** everything goes in one Metadata API deployment, with a permission set (`EFCore_Schema` by default) granting the API user access, which is then assigned to it. If the deployment fails, nothing is created and the exception lists Salesforce's problems. `CheckOnly = true` validates without saving.
+
+**What it doesn't do:**
+- It's additive only: nothing existing is changed or deleted.
+- It refuses production orgs, and a tooling client of another org than the context's.
+- It skips and reports what the model can't define: standard objects or fields that don't exist, formulas and roll-ups (store-generated properties), binary content, string multi-selects, polymorphic lookups and record types.
 ## Several orgs
 
 An app can connect to several orgs (or one org as several integration users): register each connection beside the default one under a key, and resolve its clients by that key.
