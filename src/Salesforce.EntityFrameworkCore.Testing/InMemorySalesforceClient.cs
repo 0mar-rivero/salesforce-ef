@@ -89,6 +89,53 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     }
 
     private static DateTime Minute(DateTimeOffset value) => new(value.UtcTicks - value.UtcTicks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
+    /// <summary>
+    /// As Salesforce suggests: records whose name (Name; for Contacts and Leads, FirstName and LastName; for Cases,
+    /// CaseNumber) has, for each typed word, a word starting with it (at least 3 characters in all).
+    /// </summary>
+    public Task<SalesforceSuggestions> SuggestAsync(string objectName, string text, int? limit = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        if (limit is < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), limit, "The limit must be at least 1.");
+        }
+
+        if (text.Trim().Length < 3)
+        {
+            return Task.FromException<SalesforceSuggestions>(new SalesforceApiException(System.Net.HttpStatusCode.BadRequest,
+                [new SalesforceError("INVALID_SEARCH", "Your search term must have 3 or more characters")], null));
+        }
+
+        lock (Org.Lock)
+        {
+            var typed = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var matches = Org.RecordsOf(objectName, false)
+                .Where(r => NameOf(r).Split(' ', StringSplitOptions.RemoveEmptyEntries) is var words
+                            && typed.All(t => words.Any(word => word.StartsWith(t, StringComparison.OrdinalIgnoreCase))))
+                .ToList();
+            var max = limit ?? 5;
+            var records = matches.Take(max)
+                .Select(r => Serialize(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["attributes"] = new System.Text.Json.Nodes.JsonObject { ["type"] = objectName },
+                    ["Id"] = r.Id,
+                    ["Name"] = NameOf(r)
+                }))
+                .ToList();
+            return Task.FromResult(new SalesforceSuggestions(records, matches.Count > max));
+        }
+    }
+
+    private static string NameOf(InMemorySalesforceOrg.Record record)
+    {
+        static string? Text(JsonNode? node) => node?.GetValueKind() == JsonValueKind.String ? node.GetValue<string>() : null;
+        return Text(record["Name"])
+               ?? Text(record["CaseNumber"])
+               ?? string.Join(' ', new[] { Text(record["FirstName"]), Text(record["LastName"]) }.OfType<string>());
+    }
+
     public Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default)
         => Unsupported<SalesforceQueryExplanation>("Query plans (ExplainAsync)");
 
