@@ -21,6 +21,26 @@ public class ReadmeExampleTests
         Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE (Industry = 'Energy') ORDER BY Name ASC LIMIT 10", sent);
     }
 
+    [Fact]
+    public async Task The_quick_start_save_posts_the_account_and_reads_its_Id_back()
+    {
+        var client = Substitute.For<ISalesforceClient>();
+        IReadOnlyList<SalesforceCompositeSubrequest>? sent = null;
+        client.ExecuteCompositeAsync(Arg.Do<IReadOnlyList<SalesforceCompositeSubrequest>>(r => sent = r), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(call => (IReadOnlyList<SalesforceCompositeSubresponse>)call.Arg<IReadOnlyList<SalesforceCompositeSubrequest>>()
+                .Select(r => new SalesforceCompositeSubresponse(r.ReferenceId, 201,
+                    System.Text.Json.JsonDocument.Parse("""{"id":"001NEW","success":true}""").RootElement.Clone()))
+                .ToList());
+        await using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>().UseSalesforce(client).Options);
+        var account = new Account { Name = "Acme", Industry = "Energy" };
+
+        context.Accounts.Add(account);
+        await context.SaveChangesAsync();
+
+        Assert.Equal([("POST", "sobjects/Account")], sent!.Select(r => (r.Method, r.Url)));
+        Assert.Equal("001NEW", account.Id);
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();

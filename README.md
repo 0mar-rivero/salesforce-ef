@@ -15,8 +15,34 @@ dotnet user-secrets set "Salesforce:Authentication:ClientSecret" "<consumer secr
 The consumer key and secret come from a Connected App (or External Client App) with the client credentials flow and a Run As user: see [Getting started](#getting-started). Then map the objects (or scaffold them: `dotnet tool install -g Sussman.EntityFrameworkCore.Salesforce.Tool --prerelease`, then `salesforce-ef scaffold --objects Account,Contact` with the connection in `SALESFORCE_DOMAIN_URL`, `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET`), register the context, and query and save as with any EF Core provider:
 
 ```csharp
+// Program.cs
+using Microsoft.EntityFrameworkCore;
+using Salesforce;
+using Salesforce.EntityFrameworkCore;
+using Salesforce.Rest;
+
+var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSalesforce().AddRestClient();          // the "Salesforce" configuration section
 builder.Services.AddDbContext<CrmContext>(o => o.UseSalesforce());
+var app = builder.Build();
+
+// SELECT Id, Industry, Name FROM Account WHERE (Industry = 'Energy') ORDER BY Name ASC LIMIT 10
+app.MapGet("/accounts", (CrmContext context) =>
+    context.Accounts.Where(a => a.Industry == "Energy").OrderBy(a => a.Name).Take(10).ToListAsync());
+
+app.MapPost("/accounts", async (CrmContext context, Account account) =>
+{
+    context.Accounts.Add(account);
+    await context.SaveChangesAsync();                      // POST sobjects/Account; the new Id is read back
+    return Results.Created($"/accounts/{account.Id}", account);
+});
+
+app.Run();
+```
+
+```csharp
+// CrmContext.cs
+using Microsoft.EntityFrameworkCore;
 
 public class CrmContext(DbContextOptions<CrmContext> options) : DbContext(options)
 {
@@ -29,12 +55,6 @@ public class Account
     public string? Name { get; set; }
     public string? Industry { get; set; }
 }
-
-// SELECT Id, Industry, Name FROM Account WHERE (Industry = 'Energy') ORDER BY Name ASC LIMIT 10
-var accounts = await context.Accounts.Where(a => a.Industry == "Energy").OrderBy(a => a.Name).Take(10).ToListAsync();
-
-context.Accounts.Add(new Account { Name = "Acme", Industry = "Energy" });
-await context.SaveChangesAsync();                          // POST sobjects/Account, the new Id read back
 ```
 
 Classes map to objects by name and properties to fields (`Industry`, or `HasSalesforceFieldName("Region__c")` for custom ones); `await context.Database.ValidateSalesforceModelAsync()` checks the model against the org. [`samples/`](https://github.com/0mar-rivero/salesforce-ef/tree/master/samples) has a console app, a web API and an events app.
