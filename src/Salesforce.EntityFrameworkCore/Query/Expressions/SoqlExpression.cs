@@ -184,6 +184,9 @@ public class SoqlExpression : Expression
 
     public SoqlNode? Predicate { get; private set; }
     public IReadOnlyList<SoqlField> GroupBy { get; private set; } = [];
+
+    /// <summary><c>ROLLUP</c> or <c>CUBE</c> around the <see cref="GroupBy"/> fields, or null.</summary>
+    public string? GroupByModifier { get; private set; }
     public SoqlNode? Having { get; private set; }
     public IReadOnlyList<SoqlOrdering> Orderings { get; private set; } = [];
     public Expression? Limit { get; private set; }
@@ -296,10 +299,11 @@ public class SoqlExpression : Expression
         return copy;
     }
 
-    public SoqlExpression WithGroupBy(IReadOnlyList<SoqlField> groupBy)
+    public SoqlExpression WithGroupBy(IReadOnlyList<SoqlField> groupBy, string? modifier = null)
     {
         var copy = Copy();
         copy.GroupBy = groupBy;
+        copy.GroupByModifier = modifier;
         // Orderings before GroupBy don't affect the groups.
         copy.Orderings = [];
         return copy;

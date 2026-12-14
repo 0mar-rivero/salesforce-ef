@@ -234,6 +234,32 @@ public static partial class SalesforceDbFunctionsExtensions
             $"{nameof(ToLabel)} can only be used in a LINQ query translated by the Salesforce provider.");
 
     /// <summary>
+    /// Groups with subtotals: <c>GROUP BY ROLLUP(Industry, Type)</c> returns a row per industry and type, a subtotal per
+    /// industry, and a grand total, e.g. <c>GroupBy(a =&gt; EF.Functions.Rollup(new { a.Industry, a.Type }))</c>. In the
+    /// subtotal rows, the fields rolled up read as null; tell them from null values with <see cref="Grouping{TValue}"/>.
+    /// </summary>
+    /// <remarks>Only as the whole key of <c>GroupBy</c>, of at most 3 fields (a SOQL limit).</remarks>
+    public static TKey Rollup<TKey>(this DbFunctions _, TKey key)
+        => throw new InvalidOperationException($"{nameof(Rollup)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <summary>
+    /// Groups with subtotals for every combination of the key's fields: <c>GROUP BY CUBE(Industry, Type)</c> adds to
+    /// <see cref="Rollup{TKey}"/>'s rows a subtotal per type, e.g.
+    /// <c>GroupBy(a =&gt; EF.Functions.Cube(new { a.Industry, a.Type }))</c>.
+    /// </summary>
+    /// <remarks>Only as the whole key of <c>GroupBy</c>, of at most 3 fields (a SOQL limit).</remarks>
+    public static TKey Cube<TKey>(this DbFunctions _, TKey key)
+        => throw new InvalidOperationException($"{nameof(Cube)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <summary>
+    /// In a grouped <c>Select</c>, whether a row is a subtotal over the key field (<c>GROUPING(Industry)</c>), rather than
+    /// a group whose value is null, e.g. <c>Select(g =&gt; new { g.Key.Industry, IsSubtotal = EF.Functions.Grouping(g.Key.Industry), Count = g.Count() })</c>.
+    /// </summary>
+    /// <remarks>Only valid in <c>Select</c>, of a field (or parent's field) of the key, not of a date function.</remarks>
+    public static bool Grouping<TValue>(this DbFunctions _, TValue keyField)
+        => throw new InvalidOperationException($"{nameof(Grouping)} can only be used in a LINQ query translated by the Salesforce provider.");
+
+    /// <summary>
     /// A number, currency, date or time field formatted for the running user's locale, as text: <c>FORMAT(AnnualRevenue)</c>
     /// reads as <c>"$1,234,568"</c>, <c>FORMAT(CreatedDate)</c> as <c>"12/13/2026, 6:51 PM"</c> (in the user's time zone).
     /// </summary>

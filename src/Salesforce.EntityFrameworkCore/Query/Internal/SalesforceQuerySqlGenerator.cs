@@ -64,7 +64,8 @@ public class SalesforceQuerySqlGenerator
 
         if (soql.GroupBy.Count > 0)
         {
-            builder.Append(" GROUP BY ").AppendJoin(", ", soql.GroupBy.Select(f => f.Expression).Distinct(StringComparer.OrdinalIgnoreCase));
+            var fields = string.Join(", ", soql.GroupBy.Select(f => f.Expression).Distinct(StringComparer.OrdinalIgnoreCase));
+            builder.Append(" GROUP BY ").Append(soql.GroupByModifier == null ? fields : $"{soql.GroupByModifier}({fields})");
         }
 
         if (soql.Having != null)
