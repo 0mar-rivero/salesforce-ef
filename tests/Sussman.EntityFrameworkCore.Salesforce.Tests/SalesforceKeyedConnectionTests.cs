@@ -195,6 +195,8 @@ public class SalesforceKeyedConnectionTests
 
         Assert.Contains("AddKeyedSalesforceDbContext<TContext>(\"eu\")",
             Assert.Throws<InvalidOperationException>(() => builder.AddSalesforceDbContext<EuContext>("eu")).Message);
+        Assert.Contains("is registered already", Assert.Throws<InvalidOperationException>(() => builder.AddKeyedSalesforceDbContext<UsContext>("eu")).Message);
+        Assert.Contains("default Salesforce connection already", Assert.Throws<InvalidOperationException>(() => builder.AddKeyedSalesforceDbContext<EuContext>("US")).Message);
     }
 
     [Fact]
@@ -207,11 +209,16 @@ public class SalesforceKeyedConnectionTests
         builder.Services.AddDbContext<UsContext>(o => o.UseSalesforceInMemory(org));
         builder.EnrichSalesforceDbContext<UsContext>();
         builder.EnrichSalesforceDbContext<UsContext>();   // once
+
+        // A pooled factory's context is checked through the factory; a check of the same name the app added is kept once.
+        builder.Services.AddPooledDbContextFactory<EuContext>(o => o.UseSalesforceInMemory(org));
+        builder.Services.AddHealthChecks().AddCheck("salesforce-EuContext", () => Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy());
+        builder.EnrichSalesforceDbContext<EuContext>();
         using var host = builder.Build();
 
         var report = await host.Services.GetRequiredService<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckService>().CheckHealthAsync();
 
-        Assert.Equal("salesforce-UsContext", Assert.Single(report.Entries).Key);
+        Assert.Equal(["salesforce-EuContext", "salesforce-UsContext"], report.Entries.Keys.Order());
         Assert.Equal(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Healthy, report.Status);
     }
 

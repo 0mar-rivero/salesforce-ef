@@ -41,6 +41,7 @@ public static class SalesforceDbContextAspireExtensions
         where TContext : DbContext
     {
         ArgumentNullException.ThrowIfNull(builder);
+        ThrowIfRegistered<TContext>(builder);
 
         builder.AddSalesforceClient(connectionName, configureSettings).AddBulkClient();
         builder.Services.AddDbContext<TContext>(options =>
@@ -68,6 +69,7 @@ public static class SalesforceDbContextAspireExtensions
         where TContext : DbContext
     {
         ArgumentNullException.ThrowIfNull(builder);
+        ThrowIfRegistered<TContext>(builder);
 
         builder.AddKeyedSalesforceClient(connectionName, configureSettings).AddBulkClient();
         var key = SalesforceAspireExtensions.KeyedName(builder.Services, connectionName) ?? connectionName;
@@ -104,17 +106,25 @@ public static class SalesforceDbContextAspireExtensions
 
         var settings = new SalesforceClientSettings();
         builder.Configuration.GetSection(SettingsSection).Bind(settings);
+        builder.Configuration.GetSection($"{SettingsSection}:{typeof(TContext).Name}").Bind(settings);
         configureSettings?.Invoke(settings);
 
-        if (!settings.DisableHealthChecks)
+        if (!settings.DisableHealthChecks
+            && !builder.Services.Any(d => d.ImplementationInstance is EnrichedContext enriched && enriched.Type == typeof(TContext)))
         {
             var name = $"salesforce-{typeof(TContext).Name}";
-            if (!builder.Services.Any(d => d.ImplementationInstance is EnrichedContext enriched && enriched.Type == typeof(TContext)))
+            builder.Services.AddSingleton(new EnrichedContext(typeof(TContext)));
+            builder.Services.AddHealthChecks().Add(new HealthCheckRegistration(
+                name, sp => new SalesforceDbContextHealthCheck<TContext>(sp.GetRequiredService<IServiceScopeFactory>()), null, null));
+
+            // A check of the same name the app (or a connection) added already is kept: names must be unique.
+            builder.Services.PostConfigure<HealthCheckServiceOptions>(options =>
             {
-                builder.Services.AddSingleton(new EnrichedContext(typeof(TContext)));
-                builder.Services.AddHealthChecks().Add(new HealthCheckRegistration(
-                    name, sp => new SalesforceDbContextHealthCheck<TContext>(sp.GetRequiredService<IServiceScopeFactory>()), null, null));
-            }
+                foreach (var duplicate in options.Registrations.Where(r => r.Name == name).Skip(1).ToList())
+                {
+                    options.Registrations.Remove(duplicate);
+                }
+            });
         }
 
         if (!settings.DisableTracing)
@@ -130,6 +140,18 @@ public static class SalesforceDbContextAspireExtensions
         return builder;
     }
 
+    /// <summary>One context type, one registration: a second (another connection) would silently replace the first's options.</summary>
+    private static void ThrowIfRegistered<TContext>(IHostApplicationBuilder builder)
+        where TContext : DbContext
+    {
+        if (builder.Services.Any(d => d.ServiceType == typeof(DbContextOptions<TContext>)))
+        {
+            throw new InvalidOperationException(
+                $"{typeof(TContext).Name} is registered already: a context type is over one connection. For another org, use another context type "
+                + "(e.g. a subclass) with AddKeyedSalesforceDbContext.");
+        }
+    }
+
     /// <summary>A context enriched already (its health check is added once).</summary>
     private sealed record EnrichedContext(Type Type);
 
@@ -142,19 +164,38 @@ public static class SalesforceDbContextAspireExtensions
     {
         public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
         {
+            // The context as registered: directly, or from its (pooled) factory.
+            await using var scope = scopes.CreateAsyncScope();
+            var services = scope.ServiceProvider;
+            TContext? created = null;
             try
             {
-                await using var scope = scopes.CreateAsyncScope();
-                var limits = await scope.ServiceProvider.GetRequiredService<TContext>().Database.GetSalesforceClient()
-                    .GetLimitsAsync(cancellationToken).ConfigureAwait(false);
-                return limits.TryGetValue("DailyApiRequests", out var requests)
-                    ? HealthCheckResult.Healthy(string.Create(CultureInfo.InvariantCulture,
-                        $"Salesforce is reachable; {requests.Remaining} of {requests.Max} daily API requests remain."))
-                    : HealthCheckResult.Healthy("Salesforce is reachable.");
+                var dbContext = services.GetService<TContext>()
+                                ?? (created = await services.GetRequiredService<IDbContextFactory<TContext>>().CreateDbContextAsync(cancellationToken).ConfigureAwait(false));
+
+                // As the connection's own check: degraded at the API usage warning threshold of the connection's settings.
+                var extension = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<Microsoft.EntityFrameworkCore.Infrastructure.IDbContextOptions>(dbContext)
+                    .FindExtension<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal.SalesforceOptionsExtension>();
+                var threshold = extension?.Config?.Resilience.ApiUsageWarningThreshold
+                                ?? (extension?.ConnectionKey is { } key
+                                    ? services.GetKeyedService<Sussman.Salesforce.Configuration.SalesforceConfig>(key)?.Resilience.ApiUsageWarningThreshold
+                                    : services.GetService<Microsoft.Extensions.Options.IOptions<Sussman.Salesforce.Configuration.SalesforceConfig>>()?.Value.Resilience.ApiUsageWarningThreshold)
+                                ?? new Sussman.Salesforce.Configuration.SalesforceResilienceConfig().ApiUsageWarningThreshold;
+                var config = new Sussman.Salesforce.Configuration.SalesforceConfig { DomainUrl = "", Authentication = null };
+                config.Resilience.ApiUsageWarningThreshold = threshold;
+                return await new Sussman.Salesforce.Rest.SalesforceHealthCheck(dbContext.Database.GetSalesforceClient(), Microsoft.Extensions.Options.Options.Create(config))
+                    .CheckHealthAsync(context, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                return new HealthCheckResult(context.Registration.FailureStatus, $"Salesforce is unreachable or rejected the credentials: {e.Message}", e);
+                return new HealthCheckResult(context.Registration.FailureStatus, $"The context's Salesforce connection can't be checked: {e.Message}", e);
+            }
+            finally
+            {
+                if (created != null)
+                {
+                    await created.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
     }

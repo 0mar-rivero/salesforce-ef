@@ -108,6 +108,15 @@ public static class SalesforceAspireExtensions
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionName);
 
+        // The default connection's name: it's that connection, not one beside it.
+        if (builder.Services.FirstOrDefault(d => d.ServiceType == typeof(Registration))?.ImplementationInstance is Registration defaultConnection
+            && string.Equals(defaultConnection.ConnectionName, connectionName, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"'{connectionName}' is the app's default Salesforce connection already: use it with AddSalesforceClient(\"{connectionName}\") or "
+                + $"AddSalesforceDbContext<TContext>(\"{connectionName}\"), and the Keyed methods for other connections.");
+        }
+
         // Registered already (another context over it): the same connection, under the name it was registered with.
         if (KeyedName(builder.Services, connectionName) is { } registeredName
             && builder.Services.FindKeyedSalesforce(registeredName) is { } existing)
