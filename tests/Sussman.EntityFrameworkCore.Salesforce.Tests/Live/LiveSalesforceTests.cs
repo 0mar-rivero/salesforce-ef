@@ -2187,60 +2187,42 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
-    public async Task The_Sussman_helpers_compile_and_pass_their_tests()
+    public async Task Records_are_converted_merged_restored_and_checked_for_duplicates_over_SOAP()
     {
-        // Validation only (CheckOnly): Salesforce compiles the classes and runs their test, and saves nothing.
-        await using var services = LiveSettings.CreateServices();
-        var tooling = services.GetRequiredService<Sussman.Salesforce.Tooling.ISalesforceToolingClient>();
-
-        var result = await Sussman.Salesforce.Tooling.SalesforceHelpers.DeploySussmanHelpersAsync(tooling, new Sussman.Salesforce.Tooling.SalesforceDeployOptions { CheckOnly = true });
-
-        output.WriteLine($"{result.Id} {result.Status} {string.Join("; ", result.Failures.Select(f => $"{f.ComponentType} {f.FullName}: {f.Problem}"))}");
-        Assert.True(result.Success, string.Join("; ", result.Failures.Select(f => $"{f.ComponentType} {f.FullName}: {f.Problem}")));
-    }
-
-    [LiveFact]
-    public async Task Leads_are_converted_and_records_merged_where_the_helpers_are_deployed()
-    {
-        await using var services = LiveSettings.CreateServices();
-        var tooling = services.GetRequiredService<Sussman.Salesforce.Tooling.ISalesforceToolingClient>();
-        if ((await tooling.QueryAsync("SELECT Id FROM ApexClass WHERE Name = 'SussmanRecordService' AND NamespacePrefix = null")).Count == 0)
-        {
-            output.WriteLine("SussmanRecordService isn't deployed to this org (tooling.DeploySussmanHelpersAsync()): skipped.");
-            return;
-        }
-
         await using var context = CreateContext();
         var client = context.Database.GetSalesforceClient();
-        var leadId = await client.CreateAsync("Lead", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-lead", ["Company"] = $"{_runName}-company" });
-        try
-        {
-            var converted = (await client.ConvertLeadsAsync([new SalesforceLeadConvert(leadId) { CreateOpportunity = false }]))[0];
-            output.WriteLine($"converted: {converted.IsSuccess} {converted.AccountId} {converted.ContactId}");
-            Assert.True(converted.IsSuccess, string.Join("; ", converted.Errors?.Select(e => e.Message) ?? []));
-            _createdIds.Add(converted.AccountId!);
-            Assert.Null(converted.OpportunityId);
+        var soap = context.GetService<Sussman.EntityFrameworkCore.Salesforce.Storage.Internal.SalesforceSoapClientAccessor>().Client;
 
-            // A duplicate account with a contact: merged into the converted one.
-            var duplicate = await CreateAccountAsync("duplicate");
-            await client.CreateAsync("Contact", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-moved", ["AccountId"] = duplicate.Id });
-            var merged = await client.MergeAsync(converted.AccountId!, [duplicate.Id]);
-            Assert.True(merged.IsSuccess, string.Join("; ", merged.Errors?.Select(e => e.Message) ?? []));
-            Assert.Contains(duplicate.Id, merged.MergedIds!);
-            var moved = await client.ExecuteSoqlAsync($"SELECT Id FROM Contact WHERE AccountId = '{converted.AccountId}' AND LastName = '{_runName}-moved'");
-            Assert.Equal(1, moved.TotalSize);
-        }
-        finally
-        {
-            try
-            {
-                await client.DeleteAsync("Lead", leadId);
-            }
-            catch (SalesforceApiException)
-            {
-                // Converted leads can't be deleted through the API (they're kept with the records they became).
-            }
-        }
+        // A lead converted without an opportunity (by Id: the live model has no Lead entity).
+        var leadId = await client.CreateAsync("Lead", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-lead", ["Company"] = $"{_runName}-company" });
+        var converted = (await soap.ConvertLeadsAsync([new Sussman.Salesforce.Soap.SalesforceLeadConvert(leadId) { CreateOpportunity = false }]))[0];
+        output.WriteLine($"converted: {converted.IsSuccess} {converted.AccountId} {converted.ContactId} {string.Join("; ", converted.Errors.Select(e => e.Message))}");
+        Assert.True(converted.IsSuccess);
+        _createdIds.Add(converted.AccountId!);
+        Assert.Null(converted.OpportunityId);
+        var again = (await soap.ConvertLeadsAsync([new Sussman.Salesforce.Soap.SalesforceLeadConvert(leadId)]))[0];
+        Assert.Equal("CANNOT_UPDATE_CONVERTED_LEAD", again.Errors.Single().ErrorCode);
+
+        // A duplicate account, with a contact, merged into the converted one: the contact moves.
+        var master = await context.Accounts.SingleAsync(a => a.Id == converted.AccountId);
+        var duplicate = await CreateAccountAsync("duplicate");
+        var tracked = await context.Accounts.SingleAsync(a => a.Id == duplicate.Id);
+        var movedId = await client.CreateAsync("Contact", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-moved", ["AccountId"] = duplicate.Id });
+        var merged = await context.MergeAsync(master, tracked);
+        Assert.Contains(duplicate.Id, merged.MergedIds);
+        Assert.Contains(movedId, merged.UpdatedRelatedIds);
+        Assert.Equal(EntityState.Detached, context.Entry(tracked).State);
+
+        // The merged duplicate restored from the Recycle Bin, tracked.
+        var restored = Assert.Single(await context.Accounts.UndeleteAsync([duplicate.Id]));
+        Assert.Equal(duplicate.Name, restored.Name);
+        var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => context.Accounts.UndeleteAsync([duplicate.Id]));
+        output.WriteLine($"undelete again: {refused.ErrorCode} {refused.Message}");
+
+        // The org's duplicate rules: they run (an org may have none active for accounts).
+        var duplicates = await context.FindDuplicatesAsync(new LiveAccount { Name = master.Name });
+        output.WriteLine($"duplicate rules: {string.Join(", ", duplicates.Rules.Select(r => $"{r.Name} ({r.Matches.Count} matches)"))}");
+        Assert.True(duplicates.IsSuccess);
     }
 
     private class LabelContext(DbContextOptions options) : DbContext(options)

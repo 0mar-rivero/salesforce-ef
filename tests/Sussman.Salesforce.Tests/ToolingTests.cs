@@ -228,23 +228,6 @@ public class ToolingTests
     }
 
     [Fact]
-    public async Task Sussman_helpers_are_deployed_with_their_test()
-    {
-        _respond = request => request.Method == HttpMethod.Post
-            ? Json("""{"id":"0Af9"}""", HttpStatusCode.Created)
-            : Json("""{"id":"0Af9","deployResult":{"status":"Succeeded","details":{"componentFailures":[]}}}""");
-
-        var result = await CreateClient().DeploySussmanHelpersAsync(new SalesforceDeployOptions { PollInterval = TimeSpan.FromMilliseconds(1), RunTests = ["MyTriggerTest"] });
-
-        Assert.True(result.Success);
-        Assert.Contains("\"testLevel\":\"RunSpecifiedTests\"", _requests[0].Body);
-        Assert.Contains("\"runTests\":[\"MyTriggerTest\",\"SussmanRecordServiceTest\"]", _requests[0].Body);
-        Assert.Contains("@RestResource(urlMapping='/sussman/v1/*')", SalesforceHelpers.Source("SussmanRecordService"));
-        Assert.Contains("@IsTest", SalesforceHelpers.Source("SussmanRecordServiceTest"));
-        Assert.Throws<ArgumentException>(() => SalesforceHelpers.Source("Nope"));
-    }
-
-    [Fact]
     public async Task Failed_Apex_tests_say_why_a_deployment_failed()
     {
         _respond = request => request.Method == HttpMethod.Post

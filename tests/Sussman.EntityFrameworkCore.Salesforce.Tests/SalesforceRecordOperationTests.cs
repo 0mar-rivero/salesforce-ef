@@ -1,11 +1,12 @@
 using Microsoft.EntityFrameworkCore;
 using Sussman.EntityFrameworkCore.Salesforce.Testing;
 using Sussman.Salesforce;
+using Sussman.Salesforce.Soap;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
 
-/// <summary>Lead conversion and merges by entity, against an in-memory org (which runs the Sussman helper as Salesforce does).</summary>
-public class SalesforceRecordHelperTests
+/// <summary>The SOAP API's record operations by entity (conversion, merges, restores, duplicate rules), against an in-memory org.</summary>
+public class SalesforceRecordOperationTests
 {
     private readonly InMemorySalesforceOrg _org = new();
 
@@ -79,7 +80,7 @@ public class SalesforceRecordHelperTests
     }
 
     [Fact]
-    public async Task The_in_memory_helper_refuses_what_Salesforce_refuses()
+    public async Task The_in_memory_org_refuses_what_Salesforce_refuses()
     {
         var accountId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
         var otherAccountId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Other" });
@@ -88,26 +89,60 @@ public class SalesforceRecordHelperTests
         var duplicateOpportunityId = _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Deal 2" });
         var leadId = _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = "Smith", ["Company"] = "Smiths" });
         await using var context = CreateContext();
-        var client = context.Database.GetSalesforceClient();
+        var soap = (ISalesforceSoapClient)context.Database.GetSalesforceClient();
 
         // The master among its duplicates, an object Salesforce doesn't merge: refused, nothing deleted.
-        var self = await Sussman.Salesforce.Rest.SalesforceRecordHelperExtensions.MergeAsync(client, accountId, [accountId]);
-        var opportunities = await Sussman.Salesforce.Rest.SalesforceRecordHelperExtensions.MergeAsync(client, opportunityId, [duplicateOpportunityId]);
-        Assert.Equal(("INVALID_ID_FIELD", "INVALID_TYPE"), (self.Errors![0].StatusCode, opportunities.Errors![0].StatusCode));
+        var merges = await soap.MergeAsync([new SalesforceMerge("Account", accountId, [accountId]), new SalesforceMerge("Opportunity", opportunityId, [duplicateOpportunityId])]);
+        Assert.Equal(["INVALID_ID_FIELD", "INVALID_TYPE"], merges.Select(m => m.Errors[0].ErrorCode));
         Assert.Equal(2, _org.Records("Account").Count);
 
         // A contact to convert into without its account, or on another account.
-        var noAccount = await Sussman.Salesforce.Rest.SalesforceRecordHelperExtensions.ConvertLeadsAsync(client,
-            [new Sussman.Salesforce.Rest.SalesforceLeadConvert(leadId) { ContactId = contactId }]);
-        var wrongAccount = await Sussman.Salesforce.Rest.SalesforceRecordHelperExtensions.ConvertLeadsAsync(client,
-            [new Sussman.Salesforce.Rest.SalesforceLeadConvert(leadId) { ContactId = contactId, AccountId = accountId }]);
-        Assert.False(noAccount[0].IsSuccess || wrongAccount[0].IsSuccess);
+        var converts = await soap.ConvertLeadsAsync(
+            [new SalesforceLeadConvert(leadId) { ContactId = contactId }, new SalesforceLeadConvert(leadId) { ContactId = contactId, AccountId = accountId }]);
+        Assert.All(converts, c => Assert.False(c.IsSuccess));
         Assert.Equal(2, _org.Records("Account").Count);
-
-        // A malformed body fails as a faulted task; the path is routed as Salesforce routes it.
-        var malformed = client.CallApexAsync<System.Text.Json.JsonElement>(HttpMethod.Post, "/sussman/v1/merge/?x=1", new Dictionary<string, object?> { ["masterId"] = accountId });
-        Assert.Equal("HELPER_ERROR", (await Assert.ThrowsAsync<SalesforceApiException>(() => malformed)).ErrorCode);
         Assert.Contains("duplicates", (await Assert.ThrowsAsync<ArgumentException>(() => context.MergeAsync(context.Find<Account>(accountId)!, new object(), new object(), new object()))).ParamName);
+    }
+
+    [Fact]
+    public async Task Deleted_records_are_restored_all_or_nothing()
+    {
+        var keptId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Kept" });
+        await using var context = CreateContext();
+        var account = new Account { Name = "Restored" };
+        context.Accounts.Add(account);
+        await context.SaveChangesAsync();
+        var id = account.Id;
+        context.Accounts.Remove(account);
+        await context.SaveChangesAsync();
+
+        // One that isn't in the Recycle Bin: none restored.
+        var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => context.Accounts.UndeleteAsync([id, keptId]));
+        Assert.Equal("UNDELETE_FAILED", refused.ErrorCode);
+        Assert.Null(_org.Find(id));
+
+        var restored = await context.Accounts.UndeleteAsync([id]);
+
+        Assert.Equal("Restored", Assert.Single(restored).Name);
+        Assert.Equal(EntityState.Unchanged, context.Entry(restored[0]).State);
+        Assert.NotNull(_org.Find(id));
+    }
+
+    [Fact]
+    public async Task Duplicate_rules_run_on_new_and_saved_entities()
+    {
+        var existingId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Globex" });
+        _org.AddDuplicateRule("Account", "Same_Name", (a, b) => string.Equals(a.GetValueOrDefault("Name") as string, b.GetValueOrDefault("Name") as string, StringComparison.OrdinalIgnoreCase));
+        await using var context = CreateContext();
+
+        var unsaved = await context.FindDuplicatesAsync(new Account { Name = "ACME" });
+        var copyId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        var saved = await context.FindDuplicatesAsync(await context.Accounts.SingleAsync(a => a.Id == copyId));
+
+        Assert.Equal(existingId, Assert.Single(unsaved.Matches).Id);
+        Assert.Equal(("Same_Name", existingId), (saved.Rules.Single().Name, Assert.Single(saved.Matches).Id));   // not itself
+        Assert.Empty((await context.FindDuplicatesAsync(new Account { Name = "Initech" })).Matches);
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

@@ -1178,10 +1178,6 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
 
     /// <summary>The REST client's JSON types (source-generated metadata, for trimmed and Native AOT apps).</summary>
     [JsonSerializable(typeof(SearchResponseDto))]
-    [JsonSerializable(typeof(List<SalesforceLeadConvert>))]
-    [JsonSerializable(typeof(List<SalesforceLeadConvertResult>))]
-    [JsonSerializable(typeof(SalesforceMergeRequest))]
-    [JsonSerializable(typeof(SalesforceMergeResult))]
     [JsonSerializable(typeof(PicklistValuesDto))]
     [JsonSerializable(typeof(ListViewsDto))]
     [JsonSerializable(typeof(ApprovalProcessesDto))]

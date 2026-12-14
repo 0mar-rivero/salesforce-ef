@@ -17,9 +17,4 @@
     <InternalsVisibleTo Include="Sussman.Salesforce.Tests" />
   </ItemGroup>
 
-  <ItemGroup>
-    <!-- The Apex helpers DeploySussmanHelpersAsync deploys. -->
-    <EmbeddedResource Include="Helpers\*.cls" LogicalName="Sussman.Salesforce.Tooling.Helpers.%(Filename)%(Extension)" />
-  </ItemGroup>
-
 </Project>

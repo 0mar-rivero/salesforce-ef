@@ -11,7 +11,7 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Testing;
 /// Composite Graph and Collections requests, upserts, files) over the org's records. Queries are evaluated from the
 /// provider's translated query (see <c>UseSalesforceInMemory</c>), not from SOQL text.
 /// </summary>
-internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org) : ISalesforceClient
+internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org) : ISalesforceClient, Sussman.Salesforce.Soap.ISalesforceSoapClient
 {
     public InMemorySalesforceOrg Org { get; } = org;
 
@@ -206,24 +206,7 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
         => Unsupported<SalesforceQueryExplanation>("Query plans (ExplainAsync)");
 
     public Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
-    {
-        // As Salesforce routes it: without the query string or a trailing slash.
-        var endpoint = path.Split('?', 2)[0].Trim('/');
-        if (method != HttpMethod.Post || endpoint is not ("sussman/v1/leads/convert" or "sussman/v1/merge"))
-        {
-            return Unsupported<TResult?>("Apex REST (other than the Sussman helper's lead conversion and merges)");
-        }
-
-        try
-        {
-            return Task.FromResult(JsonSerializer.Deserialize<TResult>(Helper(endpoint, JsonSerializer.SerializeToElement(body, WebJson)).ToJsonString(), WebJson));
-        }
-        catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException or JsonException)
-        {
-            // A malformed body: refused as the helper refuses one.
-            return Task.FromException<TResult?>(new SalesforceApiException(System.Net.HttpStatusCode.BadRequest, [new SalesforceError("HELPER_ERROR", e.Message)], null));
-        }
-    }
+        => Unsupported<TResult?>("Apex REST");
 
     public Task CallApexAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
         => Unsupported<object?>("Apex REST");

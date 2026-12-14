@@ -18,10 +18,12 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 - Trimming and Native AOT: the API clients (`Sussman.Salesforce.*`) are `IsAotCompatible`. Their JSON comes from source-generated metadata, and the reflection fallback for an app's own types (Apex REST bodies, outputs, GraphQL variables, Tooling records) applies only where reflection is enabled. `CallApexAsync` takes an `HttpContent` body as given, for JSON an app serialized itself.
 - `Sussman.Salesforce.Core` no longer depends on `Microsoft.Extensions.Options.DataAnnotations`. The connection's settings had no data annotations, and `SalesforceConfigValidator` still checks them.
 - An analyzer for untranslatable LINQ (warnings SFEF101–SFEF103): operators SOQL has nothing for, filters it can't express, and `Last` without an order, on Salesforce contexts' queries.
-- Lead conversion and merges:
-  - `context.ConvertLeadAsync(lead, ...)` converts a lead, and `context.MergeAsync(master, duplicates)` merges records. They go through an Apex REST helper deployed with `tooling.DeploySussmanHelpersAsync()`.
-  - On the client: `ConvertLeadsAsync` and `MergeAsync`.
-  - An in-memory org runs the helper.
+- A SOAP API client, `Sussman.Salesforce.Soap` (`AddSoapClient()`), for record operations the REST API lacks. Nothing is deployed to the org:
+  - `context.ConvertLeadAsync(lead, ...)` converts a lead.
+  - `context.MergeAsync(master, duplicates)` merges records.
+  - `context.Accounts.UndeleteAsync(ids)` restores records from the Recycle Bin.
+  - `context.FindDuplicatesAsync(entity)` runs the org's duplicate rules.
+  - An in-memory org runs them, with `AddDuplicateRule` for its rules.
 - `SalesforceDeployOptions` takes `RunTests` (for `RunSpecifiedTests`).
 
 ## 0.1.0-preview.1

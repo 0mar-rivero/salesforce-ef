@@ -130,4 +130,17 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
         ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithBulkClient(bulkClient));
         return this;
     }
+
+    /// <summary>
+    /// The SOAP API client of the connection passed to <c>UseSalesforce(client)</c>, for the features the REST API lacks
+    /// (<c>ConvertLeadAsync</c>, <c>MergeAsync</c>, <c>UndeleteAsync</c>, <c>FindDuplicatesAsync</c>). Not needed with
+    /// <c>UseSalesforce(config)</c> or clients registered with <c>AddSalesforce().AddSoapClient()</c>.
+    /// </summary>
+    public virtual SalesforceDbContextOptionsBuilder UseSoapClient(Sussman.Salesforce.Soap.ISalesforceSoapClient soapClient)
+    {
+        ArgumentNullException.ThrowIfNull(soapClient);
+        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
+        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithSoapClient(soapClient));
+        return this;
+    }
 }

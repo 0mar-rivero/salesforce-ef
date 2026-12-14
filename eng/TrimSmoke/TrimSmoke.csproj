@@ -16,6 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Sussman.Salesforce.Rest\Sussman.Salesforce.Rest.csproj" />
     <ProjectReference Include="..\..\src\Sussman.Salesforce.Bulk\Sussman.Salesforce.Bulk.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.Salesforce.Soap\Sussman.Salesforce.Soap.csproj" />
     <ProjectReference Include="..\..\src\Sussman.Salesforce.PubSub\Sussman.Salesforce.PubSub.csproj" />
     <ProjectReference Include="..\..\src\Sussman.Salesforce.Tooling\Sussman.Salesforce.Tooling.csproj" />
     <ProjectReference Include="..\..\src\Sussman.Salesforce.GraphQL\Sussman.Salesforce.GraphQL.csproj" />

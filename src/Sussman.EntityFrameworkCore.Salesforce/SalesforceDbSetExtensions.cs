@@ -488,7 +488,7 @@ public static class SalesforceDbSetExtensions
         => value != null && property.GetTypeMapping().Converter is { } converter ? converter.ConvertToProvider(value) : value;
 
     /// <summary>The fields an insert of an untracked entity sends: writable, set, with foreign keys from saved parents.</summary>
-    private static Dictionary<string, object?> InsertFields(IEntityType entityType, IProperty key, object entity)
+    internal static Dictionary<string, object?> InsertFields(IEntityType entityType, IProperty key, object entity)
     {
         var fields = new Dictionary<string, object?>();
         foreach (var field in entityType.GetFlattenedProperties())

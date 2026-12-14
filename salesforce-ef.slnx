@@ -6,6 +6,7 @@
   <Project Path="samples/Sussman.EntityFrameworkCore.Salesforce.WebApi.Sample/Sussman.EntityFrameworkCore.Salesforce.WebApi.Sample.csproj" />
   <Project Path="samples/Sussman.Aspire.Salesforce.AppHost.Sample/Sussman.Aspire.Salesforce.AppHost.Sample.csproj" />
   <Project Path="src/Sussman.Salesforce.Bulk/Sussman.Salesforce.Bulk.csproj" />
+  <Project Path="src/Sussman.Salesforce.Soap/Sussman.Salesforce.Soap.csproj" />
   <Project Path="src/Sussman.Salesforce.Core/Sussman.Salesforce.Core.csproj" />
   <Project Path="src/Sussman.Salesforce.Rest/Sussman.Salesforce.Rest.csproj" />
   <Project Path="src/Sussman.EntityFrameworkCore.Salesforce/Sussman.EntityFrameworkCore.Salesforce.csproj" />
