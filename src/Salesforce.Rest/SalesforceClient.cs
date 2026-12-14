@@ -52,6 +52,13 @@ public interface ISalesforceClient
     /// </summary>
     Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Records of an object whose name matches <paramref name="text"/> (at least 3 characters), as Salesforce's
+    /// type-ahead suggests them (<c>search/suggestions</c>): up to <paramref name="limit"/> (5 by default), with their Id
+    /// and name fields, most relevant first. Recently created records are suggested too.
+    /// </summary>
+    Task<SalesforceSuggestions> SuggestAsync(string objectName, string text, int? limit = null, CancellationToken cancellationToken = default);
+
     /// <summary>Fetches the next batch of a query using the <c>nextRecordsUrl</c> of a previous result.</summary>
     Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default);
 
@@ -389,6 +396,23 @@ public class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISales
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         return await ReadJsonAsync<T>(response, sync: false, cancellationToken).ConfigureAwait(false)
                ?? throw new InvalidOperationException($"Received an empty {resource} records response from Salesforce.");
+    }
+
+    public async Task<SalesforceSuggestions> SuggestAsync(string objectName, string text, int? limit = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        if (limit is < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), limit, "The limit must be at least 1.");
+        }
+
+        var uri = $"search/suggestions?q={Uri.EscapeDataString(text)}&sobject={Uri.EscapeDataString(objectName)}"
+                  + (limit is { } max ? $"&limit={max}" : "");
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        return await ReadJsonAsync<SalesforceSuggestions>(response, sync: false, cancellationToken).ConfigureAwait(false)
+               ?? throw new InvalidOperationException("Received an empty suggestions response from Salesforce.");
     }
 
     public async Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default)

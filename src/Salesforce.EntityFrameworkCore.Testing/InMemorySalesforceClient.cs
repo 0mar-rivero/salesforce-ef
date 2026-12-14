@@ -89,6 +89,35 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     }
 
     private static DateTime Minute(DateTimeOffset value) => new(value.UtcTicks - value.UtcTicks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
+    /// <summary>As Salesforce suggests: records whose Name has a word starting with the text (at least 3 characters).</summary>
+    public Task<SalesforceSuggestions> SuggestAsync(string objectName, string text, int? limit = null, CancellationToken cancellationToken = default)
+    {
+        if (text.Trim().Length < 3)
+        {
+            return Task.FromException<SalesforceSuggestions>(new SalesforceApiException(System.Net.HttpStatusCode.BadRequest,
+                [new SalesforceError("INVALID_SEARCH", "Your search term must have 3 or more characters")], null));
+        }
+
+        lock (Org.Lock)
+        {
+            var matches = Org.RecordsOf(objectName, false)
+                .Where(r => r["Name"]?.GetValueKind() == System.Text.Json.JsonValueKind.String
+                            && r["Name"]!.GetValue<string>().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                                .Any(word => word.StartsWith(text.Trim(), StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            var max = limit ?? 5;
+            var records = matches.Take(max)
+                .Select(r => Serialize(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["attributes"] = new System.Text.Json.Nodes.JsonObject { ["type"] = objectName },
+                    ["Id"] = r.Id,
+                    ["Name"] = r["Name"]?.DeepClone()
+                }))
+                .ToList();
+            return Task.FromResult(new SalesforceSuggestions(records, matches.Count > max));
+        }
+    }
+
     public Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default)
         => Unsupported<SalesforceQueryExplanation>("Query plans (ExplainAsync)");
 

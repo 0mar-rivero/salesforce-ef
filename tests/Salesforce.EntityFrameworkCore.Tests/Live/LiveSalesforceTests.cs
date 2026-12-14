@@ -1970,6 +1970,21 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal(3, await query.Accounts.WithUserMode().Where(a => a.Name == name).SelectMany(a => a.Contacts).CountAsync());
     }
 
+    [LiveFact]
+    public async Task Records_are_suggested_as_a_user_types()
+    {
+        await using var context = CreateContext();
+        var account = new LiveAccount { Name = $"Zq{Guid.NewGuid().ToString("N")[..6]} {_runName}" };
+        context.Accounts.Add(account);
+        await context.SaveChangesAsync();
+        _createdIds.Add(account.Id);
+
+        // Suggested right after it's created (unlike SOSL search, which indexes asynchronously).
+        var suggested = await context.Accounts.SuggestAsync(account.Name[..6]);
+
+        Assert.Contains(suggested, a => a.Id == account.Id);
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

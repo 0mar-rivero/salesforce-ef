@@ -526,6 +526,17 @@ var contacts = results.Of<Contact>();
 
 Each query's results are materialized and tracked as if it had run on its own.
 
+### Suggestions (type-ahead)
+
+For an autocomplete, ask Salesforce for the records whose name matches what the user is typing. Its own type-ahead (`search/suggestions`) does the matching, and the records come back as entities, most relevant first:
+
+```csharp
+var accounts = await context.Accounts.SuggestAsync("acm", limit: 10);   // at least 3 characters
+```
+
+- **Freshness:** unlike `Search()`, recently created records are suggested at once.
+- **Without EF:** `ISalesforceClient.SuggestAsync(object, text)` returns the Ids and names.
+
 ### Several queries in one request
 
 `QueryBatchAsync` runs several queries with one Composite API request (one per 5 queries, Salesforce's limit for queries in a Composite request) instead of one request each, e.g. for a page that loads several unrelated sets:

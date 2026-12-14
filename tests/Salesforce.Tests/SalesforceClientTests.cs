@@ -568,6 +568,34 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task Suggestions_are_read_for_what_a_user_types()
+    {
+        string? uri = null;
+        var handler = new StubHandler(request =>
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            uri = request.RequestUri!.PathAndQuery;
+            // As Salesforce answers (verified against an org).
+            return Json(HttpStatusCode.OK, """
+                {"autoSuggestResults":[{"attributes":{"type":"Account","url":"/services/data/v67.0/sobjects/Account/001A"},"Id":"001A","Name":"Zebulon Inc"}],
+                 "hasMoreResults":true,"meta":{"nameFields":[{"entityApiName":"Account","fieldApiName":"Name"}],"secondaryFields":[]}}
+                """);
+        });
+        await using var services = BuildServices(handler);
+
+        var suggestions = await services.GetRequiredService<ISalesforceClient>().SuggestAsync("Account", "zeb ul", limit: 3);
+
+        Assert.Equal("/services/data/v67.0/search/suggestions?q=zeb%20ul&sobject=Account&limit=3", uri);
+        Assert.Equal(["001A"], suggestions.Ids);
+        Assert.Equal("Zebulon Inc", suggestions.Records[0].GetProperty("Name").GetString());
+        Assert.True(suggestions.HasMoreResults);
+    }
+
+    [Fact]
     public async Task Api_usage_is_tracked_and_warned_about_once()
     {
         var used = 4400;
