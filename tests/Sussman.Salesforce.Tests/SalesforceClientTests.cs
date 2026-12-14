@@ -1091,6 +1091,10 @@ public class SalesforceClientTests
         Assert.Equal("""{"masterId":"001000000000001AAA","duplicateIds":["001000000000002AAA"]}""", handler.Bodies[1]);
         Assert.Equal((false, "ENTITY_IS_LOCKED"), (merged.IsSuccess, merged.Errors![0].StatusCode));
         Assert.Contains("DeploySussmanHelpersAsync", missing.Message);
+
+        // The helper's own 404: an older version.
+        var (older, _) = CreateClient(_ => Json(HttpStatusCode.NotFound, """[{"errorCode":"SUSSMAN_UNKNOWN_ENDPOINT","message":"nothing at merge"}]"""));
+        Assert.Contains("older than this client", (await Assert.ThrowsAsync<InvalidOperationException>(() => older.MergeAsync("001000000000001AAA", ["001000000000002AAA"]))).Message);
         await Assert.ThrowsAsync<ArgumentException>(() => client.MergeAsync("001000000000001AAA", ["a", "b", "c"]));
         await Assert.ThrowsAsync<ArgumentException>(() => client.ConvertLeadsAsync([new SalesforceLeadConvert("x' OR")]));
     }

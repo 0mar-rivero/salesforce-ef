@@ -58,7 +58,7 @@ global with sharing class SussmanRecordService {
             } else if (path == 'merge') {
                 response.responseBody = Blob.valueOf(JSON.serialize(mergeRecords((MergeRequest) JSON.deserialize(body, MergeRequest.class))));
             } else {
-                fail(response, 404, 'NOT_FOUND', 'No Sussman helper at ' + path + '.');
+                fail(response, 404, 'SUSSMAN_UNKNOWN_ENDPOINT', 'This version of the Sussman helper has nothing at ' + path + ': deploy the current one.');
             }
         } catch (Exception e) {
             fail(response, 400, e instanceof JSONException ? 'JSON_PARSER_ERROR' : 'HELPER_ERROR', e.getMessage());
@@ -67,6 +67,7 @@ global with sharing class SussmanRecordService {
 
     public static List<ConvertResult> convert(List<ConvertRequest> requests) {
         String defaultStatus;
+        Boolean defaultStatusRead = false;
         List<Database.LeadConvert> converts = new List<Database.LeadConvert>();
         for (ConvertRequest r : requests) {
             Database.LeadConvert lc = new Database.LeadConvert();
@@ -78,9 +79,11 @@ global with sharing class SussmanRecordService {
             lc.setDoNotCreateOpportunity(r.createOpportunity == false);
             lc.setSendNotificationEmail(r.sendNotificationEmail == true);
             lc.setOverwriteLeadSource(r.overwriteLeadSource == true);
-            if (r.convertedStatus == null && defaultStatus == null) {
+            // The org's first converted status, read once (MasterLabel, as Salesforce's LeadConvert examples use).
+            if (r.convertedStatus == null && !defaultStatusRead) {
                 List<LeadStatus> statuses = [SELECT MasterLabel FROM LeadStatus WHERE IsConverted = true ORDER BY SortOrder LIMIT 1];
                 defaultStatus = statuses.isEmpty() ? null : statuses[0].MasterLabel;
+                defaultStatusRead = true;
             }
             lc.setConvertedStatus(r.convertedStatus != null ? r.convertedStatus : defaultStatus);
             converts.add(lc);
@@ -105,6 +108,8 @@ global with sharing class SussmanRecordService {
         MergeResult result = new MergeResult();
         result.masterId = r.masterId;
         SObject master = r.masterId.getSObjectType().newSObject(r.masterId);
+        // All or nothing: a duplicate that fails undoes the others' merges (their results say why).
+        Savepoint savepoint = Database.setSavepoint();
         result.success = true;
         result.mergedIds = new List<Id>();
         result.updatedRelatedIds = new List<Id>();
@@ -116,6 +121,11 @@ global with sharing class SussmanRecordService {
             if (merged.getMergedRecordIds() != null) { result.mergedIds.addAll(merged.getMergedRecordIds()); }
             if (merged.getUpdatedRelatedIds() != null) { result.updatedRelatedIds.addAll(merged.getUpdatedRelatedIds()); }
             result.errors.addAll(errors(merged.getErrors()));
+        }
+        if (!result.success) {
+            Database.rollback(savepoint);
+            result.mergedIds.clear();
+            result.updatedRelatedIds.clear();
         }
         return result;
     }

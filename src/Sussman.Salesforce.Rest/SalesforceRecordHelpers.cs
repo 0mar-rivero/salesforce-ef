@@ -103,8 +103,8 @@ public static class SalesforceRecordHelperExtensions
 
     /// <summary>
     /// Merges up to two duplicates into <paramref name="masterId"/> (records of one object: leads, contacts, accounts or
-    /// cases), as the API user: the duplicates are deleted, and their related records move to the master. A merge Salesforce
-    /// refuses doesn't throw: check <see cref="SalesforceMergeResult.IsSuccess"/>.
+    /// cases), as the API user, all or nothing: the duplicates are deleted, and their related records move to the master.
+    /// A merge Salesforce refuses (nothing merged) doesn't throw: check <see cref="SalesforceMergeResult.IsSuccess"/>.
     /// </summary>
     public static async Task<SalesforceMergeResult> MergeAsync(
         this ISalesforceClient client, string masterId, IReadOnlyList<string> duplicateIds, CancellationToken cancellationToken = default)
@@ -114,7 +114,7 @@ public static class SalesforceRecordHelperExtensions
         ArgumentNullException.ThrowIfNull(duplicateIds);
         if (duplicateIds.Count is 0 or > MaxMergeDuplicates)
         {
-            throw new ArgumentException($"A merge takes 1 or {MaxMergeDuplicates} duplicates, but {duplicateIds.Count} were given.", nameof(duplicateIds));
+            throw new ArgumentException($"A merge takes 1 to {MaxMergeDuplicates} duplicates, but {duplicateIds.Count} were given.", nameof(duplicateIds));
         }
 
         foreach (var id in duplicateIds)
@@ -134,9 +134,17 @@ public static class SalesforceRecordHelperExtensions
         }
         catch (SalesforceApiException e) when (e.StatusCode == HttpStatusCode.NotFound && e.ErrorCode == "NOT_FOUND")
         {
+            // Salesforce's own: no Apex REST resource at the URL.
             throw new InvalidOperationException(
                 "The org doesn't have the Sussman Apex helper (SussmanRecordService), which converts leads and merges records: deploy it once with "
                 + "tooling.DeploySussmanHelpersAsync() (Sussman.Salesforce.Tooling), or through your release process.", e);
+        }
+        catch (SalesforceApiException e) when (e.ErrorCode == "SUSSMAN_UNKNOWN_ENDPOINT")
+        {
+            // The helper's own: an older version, without this endpoint.
+            throw new InvalidOperationException(
+                "The org's Sussman Apex helper (SussmanRecordService) is older than this client: deploy the current one with "
+                + "tooling.DeploySussmanHelpersAsync(), or through your release process.", e);
         }
     }
 

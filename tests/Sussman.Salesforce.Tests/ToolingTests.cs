@@ -234,11 +234,11 @@ public class ToolingTests
             ? Json("""{"id":"0Af9"}""", HttpStatusCode.Created)
             : Json("""{"id":"0Af9","deployResult":{"status":"Succeeded","details":{"componentFailures":[]}}}""");
 
-        var result = await CreateClient().DeploySussmanHelpersAsync(new SalesforceDeployOptions { PollInterval = TimeSpan.FromMilliseconds(1) } with { TestLevel = null });
+        var result = await CreateClient().DeploySussmanHelpersAsync(new SalesforceDeployOptions { PollInterval = TimeSpan.FromMilliseconds(1), RunTests = ["MyTriggerTest"] });
 
         Assert.True(result.Success);
         Assert.Contains("\"testLevel\":\"RunSpecifiedTests\"", _requests[0].Body);
-        Assert.Contains("\"runTests\":[\"SussmanRecordServiceTest\"]", _requests[0].Body);
+        Assert.Contains("\"runTests\":[\"MyTriggerTest\",\"SussmanRecordServiceTest\"]", _requests[0].Body);
         Assert.Contains("@RestResource(urlMapping='/sussman/v1/*')", SalesforceHelpers.Source("SussmanRecordService"));
         Assert.Contains("@IsTest", SalesforceHelpers.Source("SussmanRecordServiceTest"));
         Assert.Throws<ArgumentException>(() => SalesforceHelpers.Source("Nope"));

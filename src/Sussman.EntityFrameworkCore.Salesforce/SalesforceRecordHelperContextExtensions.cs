@@ -51,18 +51,29 @@ public static class SalesforceRecordHelperContextExtensions
     /// The duplicates' entities are detached; fails with Salesforce's error when it refuses.
     /// </summary>
     /// <remarks>Related entities the context tracks still point to the duplicates: reload them to see the master.</remarks>
-    public static async Task<SalesforceMergeResult> MergeAsync(this DbContext context, object master, params object[] duplicates)
+    public static Task<SalesforceMergeResult> MergeAsync(this DbContext context, object master, params object[] duplicates)
+        => MergeAsync(context, master, (IReadOnlyList<object>)duplicates, CancellationToken.None);
+
+    /// <inheritdoc cref="MergeAsync(DbContext, object, object[])"/>
+    public static async Task<SalesforceMergeResult> MergeAsync(
+        this DbContext context, object master, IReadOnlyList<object> duplicates, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(master);
         ArgumentNullException.ThrowIfNull(duplicates);
+        if (duplicates.Count is 0 or > SalesforceRecordHelperExtensions.MaxMergeDuplicates)
+        {
+            throw new ArgumentException(
+                $"A merge takes 1 to {SalesforceRecordHelperExtensions.MaxMergeDuplicates} duplicates, but {duplicates.Count} were given.", nameof(duplicates));
+        }
+
         var masterId = SalesforceEntityIds.RecordId(context, master, "nothing can be merged into it");
         var objectName = context.Entry(master).Metadata.GetSalesforceObjectName();
         var duplicateIds = duplicates.Select(d =>
         {
             var id = SalesforceEntityIds.RecordId(context, d, "it can't be merged");
             var duplicateObject = context.Entry(d).Metadata.GetSalesforceObjectName();
-            return duplicateObject == objectName
+            return string.Equals(duplicateObject, objectName, StringComparison.OrdinalIgnoreCase)
                 ? id
                 : throw new ArgumentException($"A '{duplicateObject}' can't be merged into a '{objectName}': merge records of one object.", nameof(duplicates));
         }).ToList();
@@ -71,7 +82,7 @@ public static class SalesforceRecordHelperContextExtensions
             throw new ArgumentException("The master can't be one of its duplicates.", nameof(duplicates));
         }
 
-        var result = await context.Database.GetSalesforceClient().MergeAsync(masterId, duplicateIds).ConfigureAwait(false);
+        var result = await context.Database.GetSalesforceClient().MergeAsync(masterId, duplicateIds, cancellationToken).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
             throw Refused(result.Errors, "merge the records");

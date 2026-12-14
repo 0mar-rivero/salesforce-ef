@@ -206,10 +206,24 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
         => Unsupported<SalesforceQueryExplanation>("Query plans (ExplainAsync)");
 
     public Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
-        => method == HttpMethod.Post && path.TrimStart('/') is "sussman/v1/leads/convert" or "sussman/v1/merge"
-            ? Task.FromResult(JsonSerializer.Deserialize<TResult>(
-                Helper(path.TrimStart('/'), JsonSerializer.SerializeToElement(body, WebJson)).ToJsonString(), WebJson))
-            : Unsupported<TResult?>("Apex REST (other than the Sussman helper's lead conversion and merges)");
+    {
+        // As Salesforce routes it: without the query string or a trailing slash.
+        var endpoint = path.Split('?', 2)[0].Trim('/');
+        if (method != HttpMethod.Post || endpoint is not ("sussman/v1/leads/convert" or "sussman/v1/merge"))
+        {
+            return Unsupported<TResult?>("Apex REST (other than the Sussman helper's lead conversion and merges)");
+        }
+
+        try
+        {
+            return Task.FromResult(JsonSerializer.Deserialize<TResult>(Helper(endpoint, JsonSerializer.SerializeToElement(body, WebJson)).ToJsonString(), WebJson));
+        }
+        catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException or JsonException)
+        {
+            // A malformed body: refused as the helper refuses one.
+            return Task.FromException<TResult?>(new SalesforceApiException(System.Net.HttpStatusCode.BadRequest, [new SalesforceError("HELPER_ERROR", e.Message)], null));
+        }
+    }
 
     public Task CallApexAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
         => Unsupported<object?>("Apex REST");

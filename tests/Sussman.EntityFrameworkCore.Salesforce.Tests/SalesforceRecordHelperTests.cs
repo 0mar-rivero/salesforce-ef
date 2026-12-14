@@ -78,6 +78,38 @@ public class SalesforceRecordHelperTests
         Assert.NotNull(_org.Find(accountId));
     }
 
+    [Fact]
+    public async Task The_in_memory_helper_refuses_what_Salesforce_refuses()
+    {
+        var accountId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        var otherAccountId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Other" });
+        var contactId = _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = otherAccountId });
+        var opportunityId = _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Deal" });
+        var duplicateOpportunityId = _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Deal 2" });
+        var leadId = _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = "Smith", ["Company"] = "Smiths" });
+        await using var context = CreateContext();
+        var client = context.Database.GetSalesforceClient();
+
+        // The master among its duplicates, an object Salesforce doesn't merge: refused, nothing deleted.
+        var self = await Sussman.Salesforce.Rest.SalesforceRecordHelperExtensions.MergeAsync(client, accountId, [accountId]);
+        var opportunities = await Sussman.Salesforce.Rest.SalesforceRecordHelperExtensions.MergeAsync(client, opportunityId, [duplicateOpportunityId]);
+        Assert.Equal(("INVALID_ID_FIELD", "INVALID_TYPE"), (self.Errors![0].StatusCode, opportunities.Errors![0].StatusCode));
+        Assert.Equal(2, _org.Records("Account").Count);
+
+        // A contact to convert into without its account, or on another account.
+        var noAccount = await Sussman.Salesforce.Rest.SalesforceRecordHelperExtensions.ConvertLeadsAsync(client,
+            [new Sussman.Salesforce.Rest.SalesforceLeadConvert(leadId) { ContactId = contactId }]);
+        var wrongAccount = await Sussman.Salesforce.Rest.SalesforceRecordHelperExtensions.ConvertLeadsAsync(client,
+            [new Sussman.Salesforce.Rest.SalesforceLeadConvert(leadId) { ContactId = contactId, AccountId = accountId }]);
+        Assert.False(noAccount[0].IsSuccess || wrongAccount[0].IsSuccess);
+        Assert.Equal(2, _org.Records("Account").Count);
+
+        // A malformed body fails as a faulted task; the path is routed as Salesforce routes it.
+        var malformed = client.CallApexAsync<System.Text.Json.JsonElement>(HttpMethod.Post, "/sussman/v1/merge/?x=1", new Dictionary<string, object?> { ["masterId"] = accountId });
+        Assert.Equal("HELPER_ERROR", (await Assert.ThrowsAsync<SalesforceApiException>(() => malformed)).ErrorCode);
+        Assert.Contains("duplicates", (await Assert.ThrowsAsync<ArgumentException>(() => context.MergeAsync(context.Find<Account>(accountId)!, new object(), new object(), new object()))).ParamName);
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();

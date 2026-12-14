@@ -46,6 +46,21 @@ private class SussmanRecordServiceTest {
     }
 
     @IsTest
+    static void mergesAreAllOrNothing() {
+        Account master = new Account(Name = 'Sussman Master ' + Crypto.getRandomInteger());
+        Account duplicate = new Account(Name = 'Sussman Duplicate ' + Crypto.getRandomInteger());
+        Account gone = new Account(Name = 'Sussman Gone ' + Crypto.getRandomInteger());
+        insert new List<Account>{ master, duplicate, gone };
+        delete gone;
+
+        SussmanRecordService.MergeResult result = (SussmanRecordService.MergeResult) JSON.deserialize(
+            ok('merge', '{"masterId":"' + master.Id + '","duplicateIds":["' + duplicate.Id + '","' + gone.Id + '"]}'), SussmanRecordService.MergeResult.class);
+
+        System.assert(!result.success, 'A merge with a deleted duplicate should fail.');
+        System.assertEquals(1, [SELECT COUNT() FROM Account WHERE Id = :duplicate.Id], 'The other duplicate should be kept.');
+    }
+
+    @IsTest
     static void unknownPathsAndBadBodiesFail() {
         post('nope', '{}');
         System.assertEquals(404, RestContext.response.statusCode);

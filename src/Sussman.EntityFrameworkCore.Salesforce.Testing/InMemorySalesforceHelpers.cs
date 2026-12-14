@@ -36,6 +36,13 @@ internal sealed partial class InMemorySalesforceClient
             var name = lead["Company"]?.GetValue<string>() is { Length: > 0 } company
                 ? company
                 : $"{lead["FirstName"]?.GetValue<string>()} {lead["LastName"]?.GetValue<string>()}".Trim();
+            // As Salesforce: an existing contact needs its account, and must be on it.
+            if (Text(request, "contactId") is { } givenContact
+                && (Text(request, "accountId") is not { } givenAccount || Existing(givenContact, "Contact")["AccountId"]?.GetValue<string>() != Existing(givenAccount, "Account").Id))
+            {
+                return Failure(leadId, "INVALID_CROSS_REFERENCE_KEY", "a contact to convert into needs its account (accountId), and must be on it");
+            }
+
             var accountId = Text(request, "accountId") is { } existingAccount
                 ? Existing(existingAccount, "Account").Id
                 : Org.Insert("Account", Fields(("Name", name), ("OwnerId", Text(request, "ownerId") ?? lead["OwnerId"]?.GetValue<string>()))).Id;
@@ -81,7 +88,16 @@ internal sealed partial class InMemorySalesforceClient
             var master = Org.FindRecord(masterId ?? "") is { IsDeleted: false } found
                 ? found
                 : throw new InMemorySaveException(400, "INVALID_CROSS_REFERENCE_KEY", "invalid cross reference id");
+            if (master.ObjectName is not ("Lead" or "Contact" or "Account" or "Case"))
+            {
+                throw new InMemorySaveException(400, "INVALID_TYPE", $"{master.ObjectName} records can't be merged: only leads, contacts, accounts and cases");
+            }
+
             var duplicates = duplicateIds.Select(id => Existing(id, master.ObjectName)).ToList();
+            if (duplicates.Any(d => d.Id == master.Id))
+            {
+                throw new InMemorySaveException(400, "INVALID_ID_FIELD", "the master record can't be one of its duplicates");
+            }
 
             // Related records (any field holding a duplicate's Id) move to the master, then the duplicates are deleted.
             var ids = duplicates.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);

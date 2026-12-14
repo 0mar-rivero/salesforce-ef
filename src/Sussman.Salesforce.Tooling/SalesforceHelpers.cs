@@ -24,9 +24,10 @@ public static class SalesforceHelpers
     {
         ArgumentNullException.ThrowIfNull(tooling);
         options ??= new SalesforceDeployOptions();
-        if (options.TestLevel == null)
+        if (options.TestLevel is null or "RunSpecifiedTests")
         {
-            options = options with { TestLevel = "RunSpecifiedTests", RunTests = [ApexClasses[1]] };
+            // The helper's test, besides any others asked for.
+            options = options with { TestLevel = "RunSpecifiedTests", RunTests = (options.RunTests ?? []).Append(ApexClasses[1]).Distinct().ToList() };
         }
 
         var members = string.Concat(ApexClasses.Select(c => $"<members>{c}</members>"));
