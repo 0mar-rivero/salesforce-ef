@@ -66,14 +66,16 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
         SalesforceSoapInputs.CheckLeads(leads);
 
         // The org's first converted status, read once, for leads that don't name one: its API name, which convertLead
-        // takes (its label, MasterLabel, fails with INVALID_STATUS when the two differ).
+        // takes (its label, MasterLabel, fails with INVALID_STATUS when the two differ). LeadStatus has ApiName from
+        // API version 36.0 (35.0 rejects it with INVALID_FIELD); before that, the label is all there is.
         string? defaultStatus = null;
         if (leads.Any(l => l.ConvertedStatus == null))
         {
+            var field = HasLeadStatusApiName(apiVersion) ? "ApiName" : "MasterLabel";
             var query = await CallAsync(new XElement(Partner + "query",
-                    new XElement(Partner + "queryString", "SELECT ApiName FROM LeadStatus WHERE IsConverted = true ORDER BY SortOrder LIMIT 1")),
+                    new XElement(Partner + "queryString", $"SELECT {field} FROM LeadStatus WHERE IsConverted = true ORDER BY SortOrder LIMIT 1")),
                 cancellationToken).ConfigureAwait(false);
-            defaultStatus = query.Descendants(SObject + "ApiName").FirstOrDefault()?.Value;
+            defaultStatus = query.Descendants(SObject + field).FirstOrDefault()?.Value;
         }
 
         // Without one (the org has no converted status), those leads fail on their own; the others are sent.
@@ -106,6 +108,11 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
             => new(lead.LeadId, false, null, null, null,
                 [new SalesforceError("INVALID_STATUS", "The org has no converted lead status (Setup > Lead Status): name one with ConvertedStatus.")]);
     }
+
+    // LeadStatus.ApiName exists from API version 36.0 (checked against an org: 35.0 answers INVALID_FIELD).
+    // A version that doesn't parse is taken as a recent one.
+    private static bool HasLeadStatusApiName(string version)
+        => !decimal.TryParse(version, NumberStyles.Number, CultureInfo.InvariantCulture, out var number) || number >= 36m;
 
     public async Task<IReadOnlyList<SalesforceMergeResult>> MergeAsync(IReadOnlyList<SalesforceMerge> merges, CancellationToken cancellationToken = default)
     {

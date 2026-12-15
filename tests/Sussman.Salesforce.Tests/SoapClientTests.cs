@@ -15,11 +15,12 @@ public class SoapClientTests
     private readonly Queue<Func<string, HttpResponseMessage>> _responses = new();
     private int _tokens;
 
-    private ServiceProvider BuildServices()
+    private ServiceProvider BuildServices(string apiVersion = "67.0")
         => new ServiceCollection()
             .AddSalesforce(c =>
             {
                 c.DomainUrl = "https://example.my.salesforce.com";
+                c.ApiVersion = apiVersion;
                 c.Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" };
             })
             .AddSoapClient()
@@ -136,6 +137,21 @@ public class SoapClientTests
 
         Assert.Contains("SELECT ApiName FROM LeadStatus WHERE IsConverted = true ORDER BY SortOrder LIMIT 1", _requests[0].Body);
         Assert.Equal("Qualified_Converted", XDocument.Parse(_requests[1].Body).Descendants(XName.Get("convertedStatus", Partner)).Single().Value);
+    }
+
+    [Fact]
+    public async Task Before_API_version_36_the_default_converted_status_is_its_label()
+    {
+        // LeadStatus has no ApiName before 36.0 (an org answers INVALID_FIELD at 35.0): the label is read instead.
+        Returns("<queryResponse><result><records xsi:type=\"sf:sObject\"><sf:type>LeadStatus</sf:type><sf:Id xsi:nil=\"true\"/><sf:MasterLabel>Closed - Converted</sf:MasterLabel></records><size>1</size></result></queryResponse>");
+        Returns("<convertLeadResponse><result><accountId>001A</accountId><contactId>003A</contactId><leadId>00Q000000000001AAA</leadId><opportunityId xsi:nil=\"true\"/><success>true</success></result></convertLeadResponse>");
+        await using var services = BuildServices("35.0");
+
+        await Client(services).ConvertLeadsAsync([new SalesforceLeadConvert("00Q000000000001AAA")]);
+
+        Assert.Equal("/services/Soap/u/35.0", _requests[0].Path);
+        Assert.Contains("SELECT MasterLabel FROM LeadStatus WHERE IsConverted = true", _requests[0].Body);
+        Assert.Equal("Closed - Converted", XDocument.Parse(_requests[1].Body).Descendants(XName.Get("convertedStatus", Partner)).Single().Value);
     }
 
     [Fact]
