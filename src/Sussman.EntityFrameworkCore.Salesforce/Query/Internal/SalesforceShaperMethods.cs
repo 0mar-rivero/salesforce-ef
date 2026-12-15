@@ -23,6 +23,8 @@ public static class SalesforceShaperMethods
     public static readonly MethodInfo ElementOffsetMethod = GetMethod(nameof(ElementOffset));
     public static readonly MethodInfo ElementLimitMethod = GetMethod(nameof(ElementLimit));
     public static readonly MethodInfo CheckPositionMethod = GetMethod(nameof(CheckPosition));
+    public static readonly MethodInfo FilterRowsMethod = GetMethod(nameof(FilterRows));
+    public static readonly MethodInfo ReverseRowsMethod = GetMethod(nameof(ReverseRows));
 
     /// <summary>
     /// The rows a child subquery reads for the window <c>Skip(offset).Take(limit)</c>: <c>offset + limit</c>, with a
@@ -65,6 +67,16 @@ public static class SalesforceShaperMethods
 
         return rows.Skip(Math.Max(offset, 0)).Take(Math.Max(limit, 0)).ToList();
     }
+
+    /// <summary>The rows of a merged child subquery a read's own filter keeps (see <see cref="SoqlClientFilter"/>).</summary>
+    public static IReadOnlyList<ValueBuffer>? FilterRows(
+        IReadOnlyList<ValueBuffer>? rows, SoqlClientFilter filter, IReadOnlyList<Expressions.SoqlField> projection,
+        IReadOnlyDictionary<string, object?> parameters)
+        => filter.Filter(rows, projection, parameters);
+
+    /// <summary>The rows of a merged child subquery from the last, for a read in the opposite order.</summary>
+    public static IReadOnlyList<ValueBuffer>? ReverseRows(IReadOnlyList<ValueBuffer>? rows)
+        => rows?.Reverse().ToList();
 
     /// <summary>
     /// Fills a polymorphic lookup property (e.g. <c>Task.What</c>) with the parent that matched the record's parent type

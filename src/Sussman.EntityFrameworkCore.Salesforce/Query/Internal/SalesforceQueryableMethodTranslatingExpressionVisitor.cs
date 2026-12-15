@@ -379,7 +379,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             var resolved = new SoqlTranslator(Soql).Resolve(node);
             if (resolved is { IsOuter: false, Index: >= 0, Field.IsPlainField: true } reference)
             {
-                return CreateRead(Soql, reference.Field, reference.Index, node.Type);
+                return ServerValue(CreateRead(Soql, reference.Field, reference.Index, node.Type));
             }
 
             // A polymorphic parent's field ((t.What.Value as Account).Name): selected inside TYPEOF What WHEN Account, and
@@ -406,7 +406,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
                 // Other parent types are routine here: a non-nullable member reads as its default for them.
                 var read = CreateRead(Soql, Soql.Projection[existing], existing, MakeNullable(node.Type));
-                return read.Type == node.Type ? read : Expression.Coalesce(read, Expression.Default(node.Type));
+                return ServerValue(read.Type == node.Type ? read : Expression.Coalesce(read, Expression.Default(node.Type)));
             }
 
             // What.Value left for the client: in a projection, the parent is never loaded (Include doesn't apply), so it'd be empty.
@@ -443,7 +443,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 var index = Soql.Projection.Count;
                 var item = text with { Function = "highlight", Property = null, IsOptional = true };
                 Soql = Soql.WithProjection([..Soql.Projection, item], Soql.Blocks);
-                return CreateRead(Soql, item, index, node.Type);
+                return ServerValue(CreateRead(Soql, item, index, node.Type));
             }
 
             // EF.Functions.Distance(s.Location, lat, lon, unit) => DISTANCE(...) d0 in the SELECT list
@@ -459,7 +459,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 var index = Soql.Projection.Count;
                 var item = distance with { Alias = "d" + Soql.Projection.Count(f => f.Function == "DISTANCE") };
                 Soql = Soql.WithProjection([..Soql.Projection, item], Soql.Blocks);
-                return CreateRead(Soql, item, index, node.Type);
+                return ServerValue(CreateRead(Soql, item, index, node.Type));
             }
 
             // Rollup/Cube/Grouping outside of a GroupBy key or its Select: the translator says where they go.
@@ -485,7 +485,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 var index = Soql.Projection.Count;
                 var item = labeled with { Alias = prefix + Soql.Projection.Count(f => f.Function == labeled.Function) };
                 Soql = Soql.WithProjection([..Soql.Projection, item], Soql.Blocks);
-                return CreateRead(Soql, item, index, node.Type);
+                return ServerValue(CreateRead(Soql, item, index, node.Type));
             }
 
             // EF.Functions.ConvertCurrency(o.Amount) => convertCurrency(Amount) in the SELECT list
@@ -515,10 +515,67 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                     IsOptional = true
                 };
                 Soql = Soql.WithProjection([..Soql.Projection, item], Soql.Blocks);
-                return CreateRead(Soql, item, index, node.Type);
+                return ServerValue(CreateRead(Soql, item, index, node.Type));
             }
 
-            return base.Visit(node);
+            return PropagateNull(base.Visit(node)!);
+        }
+
+        // Values read from the server (fields, and values computed from the children), and those computed from them on
+        // the client with null propagated (see PropagateNull).
+        private readonly HashSet<Expression> _serverValues = new(ReferenceEqualityComparer.Instance);
+
+        private Expression ServerValue(Expression value)
+        {
+            _serverValues.Add(value);
+            return value;
+        }
+
+        /// <summary>
+        /// A member or instance method of a value read from the server, evaluated on the client (<c>c.Region.Length</c>,
+        /// <c>c.Region.IndexOf("")</c>): null when the value is null, as EF Core's relational providers return it (the
+        /// expression is SQL's there, and null propagates), instead of a <see cref="NullReferenceException"/>. A
+        /// non-nullable result of a null value throws "Nullable object must have a value", as it does there; cast to a
+        /// nullable type (<c>(int?)c.Region.Length</c>), it's null. Only values from the server: the user's own objects
+        /// (and LINQ after AsEnumerable) keep C#'s semantics.
+        /// </summary>
+        private Expression PropagateNull(Expression node)
+        {
+            switch (node)
+            {
+                case MemberExpression { Expression: { Type.IsValueType: false } instance } member when _serverValues.Contains(instance):
+                    return NullSafe(instance, value => member.Update(value));
+
+                case MethodCallExpression { Object: { Type.IsValueType: false } instance } call when _serverValues.Contains(instance):
+                    return NullSafe(instance, value => call.Update(value, call.Arguments));
+
+                // (int?)(int)value, for (int?)c.Region.Length (and EF Core's (int?)c.Orders.Select(o => (int?)o.Name.Length)
+                // .FirstOrDefault() for (int?)c.Orders.FirstOrDefault().Name.Length): the nullable value, as SQL reads it.
+                case UnaryExpression { NodeType: ExpressionType.Convert, Operand: UnaryExpression { NodeType: ExpressionType.Convert, Operand: var value } inner } outer
+                    when _serverValues.Contains(inner) && value.Type == outer.Type && Nullable.GetUnderlyingType(outer.Type) == inner.Type:
+                    return value;
+
+                case UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.TypeAs, Operand: var operand } when _serverValues.Contains(operand):
+                    return ServerValue(node);
+
+                default:
+                    return node;
+            }
+        }
+
+        private Expression NullSafe(Expression instance, Func<Expression, Expression> access)
+        {
+            var value = Expression.Variable(instance.Type, "value");
+            var accessed = access(value);
+            var resultType = MakeNullable(accessed.Type);
+            var nullable = ServerValue(Expression.Block(
+                [value],
+                Expression.Assign(value, instance),
+                Expression.Condition(
+                    Expression.ReferenceEqual(value, Expression.Constant(null, instance.Type)),
+                    Expression.Default(resultType),
+                    accessed.Type == resultType ? accessed : Expression.Convert(accessed, resultType))));
+            return nullable.Type == accessed.Type ? nullable : ServerValue(Expression.Convert(nullable, accessed.Type));
         }
 
         protected override Expression VisitExtension(Expression node)
@@ -745,7 +802,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             };
 
             var result = Expression.Call(aggregate, values);
-            return result.Type == node.Type ? result : Expression.Convert(result, node.Type);
+            return ServerValue(result.Type == node.Type ? result : Expression.Convert(result, node.Type));
         }
 
         private static System.Reflection.MethodInfo EnumerableMethod(string name, Type valueType, bool generic)
@@ -951,7 +1008,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 element = Expression.Block(Expression.Call(SalesforceShaperMethods.CheckPositionMethod, AsInt(position!)), element);
             }
 
-            return element.Type == node.Type ? element : Expression.Convert(element, node.Type);
+            return ServerValue(element.Type == node.Type ? element : Expression.Convert(element, node.Type));
         }
 
         /// <summary>

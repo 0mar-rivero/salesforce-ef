@@ -563,7 +563,8 @@ public sealed record SoqlGroupOperation(string Method, LambdaExpression Lambda, 
 /// The rows are the window <see cref="ClientOffset"/>/<see cref="ClientLimit"/> of the subquery's (<c>Skip</c> and
 /// <c>Take</c> of the children, or the element <c>c.Orders.ElementAt(n)</c> reads): the subquery itself has no
 /// <c>OFFSET</c> (Salesforce allows it in a child subquery only when the query returns one record), and may return
-/// more rows once merged with another read of the same relationship.
+/// more rows once merged with another read of the same relationship. Merged, the read may also filter the rows again
+/// (<see cref="ClientFilter"/>) and take them in the reversed order (<see cref="IsReversed"/>), before its window.
 /// </remarks>
 public sealed class SoqlCollectionShaperExpression(
     int columnIndex,
@@ -573,7 +574,9 @@ public sealed class SoqlCollectionShaperExpression(
     Type elementType,
     Type type,
     Expression? clientOffset = null,
-    Expression? clientLimit = null) : Expression
+    Expression? clientLimit = null,
+    Internal.SoqlClientFilter? clientFilter = null,
+    bool isReversed = false) : Expression
 {
     public int ColumnIndex { get; } = columnIndex;
     public Expression ChildShaper { get; } = childShaper;
@@ -587,6 +590,18 @@ public sealed class SoqlCollectionShaperExpression(
     /// <summary>The most rows read after <see cref="ClientOffset"/> (null for all).</summary>
     public Expression? ClientLimit { get; } = clientLimit;
 
+    /// <summary>
+    /// The read's own filter, applied to the rows of a subquery merged with reads that filter differently (it reads the
+    /// rows any of them reads), or null.
+    /// </summary>
+    public Internal.SoqlClientFilter? ClientFilter { get; } = clientFilter;
+
+    /// <summary>
+    /// The rows are read from the last: the read orders the children the opposite way of the merged subquery
+    /// (<c>OrderBy(c =&gt; c.LastName).FirstOrDefault()</c> merged with <c>LastOrDefault()</c>).
+    /// </summary>
+    public bool IsReversed { get; } = isReversed;
+
     public override ExpressionType NodeType => ExpressionType.Extension;
     public override Type Type { get; } = type;
 
@@ -594,7 +609,10 @@ public sealed class SoqlCollectionShaperExpression(
         => Update(index, ChildShaper, ChildQuery);
 
     public SoqlCollectionShaperExpression Update(int columnIndex, Expression childShaper, SoqlExpression childQuery)
-        => new(columnIndex, childShaper, childQuery, Navigation, ElementType, Type, ClientOffset, ClientLimit);
+        => new(columnIndex, childShaper, childQuery, Navigation, ElementType, Type, ClientOffset, ClientLimit, ClientFilter, IsReversed);
+
+    public SoqlCollectionShaperExpression WithMergedRows(Internal.SoqlClientFilter? clientFilter, bool isReversed)
+        => new(ColumnIndex, ChildShaper, ChildQuery, Navigation, ElementType, Type, ClientOffset, ClientLimit, clientFilter, isReversed);
 
     protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
 }

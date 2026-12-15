@@ -133,9 +133,10 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
     /// SOQL follows a child relationship once per query ("Cannot follow the same aggregate relationship twice"), so
     /// subqueries of the same relationship (<c>c.Orders.Select(...).ToList()</c> and <c>c.Orders.Count()</c>, or an
     /// <c>Include</c> and a projection of the children) are merged into one when they select the same rows: its fields
-    /// are theirs, one after the other, and each shaper reads its own. Subqueries of it that filter, order or limit the
-    /// children differently can't be merged, and are refused. Then the same within each child subquery, whose fields
-    /// may now include two subqueries of a grandchild relationship.
+    /// are theirs, one after the other, and each shaper reads its own. Subqueries of it that filter or order the children
+    /// differently are merged when each read can take its rows from the merged ones (see <see cref="MergedRows"/>), and
+    /// refused otherwise. Then the same within each child subquery, whose fields may now include two subqueries of a
+    /// grandchild relationship.
     /// </summary>
     private static (SoqlExpression, Expression) MergeChildSubqueries(SoqlExpression soql, Expression shaper)
     {
@@ -187,25 +188,38 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             return (soql, shaper);
         }
 
-        // Each merged column: the column its shaper reads, and where its fields start in the merged subquery.
-        var merged = new Dictionary<int, (int Column, int Shift)>();
+        // Each merged column: the column its shaper reads, where its fields start in the merged subquery, and how its
+        // read takes its rows from the merged ones.
+        var merged = new Dictionary<int, (int Column, int Shift, MergedRead Read)>();
         var generator = new SalesforceQuerySqlGenerator();
         foreach (var group in duplicates)
         {
             var (first, column) = group.First();
             var subquery = first.Subquery!;
             var rows = MergedRows(generator, soql, first.Name, group.Select(g => g.Field.Subquery!).ToList());
-            merged[column] = (column, 0);
-            foreach (var (other, index) in group.Skip(1))
+            merged[column] = (column, 0, rows.Reads[0]);
+            foreach (var ((other, index), read) in group.Skip(1).Zip(rows.Reads.Skip(1)))
             {
                 var shift = subquery.Projection.Count;
                 subquery = subquery.WithProjection(
                     [..subquery.Projection, ..other.Subquery!.Projection],
                     [..subquery.Blocks, ..other.Subquery.Blocks.Select(b => b with { Offset = b.Offset + shift })]);
-                merged[index] = (column, shift);
+                merged[index] = (column, shift, read);
             }
 
-            projection[column] = first with { Subquery = subquery.WithOrderings(rows.Orderings).WithLimit(rows.Limit) };
+            // The fields the reads filter on the client, after theirs.
+            foreach (var field in rows.Reads.Where(r => r.Filter != null).SelectMany(r => SoqlClientFilter.Fields(r.Filter!.Condition)))
+            {
+                if (SoqlClientFilter.IndexOf(subquery.Projection, field) < 0)
+                {
+                    subquery = subquery.WithProjection([..subquery.Projection, field with { Alias = null, IsOptional = false }], subquery.Blocks);
+                }
+            }
+
+            projection[column] = first with
+            {
+                Subquery = subquery.ReplacePredicate(rows.Predicate).WithOrderings(rows.Orderings).WithLimit(rows.Limit)
+            };
         }
 
         shaper = new ChildCollectionVisitor(collection =>
@@ -220,7 +234,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 ? collection.ChildShaper
                 : new UsageRemapper(child, Enumerable.Range(0, collection.ChildQuery.Projection.Count).ToDictionary(i => i, i => i + target.Shift))
                     .Visit(collection.ChildShaper)!;
-            return collection.Update(target.Column, childShaper, child);
+            return collection.Update(target.Column, childShaper, child).WithMergedRows(target.Read.Filter, target.Read.IsReversed);
         }).Visit(shaper)!;
 
         // The other columns of each relationship are dropped, and the shaper's references renumbered.
@@ -232,35 +246,71 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         return (result, new UsageRemapper(result, map).Visit(shaper)!);
     }
 
+    /// <summary>How a read of a merged subquery takes its rows: filtered again on the client, and from the last.</summary>
+    private sealed record MergedRead(SoqlClientFilter? Filter, bool IsReversed);
+
     /// <summary>
-    /// The rows that serve every read of a relationship: the same filter, and the order of those that order the
-    /// children (one order: the others take the children in any). The most rows any of them reads (LIMIT), or all when
-    /// one reads all; each read applies its own Skip/Take on the client (see <see cref="SoqlCollectionShaperExpression"/>),
-    /// so <c>c.Orders.OrderBy(o =&gt; o.OrderDate).FirstOrDefault()</c> and <c>c.Orders.Count()</c> are one subquery
-    /// ordered by OrderDate. Reads that filter or order differently are refused.
+    /// The rows that serve every read of a relationship, and how each read takes its own from them.
+    /// <list type="bullet">
+    /// <item>Filter: the reads' filter when they have the same; otherwise every child (when a read has no filter) or those
+    /// any filter has (the filters ORed), each read filtering the rows again on the client. That's only when the client
+    /// evaluates each filter as Salesforce does (<see cref="SoqlClientFilter.CanEvaluate"/>), so
+    /// <c>a.Contacts.Count()</c> and <c>a.Contacts.Count(c =&gt; c.Birthdate &gt; date)</c> are one subquery, and
+    /// <c>a.Contacts.Count(c =&gt; c.LastName == "Smith")</c> with either is refused.</item>
+    /// <item>Order: the order of those that order the children (the others take them in any); a read in the opposite
+    /// order takes the rows from the last (<c>OrderBy(c =&gt; c.LastName).FirstOrDefault()</c> and <c>LastOrDefault()</c>).
+    /// Salesforce sorts nulls first ascending and last descending, so the reversed rows are in the opposite order.</item>
+    /// <item>LIMIT: the most rows any read reads, or all when one reads all, filters the rows on the client or takes them
+    /// from the last. Each read applies its own Skip/Take on the client, after its filter (see
+    /// <see cref="SoqlCollectionShaperExpression"/>).</item>
+    /// </list>
+    /// Reads that filter or order otherwise are refused.
     /// </summary>
-    private static (IReadOnlyList<SoqlOrdering> Orderings, Expression? Limit) MergedRows(
+    private static (SoqlNode? Predicate, IReadOnlyList<SoqlOrdering> Orderings, Expression? Limit, IReadOnlyList<MergedRead> Reads) MergedRows(
         SalesforceQuerySqlGenerator generator, SoqlExpression soql, string relationship, List<SoqlExpression> subqueries)
     {
         string Filter(SoqlExpression subquery) => generator.Generate(subquery.WithProjection([], []).WithOrderings([]).WithLimit(null));
-        string Order(SoqlExpression subquery) => generator.Generate(subquery.WithProjection([], []).WithLimit(null));
+        string Order(SoqlExpression subquery) => generator.Generate(subquery.ReplacePredicate(null).WithProjection([], []).WithLimit(null));
 
-        var ordered = subqueries.Where(q => q.Orderings.Count > 0).ToList();
-        var (one, other) = subqueries.Select(Filter).Distinct().Take(2).ToList() is [var a, var b]
-            ? (a, b)
-            : ordered.Select(Order).Distinct().Take(2).ToList() is [var c, var d]
-                ? (c, d)
-                : (null, null);
-        if (one != null)
+        // The filter.
+        var filters = subqueries.Select(Filter).ToList();
+        var distinctFilters = filters.Distinct().ToList();
+        var predicate = subqueries[0].Predicate;
+        var clientFilters = new SoqlClientFilter?[subqueries.Count];
+        if (distinctFilters.Count > 1)
         {
-            // The text compares query parameters by name: their values are only known when the query runs.
-            var sameButParameters = ParameterPlaceholder().Replace(one, ":p") == ParameterPlaceholder().Replace(other!, ":p");
-            throw new InvalidOperationException(
-                $"SOQL can follow the child relationship '{relationship}' of {soql.ObjectName} only once in a query, and "
-                + "this one reads it twice with different filters or orderings. "
-                + (sameButParameters
-                    ? "They differ only in the variables they use, which are compared by name, not value: use one variable for both."
-                    : "Select the children once (e.g. into a list) and compute the other values from them on the client."));
+            if (subqueries.Select(q => q.Predicate).FirstOrDefault(p => p != null && !SoqlClientFilter.CanEvaluate(p)) != null)
+            {
+                throw Refused(distinctFilters[0], distinctFilters[1], filters: true);
+            }
+
+            predicate = subqueries.Any(q => q.Predicate == null)
+                ? null
+                : distinctFilters.Select(f => subqueries[filters.IndexOf(f)].Predicate!).Aggregate((a, b) => new SoqlBinary("OR", a, b));
+            for (var i = 0; i < subqueries.Count; i++)
+            {
+                clientFilters[i] = subqueries[i].Predicate is { } own ? new SoqlClientFilter(own) : null;
+            }
+        }
+
+        // The order.
+        var ordered = subqueries.Where(q => q.Orderings.Count > 0).ToList();
+        var reversed = new bool[subqueries.Count];
+        if (ordered.Count > 0)
+        {
+            var order = Order(ordered[0]);
+            for (var i = 0; i < subqueries.Count; i++)
+            {
+                var subquery = subqueries[i];
+                if (subquery.Orderings.Count == 0 || Order(subquery) is var own && own == order)
+                {
+                    continue;
+                }
+
+                reversed[i] = Order(subquery.WithOrderings(subquery.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList())) == order
+                    ? true
+                    : throw Refused(order, own, filters: false);
+            }
         }
 
         // Last's read reverses the order: a read taking some children in no order (Take(n) without OrderBy) would take
@@ -274,7 +324,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         }
 
         Expression? limit = null;
-        if (subqueries.All(q => q.Limit != null))
+        if (subqueries.All(q => q.Limit != null) && clientFilters.All(f => f == null) && !reversed.Any(r => r))
         {
             limit = subqueries[0].Limit;
             foreach (var next in subqueries.Skip(1).Select(q => q.Limit!))
@@ -288,7 +338,25 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             }
         }
 
-        return (ordered.Count > 0 ? ordered[0].Orderings : [], limit);
+        return (predicate, ordered.Count > 0 ? ordered[0].Orderings : [], limit,
+            subqueries.Select((_, i) => new MergedRead(clientFilters[i], reversed[i])).ToList());
+
+        InvalidOperationException Refused(string one, string other, bool filters)
+        {
+            // The text compares query parameters by name: their values are only known when the query runs.
+            var sameButParameters = ParameterPlaceholder().Replace(one, ":p") == ParameterPlaceholder().Replace(other, ":p");
+            return new InvalidOperationException(
+                $"SOQL can follow the child relationship '{relationship}' of {soql.ObjectName} only once in a query, and "
+                + "this one reads it twice with different filters or orderings. "
+                + (sameButParameters
+                    ? "They differ only in the variables they use, which are compared by name, not value: use one variable for both."
+                    : "Select the children once (e.g. into a list) and compute the other values from them on the client.")
+                + (filters
+                    ? " (Reads with different filters are merged when each filter only checks for null or compares checkboxes, whole "
+                      + "numbers, dates or date/times, which are evaluated again on the client as Salesforce does; not text, picklists "
+                      + "or fractional numbers.)"
+                    : " (Reads in opposite orders are merged.)"));
+        }
     }
 
     private static readonly System.Reflection.MethodInfo MathMax = typeof(Math).GetMethod(nameof(Math.Max), [typeof(int), typeof(int)])!;
@@ -503,6 +571,22 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(typeof(IReadOnlyList<ValueBuffer>)),
                 valueBuffer,
                 Expression.Constant(collection.ColumnIndex));
+
+            // A read of a subquery merged with others: its own filter, and its order (see MergedRows).
+            if (collection.ClientFilter is { } filter)
+            {
+                rows = Expression.Call(
+                    SalesforceShaperMethods.FilterRowsMethod,
+                    rows,
+                    Expression.Constant(filter),
+                    Expression.Constant(collection.ChildQuery.Projection),
+                    Expression.Property(Microsoft.EntityFrameworkCore.Query.QueryCompilationContext.QueryContextParameter, nameof(QueryContext.Parameters)));
+            }
+
+            if (collection.IsReversed)
+            {
+                rows = Expression.Call(SalesforceShaperMethods.ReverseRowsMethod, rows);
+            }
 
             // Skip/Take of the children (or the element ElementAt reads), applied to the rows before they're materialized.
             return collection.ClientOffset == null && collection.ClientLimit == null

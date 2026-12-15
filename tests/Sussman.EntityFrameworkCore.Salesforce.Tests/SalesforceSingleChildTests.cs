@@ -323,16 +323,21 @@ public class SalesforceSingleChildTests
     }
 
     [Fact]
-    public void The_first_and_the_last_child_are_refused()
+    public async Task The_first_and_the_last_child_are_one_subquery_read_from_both_ends()
     {
-        using var context = CreateContext();
+        await using var context = CreateContext();
 
-        // The orders differ (Last reverses it), and Salesforce follows a relationship once per query.
-        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
-            .Select(a => new { First = a.Contacts.OrderBy(c => c.LastName).FirstOrDefault(), Last = a.Contacts.OrderBy(c => c.LastName).LastOrDefault() })
-            .ToQueryString());
+        // Refused before: the orders differ (Last reverses it), and Salesforce follows a relationship once per query. Now
+        // all the children, in one order, Last's read taking them from the last.
+        var query = context.Accounts.OrderBy(a => a.Name)
+            .Select(a => new { First = a.Contacts.OrderBy(c => c.LastName).FirstOrDefault(), Last = a.Contacts.OrderBy(c => c.LastName).LastOrDefault() });
 
-        Assert.Contains("can follow the child relationship 'Contacts' of Account only once in a query", error.Message);
+        Assert.Equal(
+            "SELECT (SELECT Id, AccountId, Birthdate, LastName FROM Contacts ORDER BY LastName ASC) FROM Account ORDER BY Name ASC",
+            query.ToQueryString());
+        Assert.Equal(
+            [("Doe", "Roe"), (null, null), ("Solo", "Solo")],
+            (await query.ToListAsync()).Select(r => (r.First?.LastName, r.Last?.LastName)));
     }
 
     [Fact]
