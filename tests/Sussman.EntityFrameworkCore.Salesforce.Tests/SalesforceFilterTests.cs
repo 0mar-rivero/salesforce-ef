@@ -50,7 +50,8 @@ public class SalesforceFilterTests
         Assert.Equal(1, await context.Accounts.CountAsync(a => a.Name!.Equals("ACME", StringComparison.OrdinalIgnoreCase)));
         Assert.Equal(1, await context.Accounts.CountAsync(a => string.Equals(a.Name, "acme", StringComparison.InvariantCultureIgnoreCase)));
 
-        Assert.EndsWith("WHERE ((Name < 'B') OR (Name = null))", context.Accounts.Where(a => string.Compare(a.Name, "B") < 0).ToQueryString());
+        // Salesforce sorts a null first, as string.Compare does (checked in an org): Name < 'B' has the records without a name.
+        Assert.EndsWith("WHERE (Name < 'B')", context.Accounts.Where(a => string.Compare(a.Name, "B") < 0).ToQueryString());
         Assert.Equal(["Beta_Co"], await context.Accounts.Where(a => a.Name!.CompareTo("B") >= 0).Select(a => a.Name).ToListAsync());
 
         Assert.EndsWith("WHERE ((Industry = 'None') OR (Industry = null))", context.Accounts.Where(a => (a.Industry ?? "None") == "None").ToQueryString());

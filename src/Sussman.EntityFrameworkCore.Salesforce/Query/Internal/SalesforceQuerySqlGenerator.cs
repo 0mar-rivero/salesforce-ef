@@ -628,6 +628,11 @@ public class SalesforceQuerySqlGenerator
             SoqlBinary { Left: SoqlField { Function: "DISTANCE" }, Right: SoqlValue distance } when parameterValues != null
                                                                                                     && ResolveValue(distance, parameterValues) == null =>
                 throw new InvalidOperationException("EF.Functions.Distance was compared with null: SOQL compares DISTANCE only with a number."),
+            // A range with a null value (a variable that's null), false in LINQ for a number, date or date/time; text sorts
+            // a null first. Salesforce isn't sent F > null.
+            SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field, Right: SoqlValue value } range
+                when (parameterValues != null || value.Value is ConstantExpression) && ResolveValue(value, parameterValues) == null
+                => GeneratePredicate(NullRange(range.Operator, field), parameterValues),
             SoqlBinary binary =>
                 $"({GeneratePredicate(binary.Left, parameterValues)} {binary.Operator} {GeneratePredicate(binary.Right, parameterValues)})",
             SoqlNot not => $"(NOT {GeneratePredicate(not.Operand, parameterValues)})",
@@ -655,6 +660,28 @@ public class SalesforceQuerySqlGenerator
                 $"{semiJoin.Field.Expression} {(semiJoin.Negated ? "NOT IN" : "IN")} ({Generate(semiJoin.Subquery, parameterValues)})",
             _ => throw new NotSupportedException($"SOQL generation for '{node.GetType().Name}' is not supported.")
         };
+
+    /// <summary>
+    /// <c>field op null</c> as LINQ evaluates it: false for numbers, dates and date/times; for text (a null first, as
+    /// <c>string.Compare</c>) <c>&gt;</c> holds for a non-null field, <c>&gt;=</c> always, <c>&lt;=</c> for a null one.
+    /// </summary>
+    internal static SoqlNode NullRange(string op, SoqlField field)
+    {
+        var type = Nullable.GetUnderlyingType(field.ProviderClrType) ?? field.ProviderClrType;
+        if (type != typeof(string) && type != typeof(char) && type != typeof(Guid))
+        {
+            return new SoqlBool(false);
+        }
+
+        var isNull = new SoqlValue(System.Linq.Expressions.Expression.Constant(null), field.Property);
+        return op switch
+        {
+            ">" => new SoqlBinary("!=", field, isNull),
+            ">=" => new SoqlBool(true),
+            "<=" => new SoqlBinary("=", field, isNull),
+            _ => new SoqlBool(false)
+        };
+    }
 
     /// <summary>
     /// <c>Type = T AND field op value</c>, or <c>Type != T OR field op value</c> when a null field satisfies the comparison

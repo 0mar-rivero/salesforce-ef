@@ -275,7 +275,13 @@ public sealed class SoqlClientFilter(SoqlNode condition)
             return AreEqual(stored, value) == (op == "=");
         }
 
-        if (stored == null || value == null)
+        // Compared with null (a variable that's null), a range is false, as the provider sends it; a null field's is unknown.
+        if (value == null)
+        {
+            return false;
+        }
+
+        if (stored == null)
         {
             return null;
         }
