@@ -422,21 +422,15 @@ public class SoqlTranslator(
                     return null;
                 }
 
-                return (left, right) switch
-                {
-                    (SoqlBool l, _) => l.Value == isAnd ? right : l,
-                    (_, SoqlBool r) => r.Value == isAnd ? left : r,
-
-                    // A multi-select picklist's INCLUDES ('a') OR INCLUDES ('b') is INCLUDES ('a', 'b'), and EXCLUDES ('a')
-                    // AND EXCLUDES ('b') is EXCLUDES ('a', 'b').
-                    (SoqlIncludes l, SoqlIncludes r) when l.Excludes == r.Excludes && l.Excludes == isAnd && SameField(l.Field, r.Field)
-                        => l with { Values = [..l.Values, ..r.Values] },
-                    _ => new SoqlBinary(isAnd ? "AND" : "OR", left, right)
-                };
+                return Combine(isAnd, left, right);
             }
 
             case BinaryExpression binary when ComparisonOperator(binary.NodeType) is { } op:
-                return TranslateComparison(binary.Left, binary.Right, op);
+                return TranslateComparison(binary, op);
+
+            // p.UnitsInStock >= 20 ? false : true => NOT (UnitsInStock >= 20)
+            case ConditionalExpression conditional when conditional.Type == typeof(bool):
+                return TranslateConditional(conditional.Test, conditional.IfTrue, conditional.IfFalse);
 
             case UnaryExpression { NodeType: ExpressionType.Not } not:
             {
@@ -446,18 +440,23 @@ public class SoqlTranslator(
                     return Polymorphic(boolField, new SoqlBinary("=", boolField, new SoqlValue(Expression.Constant(false), boolField.Property)), nullMatches: false);
                 }
 
-                return NonConjunctive(() => TranslatePredicate(not.Operand)) switch
-                {
-                    SoqlBool b => new SoqlBool(!b.Value),
-                    SoqlIncludes includes => includes with { Excludes = !includes.Excludes },
-                    SoqlSemiJoin semiJoin => semiJoin with { Negated = !semiJoin.Negated },
-                    { } operand => new SoqlNot(operand),
-                    null => null
-                };
+                return NonConjunctive(() => TranslatePredicate(not.Operand)) is { } operand ? Negate(operand) : null;
             }
 
+            // (a.Site == null ? a.Name : a.Site).StartsWith("x") => the call in each branch
+            case MethodCallExpression { Object: { } instance } call
+                when call.Type == typeof(bool) && StripConvert(instance) is ConditionalExpression objectConditional:
+                return TranslateConditional(
+                    objectConditional.Test,
+                    call.Update(ReplaceConverted(instance, objectConditional.IfTrue), call.Arguments),
+                    call.Update(ReplaceConverted(instance, objectConditional.IfFalse), call.Arguments));
+
             case MethodCallExpression call:
-                return TranslateMethodCall(call);
+                // EF.Property<bool>(p, "Discontinued") as a whole condition: a bare boolean member.
+                return TranslateMethodCall(call)
+                       ?? (Unwrap(call.Type) == typeof(bool) && TranslateField(call) is { } boolMember && IsBoolean(boolMember)
+                           ? Polymorphic(boolMember, new SoqlBinary("=", boolMember, new SoqlValue(Expression.Constant(true), boolMember.Property)), nullMatches: false)
+                           : null);
 
             default:
                 // A bare boolean member: a.IsActive => IsActive = TRUE
@@ -482,8 +481,210 @@ public class SoqlTranslator(
             : $"The StringComparison of {method} must be written in the query (e.g. StringComparison.OrdinalIgnoreCase), not passed in a variable: "
               + "SOQL can only compare case-insensitively, which has to be known when the query is translated.";
 
+    /// <summary>AND / OR, folding constant conditions.</summary>
+    private static SoqlNode Combine(bool isAnd, SoqlNode left, SoqlNode right)
+        => (left, right) switch
+        {
+            (SoqlBool l, _) => l.Value == isAnd ? right : l,
+            (_, SoqlBool r) => r.Value == isAnd ? left : r,
+
+            // A multi-select picklist's INCLUDES ('a') OR INCLUDES ('b') is INCLUDES ('a', 'b'), and EXCLUDES ('a')
+            // AND EXCLUDES ('b') is EXCLUDES ('a', 'b').
+            (SoqlIncludes l, SoqlIncludes r) when l.Excludes == r.Excludes && l.Excludes == isAnd && SameField(l.Field, r.Field)
+                => l with { Values = [..l.Values, ..r.Values] },
+            _ => new SoqlBinary(isAnd ? "AND" : "OR", left, right)
+        };
+
+    /// <summary>The condition that holds exactly when a translated condition doesn't (SOQL's NOT, simplified).</summary>
+    private static SoqlNode Negate(SoqlNode node)
+        => node switch
+        {
+            SoqlBool b => new SoqlBool(!b.Value),
+            SoqlNot not => not.Operand,
+            SoqlIncludes includes => includes with { Excludes = !includes.Excludes },
+            SoqlSemiJoin semiJoin => semiJoin with { Negated = !semiJoin.Negated },
+
+            // A checkbox of the queried object itself, which is never null: IsActive = TRUE => IsActive = FALSE.
+            SoqlBinary { Operator: "=", Left: SoqlField field, Right: SoqlValue { Value: ConstantExpression { Value: bool value } } }
+                when IsBoolean(field) && IsOwnField(field) && field.Property is { IsNullable: false }
+                => new SoqlBinary("=", field, new SoqlValue(Expression.Constant(!value), field.Property)),
+            _ => new SoqlNot(node)
+        };
+
+    /// <summary>A plain field of the queried object, not read through a (possibly absent) parent.</summary>
+    private static bool IsOwnField(SoqlField field)
+        => field is { IsPlainField: true, IsOptional: false, PolymorphicType: null, RecordTypes: null } && !field.Name.Contains('.');
+
+    /// <summary>
+    /// <c>test ? whenTrue : whenFalse</c> for boolean branches: <c>(test AND whenTrue) OR (NOT test AND whenFalse)</c>,
+    /// only the chosen branch when the test is constant.
+    /// </summary>
+    private SoqlNode? TranslateConditional(Expression test, Expression whenTrue, Expression whenFalse)
+    {
+        var condition = NonConjunctive(() => TranslatePredicate(test));
+        switch (condition)
+        {
+            case null:
+                return null;
+            case SoqlBool constant:
+                return TranslatePredicate(constant.Value ? whenTrue : whenFalse);
+        }
+
+        var (ifTrue, ifFalse) = NonConjunctive(() => (TranslatePredicate(whenTrue), TranslatePredicate(whenFalse)));
+        return ifTrue == null || ifFalse == null
+            ? null
+            : Combine(false, Combine(true, condition, ifTrue), Combine(true, Negate(condition), ifFalse));
+    }
+
+    /// <summary>A conditional's branch in place of the conditional, under the conversions applied to it.</summary>
+    private static Expression ReplaceConverted(Expression wrapper, Expression branch)
+        => wrapper is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert
+            ? Expression.MakeUnary(convert.NodeType, ReplaceConverted(convert.Operand, branch), convert.Type, convert.Method)
+            : branch.Type == wrapper.Type ? branch : Expression.Convert(branch, wrapper.Type);
+
+    private SoqlNode? TranslateComparison(BinaryExpression binary, string op)
+    {
+        var (left, right) = (StripConvert(binary.Left), StripConvert(binary.Right));
+
+        // (c.Region == null ? "OR" : c.Region) == "OR" => the comparison in each branch.
+        if (left is ConditionalExpression || right is ConditionalExpression)
+        {
+            var onLeft = left is ConditionalExpression;
+            var conditional = (ConditionalExpression)(onLeft ? left : right);
+            var operand = onLeft ? binary.Left : binary.Right;
+            Expression Branch(Expression branch)
+                => onLeft
+                    ? Expression.MakeBinary(binary.NodeType, ReplaceConverted(operand, branch), binary.Right, binary.IsLiftedToNull, binary.Method)
+                    : Expression.MakeBinary(binary.NodeType, binary.Left, ReplaceConverted(operand, branch), binary.IsLiftedToNull, binary.Method);
+
+            return TranslateConditional(conditional.Test, Branch(conditional.IfTrue), Branch(conditional.IfFalse));
+        }
+
+        // "OR" == "OR" (from a conditional's branch), typeof(Customer) == typeof(Order): known now.
+        if (left is ConstantExpression && right is ConstantExpression && binary.Type == typeof(bool))
+        {
+            return new SoqlBool(Expression.Lambda<Func<bool>>(binary).Compile(preferInterpretation: true)());
+        }
+
+        if (op is "=" or "!=")
+        {
+            // c.GetType() == typeof(Customer) for an entity type without derived types: known now.
+            if ((TranslateGetTypeComparison(left, right) ?? TranslateGetTypeComparison(right, left)) is { } sameType)
+            {
+                return new SoqlBool(sameType == (op == "="));
+            }
+
+            // c.City == c.City: always true, as in LINQ (null equals null).
+            if (Resolve(left) is { IsOuter: false } leftField && Resolve(right) is { IsOuter: false } rightField
+                && (SameField(leftField.Field, rightField.Field) || leftField.Field == rightField.Field))
+            {
+                return new SoqlBool(op == "=");
+            }
+
+            if (left.Type == typeof(bool) && right.Type == typeof(bool) && !IsFieldValueComparison(left, right))
+            {
+                return TranslateBooleanEquality(left, right, op);
+            }
+        }
+
+        return TranslateComparison(binary.Left, binary.Right, op);
+    }
+
+    /// <summary>A field compared with a value (<c>a.IsActive == flag</c>), which the general comparison translates.</summary>
+    private bool IsFieldValueComparison(Expression left, Expression right)
+        => (Resolve(left) != null && TranslateValue(right, null) != null) || (TranslateValue(left, null) != null && Resolve(right) != null);
+
+    /// <summary>
+    /// Two conditions compared (<c>p.Discontinued == (p.ProductID &gt; 50)</c>): <c>(a AND b) OR (NOT a AND NOT b)</c>,
+    /// and for <c>!=</c> <c>(a AND NOT b) OR (NOT a AND b)</c>. Both are non-nullable booleans, so each is either true or
+    /// false, as in LINQ.
+    /// </summary>
+    private SoqlNode? TranslateBooleanEquality(Expression leftExpression, Expression rightExpression, string op)
+    {
+        var (left, right) = NonConjunctive(() => (TranslatePredicate(leftExpression), TranslatePredicate(rightExpression)));
+        if (left == null || right == null)
+        {
+            return null;
+        }
+
+        // A checkbox of a parent reads as null when there's no parent, which equals neither true nor false.
+        // A checkbox of a parent reads as null when there's no parent (and a derived type's for records of other types),
+        // which equals neither true nor false.
+        if (Fields(left).Concat(Fields(right)).FirstOrDefault(f => IsBoolean(f)
+                && (!IsOwnField(f) || f.Property?.DeclaringType is IEntityType declaring && !declaring.IsAssignableFrom(soql.EntityType))) is { } absentField)
+        {
+            reportError?.Invoke(
+                $"Comparing conditions can't be translated when one reads the checkbox '{absentField.Name}', which is null for records "
+                + "without that parent (or of another record type): write the comparison with && and ||, saying what such records mean.");
+            return null;
+        }
+
+        var (notLeft, notRight) = (Negate(left), Negate(right));
+        return op == "="
+            ? Combine(false, Combine(true, left, right), Combine(true, notLeft, notRight))
+            : Combine(false, Combine(true, left, notRight), Combine(true, notLeft, right));
+    }
+
+    /// <summary>
+    /// For <c>c.GetType()</c> on the queried entity, when its type has no derived types, compared with a type constant:
+    /// whether the types are the same.
+    /// </summary>
+    private bool? TranslateGetTypeComparison(Expression getType, Expression type)
+        => getType is MethodCallExpression { Method.Name: nameof(GetType), Arguments.Count: 0, Object: { } instance } call
+           && call.Method.DeclaringType == typeof(object)
+           && StripConvert(instance) is StructuralTypeShaperExpression
+           {
+               StructuralType: IEntityType entityType,
+               ValueBufferExpression: ProjectionBindingExpression { Index: { } offset, QueryExpression: SoqlExpression owner }
+           }
+           && owner.QueryId == soql.QueryId
+           && soql.FindBlock(offset) is null or { Path: null, PolymorphicType: null }
+           && !entityType.GetDerivedTypes().Any()
+           && type is ConstantExpression { Value: Type compared }
+            ? compared == entityType.ClrType
+            : null;
+
+    /// <summary>
+    /// <c>c.Equals(customer)</c>, <c>c == customer</c> with a variable entity: EF Core compares entities by key, so
+    /// <c>Id = :customer.Id</c> (<c>Id = null</c>, never true, for a null variable).
+    /// </summary>
+    private SoqlNode? TranslateEntityEquality(Expression entity, Expression other, string op)
+    {
+        if (StripConvert(entity) is not StructuralTypeShaperExpression { StructuralType: IEntityType entityType } shaper
+            || entityType.FindPrimaryKey() is not { Properties: [var key] }
+            || ((MemberInfo?)key.PropertyInfo ?? key.FieldInfo) is not { DeclaringType: { } keyOwner } keyMember
+            || FromShaper(shaper, key) is not { IsOuter: false, Field: var keyField }
+            || StripConvert(other) is not ((ConstantExpression or QueryParameterExpression) and var value)
+            || !(value.Type.IsAssignableFrom(entityType.ClrType) || entityType.ClrType.IsAssignableFrom(value.Type)))
+        {
+            return null;
+        }
+
+        var keyType = key.ClrType.IsValueType && Nullable.GetUnderlyingType(key.ClrType) == null
+            ? typeof(Nullable<>).MakeGenericType(key.ClrType)
+            : key.ClrType;
+
+        // Null (or another type) has no key: compared as null.
+        Expression KeyOf(Expression instance)
+            => Expression.Condition(
+                Expression.TypeIs(instance, keyOwner),
+                Expression.Convert(Expression.MakeMemberAccess(Expression.Convert(instance, keyOwner), keyMember), keyType),
+                Expression.Constant(null, keyType));
+
+        Expression keyValue = value is ConstantExpression constant
+            ? Expression.Constant(Expression.Lambda<Func<object?>>(Expression.Convert(KeyOf(constant), typeof(object))).Compile(preferInterpretation: true)(), keyType)
+            : KeyOf(value);
+        var soqlValue = new SoqlValue(keyValue, key);
+        return PolymorphicComparison(keyField, new SoqlBinary(op, keyField, soqlValue), soqlValue);
+    }
+
     private SoqlNode? TranslateComparison(Expression leftExpression, Expression rightExpression, string op)
     {
+        if (op is "=" or "!=" && (TranslateEntityEquality(leftExpression, rightExpression, op) ?? TranslateEntityEquality(rightExpression, leftExpression, op)) is { } entityEquality)
+        {
+            return entityEquality;
+        }
+
         // 0 > string.Compare(...), "None" == (a.Industry ?? "None"): as written the other way round.
         if (StripConvert(leftExpression) is ConstantExpression && StripConvert(rightExpression) is MethodCallExpression or BinaryExpression { NodeType: ExpressionType.Coalesce })
         {
@@ -626,7 +827,6 @@ public class SoqlTranslator(
                 => $"SOQL can't apply string.{name}() to a field in a filter: {Instead} (or, for prefixes and parts, use StartsWith, EndsWith or Contains).",
             MethodCallExpression { Method.DeclaringType: var type } when type == typeof(Math)
                 => $"SOQL has no math functions in filters: {Instead}.",
-            ConditionalExpression => "SOQL can't filter by a conditional (?:) of fields: write the condition with && and ||.",
             BinaryExpression { NodeType: ExpressionType.Coalesce } => "SOQL can't filter by ?? of a field, except compared with a constant: write it with || and == null.",
             _ => null
         };

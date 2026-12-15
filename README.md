@@ -403,6 +403,8 @@ Supported LINQ, translated to SOQL:
 | `StartsWith`, `EndsWith`, `Contains` on strings (also with `StringComparison.*IgnoreCase`; `Equals` too) | `LIKE` (wildcards in values are escaped); SOQL ignores case, so a case-sensitive comparison is refused |
 | `EF.Functions.Like(a.Name, "Ac%")` | `LIKE 'Ac%'`: the pattern as written (`%`, `_`, escaped with `\`) |
 | `DateTime.Now`, `UtcNow`, `Today`, `DateTimeOffset.Now`/`UtcNow` | a value, evaluated each time the query runs |
+| Conditions compared (`c.DoNotCall == (c.NumberOfReports > 5)`, `(bool?)a.Name.EndsWith("x") == true`), conditionals (`a.Score > 5 ? a.IsActive : a.IsPartner`, `(a.Site == null ? a.Name : a.Site) == "x"`) | `(A AND B) OR (NOT A AND NOT B)`; `(C AND X) OR (NOT C AND Y)`, the comparison in each branch; constant parts fold away. Not over a parent's checkbox, which is null without a parent |
+| `a.GetType() == typeof(Account)` (no derived types), `a.Equals(account)` / `a == account` with a variable, `a.Name == a.Name` | known up front (always true / false); `Id = :account.Id` (by key, as EF Core compares entities); always true (null equals null) |
 | `string.Compare(a.Name, "B") < 0`, `a.Name.CompareTo("B")`; `(a.Industry ?? "None") == "None"` | `Name < 'B'`; `(Industry = 'None' OR Industry = null)` (compared with a constant) |
 | `list.Contains(e.Field)` | `IN (...)`; long lists are split into several queries (see below) |
 | `e.Interests.Contains("Golf")`, `e.Interests.HasFlag(Interest.Golf)` on multi-select picklists | `INCLUDES ('Golf')`; negated: `EXCLUDES` |
@@ -449,7 +451,7 @@ The provider's package includes an analyzer. It flags LINQ that SOQL can't expre
 | ID | Flags | E.g. |
 |----|-------|------|
 | SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `All`, `Contains` on a query, `Cast`, `RightJoin`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
-| SFEF102 | Filters SOQL can't express | two fields compared (also with `Equals`), arithmetic or concatenation, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `?:` or `??` over fields |
+| SFEF102 | Filters SOQL can't express | two fields compared (also with `Equals`), arithmetic or concatenation, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `??` over fields (`?:` only where a branch is one of these) |
 | SFEF103 | `Last` without an order (or after `Skip`/`Take`), `ElementAt` without an order | `context.Contacts.Last()` |
 
 ```csharp
@@ -461,7 +463,7 @@ context.Accounts.Where(a => a.Name == a.Site)      // SFEF102: SOQL compares a f
   - A local is followed only when every write to it is known: one assignment of a query (in its declaration or later), plus updates of itself. A local that may hold something else (assigned twice, passed by `ref`/`out`, aliased by a ref local, `??=`, a `foreach` or pattern variable) isn't checked.
   - `Last`/`ElementAt` on a local an update may order (`if (...) q = q.OrderBy(...)`) aren't flagged.
   - Queries passed through helper methods (`Active(context.Accounts).Last()`) aren't followed.
-- **Code fix:** *Evaluate on the client (AsEnumerable())* inserts `.AsEnumerable()` before the operator, and the query up to there still runs in Salesforce. It's offered for `Union`, `UnionBy`, `Concat`, `SkipWhile`, `TakeWhile`, `Append`, `Prepend`, `Zip` and `Aggregate` (SFEF101). It's also offered for filters whose message suggests filtering on the client (SFEF102): arithmetic, two fields compared, `Length`, `Trim()`/`Substring()`... Case conversions, `?:` and `??` get a rewrite in their message instead. The fix is offered only where the code keeps compiling and meaning the same:
+- **Code fix:** *Evaluate on the client (AsEnumerable())* inserts `.AsEnumerable()` before the operator, and the query up to there still runs in Salesforce. It's offered for `Union`, `UnionBy`, `Concat`, `SkipWhile`, `TakeWhile`, `Append`, `Prepend`, `Zip` and `Aggregate` (SFEF101). It's also offered for filters whose message suggests filtering on the client (SFEF102): arithmetic, two fields compared, `Length`, `Trim()`/`Substring()`... Case conversions and `??` get a rewrite in their message instead. The fix is offered only where the code keeps compiling and meaning the same:
   - The operator must then bind to LINQ to objects, and nothing after it may be a query again (`AsQueryable()`).
   - The expression must keep its type, so not `var q = ...Where(...)`, nor an async operator such as `ToListAsync()` after it.
   - It must not be inside another query's lambda.

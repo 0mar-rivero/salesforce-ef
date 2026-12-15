@@ -99,7 +99,6 @@ public class SalesforceFilterTests
         Assert.Contains("string.Trim()", Error(a => a.Name!.Trim() == "Acme"));
         Assert.Contains("string.Substring()", Error(a => a.Name!.Substring(0, 2) == "Ac"));
         Assert.Contains("no math functions", Error(a => Math.Abs(a.AnnualRevenue!.Value) > 1));
-        Assert.Contains("conditional (?:)", Error(a => (a.AnnualRevenue > 5 ? "big" : "small") == "big"));
         Assert.Contains("case-sensitive string.Contains()", Error(a => a.Name!.Contains("cm", StringComparison.Ordinal)));
         Assert.Contains("case-insensitively already", Error(a => a.Name!.ToLower() == "acme"));
         Assert.Contains("can't compute with fields", Error(a => 10 < a.AnnualRevenue * 2));

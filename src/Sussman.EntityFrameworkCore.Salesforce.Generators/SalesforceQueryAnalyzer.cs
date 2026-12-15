@@ -654,7 +654,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     {
                         var left = Reads(comparison.LeftOperand, parameter);
                         var right = Reads(comparison.RightOperand, parameter);
-                        if (left && right)
+                        if (left && right && !ComparesConditionsOrItself(comparison))
                         {
                             yield return (comparison.Syntax.GetLocation(), TwoFields);
                             continue;
@@ -711,11 +711,30 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 => $"SOQL can't apply string.{name}() to a field in a filter: {instead} (or, for prefixes and parts, use StartsWith, EndsWith or Contains)",
             IInvocationOperation { TargetMethod.ContainingType: { Name: "Math", ContainingNamespace.Name: "System" } }
                 => $"SOQL has no math functions in filters: {instead}",
-            IConditionalOperation => "SOQL can't filter by a conditional (?:) of fields: write the condition with && and ||",
+            // A conditional translates as its branches under its condition (whose own comparisons are checked themselves).
+            IConditionalOperation conditional
+                => Computed(Unwrap(conditional.WhenTrue), parameter, instead) ?? (conditional.WhenFalse is { } whenFalse ? Computed(Unwrap(whenFalse), parameter, instead) : null),
             ICoalesceOperation coalesce when Reads(coalesce.WhenNull, parameter)
                 => "SOQL can't filter by ?? between fields: write it with || and == null",
             _ => null
         };
+
+        /// <summary>
+        /// Comparisons of two operands reading the record that translate all the same: two conditions (<c>a.IsActive ==
+        /// (a.Count &gt; 5)</c>: both true or both false) and a field with itself (<c>a.Name == a.Name</c>: always true).
+        /// </summary>
+        private static bool ComparesConditionsOrItself(IBinaryOperation comparison)
+        {
+            if (comparison.OperatorKind is not (BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals))
+            {
+                return false;
+            }
+
+            var (left, right) = (Unwrap(comparison.LeftOperand), Unwrap(comparison.RightOperand));
+            return left.Type?.SpecialType == SpecialType.System_Boolean && right.Type?.SpecialType == SpecialType.System_Boolean
+                   || left is IPropertyReferenceOperation && right is IPropertyReferenceOperation
+                   && left.Syntax.WithoutTrivia().ToString() == right.Syntax.WithoutTrivia().ToString();
+        }
 
         private static bool IsComparison(BinaryOperatorKind kind)
             => kind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual

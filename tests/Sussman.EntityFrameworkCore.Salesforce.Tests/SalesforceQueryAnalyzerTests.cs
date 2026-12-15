@@ -117,7 +117,7 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => a.Name!.Trim() == \"x\").ToList();", "SFEF102", "string.Trim()")]
     [InlineData("context.Accounts.Where(a => a.Name!.ToLower() == \"acme\").ToList();", "SFEF102", "case-insensitively already")]
     [InlineData("context.Accounts.Where(a => Math.Abs(a.NumberOfEmployees) > 3).ToList();", "SFEF102", "math functions")]
-    [InlineData("await context.Accounts.AnyAsync(a => (a.Site == null ? a.Name : a.Site) == \"x\");", "SFEF102", "conditional")]
+    [InlineData("await context.Accounts.AnyAsync(a => (a.Site == null ? a.Name!.Trim() : a.Site) == \"x\");", "SFEF102", "string.Trim()")]
     [InlineData("context.Set<Account>().Where(a => a.Name == a.Site).ToList();", "SFEF102", "another field")]
     [InlineData("context.Accounts.Where(a => a.Name + \" \" + a.Site == \"x\").ToList();", "SFEF102", "concatenation")]
     [InlineData("context.Accounts.Where(a => a.Name!.ToLower().Contains(\"acme\")).ToList();", "SFEF102", "without ToLower()")]
@@ -152,6 +152,12 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.OrderBy(a => a.Name).ElementAt(2);")]
     [InlineData("context.Accounts.Where(a => ids.Contains(a.Id) && a.Name!.Contains(\"x\")).ToList();")]
     [InlineData("context.Accounts.GroupBy(a => a.Site).Where(g => g.Count() > 1).Select(g => g.Key).ToList();")]
+    [InlineData("context.Accounts.Where(a => (a.Site == null ? a.Name : a.Site) == \"x\").ToList();")]
+    [InlineData("context.Accounts.Where(a => (a.Site != null ? a.Site : a.Name)!.StartsWith(\"x\")).ToList();")]
+    [InlineData("context.Accounts.Where(a => (a.NumberOfEmployees > 5) == (a.Name == \"x\")).ToList();")]
+    [InlineData("context.Accounts.Where(a => !(a.NumberOfEmployees > 5) != (a.AnnualRevenue > 10)).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.Site == a.Site).ToList();")]
+    [InlineData("context.Accounts.Where(a => (a.NumberOfEmployees > 3 ? a.AnnualRevenue : 0) > 10).ToList();")]
     public async Task Translatable_and_client_LINQ_is_left_alone(string query)
         => Assert.Empty(await AnalyzeAsync(Query(query)));
 
@@ -325,9 +331,9 @@ public class SalesforceQueryAnalyzerTests
     // A query again after it: AsQueryable() over the client's objects (EnumerableQuery, which ToListAsync, Include, ... refuse).
     [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).AsQueryable().ToList();")]
     [InlineData("context.Accounts.Union(context.Accounts).AsQueryable().Where(a => a.NumberOfEmployees > 1).ToList();")]
-    // Messages that suggest a rewrite, not the client (without ToLower(), with && and ||, with || and == null).
+    // Messages that suggest a rewrite, not the client (without ToLower(), with || and == null).
     [InlineData("context.Accounts.Where(a => a.Id.ToLower() == \"acme\").ToList();")]
-    [InlineData("context.Accounts.Where(a => (a.NumberOfEmployees > 3 ? a.AnnualRevenue : 0) > 10).ToList();")]
+    [InlineData("context.Accounts.Where(a => (a.Name ?? a.Site) == \"x\").ToList();")]
     // Null fields: a.Site.Trim() throws on the client where SOQL reads null.
     [InlineData("context.Accounts.Where(a => a.Site!.Trim().Length > 2).ToList();")]
     [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).Select(a => a.Site!.Length).ToList();")]
@@ -353,7 +359,6 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => a.Name!.Trim() == \"x\").ToList();", true)]
     [InlineData("context.Accounts.Union(context.Accounts).ToList();", true)]
     [InlineData("context.Accounts.Where(a => a.Name!.ToLower() == \"acme\").ToList();", false)]
-    [InlineData("context.Accounts.Where(a => (a.Site == null ? a.Name : a.Site) == \"x\").ToList();", false)]
     [InlineData("context.Accounts.Where(a => (a.Name ?? a.Site) == \"x\").ToList();", false)]
     [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);", false)]
     [InlineData("context.Accounts.Reverse().ToList();", false)]
