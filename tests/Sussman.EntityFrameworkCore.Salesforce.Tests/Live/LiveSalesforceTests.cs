@@ -2061,6 +2061,16 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             Assert.Equal("without", await Contacts($"AccountId IN (SELECT AccountId FROM Opportunity WHERE Name = '{_runName}-without')"));
             Assert.Equal("with", await Contacts($"AccountId NOT IN (SELECT AccountId FROM Opportunity WHERE Name = '{_runName}-without')"));
 
+            // A null in an IN list matches a null lookup too, and SOQL's NOT isn't three-valued: NOT (AccountId IN ('001...'))
+            // has the contact with no account.
+            Assert.Equal("with,without", await Contacts($"AccountId IN (null, '{a}')"));
+            Assert.Equal("", await Contacts($"AccountId NOT IN (null, '{a}')"));
+            Assert.Equal("", await Contacts($"(NOT (AccountId IN (null, '{a}')))"));
+            Assert.Equal("without", await Contacts("AccountId IN (null)"));
+            Assert.Equal("with", await Contacts("AccountId NOT IN (null)"));
+            Assert.Equal("without", await Contacts($"AccountId NOT IN ('{a}')"));
+            Assert.Equal("without", await Contacts($"(NOT (AccountId IN ('{a}')))"));
+
             // The provider's LINQ forms, which the in-memory org evaluates the same way.
             var skip = _runName.Length + 1;
             async Task<string> Names(IQueryable<string?> query) => string.Join(",", (await query.ToListAsync()).Select(n => n![skip..]).Order());
@@ -2074,6 +2084,13 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             Assert.Equal("b", await Names(accounts.Where(x => !x.Contacts.Any(c => c.LastName!.StartsWith(_runName))).Select(x => x.Name)));
             Assert.Equal("with,without", await Names(mine.Where(c => opportunities.Contains(c.AccountId)).Select(c => c.LastName)));
             Assert.Equal("", await Names(mine.Where(c => !opportunities.Contains(c.AccountId)).Select(c => c.LastName)));
+            List<string?> withNull = [null, a];
+            List<string?> onlyA = [a];
+            Assert.Equal("with,without", await Names(mine.Where(c => withNull.Contains(c.AccountId)).Select(c => c.LastName)));
+            Assert.Equal("", await Names(mine.Where(c => !withNull.Contains(c.AccountId)).Select(c => c.LastName)));
+            Assert.Equal("without", await Names(mine.Where(c => !onlyA.Contains(c.AccountId)).Select(c => c.LastName)));
+            Assert.Equal("with,without", await Names(mine.Where(c => new[] { null, a }.Contains(c.AccountId)).Select(c => c.LastName)));
+            Assert.Equal("", await Names(mine.Where(c => !new[] { null, a }.Contains(c.AccountId)).Select(c => c.LastName)));
         }
         finally
         {

@@ -185,8 +185,8 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 SoqlIn @in => In(Value(@in.Field, soql, row, group), @in.Values.Select(v => Normalize(SalesforceQuerySqlGenerator.ResolveValue(v, parameters)))),
                 SoqlInParameter inParameter => In(Value(inParameter.Field, soql, row, group),
                     SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Select(Normalize)),
-                SoqlInLiterals literals => Value(literals.Field, soql, row, group) is { } value
-                                           && literals.Literals.Contains(SalesforceQuerySqlGenerator.FormatLiteral(value), StringComparer.OrdinalIgnoreCase),
+                SoqlInLiterals literals => literals.Literals.Contains(SalesforceQuerySqlGenerator.FormatLiteral(Value(literals.Field, soql, row, group)),
+                    StringComparer.OrdinalIgnoreCase),
                 SoqlIncludes includes => Includes(includes, Value(includes.Field, soql, row, group) as string),
                 SoqlSemiJoin semiJoin => SemiJoin(semiJoin, soql, row) != semiJoin.Negated,
                 SoqlPolymorphicComparison polymorphic => Polymorphic(polymorphic, soql, row, group),
@@ -254,7 +254,9 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                    _ => text.Contains(pattern, StringComparison.OrdinalIgnoreCase)
                };
 
-        private static bool In(object? value, IEnumerable<object?> values) => value != null && values.Any(v => AreEqual(value, v));
+        // As in Salesforce (verified against an org): a null in the list matches a null, so AccountId IN (null, '001...')
+        // has the records with no account, and NOT IN (null, ...) doesn't.
+        private static bool In(object? value, IEnumerable<object?> values) => values.Any(v => AreEqual(value, v));
 
         // INCLUDES ('a', 'b;c'): has a, or has both b and c; EXCLUDES: none of them.
         private bool Includes(SoqlIncludes includes, string? stored)
