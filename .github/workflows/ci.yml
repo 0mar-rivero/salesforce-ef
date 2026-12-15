@@ -87,6 +87,18 @@ jobs:
           ./trim-smoke/TrimSmoke | tee trim-run.log
           grep -q " OK$" trim-run.log
 
+      # The same app as a Native AOT binary (ILC's trim and AOT analysis: IL2xxx/IL3xxx) must publish without warnings in
+      # the clients, and run. ILC links with the runner's clang and zlib.
+      - name: Native AOT app over the clients
+        run: |
+          clang --version | head -1; dpkg -s zlib1g-dev | grep -E "^(Status|Version)" || true
+          dotnet publish eng/TrimSmoke --configuration Release -r linux-x64 -p:PublishAot=true -o aot-smoke 2>&1 | tee aot.log
+          test "${PIPESTATUS[0]}" -eq 0
+          grep -oE "warning IL[0-9]+: [^ :(]+" aot.log | sort | uniq -c || true
+          if grep -E "warning IL[0-9]+: Sussman\." aot.log; then echo "::error::Trim or AOT warnings in the Sussman.Salesforce clients"; exit 1; fi
+          ./aot-smoke/TrimSmoke | tee aot-run.log
+          grep -q " OK$" aot-run.log
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7
