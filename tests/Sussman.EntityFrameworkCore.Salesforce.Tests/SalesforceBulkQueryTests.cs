@@ -39,6 +39,24 @@ public class SalesforceBulkQueryTests
         => values.ToDictionary(v => v.Column, v => v.Value);
 
     [Fact]
+    public async Task A_condition_over_a_bulk_page_is_counted_over_REST()
+    {
+        // The page is read through a query job; COUNT() of its matching rows over REST (query jobs don't count).
+        _rows = [Row(("Id", "003A")), Row(("Id", "003B"))];
+        string? counted = null;
+        _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            counted = call.Arg<string>();
+            return System.Text.Json.JsonSerializer.Deserialize<SalesforceQueryResult>("""{"totalSize":1,"done":true,"records":[]}""")!;
+        });
+        await using var context = CreateContext();
+
+        Assert.True(await context.Contacts.WithBulkApi().OrderBy(c => c.LastName).Take(2).AnyAsync(c => c.LastName == "Lovelace"));
+        Assert.Equal("SELECT Id FROM Contact ORDER BY LastName ASC LIMIT 2", Assert.Single(_queries));
+        Assert.Equal("SELECT COUNT() FROM Contact WHERE ((LastName = 'Lovelace') AND Id IN ('003A', '003B'))", counted);
+    }
+
+    [Fact]
     public async Task WithBulkApi_reads_through_a_query_job_with_typed_values_and_parents()
     {
         _rows =

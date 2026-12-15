@@ -255,6 +255,19 @@ public class SoqlExpression : Expression
         return copy;
     }
 
+    /// <summary>
+    /// What the client computes from the rows instead of returning them: a count of a page (<c>Take(5).Count()</c>), the
+    /// groups of a final <c>GroupBy</c>, or <c>DefaultIfEmpty</c>'s default. Nothing can be composed onto it.
+    /// </summary>
+    public SoqlClientOperation? ClientOperation { get; private set; }
+
+    public SoqlExpression WithClientOperation(SoqlClientOperation? operation)
+    {
+        var copy = Copy();
+        copy.ClientOperation = operation;
+        return copy;
+    }
+
     /// <summary>For <c>FromSoql</c>: the SOQL text, with <c>{0}</c>-style placeholders for <see cref="RawArguments"/>.</summary>
     public string? RawSoql { get; private set; }
 
@@ -386,6 +399,13 @@ public class SoqlExpression : Expression
     {
         var copy = Copy();
         copy.UsesBulkApi = true;
+        return copy;
+    }
+
+    public SoqlExpression WithoutBulkApi()
+    {
+        var copy = Copy();
+        copy.UsesBulkApi = false;
         return copy;
     }
 
@@ -532,20 +552,57 @@ public class SoqlExpression : Expression
         => new Internal.SalesforceQuerySqlGenerator().Generate(this);
 }
 
+public enum SoqlClientOperationKind
+{
+    /// <summary><c>Count()</c> of a page (after <c>Skip</c>/<c>Take</c>): its rows, counted on the client.</summary>
+    Count,
+    LongCount,
+    Any,
+    All,
+
+    /// <summary>A final <c>GroupBy</c>: the rows, grouped on the client by their key's values.</summary>
+    Groups,
+
+    /// <summary><c>DefaultIfEmpty()</c>: the rows, or the default when there are none.</summary>
+    DefaultIfEmpty
+}
+
+/// <summary>See <see cref="SoqlExpression.ClientOperation"/>.</summary>
+public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
+{
+    /// <summary>
+    /// For <c>Count</c>/<c>Any</c>/<c>All</c> with a condition, after <c>Skip</c>/<c>Take</c>: <c>SELECT COUNT()</c> of
+    /// the rows matching it, run for the Ids of the page's rows (<see cref="IdField"/> <c>IN</c> those).
+    /// </summary>
+    public SoqlExpression? CountQuery { get; init; }
+
+    public SoqlField? IdField { get; init; }
+
+    /// <summary>For <c>DefaultIfEmpty</c>: the row when there are none (the default, or a constant selected after it).</summary>
+    public Expression? DefaultRow { get; init; }
+}
+
 /// <summary>
 /// Shaper placeholder for the result of <c>GroupBy</c> before an aggregate <c>Select</c>: carries the key and
 /// element expressions (over the source shaper) and the grouped fields, and the filters and orderings of the groups
 /// written before the <c>Select</c> (<c>Where(g =&gt; g.Count() &gt; 1)</c>), applied with it.
 /// </summary>
 public sealed class SoqlGroupingExpression(
-    Expression keySelector, Expression elementSelector, Type type, IReadOnlyList<SoqlGroupOperation>? operations = null) : Expression
+    Expression keySelector, Expression elementSelector, Type type, IReadOnlyList<SoqlGroupOperation>? operations = null,
+    ShapedQueryExpression? rows = null, bool isClientOnly = false) : Expression
 {
     public Expression KeySelector { get; } = keySelector;
     public Expression ElementSelector { get; } = elementSelector;
     public IReadOnlyList<SoqlGroupOperation> Operations { get; } = operations ?? [];
 
+    /// <summary>The query being grouped, before <c>GROUP BY</c>: a final <c>GroupBy</c> reads its rows and groups them on the client.</summary>
+    public ShapedQueryExpression? Rows { get; } = rows;
+
+    /// <summary>A key SOQL can't group by (e.g. an entity): only grouped on the client, as a final <c>GroupBy</c>.</summary>
+    public bool IsClientOnly { get; } = isClientOnly;
+
     public SoqlGroupingExpression WithOperation(SoqlGroupOperation operation)
-        => new(KeySelector, ElementSelector, Type, [..Operations, operation]);
+        => new(KeySelector, ElementSelector, Type, [..Operations, operation], Rows, IsClientOnly);
 
     public override ExpressionType NodeType => ExpressionType.Extension;
     public override Type Type { get; } = type;

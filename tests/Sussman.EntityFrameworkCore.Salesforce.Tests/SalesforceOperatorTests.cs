@@ -121,11 +121,14 @@ public class SalesforceOperatorTests
     }
 
     [Fact]
-    public void Selecting_whole_groups_fails_clearly()
+    public void Whole_groups_are_grouped_on_the_client()
     {
         using var context = CreateContext();
 
-        Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.StageName).ToList());
+        // The rows, grouped as they're read (see SalesforceClientOperationTests).
+        Assert.DoesNotContain("GROUP BY", context.Opportunities.GroupBy(o => o.StageName).ToQueryString());
+        // Groups filtered before a Select of them that isn't of aggregates: neither SOQL's nor the client's.
+        Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.StageName).Where(g => g.Count() > 1).ToList());
     }
 
     #endregion
