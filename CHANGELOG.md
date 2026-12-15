@@ -2,7 +2,7 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
-## Unreleased
+## 0.1.0-preview.4
 
 - Three things SOQL can't compute translate, computed from the rows on the client (82 more EF Core specification tests pass on each of net10.0 and net11.0):
   - `Count`, `LongCount`, `Any` and `All` after `Skip`/`Take` (`OrderBy(a => a.Name).Take(10).Count()`) failed translation, since `COUNT()` counts every matching row whatever the `LIMIT`. The page's Ids are read (`SELECT Id ... ORDER BY Name ASC LIMIT 10`) and counted (`Any` reads one). With a condition, which can't filter the page in SOQL, a second query counts the page's rows that match it (`SELECT COUNT() ... WHERE (Industry = 'Tech') AND Id IN (the page's Ids)`; `All` those that don't, with the null-safe negation filters use), so the condition has SOQL's semantics. That's two queries (two API calls), not one snapshot; a `WithBulkApi()` page is counted over REST. `Contains` of a value after `Skip`/`Take` too. An ordering after the page (`Take(5).OrderBy(...).Count()`) is dropped, and `Distinct()` of the queried entities after `Take` is the page itself (it failed). `Distinct()` of a parent of each row (`context.Contacts.Select(c => c.Account).Distinct()`), which returned each parent once per child, fails translation. A condition over a page of distinct values or groups is refused (it has no Ids), as are paged counts in a filter or another query's projection. Salesforce's `OFFSET` is at most 2,000 (checked in an org).
