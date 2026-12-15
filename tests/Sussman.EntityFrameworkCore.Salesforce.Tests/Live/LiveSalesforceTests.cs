@@ -2166,8 +2166,31 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts.FromListViewAsync("NoSuchView"));
     }
 
+    [LiveFact]
+    public async Task Approvals_fail_clearly_where_no_process_applies()
+    {
+        // Needs no setup: a record no Account process applies to is refused, and has nothing to approve.
+        var created = await CreateAccountAsync("approval");
+        await using var context = CreateContext();
+        var account = await context.Accounts.SingleAsync(a => a.Id == created.Id);
+
+        var processes = await context.Database.GetSalesforceClient().GetApprovalProcessesAsync();
+        output.WriteLine($"approval processes: {string.Join(", ", processes.SelectMany(p => p.Value.Select(v => $"{p.Key}.{v.Name}")))}");
+        if (processes.TryGetValue("Account", out var accountProcesses) && accountProcesses.Any(p => p.Name != LiveApprovalLabel))
+        {
+            output.WriteLine("Skipped: the org has its own Account approval processes, whose criteria the record may meet.");
+            return;
+        }
+
+        var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => context.SubmitForApprovalAsync(account, "live test"));
+        Assert.Equal("NO_APPLICABLE_PROCESS", refused.ErrorCode);
+        Assert.Contains("no pending approval", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.ApproveAsync(account))).Message);
+    }
+
     /// <summary>The approval process the approval test submits to: on Account, for records named <c>efcore-live-...-approvable...</c>.</summary>
     private const string LiveApprovalProcess = "EfLive_Approval";
+
+    private const string LiveApprovalLabel = "EF Live Approval";
 
     private const string LiveApprovalPackage = $"""
         <?xml version="1.0" encoding="UTF-8"?>
@@ -2207,7 +2230,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
                     </entryCriteria>
                     <finalApprovalRecordLock>false</finalApprovalRecordLock>
                     <finalRejectionRecordLock>false</finalRejectionRecordLock>
-                    <label>EF Live Approval</label>
+                    <label>{LiveApprovalLabel}</label>
                     <recordEditability>AdminOnly</recordEditability>
                     <showApprovalHistory>false</showApprovalHistory>
                 </ApprovalProcess>
@@ -2233,11 +2256,19 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
         finally
         {
-            await DeployLiveApprovalProcessAsync(tooling, active: false);
+            // Logged, not asserted: a failure here mustn't hide the test's own.
+            try
+            {
+                await DeployLiveApprovalProcessAsync(tooling, active: false);
+            }
+            catch (Exception e)
+            {
+                output.WriteLine($"Deactivating {LiveApprovalProcess} failed: {e.Message}");
+            }
         }
 
         var left = await setup.GetRequiredService<ISalesforceClient>().GetApprovalProcessesAsync();
-        Assert.DoesNotContain(left.GetValueOrDefault("Account") ?? [], p => p.Name == "EF Live Approval");
+        Assert.DoesNotContain(left.GetValueOrDefault("Account") ?? [], p => p.Name == LiveApprovalLabel);
     }
 
     private async Task SubmitApproveAndRejectAsync(string me)
@@ -2251,14 +2282,24 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         var definitionId = (await client.ExecuteSoqlAsync($"SELECT Id FROM ProcessDefinition WHERE DeveloperName = '{LiveApprovalProcess}'"))
             .Records.Single().GetProperty("Id").GetString()!;
         var listed = Assert.Single(processes["Account"], p => definitionId.StartsWith(p.Id, StringComparison.Ordinal));
-        Assert.Equal("EF Live Approval", listed.Name);
+        Assert.Equal(LiveApprovalLabel, listed.Name);
 
-        // A record outside every process's criteria: Salesforce refuses it, and there's nothing to approve.
-        var outsideId = (await CreateAccountAsync("approval")).Id;
-        var outside = await context.Accounts.SingleAsync(a => a.Id == outsideId);
-        var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => context.SubmitForApprovalAsync(outside, "live test"));
-        Assert.Equal("NO_APPLICABLE_PROCESS", refused.ErrorCode);
-        Assert.Contains("no pending approval", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.ApproveAsync(outside))).Message);
+        // Where the org has Account approval processes of its own, their criteria may match the test's records too: what
+        // depends on which process applies (outside every one's criteria; the first whose criteria match) is checked only without them.
+        var onlyProcess = processes["Account"].Count == 1;
+        if (onlyProcess)
+        {
+            // A record outside every process's criteria: Salesforce refuses it, and there's nothing to approve.
+            var outsideId = (await CreateAccountAsync("approval")).Id;
+            var outside = await context.Accounts.SingleAsync(a => a.Id == outsideId);
+            var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => context.SubmitForApprovalAsync(outside, "live test"));
+            Assert.Equal("NO_APPLICABLE_PROCESS", refused.ErrorCode);
+            Assert.Contains("no pending approval", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.ApproveAsync(outside))).Message);
+        }
+        else
+        {
+            output.WriteLine($"The org has other Account approval processes: the refused submission is skipped, and every submission names {LiveApprovalProcess}.");
+        }
 
         // Submitted (the submitter names the approver: the API user), then approved.
         var approvedId = (await CreateAccountAsync("approvable-1")).Id;
@@ -2284,10 +2325,10 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal("Rejected", await InstanceStatusAsync(rejected.Id));
         Assert.Contains("no pending approval", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.RejectAsync(rejected))).Message);
 
-        // A third, without a named process (the first whose criteria it meets), rejected by its work item.
+        // A third, without a named process (the first whose criteria it meets) where it's the only one, rejected by its work item.
         var thirdId = (await CreateAccountAsync("approvable-3")).Id;
         var third = await context.Accounts.SingleAsync(a => a.Id == thirdId);
-        Assert.Equal("Pending", (await context.SubmitForApprovalAsync(third, nextApproverIds: [me])).InstanceStatus);
+        Assert.Equal("Pending", (await context.SubmitForApprovalAsync(third, process: onlyProcess ? null : LiveApprovalProcess, nextApproverIds: [me])).InstanceStatus);
         var workitem = Assert.Single(await context.GetPendingApprovalsAsync(third));
         Assert.Equal(me[..15], workitem.ActorId?[..15]);
         Assert.Equal("Rejected", (await context.RejectAsync(third, workitemId: workitem.Id)).InstanceStatus);
