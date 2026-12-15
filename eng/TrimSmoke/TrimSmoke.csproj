@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    A trimmed app over the API clients (not part of the solution): published by CI with PublishTrimmed, it checks that
-    they work with reflection-based JSON off and lists the trim warnings of what they depend on.
+    A trimmed app over the API clients (not part of the solution): published by CI with PublishTrimmed and with
+    PublishAot, it checks that they work with reflection-based JSON off and lists the trim and AOT warnings of what they
+    depend on.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>

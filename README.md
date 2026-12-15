@@ -1343,9 +1343,9 @@ The API clients (`Sussman.Salesforce.*`: Core, REST, Bulk, SOAP, Pub/Sub, Toolin
   - lists and arrays of these, or nested dictionaries
 
   An enum, or a type of your own, needs converting first (e.g. `ToString()`).
-- **Build warnings:** HybridCache, which caches tokens, reports trim warnings of its own default serializer. The clients register a source-generated one for their tokens, so those warnings don't affect them.
-- **Pub/Sub:** its client depends on Apache Avro and gRPC, which aren't annotated for trimming. A trimmed app over the clients publishes without trim warnings from them, and runs (CI checks it), but test your own app's use.
-- **CI:** the client tests also run with reflection-based JSON off, as these apps run them. A trimmed app over the clients (`eng/TrimSmoke`) must publish without trim warnings in them, and run.
+- **Build warnings:** HybridCache, which caches tokens, reports trim and AOT warnings (IL2026, IL2070, IL3050) of its own default serializer. The clients register a source-generated one for their tokens, so those warnings don't affect them.
+- **Pub/Sub:** its client depends on gRPC (Grpc.Net.Client, Google.Protobuf) and Apache Avro. Avro parses event schemas with Newtonsoft.Json, which reports trim and AOT warnings (IL2xxx, IL3050) of its own reflection-based serialization. In CI, the trimmed and Native AOT apps publish and subscribe over a stub gRPC server, with Avro payloads encoded and decoded against a schema, and that works. There are no warnings from gRPC, Protobuf or Avro themselves. The live Pub/Sub API (TLS, long-lived streams, Salesforce's schemas) isn't run this way, so test your own app's use.
+- **CI:** the client tests also run with reflection-based JSON off, as these apps run them. An app over every client package (`eng/TrimSmoke`) is published trimmed and as a Native AOT binary (linux-x64). Both must publish without trim or AOT warnings in the clients. Then each runs one call per client against a stub org and must print the expected results. The calls are a REST query, save, composite request and limits; a Bulk query job; a SOAP undelete; Tooling and GraphQL queries; listing reports; and publishing and subscribing to a Platform Event. The other libraries' warnings are listed in the log.
 
 ## Logging and diagnostics
 

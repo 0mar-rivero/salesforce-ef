@@ -30,6 +30,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Sussman.Salesforce.Tests" />
     <InternalsVisibleTo Include="Sussman.Salesforce.Benchmarks" />
+    <!-- eng/TrimSmoke: the client over a stub gRPC server, in trimmed and Native AOT apps. -->
+    <InternalsVisibleTo Include="TrimSmoke" />
     <!-- Lets the tests mock the internal gRPC client. -->
     <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
   </ItemGroup>
