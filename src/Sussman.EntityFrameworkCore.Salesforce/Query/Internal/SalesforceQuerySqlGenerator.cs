@@ -595,6 +595,9 @@ public class SalesforceQuerySqlGenerator
             SoqlBoolParameter p => parameterValues == null
                 ? ":" + p.Parameter.Name
                 : GeneratePredicate(new SoqlBool(ResolveRawValue(p.Parameter, parameterValues) is true), parameterValues),
+            SoqlBoolValue v => parameterValues == null
+                ? Placeholder(v.Value, null)!
+                : GeneratePredicate(new SoqlBool(ResolveRawValue(v.Value, parameterValues) is true), parameterValues),
             SoqlField field => FieldText(field, parameterValues),
             SoqlValue value => GenerateValue(value, parameterValues),
             SoqlDateLiteral literal => GenerateDateLiteral(literal, parameterValues),

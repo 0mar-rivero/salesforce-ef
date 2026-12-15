@@ -259,6 +259,18 @@ public class SalesforceRecordTypeInheritanceTests
         Assert.Contains("are mapped to the same record type 'Enterprise'", exception.Message);
     }
 
+    [Fact]
+    public void An_entity_equals_a_variable_of_a_derived_type_by_key()
+    {
+        using var context = CreateContext();
+        var big = new EnterpriseAccount { Id = "001E" };
+
+        // Not "never" because the variable's type is derived: the same record either way.
+        Assert.Matches(@"WHERE \(Id = :\w+\)$", context.Accounts.Where(a => a.Equals(big)).ToQueryString());
+        _ = context.Accounts.Where(a => a.Equals(big)).ToList();
+        Assert.Contains("WHERE (Id = '001E')", _executedSoql[^1]);
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();

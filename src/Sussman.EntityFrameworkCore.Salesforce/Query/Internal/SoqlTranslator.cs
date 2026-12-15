@@ -383,6 +383,21 @@ public class SoqlTranslator(
     {
         expression = StripConvert(expression);
 
+        // "".Contains("a"), fallback == dept (from a conditional's branches): known now, or when the query runs.
+        if (expression.Type == typeof(bool) && expression is not (ConstantExpression or QueryParameterExpression)
+            && ParameterValueExpression.IsQueryIndependent(expression))
+        {
+            return TranslateValueCondition(expression);
+        }
+
+        // (a.Site == null ? a.Name : a.Site) == "x", string.IsNullOrEmpty(c ? a.Name : a.Site): the condition in each branch.
+        if (expression is BinaryExpression { NodeType: not (ExpressionType.AndAlso or ExpressionType.OrElse) } or MethodCallExpression
+            && expression.Type == typeof(bool)
+            && ConditionalFinder.Find(expression) is { } lifted)
+        {
+            return TranslateConditional(lifted.Test, ReplaceNode(expression, lifted, lifted.IfTrue), ReplaceNode(expression, lifted, lifted.IfFalse));
+        }
+
         switch (expression)
         {
             case ConstantExpression { Value: bool value }:
@@ -443,14 +458,6 @@ public class SoqlTranslator(
                 return NonConjunctive(() => TranslatePredicate(not.Operand)) is { } operand ? Negate(operand) : null;
             }
 
-            // (a.Site == null ? a.Name : a.Site).StartsWith("x") => the call in each branch
-            case MethodCallExpression { Object: { } instance } call
-                when call.Type == typeof(bool) && StripConvert(instance) is ConditionalExpression objectConditional:
-                return TranslateConditional(
-                    objectConditional.Test,
-                    call.Update(ReplaceConverted(instance, objectConditional.IfTrue), call.Arguments),
-                    call.Update(ReplaceConverted(instance, objectConditional.IfFalse), call.Arguments));
-
             case MethodCallExpression call:
                 // EF.Property<bool>(p, "Discontinued") as a whole condition: a bare boolean member.
                 return TranslateMethodCall(call)
@@ -503,6 +510,8 @@ public class SoqlTranslator(
             SoqlNot not => not.Operand,
             SoqlIncludes includes => includes with { Excludes = !includes.Excludes },
             SoqlSemiJoin semiJoin => semiJoin with { Negated = !semiJoin.Negated },
+            SoqlBoolParameter parameter => new SoqlBoolValue(Expression.Not(parameter.Parameter)),
+            SoqlBoolValue value => new SoqlBoolValue(Expression.Not(value.Value)),
 
             // A checkbox of the queried object itself, which is never null: IsActive = TRUE => IsActive = FALSE.
             SoqlBinary { Operator: "=", Left: SoqlField field, Right: SoqlValue { Value: ConstantExpression { Value: bool value } } }
@@ -525,6 +534,7 @@ public class SoqlTranslator(
         switch (condition)
         {
             case null:
+                reportError?.Invoke($"The condition of a ?: ('{test}') can't be translated, so neither can the ?:.");
                 return null;
             case SoqlBool constant:
                 return TranslatePredicate(constant.Value ? whenTrue : whenFalse);
@@ -533,52 +543,109 @@ public class SoqlTranslator(
         var (ifTrue, ifFalse) = NonConjunctive(() => (TranslatePredicate(whenTrue), TranslatePredicate(whenFalse)));
         return ifTrue == null || ifFalse == null
             ? null
-            : Combine(false, Combine(true, condition, ifTrue), Combine(true, Negate(condition), ifFalse));
+            : NoSemiJoinUnderOr(Combine(false, Combine(true, condition, ifTrue), Combine(true, Negate(condition), ifFalse)));
     }
 
-    /// <summary>A conditional's branch in place of the conditional, under the conversions applied to it.</summary>
-    private static Expression ReplaceConverted(Expression wrapper, Expression branch)
-        => wrapper is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert
-            ? Expression.MakeUnary(convert.NodeType, ReplaceConverted(convert.Operand, branch), convert.Type, convert.Method)
-            : branch.Type == wrapper.Type ? branch : Expression.Convert(branch, wrapper.Type);
+    /// <summary>
+    /// Salesforce rejects a semi-join or anti-join (<c>Id IN (SELECT ...)</c>) inside OR, which expanding a ?: or a
+    /// comparison of conditions produces when one reads a subquery.
+    /// </summary>
+    private SoqlNode? NoSemiJoinUnderOr(SoqlNode node)
+    {
+        if (!SemiJoinUnderOr(node, underOr: false))
+        {
+            return node;
+        }
+
+        reportError?.Invoke(
+            "SOQL doesn't allow a subquery (Any(), or Contains over a query) inside OR, which a ?: or a comparison of conditions over one "
+            + "needs: write the condition with && and || keeping the subquery out of OR, or filter on the client.");
+        return null;
+
+        static bool SemiJoinUnderOr(SoqlNode node, bool underOr)
+            => node switch
+            {
+                SoqlSemiJoin => underOr,
+                SoqlBinary { Operator: "OR" } or => SemiJoinUnderOr(or.Left, true) || SemiJoinUnderOr(or.Right, true),
+                SoqlBinary binary => SemiJoinUnderOr(binary.Left, underOr) || SemiJoinUnderOr(binary.Right, underOr),
+                SoqlNot not => SemiJoinUnderOr(not.Operand, underOr),
+                _ => false
+            };
+    }
+
+    /// <summary>A condition that reads nothing of the query: evaluated now, or (with parameters) when the query runs.</summary>
+    private SoqlNode? TranslateValueCondition(Expression expression)
+    {
+        if (ParameterValueExpression.IsComputedValue(expression))
+        {
+            return new SoqlBoolValue(expression);
+        }
+
+        try
+        {
+            return new SoqlBool(Expression.Lambda<Func<bool>>(expression).Compile(preferInterpretation: true)());
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            reportError?.Invoke($"'{expression}' couldn't be evaluated: {e.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The first conditional (<c>?:</c>) in a condition that reads the query, outside lambdas: the condition is then
+    /// translated as the conditional's test choosing between the condition over each branch.
+    /// </summary>
+    private sealed class ConditionalFinder : ExpressionVisitor
+    {
+        private ConditionalExpression? _found;
+
+        public static ConditionalExpression? Find(Expression expression)
+        {
+            var finder = new ConditionalFinder();
+            finder.Visit(expression);
+            return finder._found;
+        }
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (_found != null || node == null || node is LambdaExpression || node.NodeType == ExpressionType.Extension)
+            {
+                return node;
+            }
+
+            // flag ? "x" : "y" over parameters only is a value.
+            if (node is ConditionalExpression conditional && !ParameterValueExpression.IsQueryIndependent(conditional))
+            {
+                _found = conditional;
+                return node;
+            }
+
+            return base.Visit(node);
+        }
+    }
+
+    /// <summary>The expression with one of its nodes (found by reference) replaced, converted to its type.</summary>
+    private static Expression ReplaceNode(Expression expression, Expression target, Expression replacement)
+        => new NodeReplacer(target, replacement.Type == target.Type ? replacement : Expression.Convert(replacement, target.Type)).Visit(expression)!;
+
+    private sealed class NodeReplacer(Expression target, Expression replacement) : ExpressionVisitor
+    {
+        public override Expression? Visit(Expression? node)
+            => ReferenceEquals(node, target) ? replacement
+                : node is null or LambdaExpression || node.NodeType == ExpressionType.Extension ? node
+                : base.Visit(node);
+    }
 
     private SoqlNode? TranslateComparison(BinaryExpression binary, string op)
     {
         var (left, right) = (StripConvert(binary.Left), StripConvert(binary.Right));
-
-        // (c.Region == null ? "OR" : c.Region) == "OR" => the comparison in each branch.
-        if (left is ConditionalExpression || right is ConditionalExpression)
-        {
-            var onLeft = left is ConditionalExpression;
-            var conditional = (ConditionalExpression)(onLeft ? left : right);
-            var operand = onLeft ? binary.Left : binary.Right;
-            Expression Branch(Expression branch)
-                => onLeft
-                    ? Expression.MakeBinary(binary.NodeType, ReplaceConverted(operand, branch), binary.Right, binary.IsLiftedToNull, binary.Method)
-                    : Expression.MakeBinary(binary.NodeType, binary.Left, ReplaceConverted(operand, branch), binary.IsLiftedToNull, binary.Method);
-
-            return TranslateConditional(conditional.Test, Branch(conditional.IfTrue), Branch(conditional.IfFalse));
-        }
-
-        // "OR" == "OR" (from a conditional's branch), typeof(Customer) == typeof(Order): known now.
-        if (left is ConstantExpression && right is ConstantExpression && binary.Type == typeof(bool))
-        {
-            return new SoqlBool(Expression.Lambda<Func<bool>>(binary).Compile(preferInterpretation: true)());
-        }
-
         if (op is "=" or "!=")
         {
             // c.GetType() == typeof(Customer) for an entity type without derived types: known now.
             if ((TranslateGetTypeComparison(left, right) ?? TranslateGetTypeComparison(right, left)) is { } sameType)
             {
                 return new SoqlBool(sameType == (op == "="));
-            }
-
-            // c.City == c.City: always true, as in LINQ (null equals null).
-            if (Resolve(left) is { IsOuter: false } leftField && Resolve(right) is { IsOuter: false } rightField
-                && (SameField(leftField.Field, rightField.Field) || leftField.Field == rightField.Field))
-            {
-                return new SoqlBool(op == "=");
             }
 
             if (left.Type == typeof(bool) && right.Type == typeof(bool) && !IsFieldValueComparison(left, right))
@@ -607,7 +674,6 @@ public class SoqlTranslator(
             return null;
         }
 
-        // A checkbox of a parent reads as null when there's no parent, which equals neither true nor false.
         // A checkbox of a parent reads as null when there's no parent (and a derived type's for records of other types),
         // which equals neither true nor false.
         if (Fields(left).Concat(Fields(right)).FirstOrDefault(f => IsBoolean(f)
@@ -620,9 +686,9 @@ public class SoqlTranslator(
         }
 
         var (notLeft, notRight) = (Negate(left), Negate(right));
-        return op == "="
+        return NoSemiJoinUnderOr(op == "="
             ? Combine(false, Combine(true, left, right), Combine(true, notLeft, notRight))
-            : Combine(false, Combine(true, left, notRight), Combine(true, notLeft, right));
+            : Combine(false, Combine(true, left, notRight), Combine(true, notLeft, right)));
     }
 
     /// <summary>
@@ -776,6 +842,14 @@ public class SoqlTranslator(
                 reportError?.Invoke("SOQL compares DISTANCE only with a number (a constant or a variable), not with a field or null.");
                 return null;
             }
+        }
+
+        // c.City == c.City: always true, as in LINQ (null equals null). The same item of the query (the same navigation),
+        // or the same derived item (a date function of it).
+        if (op is "=" or "!=" && left is { } same && right is { } other
+            && (same.Index >= 0 ? same.Index == other.Index : other.Index < 0 && same.Field == other.Field))
+        {
+            return new SoqlBool(op == "=");
         }
 
         if (left is { } leftField && TranslateValue(rightExpression, leftField.Field) is { } rightValue)
@@ -1191,7 +1265,10 @@ public class SoqlTranslator(
         var leftType = Unwrap(StripBoxing(left).Type);
         var rightType = Unwrap(StripBoxing(right).Type);
 
-        return leftType != rightType && leftType != typeof(object) && rightType != typeof(object)
+        // An entity and a variable of a type of its hierarchy are compared by key.
+        var entityOfHierarchy = (StripConvert(StripBoxing(left)) is StructuralTypeShaperExpression || StripConvert(StripBoxing(right)) is StructuralTypeShaperExpression)
+                                && (leftType.IsAssignableFrom(rightType) || rightType.IsAssignableFrom(leftType));
+        return leftType != rightType && leftType != typeof(object) && rightType != typeof(object) && !entityOfHierarchy
             ? new SoqlBool(false)
             : TranslateComparison(left, right, "=");
     }

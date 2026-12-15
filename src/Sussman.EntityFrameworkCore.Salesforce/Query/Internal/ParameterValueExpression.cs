@@ -18,6 +18,14 @@ public static class ParameterValueExpression
         return checker is { Valid: true, HasParameter: true };
     }
 
+    /// <summary>Whether the expression reads nothing of the query: only constants and query parameters.</summary>
+    public static bool IsQueryIndependent(Expression expression)
+    {
+        var checker = new Checker();
+        checker.Visit(expression);
+        return checker.Valid;
+    }
+
     public static IEnumerable<QueryParameterExpression> Parameters(Expression expression)
     {
         var checker = new Checker();

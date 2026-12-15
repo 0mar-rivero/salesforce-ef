@@ -112,6 +112,51 @@ public class SalesforceConditionTests
     }
 
     [Fact]
+    public async Task Conditionals_with_value_branches_and_in_method_arguments_translate()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // A branch compared with a variable: true or false when the query runs.
+        var (fallback, department) = ("Sales", "Sales");
+        var withVariables = context.Contacts.Where(c => (c.Department == null ? fallback : c.Department) == department);
+        Assert.Equal(["Ann", "Bob"], await Names(withVariables));
+        department = "Support";
+        Assert.Equal(["Cid"], await Names(context.Contacts.Where(c => (c.Department == null ? fallback : c.Department) == department)));
+        fallback = "Support";
+        Assert.Equal(["Ann", "Cid"], await Names(context.Contacts.Where(c => (c.Department == null ? fallback : c.Department) == department)));
+
+        // A method of a constant branch is evaluated: "".Contains("a") is false.
+        var constantBranch = context.Contacts.Where(c => (c.Department == null ? "" : c.Department).Contains("a"));
+        Assert.EndsWith("WHERE ((NOT (Department = null)) AND Department LIKE '%a%')", constantBranch.ToQueryString());
+        Assert.Equal(["Bob"], await Names(constantBranch));
+
+        // A conditional passed to a method: the call in each branch.
+        Assert.Equal(["Ann"], await Names(context.Contacts.Where(c => string.IsNullOrEmpty(c.NumberOfReports > 5 ? c.Department : "x"))));
+        Assert.Equal(["Ann"], await Names(context.Contacts.Where(c => string.Equals(c.Department == null ? c.LastName : c.Department, "ANN", StringComparison.OrdinalIgnoreCase))));
+        Assert.Equal(["Ann"], await Names(context.Contacts.Where(c => string.Compare(c.Department == null ? c.LastName : c.Department, "B") < 0)));
+    }
+
+    [Fact]
+    public async Task Expansions_keep_subqueries_out_of_OR()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        string Error(System.Linq.Expressions.Expression<Func<Account, bool>> filter)
+            => Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(filter).ToList()).Message;
+
+        // Salesforce rejects a semi-join inside OR, which these would need.
+        Assert.Contains("inside OR", Error(a => a.Contacts.Any() ? a.IsPartner : a.Name == "Beta"));
+        Assert.Contains("inside OR", Error(a => a.Contacts.Any(c => c.DoNotCall) == a.IsPartner));
+
+        // Folded to AND, it's fine.
+        var folded = context.Accounts.Where(a => a.Contacts.Any() ? a.IsPartner : false);
+        Assert.EndsWith("WHERE (Id IN (SELECT AccountId FROM Contact) AND (IsPartner = TRUE))", folded.ToQueryString());
+        Assert.Equal(["Acme"], await folded.Select(a => a.Name).ToListAsync());
+    }
+
+    [Fact]
     public async Task GetType_identity_entity_equality_and_EF_Property_checkboxes_translate()
     {
         Seed();
@@ -122,9 +167,11 @@ public class SalesforceConditionTests
         Assert.EndsWith("WHERE (Id = null)", context.Contacts.Where(c => c.GetType() != typeof(Contact)).ToQueryString());
         Assert.Empty(await context.Contacts.Where(c => typeof(Account) == c.GetType()).ToListAsync());
 
-        // null equals null in LINQ, so a field always equals itself.
+        // null equals null in LINQ, so a field always equals itself; a binary field still can't be filtered by.
         Assert.Equal(3, await context.Contacts.CountAsync(c => c.Department == c.Department));
         Assert.Equal(0, await context.Contacts.CountAsync(c => c.Department != c.Department));
+        Assert.Equal(3, await context.Contacts.CountAsync(c => c.Account!.Name == c.Account.Name));
+        Assert.Contains("binary field", Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(c => c.Photo == c.Photo).ToList()).Message);
 
         // Entities are compared by key.
         var contact = new Contact { Id = "003B", LastName = "Bob" };
@@ -160,6 +207,7 @@ public class SalesforceConditionTests
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
         public bool IsPartner { get; set; }
+        public List<Contact> Contacts { get; set; } = [];
     }
 
     private class Contact
@@ -172,5 +220,6 @@ public class SalesforceConditionTests
         public int? NumberOfReports { get; set; }
         public string? AccountId { get; set; }
         public Account? Account { get; set; }
+        public byte[]? Photo { get; set; }
     }
 }

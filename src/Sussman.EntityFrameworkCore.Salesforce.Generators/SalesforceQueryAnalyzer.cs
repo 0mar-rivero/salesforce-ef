@@ -654,7 +654,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     {
                         var left = Reads(comparison.LeftOperand, parameter);
                         var right = Reads(comparison.RightOperand, parameter);
-                        if (left && right && !ComparesConditionsOrItself(comparison))
+                        if (left && right && !ComparesConditionsOrItself(comparison, parameter))
                         {
                             yield return (comparison.Syntax.GetLocation(), TwoFields);
                             continue;
@@ -721,9 +721,10 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
         /// <summary>
         /// Comparisons of two operands reading the record that translate all the same: two conditions (<c>a.IsActive ==
-        /// (a.Count &gt; 5)</c>: both true or both false) and a field with itself (<c>a.Name == a.Name</c>: always true).
+        /// (a.Count &gt; 5)</c>: both true or both false), unless one reads a parent's checkbox (null without the parent),
+        /// and a field of the record with itself (<c>a.Name == a.Name</c>: always true).
         /// </summary>
-        private static bool ComparesConditionsOrItself(IBinaryOperation comparison)
+        private static bool ComparesConditionsOrItself(IBinaryOperation comparison, IParameterSymbol parameter)
         {
             if (comparison.OperatorKind is not (BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals))
             {
@@ -731,10 +732,21 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             }
 
             var (left, right) = (Unwrap(comparison.LeftOperand), Unwrap(comparison.RightOperand));
-            return left.Type?.SpecialType == SpecialType.System_Boolean && right.Type?.SpecialType == SpecialType.System_Boolean
-                   || left is IPropertyReferenceOperation && right is IPropertyReferenceOperation
-                   && left.Syntax.WithoutTrivia().ToString() == right.Syntax.WithoutTrivia().ToString();
+            if (left.Type?.SpecialType == SpecialType.System_Boolean && right.Type?.SpecialType == SpecialType.System_Boolean)
+            {
+                return !Own(left).Concat(Own(right)).OfType<IPropertyReferenceOperation>()
+                    .Any(p => p.Type?.SpecialType == SpecialType.System_Boolean && !IsOwnProperty(p, parameter));
+            }
+
+            return left is IPropertyReferenceOperation leftProperty && right is IPropertyReferenceOperation rightProperty
+                   && IsOwnProperty(leftProperty, parameter) && IsOwnProperty(rightProperty, parameter)
+                   && SymbolEqualityComparer.Default.Equals(leftProperty.Property, rightProperty.Property);
         }
+
+        /// <summary>A property of the record itself (<c>a.Name</c>), not of a parent or of another property.</summary>
+        private static bool IsOwnProperty(IPropertyReferenceOperation property, IParameterSymbol parameter)
+            => property.Instance is { } instance && Unwrap(instance) is IParameterReferenceOperation reference
+               && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
 
         private static bool IsComparison(BinaryOperatorKind kind)
             => kind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual

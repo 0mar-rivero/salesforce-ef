@@ -168,6 +168,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
             {
                 SoqlBool b => b.Value,
                 SoqlBoolParameter p => parameters.GetValueOrDefault(p.Parameter.Name) is true,
+                SoqlBoolValue v => SalesforceQuerySqlGenerator.ResolveValue(new SoqlValue(v.Value, null), parameters) is true,
                 SoqlBinary { Operator: "AND" } and => Test(and.Left, soql, row, group) && Test(and.Right, soql, row, group),
                 SoqlBinary { Operator: "OR" } or => Test(or.Left, soql, row, group) || Test(or.Right, soql, row, group),
                 SoqlNot not => !Test(not.Operand, soql, row, group),

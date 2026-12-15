@@ -27,6 +27,7 @@ public class SalesforceQueryAnalyzerTests
             public string? Site { get; set; }
             public int NumberOfEmployees { get; set; }
             public decimal? AnnualRevenue { get; set; }
+            public bool IsPartner { get; set; }
             public List<Contact> Contacts { get; set; } = new();
         }
 
@@ -35,6 +36,7 @@ public class SalesforceQueryAnalyzerTests
             public string Id { get; set; } = null!;
             public string? LastName { get; set; }
             public string? AccountId { get; set; }
+            public Account? Account { get; set; }
         }
 
         public class CrmContext : DbContext
@@ -123,6 +125,8 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => a.Name!.ToLower().Contains(\"acme\")).ToList();", "SFEF102", "without ToLower()")]
     [InlineData("context.Accounts.Where(a => a.Name!.Equals(a.Site)).ToList();", "SFEF102", "another field")]
     [InlineData("context.Accounts.Where(a => (a.Name ?? a.Site) == \"x\").ToList();", "SFEF102", "?? between fields")]
+    [InlineData("context.Contacts.Where(c => c.Account!.IsPartner == (c.LastName == \"x\")).ToList();", "SFEF102", "another field")]
+    [InlineData("context.Accounts.Where(a => a.Name!.Length == a.Name.Length).ToList();", "SFEF102", "another field")]
     [InlineData("context.Accounts.All(a => a.Name != null);", "SFEF101", "All can't be translated")]
     [InlineData("context.Accounts.Select(a => a.Id).Contains(\"001\");", "SFEF101", "Contains can't be translated")]
     [InlineData("context.Accounts.OrderBy(a => a.Name).Take(10).Last();", "SFEF103", "after Skip or Take")]
@@ -157,6 +161,8 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => (a.NumberOfEmployees > 5) == (a.Name == \"x\")).ToList();")]
     [InlineData("context.Accounts.Where(a => !(a.NumberOfEmployees > 5) != (a.AnnualRevenue > 10)).ToList();")]
     [InlineData("context.Accounts.Where(a => a.Site == a.Site).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.IsPartner == (a.NumberOfEmployees > 5)).ToList();")]
+    [InlineData("context.Accounts.Where(a => string.IsNullOrEmpty(a.Site == null ? a.Name : a.Site)).ToList();")]
     [InlineData("context.Accounts.Where(a => (a.NumberOfEmployees > 3 ? a.AnnualRevenue : 0) > 10).ToList();")]
     public async Task Translatable_and_client_LINQ_is_left_alone(string query)
         => Assert.Empty(await AnalyzeAsync(Query(query)));

@@ -197,6 +197,10 @@ public class SalesforcePolymorphicTests
             context.Tasks.Where(t => (t.What.Value as Account)!.Name != "Acme").ToQueryString());
         Assert.EndsWith("WHERE ((What.Type = 'Opportunity') AND What.Name LIKE 'Big%')",
             context.Tasks.Where(t => ((Opportunity)t.What.Value!).Name!.StartsWith("Big")).ToQueryString());
+
+        // The same parent's field equals itself (null equals null); different parents' fields are two fields.
+        Assert.DoesNotContain("WHERE", context.Tasks.Where(t => ((Account)t.What.Value!).Name == ((Account)t.What.Value!).Name).ToQueryString());
+        Assert.Throws<InvalidOperationException>(() => context.Tasks.Where(t => ((Account)t.What.Value!).Name == ((Opportunity)t.What.Value!).Name).ToQueryString());
     }
 
     [Fact]
