@@ -135,6 +135,12 @@ public sealed record SoqlDateLiteral(Expression Literal) : SoqlNode;
 /// <summary>A boolean parameter used as a whole condition (<c>Where(c =&gt; flag)</c>): always true or always false.</summary>
 public sealed record SoqlBoolParameter(QueryParameterExpression Parameter) : SoqlNode;
 
+/// <summary>
+/// A condition computed only from query parameters (e.g. <c>fallback == dept</c>, from a branch of a <c>?:</c>): always
+/// true or always false, decided when the query runs.
+/// </summary>
+public sealed record SoqlBoolValue(Expression Value) : SoqlNode;
+
 /// <summary>A currency literal such as <c>USD5000</c>: an amount in a given currency, validated when rendered.</summary>
 public sealed record SoqlCurrencyLiteral(Expression IsoCode, Expression Amount) : SoqlNode;
 

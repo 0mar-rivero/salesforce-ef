@@ -654,7 +654,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     {
                         var left = Reads(comparison.LeftOperand, parameter);
                         var right = Reads(comparison.RightOperand, parameter);
-                        if (left && right)
+                        if (left && right && !ComparesConditionsOrItself(comparison, parameter))
                         {
                             yield return (comparison.Syntax.GetLocation(), TwoFields);
                             continue;
@@ -711,11 +711,42 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 => $"SOQL can't apply string.{name}() to a field in a filter: {instead} (or, for prefixes and parts, use StartsWith, EndsWith or Contains)",
             IInvocationOperation { TargetMethod.ContainingType: { Name: "Math", ContainingNamespace.Name: "System" } }
                 => $"SOQL has no math functions in filters: {instead}",
-            IConditionalOperation => "SOQL can't filter by a conditional (?:) of fields: write the condition with && and ||",
+            // A conditional translates as its branches under its condition (whose own comparisons are checked themselves).
+            IConditionalOperation conditional
+                => Computed(Unwrap(conditional.WhenTrue), parameter, instead) ?? (conditional.WhenFalse is { } whenFalse ? Computed(Unwrap(whenFalse), parameter, instead) : null),
             ICoalesceOperation coalesce when Reads(coalesce.WhenNull, parameter)
                 => "SOQL can't filter by ?? between fields: write it with || and == null",
             _ => null
         };
+
+        /// <summary>
+        /// Comparisons of two operands reading the record that translate all the same: two conditions (<c>a.IsActive ==
+        /// (a.Count &gt; 5)</c>: both true or both false), unless one reads a parent's checkbox (null without the parent),
+        /// and a field of the record with itself (<c>a.Name == a.Name</c>: always true).
+        /// </summary>
+        private static bool ComparesConditionsOrItself(IBinaryOperation comparison, IParameterSymbol parameter)
+        {
+            if (comparison.OperatorKind is not (BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals))
+            {
+                return false;
+            }
+
+            var (left, right) = (Unwrap(comparison.LeftOperand), Unwrap(comparison.RightOperand));
+            if (left.Type?.SpecialType == SpecialType.System_Boolean && right.Type?.SpecialType == SpecialType.System_Boolean)
+            {
+                return !Own(left).Concat(Own(right)).OfType<IPropertyReferenceOperation>()
+                    .Any(p => p.Type?.SpecialType == SpecialType.System_Boolean && !IsOwnProperty(p, parameter));
+            }
+
+            return left is IPropertyReferenceOperation leftProperty && right is IPropertyReferenceOperation rightProperty
+                   && IsOwnProperty(leftProperty, parameter) && IsOwnProperty(rightProperty, parameter)
+                   && SymbolEqualityComparer.Default.Equals(leftProperty.Property, rightProperty.Property);
+        }
+
+        /// <summary>A property of the record itself (<c>a.Name</c>), not of a parent or of another property.</summary>
+        private static bool IsOwnProperty(IPropertyReferenceOperation property, IParameterSymbol parameter)
+            => property.Instance is { } instance && Unwrap(instance) is IParameterReferenceOperation reference
+               && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
 
         private static bool IsComparison(BinaryOperatorKind kind)
             => kind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual
