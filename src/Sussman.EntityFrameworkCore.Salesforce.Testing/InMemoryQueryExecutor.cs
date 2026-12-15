@@ -272,12 +272,13 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
             return includes.Excludes ? !any : any;
         }
 
+        // As in Salesforce (verified against an org): a null matches a null among the inner query's values, so a null
+        // lookup is NOT IN a query of Ids, and the inner query's nulls don't empty a NOT IN as they would in SQL.
         private bool SemiJoin(SoqlSemiJoin semiJoin, SoqlExpression soql, Record? row)
         {
             var outer = Value(semiJoin.Field, soql, row, null);
             var child = semiJoin.Subquery;
-            return outer != null
-                   && Filter(org.RecordsOf(child.ObjectName, false), child).Any(r => AreEqual(outer, Value(child.Projection[0], child, r, null)));
+            return Filter(org.RecordsOf(child.ObjectName, false), child).Any(r => AreEqual(outer, Value(child.Projection[0], child, r, null)));
         }
 
         // Type = T AND filter, or (for a filter a null satisfies) Type != T OR filter.
