@@ -2112,6 +2112,24 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task GROUP_BY_groups_text_that_differs_in_case_together()
+    {
+        // Two accounts whose names differ only in case (deleted after the test).
+        await CreateAccountAsync("Case");
+        await CreateAccountAsync("CASE");
+        await using var context = CreateContext();
+        var named = context.Accounts.Where(a => a.Name!.StartsWith(_runName + "-"));
+
+        var groups = await named.GroupBy(a => a.Name).Select(g => new { g.Key, Count = g.Count() }).ToListAsync();
+        output.WriteLine("GROUP BY: " + string.Join(", ", groups.Select(g => $"{g.Key}={g.Count}")));
+        var final = await named.GroupBy(a => a.Name).ToListAsync();
+        output.WriteLine("Final GroupBy: " + string.Join(", ", final.Select(g => $"{g.Key}={g.Count()}")));
+        // Salesforce groups text ignoring case, and so does a final GroupBy on the client.
+        Assert.Equal(2, Assert.Single(groups).Count);
+        Assert.Equal(2, Assert.Single(final).Count());
+    }
+
+    [LiveFact]
     public async Task Counts_of_a_page_final_groups_and_DefaultIfEmpty_match_the_rows()
     {
         // Read-only: users and their profiles. Each result is compared with the same LINQ over the rows read.

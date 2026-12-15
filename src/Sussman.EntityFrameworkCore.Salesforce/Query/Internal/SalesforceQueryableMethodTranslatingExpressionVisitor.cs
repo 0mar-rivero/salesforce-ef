@@ -1860,10 +1860,19 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
-        // Also after Take: a page of entities is distinct too.
-        if (source.ShaperExpression is StructuralTypeShaperExpression)
+        // The queried object's records are distinct (by Id), also after Take. A parent of each row (Select(c => c.Account))
+        // repeats for rows with the same parent, which SOQL can't make distinct.
+        if (source.ShaperExpression is StructuralTypeShaperExpression entity)
         {
-            return source;
+            if (entity.ValueBufferExpression is ProjectionBindingExpression { Index: 0 } && entity.StructuralType == soql.EntityType)
+            {
+                return source;
+            }
+
+            AddTranslationErrorDetails(
+                "Distinct of a parent of each row (Select(c => c.Account).Distinct()) can't be expressed in SOQL: query the parent object "
+                + "filtered by its children (context.Accounts.Where(a => a.Contacts.Any(...))), or call Distinct on the client after AsEnumerable().");
+            return null;
         }
 
         if (soql.HasLimitOrOffset || soql.IsAggregate)
@@ -2254,12 +2263,26 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             }
 
             var idField = soql.Projection[idIndex];
-            operation = operation with { CountQuery = filtered.AsCount(), IdField = idField };
+            // COUNT() runs over REST: Bulk API query jobs don't count (the page itself is read through one, as asked).
+            operation = operation with { CountQuery = filtered.AsCount().WithoutBulkApi(), IdField = idField };
             shaper = CreateRead(soql, idField, idIndex, typeof(string));
+        }
+
+        // Any without a condition reads at most one row of the page: LIMIT 1, or none for Take(0).
+        if (kind == SoqlClientOperationKind.Any && predicate == null)
+        {
+            soql = soql.WithLimit(soql.Limit switch
+            {
+                null => Expression.Constant(1),
+                ConstantExpression { Value: var limit } => Expression.Constant(Math.Clamp(Convert.ToInt32(limit), 0, 1)),
+                var limit => Expression.Call(ClampMethod, Expression.Convert(limit, typeof(int)), Expression.Constant(0), Expression.Constant(1))
+            });
         }
 
         return new ShapedQueryExpression(soql.WithClientOperation(operation), shaper).UpdateResultCardinality(ResultCardinality.Single);
     }
+
+    private static readonly System.Reflection.MethodInfo ClampMethod = typeof(Math).GetMethod(nameof(Math.Clamp), [typeof(int), typeof(int), typeof(int)])!;
 
     private ShapedQueryExpression? TranslateCountCore(ShapedQueryExpression source, LambdaExpression? predicate, Type resultType)
     {

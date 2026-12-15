@@ -394,7 +394,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            return selected;
+            // A page's values are tested over its Ids (which a page of distinct values doesn't have).
+            return selected && (!Paged(invocation) || PageTranslates(invocation, condition: true));
         }
 
         /// <summary>
@@ -481,6 +482,71 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                    && !InQueryLambda(owner);
         }
 
+        /// <summary>
+        /// Whether the provider counts (or tests) a top-level query's page on the client: the page's operators are its
+        /// source's, then Skip and Take (one each, Skip first), then only projections, tags and tracking options, Distinct of
+        /// the queried entities, and orderings right before the count (dropped). A condition (Count(predicate), All, Contains)
+        /// is counted over the page's Ids, which a page of distinct values or groups doesn't have; a FromSoql page is the
+        /// text's own.
+        /// </summary>
+        private static bool PageTranslates(IInvocationOperation count, bool condition)
+        {
+            var chain = new List<string>();
+            IOperation? current = count.Arguments.Length > 0 ? Unwrap(count.Arguments[0].Value) : null;
+            for (; current is IInvocationOperation { Arguments.Length: > 0 } call; current = Unwrap(call.Arguments[0].Value))
+            {
+                chain.Add(call.TargetMethod.Name);
+            }
+
+            chain.Reverse();
+            if (chain.Count > 0 && chain[0] is "FromSoql" or "FromSoqlRaw")
+            {
+                return false;
+            }
+
+            var start = chain.FindIndex(n => n is "Skip" or "Take");
+            if (start < 0)
+            {
+                return true;
+            }
+
+            var before = chain.Take(start).ToList();
+            var projected = before.Contains("Select");
+            var values = before.Contains("GroupBy") || before.Select((n, i) => n == "Distinct" && before.Take(i).Contains("Select")).Any(d => d);
+            var index = start + 1;
+            if (chain[start] == "Skip" && index < chain.Count && chain[index] == "Take")
+            {
+                index++;
+            }
+
+            var end = chain.Count;
+            while (end > index && Orderings.Contains(chain[end - 1]))
+            {
+                end--;
+            }
+
+            for (; index < end; index++)
+            {
+                switch (chain[index])
+                {
+                    case "Select":
+                        projected = true;
+                        break;
+                    case "AsNoTracking" or "AsTracking" or "TagWith" or "IgnoreQueryFilters":
+                    case "Distinct" when !projected:
+                        break;
+                    default:
+                        return false;
+                }
+            }
+
+            return !(condition && values);
+        }
+
+        /// <summary>Whether a count takes a condition (<c>Count(a =&gt; ...)</c>, <c>All</c>), not only a cancellation token.</summary>
+        private static bool HasCondition(IInvocationOperation count)
+            => count.TargetMethod.Parameters.Skip(1).Any(p => p.Type is INamedTypeSymbol { Name: "Expression" or "Func" });
+
         /// <summary>Whether Skip or Take comes before <paramref name="invocation"/> in its chain of operators.</summary>
         private static bool Paged(IInvocationOperation invocation)
         {
@@ -564,7 +630,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             // the page's rows on the client; one in another query's lambda can't be, unless it's a query of a child object
             // matched to the row in a top-level query's projection (context.Contacts.Where(c => c.AccountId == a.Id).Skip(1).Count()),
             // the child relationship's subquery, counted on the client.
-            if (Counts.Contains(method.Name) && Paged(invocation) && InQueryLambda(invocation) && !IsCorrelatedChildCount(invocation))
+            if (Counts.Contains(method.Name) && Paged(invocation)
+                && (InQueryLambda(invocation) ? !IsCorrelatedChildCount(invocation) : !PageTranslates(invocation, HasCondition(invocation))))
             {
                 yield return (UnsupportedOperator, location, [method.Name,
                     $"SOQL's COUNT() counts every matching row whatever the Skip and Take, so {method.Name} can't follow them. Filter instead of paging, or count the page on the client"], false);
@@ -591,7 +658,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             }
 
             if (method.Name == "GroupBy" && method.ReturnType is INamedTypeSymbol { TypeArguments.Length: 1 } groups
-                && groups.TypeArguments[0] is INamedTypeSymbol { Name: "IGrouping" } && (InQueryLambda(invocation) ? GroupsReturned(invocation, out _) : GroupsReturned(invocation, out var composed) && composed))
+                && groups.TypeArguments[0] is INamedTypeSymbol { Name: "IGrouping" }
+                && (InQueryLambda(invocation) || !FinalGroupByTranslates(invocation) ? GroupsReturned(invocation, out _) : GroupsReturned(invocation, out var composed) && composed))
             {
                 yield return (UnsupportedOperator, location, ["GroupBy",
                     "SOQL can't return groups of records. Follow GroupBy with a Select of the key and aggregates, e.g. .Select(g => new { g.Key, Count = g.Count() })"], false);
@@ -1131,6 +1199,31 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             => (invocation.Syntax as InvocationExpressionSyntax)?.Expression is MemberAccessExpressionSyntax member
                 ? member.Name.GetLocation()
                 : invocation.Syntax.GetLocation();
+
+        /// <summary>
+        /// Whether the provider can group a query's rows on the client: not after Skip, Take, a GroupBy or Distinct of values
+        /// (SOQL can't group them), nor over FromSoql, nor by EF.Functions.Rollup or Cube (subtotals are SOQL's).
+        /// </summary>
+        private static bool FinalGroupByTranslates(IInvocationOperation groupBy)
+        {
+            if (groupBy.Arguments.Length > 1
+                && groupBy.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is { } key
+                && key.Body.DescendantsAndSelf().OfType<IInvocationOperation>().Any(i => i.TargetMethod.Name is "Rollup" or "Cube"))
+            {
+                return false;
+            }
+
+            var chain = new List<string>();
+            for (var current = Unwrap(groupBy.Arguments[0].Value); current is IInvocationOperation { Arguments.Length: > 0 } call; current = Unwrap(call.Arguments[0].Value))
+            {
+                chain.Add(call.TargetMethod.Name);
+            }
+
+            chain.Reverse();
+            return !(chain.Count > 0 && chain[0] is "FromSoql" or "FromSoqlRaw")
+                   && !chain.Any(n => n is "Skip" or "Take" or "GroupBy")
+                   && !chain.Select((n, i) => n == "Distinct" && chain.Take(i).Contains("Select")).Any(d => d);
+        }
 
         /// <summary>
         /// Whether a GroupBy's groups reach the client as such: materialized or enumerated, through operators that keep them

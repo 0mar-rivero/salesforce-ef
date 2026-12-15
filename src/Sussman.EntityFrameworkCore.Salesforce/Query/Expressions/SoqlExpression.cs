@@ -402,6 +402,13 @@ public class SoqlExpression : Expression
         return copy;
     }
 
+    public SoqlExpression WithoutBulkApi()
+    {
+        var copy = Copy();
+        copy.UsesBulkApi = false;
+        return copy;
+    }
+
     public SoqlExpression WithIncludeDeleted()
     {
         var copy = Copy();

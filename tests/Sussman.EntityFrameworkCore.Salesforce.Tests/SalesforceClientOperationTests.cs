@@ -1,5 +1,8 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Testing;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
@@ -62,6 +65,12 @@ public class SalesforceClientOperationTests
         Assert.Equal(3, await context.Accounts.Take(3).Distinct().CountAsync());
         Assert.Equal(2, context.Accounts.Distinct().Take(2).Count());
 
+        // A parent of each row repeats: SOQL can't make it distinct, paged or not.
+        Assert.Contains("Distinct of a parent of each row",
+            Assert.Throws<InvalidOperationException>(() => context.Contacts.Select(c => c.Account).Take(5).Distinct().ToList()).Message);
+        Assert.Throws<InvalidOperationException>(() => context.Contacts.Select(c => c.Account).Take(5).Distinct().Count());
+        Assert.Throws<InvalidOperationException>(() => context.Contacts.Select(c => c.Account).Distinct().ToList());
+
         // A projection selects only the Id.
         Assert.Equal(2, context.Accounts.Select(a => new { a.Name, Contacts = a.Contacts.Count }).Take(2).Count());
         Assert.Equal("SELECT Id FROM Account LIMIT ?", Queries()[^1]);
@@ -77,10 +86,14 @@ public class SalesforceClientOperationTests
         Seed();
         await using var context = CreateContext();
 
+        // LIMIT 1, or LIMIT 0 for Take(0) (a variable's value, clamped when the query runs).
         Assert.True(await context.Accounts.OrderBy(a => a.Name).Skip(3).AnyAsync());
-        Assert.Equal("SELECT Id FROM Account ORDER BY Name ASC OFFSET ?", Queries()[^1]);
+        Assert.Equal("SELECT Id FROM Account ORDER BY Name ASC LIMIT 1 OFFSET ?", Queries()[^1]);
         Assert.False(context.Accounts.OrderBy(a => a.Name).Skip(4).Take(2).Any());
-        Assert.False(context.Accounts.Take(0).Any());
+        Assert.Equal("SELECT Id FROM Account ORDER BY Name ASC LIMIT ? OFFSET ?", Queries()[^1]);
+        var none = 0;
+        Assert.False(context.Accounts.Take(none).Any());
+        Assert.True(context.Accounts.Take(5).Any());
     }
 
     [Fact]
@@ -118,6 +131,24 @@ public class SalesforceClientOperationTests
         // A page of distinct values has no Ids.
         Assert.Contains("needs the page's records' Ids",
             Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Industry).Distinct().Take(2).Any(i => i == "Tech")).Message);
+    }
+
+    [Fact]
+    public void The_query_text_of_a_condition_over_a_page_has_both_queries()
+    {
+        using var context = CreateContext();
+        var account = context.Model.FindEntityType(typeof(Account))!;
+        var id = SoqlExpression.CreateField(account.FindProperty(nameof(Account.Id))!);
+        var name = SoqlExpression.CreateField(account.FindProperty(nameof(Account.Name))!);
+        var page = new SoqlExpression(account).WithLimit(Expression.Constant(2));
+        var count = new SoqlExpression(account).WithPredicate(new SoqlBinary("=", name, new SoqlValue(Expression.Constant("Beta"), null))).AsCount();
+        var rows = new SalesforceQueryingEnumerable<string>(null!, page.WithProjection([id], []), (_, _) => "", false, false);
+        var any = new SalesforcePageCountEnumerable<string, bool>(
+            null!, rows, new SoqlClientOperation(SoqlClientOperationKind.Any) { CountQuery = count, IdField = id }, false);
+
+        Assert.Equal(
+            "SELECT Id FROM Account LIMIT 2" + Environment.NewLine + "SELECT COUNT() FROM Account WHERE ((Name = 'Beta') AND Id IN (:pageIds))",
+            any.ToQueryString());
     }
 
     [Fact]
@@ -160,6 +191,13 @@ public class SalesforceClientOperationTests
             .Select(a => new { a.Industry, a.Name, Contacts = a.Contacts.Select(c => c.LastName).ToList() })
             .GroupBy(a => a.Industry).ToList();
         Assert.Equal(3, tagged.Single().SelectMany(a => a.Contacts).Count());
+
+        // Text ignoring case, as Salesforce's GROUP BY groups it (checked in an org).
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Epsilon", ["Industry"] = "TECH" });
+        var cased = context.Accounts.OrderBy(a => a.Name).GroupBy(a => a.Industry, a => a.Name).ToList();
+        Assert.Equal(["Acme", "Beta", "Epsilon"], cased.Single(g => g.Key == "Tech"));
+        Assert.Equal(3, cased.Count);
+        Assert.Equal(3, context.Accounts.GroupBy(a => a.Industry).Select(g => new { g.Key, Count = g.Count() }).ToList().Single(g => g.Key == "Tech" || g.Key == "TECH").Count);
 
         // Anything after the GroupBy other than Select of aggregates still fails.
         Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.Account).Select(g => g.Count()).ToList());

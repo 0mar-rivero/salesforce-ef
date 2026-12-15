@@ -160,6 +160,16 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.ElementAt(5);", "SFEF103", "ElementAt needs an order")]
     [InlineData("context.Accounts.GroupBy(a => a.Site).Where(g => g.Count() > 1).ToList();", "SFEF101", "can't return groups")]
     [InlineData("context.Accounts.GroupBy(a => a.Site).Take(2).ToList();", "SFEF101", "can't return groups")]
+    // Pages the provider still can't count or group: a filter after the page, Skip after Take, a condition over distinct
+    // values; groups of a page, of distinct values, of subtotals.
+    [InlineData("await context.Accounts.Skip(5).Where(a => a.Site != null).LongCountAsync();", "SFEF101", "LongCountAsync can't follow them")]
+    [InlineData("context.Accounts.Take(5).Skip(1).Count();", "SFEF101", "Count can't follow them")]
+    [InlineData("context.Accounts.Take(5).Select(a => new { a.Name }).Distinct().Count();", "SFEF101", "Count can't follow them")]
+    [InlineData("context.Accounts.Select(a => a.Site).Distinct().Take(5).Any(s => s == \"x\");", "SFEF101", "Any can't follow them")]
+    [InlineData("context.Accounts.Take(5).Where(a => a.Site != null).Select(a => a.Name).Contains(\"x\");", "SFEF101", "Contains can't be translated")]
+    [InlineData("context.Accounts.Take(5).GroupBy(a => a.Site).ToList();", "SFEF101", "can't return groups")]
+    [InlineData("context.Accounts.Select(a => a.Site).Distinct().GroupBy(s => s).ToList();", "SFEF101", "can't return groups")]
+    [InlineData("context.Accounts.GroupBy(a => EF.Functions.Rollup(new { a.Site })).ToList();", "SFEF101", "can't return groups")]
     [InlineData("context.Accounts.GroupBy(a => a.Site).First();", "SFEF101", "can't return groups")]
     [InlineData("context.Accounts.Select(a => context.Contacts.GroupBy(c => c.LastName).ToList()).ToList();", "SFEF101", "can't return groups")]
     public async Task Untranslatable_LINQ_is_flagged(string query, string id, string message)
@@ -188,12 +198,14 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Take(5).ToList().Count();")]
     // A page's rows, counted (or tested) on the client.
     [InlineData("context.Accounts.Take(5).Count();")]
-    [InlineData("await context.Accounts.Skip(5).Where(a => a.Site != null).LongCountAsync();")]
     [InlineData("context.Accounts.OrderBy(a => a.Name).Take(5).Any(a => a.Site != null);")]
     [InlineData("await context.Accounts.Take(5).AnyAsync();")]
     [InlineData("context.Accounts.Take(5).All(a => a.Name != null);")]
     [InlineData("await context.Accounts.OrderBy(a => a.Name).Skip(5).AllAsync(a => a.Name != null);")]
     [InlineData("context.Accounts.Select(a => a.Name).Take(5).Contains(\"x\");")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Skip(1).Take(5).Distinct().Select(a => new { a.Name }).Count();")]
+    [InlineData("context.Accounts.Take(5).OrderBy(a => a.Name).Count(a => a.Site != null);")]
+    [InlineData("context.Accounts.Select(a => a.Site).Distinct().Take(5).Count();")]
     // A final GroupBy: the rows, grouped on the client.
     [InlineData("context.Accounts.GroupBy(a => a.Site).ToList();")]
     [InlineData("context.Accounts.GroupBy(a => a.Site, a => a.Name).AsNoTracking().ToList();")]
