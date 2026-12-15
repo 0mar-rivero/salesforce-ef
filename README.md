@@ -1343,9 +1343,9 @@ The API clients (`Sussman.Salesforce.*`: Core, REST, Bulk, SOAP, Pub/Sub, Toolin
   - lists and arrays of these, or nested dictionaries
 
   An enum, or a type of your own, needs converting first (e.g. `ToString()`).
-- **Build warnings:** HybridCache, which caches tokens, reports trim warnings of its own default serializer. The clients register a source-generated one for their tokens, so those warnings don't affect them.
-- **Pub/Sub:** its client depends on Apache Avro and gRPC, which aren't annotated for trimming. A trimmed app over the clients publishes without trim warnings from them, and runs (CI checks it), but test your own app's use.
-- **CI:** the client tests also run with reflection-based JSON off, as these apps run them. A trimmed app over the clients (`eng/TrimSmoke`) must publish without trim warnings in them, and run.
+- **Build warnings:** HybridCache, which caches tokens, reports trim and AOT warnings (IL2026, IL2070, IL3050) of its own default serializer. The clients register a source-generated one for their tokens, so those warnings don't affect them.
+- **Pub/Sub:** its client depends on Apache Avro and gRPC, which aren't annotated for trimming. A trimmed or Native AOT app over the clients publishes without trim or AOT warnings from them, and runs (CI checks it), but test your own app's use.
+- **CI:** the client tests also run with reflection-based JSON off, as these apps run them. An app over every client package (`eng/TrimSmoke`) is published trimmed and as a Native AOT binary (linux-x64). Both must publish without trim or AOT warnings in the clients, and run against a stub org.
 
 ## Logging and diagnostics
 
