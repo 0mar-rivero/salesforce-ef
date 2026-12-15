@@ -1,0 +1,167 @@
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Sussman.EntityFrameworkCore.Salesforce.Testing;
+
+namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
+
+/// <summary>
+/// Behaviors the EF Core specification suites (Select, aggregate operators, GroupBy, miscellaneous) found missing or
+/// wrong: values captured in projections, groups filtered and ordered before their Select, a top-level Contains, clear
+/// errors for subqueries SOQL can't nest, and cancellation and concurrent use of a context.
+/// </summary>
+public class SalesforceSpecificationGapTests
+{
+    private readonly InMemorySalesforceOrg _org = new();
+    private readonly List<string> _logs = [];
+
+    private CrmContext CreateContext()
+        => new(new DbContextOptionsBuilder<CrmContext>()
+            .UseSalesforceInMemory(_org)
+            .LogTo(_logs.Add, [CoreEventId.QueryCanceled])
+            .Options);
+
+    private void Seed()
+    {
+        _org.Add("Account", new Dictionary<string, object?> { ["Id"] = "001A", ["Name"] = "Acme" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Id"] = "001B", ["Name"] = "Beta" });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = "001A" });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Roe", ["AccountId"] = "001A" });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Zed", ["AccountId"] = "001B" });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Lee", ["AccountId"] = null });
+    }
+
+    [Fact]
+    public async Task A_captured_value_in_a_projection_is_read_from_the_query_parameters()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        foreach (var flag in new[] { true, false })
+        {
+            var query = context.Accounts.OrderBy(a => a.Name).Select(a => new { a.Name, Flag = flag });
+
+            Assert.Equal("SELECT Name FROM Account ORDER BY Name ASC", query.ToQueryString());
+            Assert.Equal([("Acme", flag), ("Beta", flag)], (await query.ToListAsync()).Select(r => (r.Name, r.Flag)));
+        }
+    }
+
+    [Fact]
+    public async Task Groups_filtered_and_ordered_before_the_Select_are_HAVING_and_ORDER_BY()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        var filtered = context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Count() > 1).Select(g => new { g.Key, Count = g.Count() });
+        Assert.Equal("SELECT AccountId g0, COUNT(Id) a1 FROM Contact GROUP BY AccountId HAVING (COUNT(Id) > 1)", filtered.ToQueryString());
+        Assert.Equal([("001A", 2)], (await filtered.ToListAsync()).Select(g => (g.Key, g.Count)));
+
+        var byKey = context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Key == "001B").Select(g => g.Count());
+        Assert.Equal("SELECT COUNT(Id) a0, AccountId g1 FROM Contact GROUP BY AccountId HAVING (AccountId = '001B')", byKey.ToQueryString());
+        Assert.Equal([1], await byKey.ToListAsync());
+
+        var ordered = context.Contacts.GroupBy(c => c.AccountId).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => g.Key);
+        Assert.Equal(
+            "SELECT AccountId g0, COUNT(Id) a1 FROM Contact GROUP BY AccountId ORDER BY COUNT(Id) DESC, AccountId ASC",
+            ordered.ToQueryString());
+        Assert.Equal(["001A", null, "001B"], await ordered.ToListAsync());
+
+        // Counting the filtered groups.
+        Assert.Equal(1, await context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Count() > 1).CountAsync());
+        Assert.Equal(2, await context.Contacts.GroupBy(c => c.AccountId).CountAsync(g => g.Count() == 1));
+    }
+
+    [Fact]
+    public async Task Contains_over_a_query_s_values_is_a_count()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        Assert.True(await context.Contacts.Select(c => c.LastName).ContainsAsync("roe"));   // SOQL compares text case-insensitively
+        Assert.False(await context.Contacts.Select(c => c.LastName).ContainsAsync("Nobody"));
+        string? none = null;
+        Assert.True(context.Contacts.Select(c => c.AccountId).Contains(none));
+    }
+
+    [Fact]
+    public async Task What_SOQL_can_t_nest_fails_saying_why()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // A query of another object in a projection: was an ArgumentException ("must be reducible node").
+        Assert.Contains("SOQL nests only child relationship subqueries in a SELECT, not a query of Contact", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => context.Contacts.Where(c => c.LastName == "Doe").Select(c => c.LastName).FirstOrDefault()).ToList()).Message);
+        Assert.Contains("not a query of Contact", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.GroupBy(a => a.Name).Select(g => new { g.Key, First = context.Contacts.Select(c => c.LastName).FirstOrDefault() }).ToList()).Message);
+
+        // The children's projection reading the parent's fields: was the children's fields read as the parent's.
+        Assert.Contains("the children's projection can't use the parent's fields", Assert.Throws<InvalidOperationException>(() =>
+            (from a in context.Accounts
+             from c in context.Contacts.Where(c => c.AccountId == a.Id).Select(c => new { c.LastName, a.Name })
+             select c).ToList()).Message);
+
+        // An unmapped member in an aggregate says which.
+        Assert.Contains("Translation of member 'Unmapped' on entity type 'Account' failed", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Sum(a => a.Unmapped)).Message);
+    }
+
+    [Fact]
+    public async Task A_canceled_query_throws_and_is_logged_as_canceled()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => context.Accounts.ToListAsync(new CancellationToken(true)));
+        Assert.Contains(_logs, l => l.Contains(nameof(CoreEventId.QueryCanceled), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_second_query_on_a_context_while_one_runs_fails()
+    {
+        Seed();
+        await using var context = CreateContext();
+        using var reading = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+
+        var first = Task.Run(() => context.Accounts.Select(a => Block(a.Name, reading, release)).ToList());
+        try
+        {
+            Assert.True(reading.Wait(TimeSpan.FromSeconds(10)));
+            Assert.Contains("A second operation was started on this context instance", Assert.Throws<InvalidOperationException>(() => context.Accounts.ToList()).Message);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.Equal(2, (await first).Count);
+    }
+
+    private static string? Block(string? name, ManualResetEventSlim reading, ManualResetEventSlim release)
+    {
+        reading.Set();
+        release.Wait(TimeSpan.FromSeconds(10));
+        return name;
+    }
+
+    private class CrmContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Account> Accounts => Set<Account>();
+        public DbSet<Contact> Contacts => Set<Contact>();
+    }
+
+    private class Account
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        [NotMapped] public int Unmapped { get; set; }
+    }
+
+    private class Contact
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public string? AccountId { get; set; }
+    }
+}

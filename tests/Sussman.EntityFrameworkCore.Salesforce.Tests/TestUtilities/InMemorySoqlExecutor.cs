@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 using Sussman.Salesforce.Bulk;
@@ -27,6 +28,9 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
         IReadOnlyDictionary<string, object?> parameterValues,
         CancellationToken cancellationToken)
     {
+        // As the REST API's requests are canceled.
+        cancellationToken.ThrowIfCancellationRequested();
+
         var soql = batch.Query;
         if (soql.IsRaw)
         {
@@ -149,19 +153,30 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
             };
         }
 
-        private static bool Like(SoqlLike like, object? value)
+        private bool Like(SoqlLike like, object? value)
         {
-            if (value is not string text)
+            // The pattern can be a query parameter (StartsWith(prefix)).
+            if (value is not string text || SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, parameters) is not string pattern)
             {
                 return false;
             }
 
-            var pattern = (string)SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, null)!;
             return like.Kind switch
             {
                 SoqlLikeKind.StartsWith => text.StartsWith(pattern, StringComparison.OrdinalIgnoreCase),
                 SoqlLikeKind.EndsWith => text.EndsWith(pattern, StringComparison.OrdinalIgnoreCase),
-                _ => text.Contains(pattern, StringComparison.OrdinalIgnoreCase)
+                SoqlLikeKind.Contains => text.Contains(pattern, StringComparison.OrdinalIgnoreCase),
+                // EF.Functions.Like: % any characters, _ one; \%, \_ and \\ are the characters themselves.
+                _ => Regex.IsMatch(
+                    text,
+                    "^" + string.Concat(Regex.Matches(pattern, @"\\[%_\\]|%|_|\\|[^%_\\]+").Select(m => m.Value switch
+                    {
+                        "%" => ".*",
+                        "_" => ".",
+                        @"\%" or @"\_" or @"\\" => Regex.Escape(m.Value[1..]),
+                        _ => Regex.Escape(m.Value)
+                    })) + "$",
+                    RegexOptions.IgnoreCase | RegexOptions.Singleline)
             };
         }
 

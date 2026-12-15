@@ -506,18 +506,27 @@ public class SoqlExpression : Expression
 
 /// <summary>
 /// Shaper placeholder for the result of <c>GroupBy</c> before an aggregate <c>Select</c>: carries the key and
-/// element expressions (over the source shaper) and the grouped fields.
+/// element expressions (over the source shaper) and the grouped fields, and the filters and orderings of the groups
+/// written before the <c>Select</c> (<c>Where(g =&gt; g.Count() &gt; 1)</c>), applied with it.
 /// </summary>
-public sealed class SoqlGroupingExpression(Expression keySelector, Expression elementSelector, Type type) : Expression
+public sealed class SoqlGroupingExpression(
+    Expression keySelector, Expression elementSelector, Type type, IReadOnlyList<SoqlGroupOperation>? operations = null) : Expression
 {
     public Expression KeySelector { get; } = keySelector;
     public Expression ElementSelector { get; } = elementSelector;
+    public IReadOnlyList<SoqlGroupOperation> Operations { get; } = operations ?? [];
+
+    public SoqlGroupingExpression WithOperation(SoqlGroupOperation operation)
+        => new(KeySelector, ElementSelector, Type, [..Operations, operation]);
 
     public override ExpressionType NodeType => ExpressionType.Extension;
     public override Type Type { get; } = type;
 
     protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
 }
+
+/// <summary>A filter (<c>Where</c>) or an ordering (<c>OrderBy</c>/<c>ThenBy</c>) of groups, over the grouping.</summary>
+public sealed record SoqlGroupOperation(string Method, LambdaExpression Lambda, bool Ascending = true);
 
 /// <summary>
 /// Shaper placeholder for a child collection read from a subquery column of the value buffer.

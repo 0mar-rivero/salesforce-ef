@@ -87,8 +87,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         ["Aggregate"] = "SOQL has no custom aggregates. Use Sum, Count, Min, Max or Average, or aggregate on the client",
         ["All"] = "SOQL can't test every row. Negate the condition with Any: !query.Any(x => !condition)",
         ["AllAsync"] = "SOQL can't test every row. Negate the condition with AnyAsync: !await query.AnyAsync(x => !condition)",
-        ["Contains"] = "SOQL can't test a query's results for a value. Filter by it with Any(x => x == value), or test a list of values with Contains on the list",
-        ["ContainsAsync"] = "SOQL can't test a query's results for a value. Filter by it with AnyAsync(x => x == value)",
+        ["Contains"] = "SOQL can't test a query's results for an entity or a value of another query's rows. Filter by its fields with Any(x => x.Id == value.Id), or test a list of values with Contains on the list",
+        ["ContainsAsync"] = "SOQL can't test a query's results for an entity or a value of another query's rows. Filter by its fields with AnyAsync(x => x.Id == value.Id)",
         ["Cast"] = "SOQL has no casts of rows. Select the fields instead, or use OfType for a record type",
         ["RightJoin"] = "SOQL joins follow relationships from child to parent. Query the child object and reach the parent through its navigation"
     };
@@ -320,6 +320,28 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 return false;
             });
 
+        /// <summary>
+        /// <c>query.Select(a =&gt; a.Name).Contains(name)</c>: a field's values tested for a value that doesn't come from
+        /// the query, which the provider translates as a count. (An entity, or a value of an enclosing query's rows, isn't.)
+        /// </summary>
+        private static bool IsValueContains(IInvocationOperation invocation)
+            => invocation.TargetMethod is { Name: "Contains" or "ContainsAsync", IsGenericMethod: true } contains
+               && invocation.Arguments.Length >= 2
+               && IsScalar(contains.TypeArguments[0])
+               && !invocation.Arguments[1].Value.DescendantsAndSelf().OfType<IParameterReferenceOperation>()
+                   .Any(p => p.Parameter.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction });
+
+        private static bool IsScalar(ITypeSymbol type)
+        {
+            if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+            {
+                type = nullable.TypeArguments[0];
+            }
+
+            return type.SpecialType != SpecialType.None || type.TypeKind == TypeKind.Enum
+                   || type.Name is "DateTimeOffset" or "DateOnly" or "TimeOnly" or "TimeSpan" or "Guid";
+        }
+
         /// <summary>The query's problems at <paramref name="invocation"/>, and whether each one's message suggests evaluating it on the client.</summary>
         private IEnumerable<(DiagnosticDescriptor Descriptor, Location Location, object[] Args, bool Client)> Problems(IInvocationOperation invocation)
         {
@@ -327,7 +349,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             var location = OperatorLocation(invocation);
 
             if (Operators.TryGetValue(method.Name, out var reason)
-                && (SymbolEqualityComparer.Default.Equals(method.ContainingType, queryable) || method.Name.EndsWith("Async", System.StringComparison.Ordinal)))
+                && (SymbolEqualityComparer.Default.Equals(method.ContainingType, queryable) || method.Name.EndsWith("Async", System.StringComparison.Ordinal))
+                && !IsValueContains(invocation))
             {
                 yield return (UnsupportedOperator, location, [method.Name, reason], ClientOperators.Contains(method.Name));
                 yield break;

@@ -58,6 +58,8 @@ public class SalesforceLinqGapsTests
 
         Assert.Contains("returns only the children", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
             context.Accounts.SelectMany(a => a.Contacts, (a, c) => new { a.Name, c.LastName }).ToListAsync())).Message);
+        Assert.Contains("the children's projection can't use the parent's fields", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.SelectMany(a => a.Contacts.Select(c => new { c.LastName, a.Name })).ToList()).Message);
         Assert.Contains("SOQL has no UNION", Assert.Throws<InvalidOperationException>(() =>
             context.Contacts.Where(c => c.LastName == "Doe").Concat(context.Contacts.Where(c => c.LastName == "Roe")).ToList()).Message);
         Assert.Contains("SOQL has no UNION", Assert.Throws<InvalidOperationException>(() =>

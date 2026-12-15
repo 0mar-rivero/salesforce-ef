@@ -22,13 +22,15 @@ public class SalesforceQueryingEnumerable<T>(
     SalesforceQueryContext queryContext,
     SoqlExpression soqlExpression,
     Func<QueryContext, ValueBuffer, T> shaper,
-    bool standAloneStateManager)
+    bool standAloneStateManager,
+    bool threadSafetyChecksEnabled)
     : IEnumerable<T>, IAsyncEnumerable<T>, IQueryingEnumerable
 {
     private readonly SalesforceQueryContext _queryContext = queryContext;
     private readonly SoqlExpression _soqlExpression = soqlExpression;
     private readonly Func<QueryContext, ValueBuffer, T> _shaper = shaper;
     private readonly bool _standAloneStateManager = standAloneStateManager;
+    private readonly bool _threadSafetyChecksEnabled = threadSafetyChecksEnabled;
 
     public IEnumerator<T> GetEnumerator() => new Enumerator(this, CancellationToken.None);
 
@@ -69,11 +71,22 @@ public class SalesforceQueryingEnumerable<T>(
         {
             try
             {
+                // A second operation started on the context while this one runs fails, as with EF Core's other providers.
+                using var _ = enumerable._threadSafetyChecksEnabled ? _queryContext.ConcurrencyDetector.EnterCriticalSection() : default(ConcurrencyDetectorCriticalSectionDisposer?);
+
                 return await MoveNextCoreAsync(async).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
-                _queryContext.QueryLogger.QueryIterationFailed(_queryContext.Context.GetType(), exception);
+                if (_queryContext.ExceptionDetector.IsCancellation(exception, cancellationToken))
+                {
+                    _queryContext.QueryLogger.QueryCanceled(_queryContext.Context.GetType());
+                }
+                else
+                {
+                    _queryContext.QueryLogger.QueryIterationFailed(_queryContext.Context.GetType(), exception);
+                }
+
                 throw;
             }
         }

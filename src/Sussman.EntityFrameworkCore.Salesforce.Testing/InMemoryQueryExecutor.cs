@@ -25,6 +25,12 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
     public Task<SalesforceQueryResult> ExecuteAsync(SoqlBatch batch, IReadOnlyDictionary<string, object?> parameterValues, CancellationToken cancellationToken)
     {
+        // As the REST API's requests are canceled.
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<SalesforceQueryResult>(cancellationToken);
+        }
+
         try
         {
             lock (_org.Lock)
