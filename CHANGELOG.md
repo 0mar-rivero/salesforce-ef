@@ -2,7 +2,7 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
-## Unreleased
+## 0.1.0-preview.3
 
 - Converting a lead without a `ConvertedStatus` failed with `INVALID_STATUS` ("invalid convertedStatus: ...") when the org's first converted Lead Status had a label different from its API name: the default was read from `LeadStatus.MasterLabel`, and `convertLead` takes the API name. It's read from `LeadStatus.ApiName`, as checked in an org with such a status (from API version 36.0, where `ApiName` appears; an older configured version still reads the label). `ConvertedStatus` (and `ConvertLeadAsync`'s `convertedStatus`) is documented as the API name.
 - More LINQ translates (30 more EF Core specification tests pass on each of net10.0 and net11.0):
