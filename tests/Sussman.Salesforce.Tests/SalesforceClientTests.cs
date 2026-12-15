@@ -1079,7 +1079,7 @@ public class SalesforceClientTests
     [ReflectionFact]
     public async Task An_app_s_own_types_are_serialized_by_reflection_where_it_s_enabled()
     {
-        // Anonymous objects and DTOs as bodies, as JIT apps write them (the README's examples).
+        // Anonymous objects and DTOs as bodies, as JIT apps write them (the docs' examples).
         var (client, handler) = CreateClient(
             _ => Json(HttpStatusCode.OK, """{"compositeResponse":[{"referenceId":"a","httpStatusCode":201,"body":{"id":"001A"}}]}"""),
             _ => Json(HttpStatusCode.OK, "{}"));

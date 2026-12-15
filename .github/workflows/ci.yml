@@ -41,7 +41,7 @@ jobs:
         run: dotnet build salesforce-ef.slnx --no-restore --configuration Release
 
       # Excludes the EF Core specification suite (Sussman.EntityFrameworkCore.Salesforce.Query.*), which runs against a mock
-      # that returns no rows and fails by design (see README). Live tests skip themselves without SALESFORCE_LIVE_TESTS.
+      # that returns no rows and fails by design (see docs/development.md). Live tests skip themselves without SALESFORCE_LIVE_TESTS.
       - name: Test
         run: >
           dotnet test salesforce-ef.slnx --no-build --configuration Release

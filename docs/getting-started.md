@@ -1,0 +1,106 @@
+# Getting started
+
+## Packages and namespaces
+
+Package IDs, assemblies and namespaces match (`Sussman.*`). As is usual for EF Core providers and Aspire integrations, the entry points are in the namespaces you already import:
+- **`Microsoft.EntityFrameworkCore`:** `UseSalesforce`, the model configuration (`ToSalesforceObject`, `HasSalesforceFieldName`, ...), `EF.Functions`, and the query and `DatabaseFacade` extensions.
+- **`Microsoft.Extensions.DependencyInjection`:** `AddSalesforce`, `AddRestClient` and the other clients, and the health check.
+- **`Microsoft.Extensions.Hosting`:** the Aspire client integrations.
+- **`Aspire.Hosting`:** the AppHost resource.
+
+The types (configuration, clients, results) are in the `Sussman.*` namespaces of the [package table](../README.md#packages).
+
+**Breaking change before the first release:** code built from this repository earlier used `Salesforce.*` namespaces (`Salesforce.EntityFrameworkCore`, `Salesforce.Rest`, ...). Switch them to the `Sussman.*` ones in the [package table](../README.md#packages), and drop the usings that only brought in the entry points: those now come with `Microsoft.EntityFrameworkCore` and `Microsoft.Extensions.DependencyInjection`. The `dotnet ef dbcontext scaffold` provider argument is `Sussman.EntityFrameworkCore.Salesforce`.
+
+None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection:
+
+```csharp
+builder.Services.AddSalesforce()      // the "Salesforce" configuration section: domain, authentication, resilience
+    .AddRestClient()                  // ISalesforceClient
+    .AddBulkClient()                  // ISalesforceBulkClient
+    .AddPubSubClient()                // ISalesforcePubSubClient
+    .AddToolingClient()               // ISalesforceToolingClient
+    .AddGraphQLClient()               // ISalesforceGraphQLClient
+    .AddReportsClient();              // ISalesforceReportsClient
+```
+
+## Create an External Client App / Connected App
+
+Create a Connected App (or External Client App) with OAuth enabled and the `api` scope, then pick a flow:
+
+- **Client credentials** (`Flow: ClientCredentials`): enable *Client Credentials Flow* and set a *Run As* user; queries and saves run as that user. Needs the consumer key and secret, and your **My Domain** URL (e.g. `https://yourdomain.my.salesforce.com`) as `DomainUrl`.
+- **JWT bearer** (`Flow: JwtBearer`): enable *Use digital signatures* and upload a certificate; pre-authorize the user (*Admin approved users are pre-authorized*). Needs the consumer key, the username to act as, and the certificate's private key (`PrivateKey` as PEM text, or `PrivateKeyFile`). `DomainUrl` may be your My Domain or `https://login.salesforce.com`; requests are sent to the `instance_url` Salesforce returns. The JWT audience defaults to `https://test.salesforce.com` for sandbox domains and `https://login.salesforce.com` otherwise (override with `Audience`).
+
+Keep secrets and keys out of source control, e.g. with `dotnet user-secrets` or environment variables. The configuration is validated on first use, and every problem is reported at once.
+
+## Configure the context
+
+Option A: register the client from configuration and let EF Core resolve it (recommended for ASP.NET Core and the generic host):
+
+```csharp
+builder.Services.AddSalesforce()       // binds the "Salesforce" configuration section
+    .AddRestClient()
+    .AddBulkClient();                  // for the Bulk API features (optional)
+builder.Services.AddDbContext<CrmContext>(options => options.UseSalesforce());
+```
+
+```json
+{
+  "Salesforce": {
+    "DomainUrl": "https://yourdomain.my.salesforce.com",
+    "ApiVersion": "67.0",
+    "Authentication": { "Flow": "ClientCredentials", "ClientId": "...", "ClientSecret": "..." }
+  }
+}
+```
+
+Option B: configure the connection in code:
+
+```csharp
+options.UseSalesforce(sf =>
+{
+    sf.DomainUrl = "https://yourdomain.my.salesforce.com";
+    sf.Authentication = new() { ClientId = clientId, ClientSecret = clientSecret };
+});
+```
+
+For JWT bearer:
+
+```json
+"Authentication": { "Flow": "JwtBearer", "ClientId": "...", "Username": "integration@acme.com", "PrivateKeyFile": "/secrets/salesforce.key" }
+```
+
+Option C: pass your own `ISalesforceClient`, e.g. one using a different authentication flow: `options.UseSalesforce(client)`. Or register your own `ISalesforceAuthenticator` and leave `Authentication` unset.
+
+### Acting as the signed-in user
+
+By default every call runs as the integration user. In a web app, calls can instead run as the user making the request, so Salesforce applies their permissions and sharing and records show them as the creator. Register an `ISalesforceUserContext` that reads the current request; it's read on every call, so register it as a singleton:
+
+```csharp
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<ISalesforceUserContext, SignedInSalesforceUser>();
+
+public sealed class SignedInSalesforceUser(IHttpContextAccessor http) : ISalesforceUserContext
+{
+    // JWT bearer flow: act as this user (pre-authorized for the connected app). Tokens are cached per user, in memory.
+    public string? Username => http.HttpContext?.User.FindFirst("salesforce_username")?.Value;
+
+    // Or: the user's own token from signing in with Salesforce (OpenID Connect). It isn't refreshed by the provider.
+    public async ValueTask<SalesforceToken?> GetAccessTokenAsync(CancellationToken cancellationToken)
+        => http.HttpContext is { } context
+           && await context.GetTokenAsync("access_token") is { } token
+           && context.User.FindFirst("salesforce_instance_url")?.Value is { } instanceUrl
+            ? new SalesforceToken(token, instanceUrl)
+            : null;
+}
+```
+
+Return `null` from both to use the integration user (e.g. outside a request, in background jobs). Don't keep per-request state in fields: clients and pooled contexts outlive requests. It applies to clients from `AddSalesforceClient()`, contexts using them (`UseSalesforce()`, pooled or not), and contexts configured with `UseSalesforce(config)`. `Username` requires the JWT bearer flow; a user-supplied token is used as-is, so an expired one fails with `401` instead of being refreshed. Health checks always run as the integration user.
+
+## Next steps
+
+Map the org's objects ([mapping the model](model.md), or [scaffold it](scaffolding.md)), then [query](querying.md) and [save](saving.md). The [documentation index](README.md) lists every page.
+
+## Samples
+
+`samples/Sussman.EntityFrameworkCore.Salesforce.Sample` is a runnable console app over Account, Contact and Opportunity: configuration from user secrets, the org check, includes, aggregates and filtering through relationships. With `--write` it also creates, updates and bulk-deletes its own records (use a sandbox). `samples/Sussman.Salesforce.Client.Sample` uses the REST client on its own. `samples/Sussman.EntityFrameworkCore.Salesforce.Events.Sample` is a hosted app that prints Account changes (Change Data Capture, optionally through a managed subscription) and receives and publishes a Platform Event; `--setup` enables Change Data Capture and deploys the event. `samples/Sussman.EntityFrameworkCore.Salesforce.WebApi.Sample` is a small ASP.NET Core API over Accounts and their Contacts: paging and search, an account with its contacts in one query, creates, updates checked for concurrency (409 on a conflicting change), deletes, a health check, the org check at startup, and Salesforce's failures as HTTP problems (409, 422 for a rejected record, 503 when the API allocation is used up). `samples/Sussman.Aspire.Salesforce.AppHost.Sample` runs it from a .NET Aspire AppHost, with the org as a resource.

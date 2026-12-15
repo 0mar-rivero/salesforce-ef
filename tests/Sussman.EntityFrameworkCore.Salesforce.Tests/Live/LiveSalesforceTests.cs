@@ -18,7 +18,7 @@ using Xunit.Abstractions; // xunit v3 (EF Core 11) has ITestOutputHelper in Xuni
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live;
 
 /// <summary>
-/// Settings for tests against a real Salesforce org. See the README ("Live tests") for setup.
+/// Settings for tests against a real Salesforce org. See docs/testing.md ("Live tests") for setup.
 /// </summary>
 public static class LiveSettings
 {

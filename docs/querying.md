@@ -1,0 +1,195 @@
+# Querying
+
+## Supported LINQ
+
+Supported LINQ, translated to SOQL:
+
+| LINQ | SOQL |
+| --- | --- |
+| `Where` with `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!`, bool members, null checks | `WHERE` |
+| `StartsWith`, `EndsWith`, `Contains` on strings (also with `StringComparison.*IgnoreCase`; `Equals` too) | `LIKE` (wildcards in values are escaped); SOQL ignores case, so a case-sensitive comparison is refused |
+| `EF.Functions.Like(a.Name, "Ac%")` | `LIKE 'Ac%'`: the pattern as written (`%`, `_`, escaped with `\`) |
+| `DateTime.Now`, `UtcNow`, `Today`, `DateTimeOffset.Now`/`UtcNow` | a value, evaluated each time the query runs |
+| Conditions compared (`c.DoNotCall == (c.NumberOfReports > 5)`, `(bool?)a.Name.EndsWith("x") == true`), conditionals (`a.Score > 5 ? a.IsActive : a.IsPartner`, `(a.Site == null ? a.Name : a.Site) == "x"`) | `(A AND B) OR (NOT A AND NOT B)`; `(C AND X) OR (NOT C AND Y)`, the comparison or call in each branch; constant parts fold away. Not over a parent's checkbox, which is null without a parent, nor where a subquery (`Any()`) would end up inside OR |
+| `a.GetType() == typeof(Account)` (no derived types), `a.Equals(account)` / `a == account` with a variable, `a.Name == a.Name` | known up front (always true / false); `Id = :account.Id` (by key, as EF Core compares entities); always true (null equals null) |
+| `string.Compare(a.Name, "B") < 0`, `a.Name.CompareTo("B")`; `(a.Industry ?? "None") == "None"` | `Name < 'B'`; `(Industry = 'None' OR Industry = null)` (compared with a constant) |
+| `list.Contains(e.Field)` | `IN (...)`; long lists are split into several queries (see below) |
+| `e.Interests.Contains("Golf")`, `e.Interests.HasFlag(Interest.Golf)` on multi-select picklists | `INCLUDES ('Golf')`; negated: `EXCLUDES` |
+| `values.Any(v => e.Interests.Contains(v))`, `e.Interests.Contains("Golf") \|\| e.Interests.Contains("Chess")` | `INCLUDES ('Golf', 'Chess')` (any of them); negated (or `!Contains(a) && !Contains(b)`): `EXCLUDES ('Golf', 'Chess')` |
+| `OrderBy` / `ThenBy` (and descending) | `ORDER BY`; by a constant or a variable (`OrderBy(a => 3)`), nothing: the rows stay unordered (`Last`/`ElementAt` need another order), and a `ThenBy` after it orders |
+| `Take` / `Skip` | `LIMIT` / `OFFSET` |
+| `Select` of members / anonymous types | only the fields used are selected; `Where`/`OrderBy` can follow the `Select` |
+| `First`, `FirstOrDefault`, `Single`, `SingleOrDefault`, `Find` | `LIMIT 1` / `LIMIT 2` |
+| `ElementAt(n)`, `Last` after `OrderBy` | `LIMIT 1 OFFSET n`; `Last` reverses the ordering (nulls stay where they were) |
+| `Accounts.Where(...).SelectMany(a => a.Contacts)` | the children whose parent matches: `FROM Contact WHERE AccountId IN (SELECT Id FROM Account WHERE ...)` (only the children: reach the parent through the child's navigation) |
+| `Count`, `LongCount`, `Any` | `SELECT COUNT()` |
+| `All(a => condition)` | `!Any(a => !condition)`: `SELECT COUNT() ... WHERE NOT (condition)`, with C#'s null semantics as in filters |
+| `Select(a => a.Name).Contains(name)` | `SELECT COUNT() ... WHERE Name = ...` (a value, not an entity) |
+| `Select(...).Distinct()` | `GROUP BY` on the selected fields (entities are already distinct); `.Count()` counts the distinct values |
+| `GroupBy(...).Count()` | the number of groups (`GROUP BY` without returning rows to the client) |
+| `EF.Functions.ConvertCurrency(o.Amount)` in `Select` | `convertCurrency(Amount)`: the value in the user's currency (multi-currency orgs) |
+| `EF.Functions.ToLabel(a.Industry)` in `Select` or `Where` | `toLabel(Industry)`: a picklist's label in the user's language (also a parent's field); not in `OrderBy` |
+| `EF.Functions.Format(a.AnnualRevenue)` in `Select` | `FORMAT(AnnualRevenue)`: the value formatted for the user's locale, as text (`$1,234,568`, `12/13/2026, 6:51 PM`) |
+| `o.Amount > EF.Functions.Currency("USD", 5000)` | `Amount > USD5000`: compared after converting to each record's currency (multi-currency orgs) |
+| `Sum`, `Min`, `Max`, `Average` | `SELECT SUM(Amount) ...` |
+| `GroupBy(...).Select(g => new { g.Key, Count = g.Count(), Total = g.Sum(...) })` | `GROUP BY`; a `Where`/`OrderBy` of the groups, before or after the `Select` (`.Where(g => g.Count() > 1)`, `.OrderBy(g => g.Key)`), becomes `HAVING` / `ORDER BY COUNT(Id)` |
+| `GroupBy(a => EF.Functions.Rollup(new { a.Industry, a.Type }))`, `EF.Functions.Cube(...)` | `GROUP BY ROLLUP(Industry, Type)` / `CUBE(...)`: the groups plus subtotal rows (up to 3 fields), in which the rolled-up fields are null (a non-nullable key, e.g. `a.CreatedDate.Year`, reads as its default there: write `(int?)a.CreatedDate.Year` to see the null); `EF.Functions.Grouping(g.Key.Industry)` in the `Select` (`GROUPING(Industry)`) is true in the rows that subtotal over it, telling them from a group whose value is null |
+| `.Year`, `.Month`, `.Day`, `.DayOfYear`, `.Hour`, `.Date` of date fields | `CALENDAR_YEAR(CreatedDate)`, ..., `DAY_ONLY(CreatedDate)` (UTC) |
+| `EF.Functions.ConvertTimezone(o.CreatedDate).Hour` (any date part) | `HOUR_IN_DAY(convertTimezone(CreatedDate))`: in the user's time zone |
+| `EF.Functions.DateLiteral("LAST_N_DAYS:30")` | the date literal; wrap in `DateOnly.FromDateTime(...)` for `DateOnly` properties |
+| `query.IncludeDeleted()` | executes through `queryAll` (deleted and archived records) |
+
+Results larger than one batch are paged automatically via `nextRecordsUrl`. Queries are tracked by default (identity resolution included); use `AsNoTracking()` for read-only queries.
+
+Related data can also be loaded later: explicitly (`await context.Entry(account).Collection(a => a.Contacts).LoadAsync()`, or `.Query()` to filter or count it) or lazily with `UseLazyLoadingProxies()` (Microsoft.EntityFrameworkCore.Proxies) and `virtual` navigations. Each load is a query.
+
+For faster startup, generate a compiled model with `dotnet ef dbcontext optimize` (the startup project needs Microsoft.EntityFrameworkCore.Design, and the configuration the context needs to be created; nothing connects to Salesforce). The provider's features work with it, and with models generated with `--nativeaot`; publishing an app with native AOT hasn't been tested.
+
+Anything else (`Distinct` after `Take`, arbitrary joins, returning whole groups, filtering after `Take`, methods without a SOQL equivalent) fails with EF Core's standard "could not be translated" exception. Add `AsEnumerable()` to evaluate the rest on the client. The [analyzer](analyzer.md) flags such LINQ where it's written.
+
+Note that SOQL string comparisons are case-insensitive, unlike C#.
+
+Children can be projected too, shaped as needed, in one query: `context.Accounts.Select(a => new { a.Name, Contacts = a.Contacts.Where(c => c.Email != null).OrderBy(c => c.LastName).Take(5).Select(c => new { c.LastName, c.Email }).ToList() })` sends `SELECT Name, (SELECT Email, LastName FROM Contacts WHERE (Email != null) ORDER BY LastName ASC LIMIT 5) FROM Account` (`ToList`, `ToArray` or `AsEnumerable`; the children may read their own parents' fields).
+
+Aggregates over child relationships work in projections, e.g. `a.Contacts.Count()` or `a.Opportunities.Where(o => o.IsWon).Sum(o => o.Amount)`. SOQL can't aggregate inside a child subquery, so the subquery selects one value per child (`(SELECT Amount FROM Opportunities WHERE IsWon = TRUE)`) and the aggregate is computed as rows are read. That fetches every matching child, so for large totals prefer a grouped query on the child object: `context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Total = g.Sum(o => o.Amount) })`.
+
+## Long queries
+
+Queries are sent in the request URL, which Salesforce limits to about 16,000 characters. When a long `Contains()` list would exceed that, the query is split into several queries whose results are concatenated (or, for `Count`, summed). This is only done when it's equivalent: the query must not use `OrderBy`, `Take`/`Skip` or aggregates, and the `Contains()` must be combined with other filters using `&&`. Otherwise the query fails with an explanation instead of sending a request Salesforce would reject.
+
+When the field list itself is too long (objects with hundreds of fields, such as `User` with its parents' fields), the query is split by fields instead. The first query keeps the filter, ordering, paging, subqueries and as many fields as fit. For each page of its results, further queries read the remaining fields of those records by Id, and the results are merged. That costs one or two extra requests per page; select fewer fields to avoid it. If a record is deleted or hidden between the parts, the query fails rather than returning nulls. A field-split query with a long `Contains()` list isn't split further.
+
+## Query plans
+
+On a large object, a filter that isn't selective scans the object, which can be slow or time out. To see how Salesforce would run a query, explain it without running it:
+
+```csharp
+var plan = await context.Database.ExplainAsync(context.Contacts.Where(c => c.Email == email));
+if (!plan.IsSelective) logger.LogWarning("Unindexed filter: {Plan}", plan);
+```
+
+- **What you get:** the plans, cheapest first. The first is the one Salesforce would use.
+- **For each plan:**
+  - its leading operation (`Index`, `TableScan`, ...) and the fields it uses
+  - its relative cost (1 or more means non-selective)
+  - the estimated rows
+  - notes on filters Salesforce couldn't use
+- **What's explained:** the query's SOQL, with the parameters' values in it. Bulk API queries are explained without starting a job. A query split into several statements returns its least selective plan. Queries of deleted records (`IncludeDeleted()`) have no plan.
+- **Without EF:** `ISalesforceClient.ExplainSoqlAsync(soql)` explains SOQL text.
+
+## User mode
+
+`WithUserMode()` adds `WITH USER_MODE`: Salesforce explicitly checks the running user's object and field permissions and sharing for the query, and fails it (listing every inaccessible field) if it reads something the user can't access. REST API queries already run with the API user's access; user mode makes the check explicit and strict, as in Apex. The running user is the one the access token belongs to (the connected app's run-as user with client credentials). Recent API versions reject the older `WITH SECURITY_ENFORCED`. On `FromSoql`, it's added to the text unless the text has another `WITH` clause, in which case the query fails rather than dropping user mode.
+
+```csharp
+var visible = await context.Accounts.WithUserMode().Where(a => a.Industry == "Energy").ToListAsync();
+```
+
+## Async and sync
+
+Prefer the async APIs (`ToListAsync`, `SaveChangesAsync`). Synchronous calls (`ToList`, `SaveChanges`, `ExecuteUpdate`) use synchronous HTTP (`HttpClient.Send`) through the same authentication, retry and limit-tracking handlers, so they don't block on async work and can't deadlock under a synchronization context. Fetching a new access token (about once an hour) is the exception: it runs on the thread pool. This applies to the client `AddSalesforceClient()` or a `SalesforceConfig` creates. A `SalesforceClient` you construct over your own `HttpClient` uses it only with `SupportsSynchronousIO = true`, which requires every handler in that `HttpClient` to override `Send` (a handler that only overrides `SendAsync` would be skipped). A custom `ISalesforceClient` gets synchronous I/O by implementing `ISalesforceSyncClient`. Otherwise, synchronous calls run the async methods on the thread pool.
+
+## Several queries in one request
+
+`QueryBatchAsync` runs several queries with one Composite API request (one per 5 queries, Salesforce's limit for queries in a Composite request) instead of one request each, e.g. for a page that loads several unrelated sets:
+
+```csharp
+var results = await context.QueryBatchAsync(
+    context.Accounts.Where(a => a.Id == id),
+    context.Opportunities.Where(o => o.AccountId == id && !o.IsClosed),
+    context.Cases.Where(c => c.AccountId == id).OrderByDescending(c => c.CreatedDate).Take(5));
+
+var account = results.Of<Account>().Single();
+var openCases = results.Of<Case>();   // or results[2]
+```
+
+Each query is materialized (and tracked) as if it had run on its own; results longer than a page fetch the rest as usual. Nothing is sent until every query is translated, and a query that Salesforce rejects fails the batch with its `SalesforceApiException`. The queries must come from the context the batch runs on; `WithBulkApi()` queries can't be batched. A replaced `ISalesforceQueryExecutor` runs the batch through its `ExecuteBatchAsync` (by default, one query at a time).
+
+## Raw SOQL
+
+For queries LINQ can't express, write SOQL and get tracked entities back:
+
+```csharp
+var accounts = await context.Accounts
+    .FromSoql($"SELECT Id, Name, Industry FROM Account WHERE Name = {name} WITH USER_MODE")
+    .ToListAsync();
+```
+
+Interpolated values are sent as escaped SOQL literals, so user input can't change the query; they're logged as `:p0` placeholders unless sensitive data logging is on. `FromSoqlRaw(string)` runs text as-is (never build it from user input). The query must select every field the entity maps.
+
+SOQL can't wrap a query in another, so LINQ operators after `FromSoql` are merged into its text:
+- `Where` is combined with its `WHERE`, including global query filters.
+- `OrderBy` replaces its `ORDER BY`.
+- `Take`/`Skip` become `LIMIT`/`OFFSET`, `Count`/`Any` become `COUNT()`, and `First`/`Single` add a `LIMIT`.
+- `Select` works as usual.
+
+```csharp
+var page = await context.Accounts
+    .FromSoql($"SELECT Id, Name, Industry FROM Account WHERE Industry = {industry} WITH USER_MODE")
+    .Where(a => a.Name.StartsWith("A"))
+    .OrderBy(a => a.Name)
+    .Take(20)
+    .ToListAsync();
+// SELECT Id, Name, Industry FROM Account WHERE (Industry = 'Energy') AND (Name LIKE 'A%') WITH USER_MODE ORDER BY Name ASC LIMIT 20
+```
+
+Operators that would change what the text means fail with an explanation, e.g. a filter after its `LIMIT`, `GROUP BY` or `OFFSET`. So do joins through navigations, which would need fields the text doesn't select.
+
+### List views
+
+Query what a list view shows, as an admin or user defined it. Its filters, scope (e.g. "My Accounts") and sort order come from the view, and LINQ composes onto it:
+
+```csharp
+var mine = await context.Accounts.FromListViewAsync("MyAccounts");        // developer name, label or Id
+var recent = await mine.Where(a => a.Industry == "Energy").Take(20).ToListAsync();
+// SELECT Id, Industry, Name FROM Account USING SCOPE mine WHERE (Industry = 'Energy') ORDER BY Name ASC NULLS LAST, Id ASC NULLS LAST LIMIT 20
+```
+
+- **Reading the view:** its definition is read when `FromListViewAsync` is called: its Id by name, then its query (`client.GetListViewsAsync`, `DescribeListViewAsync`).
+- **Fields and filters:** the query selects the entity's fields, not the view's columns. An entity mapped to a record type keeps its record-type filter.
+- **Naming a view:** a label several views share is refused. Name the view by its developer name instead.
+- **Composing:** as with `FromSoql`.
+- **Testing:** not in an in-memory org, which doesn't run SOQL text.
+
+## Search (SOSL)
+
+`Search` runs a SOSL search over the object's records, and the LINQ operators composed onto it go into its `RETURNING` clause:
+
+```csharp
+var found = await context.Accounts
+    .Search("acme*", SalesforceSearchScope.NameFields)   // FIND {acme*} IN NAME FIELDS
+    .Where(a => a.Industry == "Energy")
+    .OrderBy(a => a.Name)
+    .Take(20)
+    .ToListAsync();
+// FIND {acme*} IN NAME FIELDS RETURNING Account(Id, Industry, Name WHERE (Industry = 'Energy') ORDER BY Name ASC LIMIT 20)
+```
+
+The terms are a SOSL search expression (`*` and `?` wildcards, `"phrases"`, `AND`, `OR`, `AND NOT`), sent as a query parameter. To search for user input as plain text, pass `SalesforceSearch.Escape(input)`, which escapes the reserved characters. Braces are always escaped, so terms can't end the `FIND` clause. `Where`, `OrderBy`, `Skip`, `Take`, `Select`, parent fields and `First` work; counting, grouping, child relationships (`Include` of a collection), polymorphic parents and filters on child records fail with an explanation, as do `WithUserMode()` and `IncludeDeleted()`. A search returns at most 2,000 records, and Salesforce's search index updates shortly after a change, so a record just saved may not be found yet.
+
+`EF.Functions.Highlight` reads a field as HTML with the terms marked (SOSL's `WITH HIGHLIGHT`): `Select(a => new { a.Id, Name = EF.Functions.Highlight(a.Name) })` gives `"<mark>Acme</mark> R&amp;D"`, ready to render. The text is HTML-encoded as Salesforce returns it, and values without a highlight are encoded alike. Salesforce highlights name fields. Filter and order by the field itself, not the highlight.
+
+To search several objects with one request, pass their searches (same terms and scope, different objects) to `SearchAsync`:
+
+```csharp
+var results = await context.SearchAsync(
+    context.Accounts.Search("acme*").OrderBy(a => a.Name).Take(10),
+    context.Contacts.Search("acme*").Where(c => c.Email != null));
+// FIND {acme*} IN ALL FIELDS RETURNING Account(... ORDER BY Name ASC LIMIT 10), Contact(... WHERE ...)
+
+var accounts = results.Of<Account>();   // or results[0]
+var contacts = results.Of<Contact>();
+```
+
+Each query's results are materialized and tracked as if it had run on its own.
+
+## Suggestions (type-ahead)
+
+For an autocomplete, ask Salesforce for the records whose name matches what the user is typing. Its own type-ahead (`search/suggestions`) does the matching, and the records come back as entities, most relevant first:
+
+```csharp
+var accounts = await context.Accounts.SuggestAsync("acm", limit: 10);   // at least 3 characters
+```
+
+- **Freshness:** unlike `Search()`, recently created records are suggested at once.
+- **Without EF:** `ISalesforceClient.SuggestAsync(object, text)` returns the Ids and names.
