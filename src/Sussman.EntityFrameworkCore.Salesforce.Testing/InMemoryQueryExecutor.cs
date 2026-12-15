@@ -77,6 +77,17 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
         private List<JsonElement> Shape(SoqlExpression soql, List<Record> rows)
         {
+            // As Salesforce rejects them (MALFORMED_QUERY).
+            if (soql.IsAggregate && soql.Projection.Any(f => f.Subquery != null))
+            {
+                throw new NotSupportedException("Grouped query cannot use child relationships in the SELECT list.");
+            }
+
+            if (soql.Projection.Where(f => f.Subquery != null).GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1) is { } twice)
+            {
+                throw new NotSupportedException($"Cannot follow the same aggregate relationship twice: {twice.Key}.");
+            }
+
             if (soql.IsAggregate)
             {
                 var groups = soql.GroupBy.Count == 0 ? [rows] : Groups(soql, rows);

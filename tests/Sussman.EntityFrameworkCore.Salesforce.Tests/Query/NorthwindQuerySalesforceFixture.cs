@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.TestModels.Northwind;
 using Sussman.EntityFrameworkCore.Salesforce.TestUtilities;
@@ -7,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Sussman.Salesforce.Bulk;
 using Sussman.Salesforce.Rest;
 using NSubstitute;
-using System.Reflection;
 
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging;
@@ -39,25 +39,23 @@ public class NorthwindQuerySalesforceFixture<TModelCustomizer> : NorthwindQueryF
     protected override void OnModelCreating(ModelBuilder modelBuilder, DbContext context)
     {
         base.OnModelCreating(modelBuilder, context);
-        
-        foreach (var entityType in modelBuilder.Model.GetEntityTypes().ToList())
-        {
-            var clrType = entityType.ClrType;
-            if (clrType == null) continue;
 
-            foreach (var property in clrType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        // Salesforce relationships are single string lookups to the parent's Id. Northwind's customers have string keys,
+        // so Customer's CustomerID is mapped as its Id, and Order.Customer/Customer.Orders (and OrderQuery.Customer) are a
+        // lookup and its child relationship (Customer, Orders). The other relationships use int, uint and composite keys,
+        // which no Salesforce relationship can, so they're removed and their navigations ignored.
+        modelBuilder.Entity<Customer>().Property(c => c.CustomerID).HasSalesforceFieldName("Id");
+        foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+        {
+            foreach (var foreignKey in entityType.GetDeclaredForeignKeys().Where(fk => fk.Properties is not [{ ClrType: var type }] || type != typeof(string)).ToList())
             {
-                if (!IsScalar(property.PropertyType))
+                foreach (var navigation in new[] { foreignKey.DependentToPrincipal, foreignKey.PrincipalToDependent }.OfType<IMutableNavigation>().ToList())
                 {
-                    modelBuilder.Entity(clrType).Ignore(property.Name);
+                    navigation.DeclaringEntityType.AddIgnored(navigation.Name);
                 }
+
+                entityType.RemoveForeignKey(foreignKey);
             }
         }
-    }
-
-    private static bool IsScalar(Type type)
-    {
-        type = Nullable.GetUnderlyingType(type) ?? type;
-        return type.IsPrimitive || type == typeof(string) || type == typeof(decimal) || type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(TimeSpan) || type == typeof(Guid) || type.IsEnum;
     }
 }

@@ -53,7 +53,8 @@ Consider adding these later if the project grows:
     - Base classes are in `Microsoft.EntityFrameworkCore.Specification.Tests`.
     - Infrastructure is in `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/TestUtilities`.
     - Implement new test classes by inheriting from `*QueryTestBase` and using `NorthwindQuerySalesforceFixture`.
-    - Note: Navigations are currently ignored in `OnModelCreating` to focus on flat entity queries.
+    - The fixture maps Northwind's string-keyed relationship as a Salesforce lookup: `Customer.CustomerID` is the `Id` field, `Order.Customer` the parent relationship `Customer` and `Customer.Orders` the child relationship `Orders`. Relationships with int, uint or composite keys (OrderDetails, Product, Employee.Manager), which no Salesforce relationship can have, are removed in `OnModelCreating`.
+    - `InMemorySoqlExecutor` follows relationship paths (`Customer.City`, a missing parent as `"Customer": null`) and evaluates child subqueries (`"Orders": null` when there are none), and rejects what Salesforce rejects (a child relationship followed twice, child subqueries in a grouped query).
 - Put live Salesforce tests behind an explicit opt-in environment variable and document required environment variables before adding them.
 - Add regression tests whenever fixing translation, mapping, or API error-handling bugs.
 

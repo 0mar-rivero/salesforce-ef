@@ -35,6 +35,7 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
         var (soql, shaper) = AddPolymorphicIncludes(
             (SoqlExpression)shapedQueryExpression.QueryExpression, shapedQueryExpression.ShaperExpression);
         (soql, shaper) = Prune(soql, shaper);
+        (soql, shaper) = MergeChildSubqueries(soql, shaper);
         var shaperLambda = CompileShaper(soql, shaper);
 
         var standAloneStateManager = QueryCompilationContext.QueryTrackingBehavior
@@ -127,6 +128,90 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
             soql.Blocks.Where(b => collector.UsedBlocks.Contains(b.Offset)).Select(b => b with { Offset = map[b.Offset] }).ToList());
 
         return (pruned, new UsageRemapper(pruned, map).Visit(shaper)!);
+    }
+
+    /// <summary>
+    /// SOQL follows a child relationship once per query ("Cannot follow the same aggregate relationship twice"), so
+    /// subqueries of the same relationship (<c>c.Orders.Select(...).ToList()</c> and <c>c.Orders.Count()</c>, or an
+    /// <c>Include</c> and a projection of the children) are merged into one when they select the same rows: its fields
+    /// are theirs, one after the other, and each shaper reads its own. Subqueries of it that filter, order or limit the
+    /// children differently can't be merged, and are refused.
+    /// </summary>
+    private static (SoqlExpression, Expression) MergeChildSubqueries(SoqlExpression soql, Expression shaper)
+    {
+        // The children's own subqueries first.
+        var projection = soql.Projection.ToList();
+        shaper = new ChildCollectionVisitor(collection =>
+        {
+            var (child, childShaper) = MergeChildSubqueries(collection.ChildQuery, collection.ChildShaper);
+            projection[collection.ColumnIndex] = projection[collection.ColumnIndex] with { Subquery = child };
+            return new SoqlCollectionShaperExpression(
+                collection.ColumnIndex, childShaper, child, collection.Navigation, collection.ElementType, collection.Type);
+        }).Visit(shaper)!;
+
+        var duplicates = projection
+            .Select((field, index) => (Field: field, Index: index))
+            .Where(c => c.Field.Subquery != null)
+            .GroupBy(c => c.Field.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .ToList();
+        if (duplicates.Count == 0)
+        {
+            return (soql.WithProjection(projection, soql.Blocks), shaper);
+        }
+
+        // Each merged column: the column its shaper reads, and where its fields start in the merged subquery.
+        var merged = new Dictionary<int, (int Column, int Shift)>();
+        var generator = new SalesforceQuerySqlGenerator();
+        foreach (var group in duplicates)
+        {
+            var (first, column) = group.First();
+            var subquery = first.Subquery!;
+            var rows = generator.Generate(subquery.WithProjection([], []));
+            merged[column] = (column, 0);
+            foreach (var (other, index) in group.Skip(1))
+            {
+                if (generator.Generate(other.Subquery!.WithProjection([], [])) != rows)
+                {
+                    throw new InvalidOperationException(
+                        $"SOQL can follow the child relationship '{first.Name}' of {soql.ObjectName} only once in a query, and "
+                        + "this one reads it twice with different filters, orderings or limits. Select the children once (e.g. "
+                        + "into a list) and compute the other values from them on the client.");
+                }
+
+                var shift = subquery.Projection.Count;
+                subquery = subquery.WithProjection(
+                    [..subquery.Projection, ..other.Subquery.Projection],
+                    [..subquery.Blocks, ..other.Subquery.Blocks.Select(b => b with { Offset = b.Offset + shift })]);
+                merged[index] = (column, shift);
+            }
+
+            projection[column] = first with { Subquery = subquery };
+        }
+
+        shaper = new ChildCollectionVisitor(collection =>
+        {
+            if (!merged.TryGetValue(collection.ColumnIndex, out var target))
+            {
+                return collection;
+            }
+
+            var child = projection[target.Column].Subquery!;
+            var childShaper = target.Shift == 0
+                ? collection.ChildShaper
+                : new UsageRemapper(child, Enumerable.Range(0, collection.ChildQuery.Projection.Count).ToDictionary(i => i, i => i + target.Shift))
+                    .Visit(collection.ChildShaper)!;
+            return new SoqlCollectionShaperExpression(
+                target.Column, childShaper, child, collection.Navigation, collection.ElementType, collection.Type);
+        }).Visit(shaper)!;
+
+        // The other columns of each relationship are dropped, and the shaper's references renumbered.
+        var kept = Enumerable.Range(0, projection.Count).Where(i => !merged.TryGetValue(i, out var t) || t.Column == i).ToList();
+        var map = kept.Select((old, i) => (old, i)).ToDictionary(p => p.old, p => p.i);
+        var result = soql.WithProjection(
+            kept.Select(i => projection[i]).ToList(),
+            soql.Blocks.Select(b => b with { Offset = map[b.Offset] }).ToList());
+        return (result, new UsageRemapper(result, map).Visit(shaper)!);
     }
 
     private sealed class ChildCollectionVisitor(Func<SoqlCollectionShaperExpression, Expression> replace) : ExpressionVisitor

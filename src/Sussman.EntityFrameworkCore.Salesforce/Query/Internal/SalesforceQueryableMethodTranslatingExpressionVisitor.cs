@@ -549,6 +549,84 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         ];
 
         /// <summary>
+        /// Children projected as a sequence without <c>ToList()</c> (<c>new { Orders = c.Orders.Where(o =&gt; ...) }</c>,
+        /// a member of type <c>IEnumerable&lt;Order&gt;</c>): a child relationship subquery, as with <c>ToList()</c>.
+        /// </summary>
+        protected override Expression VisitNew(NewExpression node)
+        {
+            if (node.Constructor == null)
+            {
+                return base.VisitNew(node);
+            }
+
+            var parameters = node.Constructor.GetParameters();
+            var arguments = node.Arguments
+                .Select((a, i) => TryTranslateChildSequence(a, parameters[i].ParameterType) ?? Visit(a)!)
+                .ToList();
+            return Failed ? node : node.Update(arguments);
+        }
+
+        protected override MemberAssignment VisitMemberAssignment(MemberAssignment node)
+        {
+            var memberType = node.Member is System.Reflection.PropertyInfo property ? property.PropertyType : ((System.Reflection.FieldInfo)node.Member).FieldType;
+            return TryTranslateChildSequence(node.Expression, memberType) is { } rows && !Failed
+                ? node.Update(rows)
+                : base.VisitMemberAssignment(node);
+        }
+
+        private Expression? TryTranslateChildSequence(Expression node, Type targetType)
+        {
+            if (node is not MethodCallExpression { Method.IsGenericMethod: true } call
+                || call.Method.DeclaringType != typeof(Queryable)
+                || !call.Type.IsGenericType
+                || call.Type.GetGenericArguments() is not [var elementType]
+                || !typeof(IQueryable<>).MakeGenericType(elementType).IsAssignableFrom(call.Type))
+            {
+                return null;
+            }
+
+            var sequenceType = typeof(IEnumerable<>).MakeGenericType(elementType);
+            if (!targetType.IsAssignableFrom(sequenceType) || FindChildNavigation(call) is not { } navigation)
+            {
+                return null;
+            }
+
+            return TranslateCollection(call, navigation, sequenceType, forInclude: false, elementType);
+        }
+
+        /// <summary>
+        /// <c>(double?)c.Orders.Average(o =&gt; o.Amount)</c> (also <c>Min</c>, <c>Max</c>): null when there are no children,
+        /// as EF Core's relational providers return it (the aggregate over no rows is null), where the aggregate alone
+        /// throws as LINQ does.
+        /// </summary>
+        protected override Expression VisitUnary(UnaryExpression node)
+        {
+            if (node is { NodeType: ExpressionType.Convert, Operand: MethodCallExpression { Method.Name: nameof(Queryable.Min) or nameof(Queryable.Max) or nameof(Queryable.Average) } call }
+                && Nullable.GetUnderlyingType(node.Type) == call.Type)
+            {
+                var translated = Visit(call);
+                if (!Failed && (translated is UnaryExpression { NodeType: ExpressionType.Convert, Operand: var inner } ? inner : translated)
+                        is MethodCallExpression { Arguments: [var values] } aggregate
+                    && aggregate.Method.DeclaringType == typeof(Enumerable)
+                    && values.Type.IsGenericType
+                    && values.Type.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+                {
+                    var any = typeof(Enumerable).GetMethods()
+                        .Single(m => m.Name == nameof(Enumerable.Any) && m.GetParameters().Length == 1)
+                        .MakeGenericMethod(values.Type.GetGenericArguments()[0]);
+                    return Expression.Condition(
+                        Expression.Call(any, values),
+                        Expression.Convert(translated, node.Type),
+                        Expression.Constant(null, node.Type));
+                }
+
+                return node.Update(translated);
+            }
+
+            return base.VisitUnary(node);
+        }
+
+        /// <summary>
         /// <c>a.Contacts.Count()</c>, <c>a.Opportunities.Sum(o =&gt; o.Amount)</c>, ...: SOQL can't aggregate in a child
         /// subquery, so the subquery selects the aggregated value of each child row (just the Id for Count and Any),
         /// and the aggregate is computed when the row is read.
@@ -660,6 +738,20 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 || inner.Property == null
                 || !foreignKey.Properties.Contains(inner.Property))
             {
+                Failed = true;
+                return Expression.Constant(null, type);
+            }
+
+            // a.Contacts.Select(c => a): a child subquery selects only the children's fields, so the parent (or its fields)
+            // would be read from the children's.
+            var outerQuery = Soql.QueryId;
+            var readsParent = new BindingFinder(b => b.QueryExpression is SoqlExpression { QueryId: var id } && id == outerQuery);
+            readsParent.Visit(translated.ShaperExpression);
+            if (readsParent.Found)
+            {
+                visitor.AddTranslationErrorDetails(
+                    $"A child relationship subquery ({navigation.GetSalesforceChildRelationshipName()}) selects only the children's fields, "
+                    + $"so its rows can't project the parent {Soql.EntityType.DisplayName()}: select the parent's values outside it.");
                 Failed = true;
                 return Expression.Constant(null, type);
             }
@@ -855,13 +947,61 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return new ShapedQueryExpression(grouped, grouping);
         }
 
-        // GroupBy(key, (key, elements) => ...)
+        // GroupBy(key, (key, elements) => ...). EF Core can pass one that reads a parameter it doesn't declare
+        // (GroupBy(o => o.CustomerID, (k, es) => new { k, es }).Select(g => g.es.Average(...))), which can't be translated.
+        if (UnboundParameterFinder.HasUnbound(resultSelector))
+        {
+            return null;
+        }
+
         var body = new ReplacingExpressionVisitor(
                 [resultSelector.Parameters[0], resultSelector.Parameters[1]],
                 [Expression.Property(grouping, "Key"), grouping])
             .Visit(resultSelector.Body);
 
         return TranslateGroupSelect(grouped, grouping, body);
+    }
+
+    /// <summary>Whether a lambda reads parameters that neither it nor a lambda inside it declares.</summary>
+    private sealed class UnboundParameterFinder : ExpressionVisitor
+    {
+        private readonly HashSet<ParameterExpression> _bound = [];
+        private bool _found;
+
+        public static bool HasUnbound(LambdaExpression lambda)
+        {
+            var finder = new UnboundParameterFinder();
+            finder.Visit(lambda);
+            return finder._found;
+        }
+
+        protected override Expression VisitLambda<T>(Expression<T> node)
+        {
+            _bound.UnionWith(node.Parameters);
+            return base.VisitLambda(node);
+        }
+
+        protected override Expression VisitBlock(BlockExpression node)
+        {
+            _bound.UnionWith(node.Variables);
+            return base.VisitBlock(node);
+        }
+
+        protected override CatchBlock VisitCatchBlock(CatchBlock node)
+        {
+            if (node.Variable != null)
+            {
+                _bound.Add(node.Variable);
+            }
+
+            return base.VisitCatchBlock(node);
+        }
+
+        protected override Expression VisitParameter(ParameterExpression node)
+        {
+            _found |= !_bound.Contains(node);
+            return node;
+        }
     }
 
     private static bool CollectKeyFields(Expression key, SoqlTranslator translator, List<SoqlField> fields)
