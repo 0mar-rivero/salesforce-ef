@@ -152,7 +152,7 @@ public class SalesforceConditionTests
 
         // Folded to AND, it's fine.
         var folded = context.Accounts.Where(a => a.Contacts.Any() ? a.IsPartner : false);
-        Assert.EndsWith("WHERE (Id IN (SELECT AccountId FROM Contact) AND (IsPartner = TRUE))", folded.ToQueryString());
+        Assert.EndsWith("WHERE Id IN (SELECT AccountId FROM Contact) AND (IsPartner = TRUE)", folded.ToQueryString());
         Assert.Equal(["Acme"], await folded.Select(a => a.Name).ToListAsync());
     }
 

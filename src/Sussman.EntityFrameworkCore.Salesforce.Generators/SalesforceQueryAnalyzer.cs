@@ -85,10 +85,9 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         ["Prepend"] = "a query can't add rows. Add them on the client after AsEnumerable()",
         ["Zip"] = "SOQL can't pair rows of two queries. Pair them on the client",
         ["Aggregate"] = "SOQL has no custom aggregates. Use Sum, Count, Min, Max or Average, or aggregate on the client",
-        ["All"] = "SOQL can't test every row. Negate the condition with Any: !query.Any(x => !condition)",
-        ["AllAsync"] = "SOQL can't test every row. Negate the condition with AnyAsync: !await query.AnyAsync(x => !condition)",
-        ["Contains"] = "SOQL can't test a query's results for an entity or a value of another query's rows. Filter by its fields with Any(x => x.Id == value.Id), or test a list of values with Contains on the list",
-        ["ContainsAsync"] = "SOQL can't test a query's results for an entity or a value of another query's rows. Filter by its fields with AnyAsync(x => x.Id == value.Id)",
+        ["Contains"] = "SOQL can't test a query's results for an entity or a computed value. Filter by its fields with Any(x => x.Id == value.Id), test a list of values with Contains on the list, "
+                       + "or, in a filter, test an Id or lookup field against a query of another object's Id or lookup field (context.Contacts.Select(c => c.AccountId).Contains(a.Id))",
+        ["ContainsAsync"] = "SOQL can't test a query's results for an entity or a computed value. Filter by its fields with AnyAsync(x => x.Id == value.Id)",
         ["Cast"] = "SOQL has no casts of rows. Select the fields instead, or use OfType for a record type",
         ["RightJoin"] = "SOQL joins follow relationships from child to parent. Query the child object and reach the parent through its navigation"
     };
@@ -96,7 +95,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
     // Methods taking a predicate, whose lambda becomes the query's WHERE.
     private static readonly HashSet<string> PredicateMethods =
     [
-        "Where", "Any", "Count", "LongCount", "First", "FirstOrDefault", "Single", "SingleOrDefault", "Last", "LastOrDefault",
+        "Where", "Any", "All", "AllAsync", "Count", "LongCount", "First", "FirstOrDefault", "Single", "SingleOrDefault", "Last", "LastOrDefault",
         "AnyAsync", "CountAsync", "LongCountAsync", "FirstAsync", "FirstOrDefaultAsync", "SingleAsync", "SingleOrDefaultAsync",
         "LastAsync", "LastOrDefaultAsync"
     ];
@@ -357,6 +356,66 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             return selected;
         }
 
+        /// <summary>
+        /// <c>context.Contacts.Select(c =&gt; c.AccountId).Contains(a.Id)</c> in another query's lambda, as the provider translates
+        /// it (a semi-join): a query of a field of another object's own, filtered and ordered but not paged, tested for a field of
+        /// the enclosing query's row. Whether the fields are Ids or lookups is left to the provider.
+        /// </summary>
+        private static bool IsSemiJoinContains(IInvocationOperation invocation)
+        {
+            if (invocation.TargetMethod is not { Name: "Contains", IsGenericMethod: true } contains
+                || invocation.Arguments.Length != 2
+                || !IsScalar(contains.TypeArguments[0])
+                || !InQueryLambda(invocation)
+                || !IsRowField(invocation.Arguments[1].Value))
+            {
+                return false;
+            }
+
+            var selected = false;
+            var current = Unwrap(invocation.Arguments[0].Value);
+            for (; current is IInvocationOperation { Arguments.Length: > 0 } call; current = Unwrap(call.Arguments[0].Value))
+            {
+                switch (call.TargetMethod.Name)
+                {
+                    case "Select" when !selected && call.Arguments.Length == 2 && SelectsField(call.Arguments[1].Value, ownOnly: true):
+                        selected = true;
+                        break;
+                    case "Where" or "Distinct" or "AsNoTracking" or "AsTracking" or "TagWith" or "IgnoreQueryFilters":
+                    case var name when Orderings.Contains(name):
+                        break;
+                    default:
+                        return false;
+                }
+            }
+
+            // Over a query root (context.Contacts, context.Set<Contact>()), not a navigation's collection.
+            return selected && current is IPropertyReferenceOperation or IInvocationOperation { TargetMethod.Name: "Set" };
+
+            // a.Id, a.AccountId!: a property of a lambda's parameter (the enclosing query's row).
+            static bool IsRowField(IOperation item)
+            {
+                var value = Unwrap(item);
+                return value is IPropertyReferenceOperation { Instance: { } instance } && Unwrap(instance) is IParameterReferenceOperation;
+            }
+        }
+
+        /// <summary>Whether Skip or Take comes before <paramref name="invocation"/> in its chain of operators.</summary>
+        private static bool Paged(IInvocationOperation invocation)
+        {
+            for (var current = invocation.Arguments.Length > 0 ? Unwrap(invocation.Arguments[0].Value) : null;
+                 current is IInvocationOperation { Arguments.Length: > 0 } call;
+                 current = Unwrap(call.Arguments[0].Value))
+            {
+                if (call.TargetMethod.Name is "Skip" or "Take")
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         /// <summary>Whether the operation is inside a lambda that becomes an expression tree (another query's).</summary>
         private static bool InQueryLambda(IOperation operation)
         {
@@ -373,7 +432,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         }
 
         /// <summary><c>a =&gt; a.Name</c> or <c>a =&gt; a.Account.Name</c>: members of the row, nothing computed.</summary>
-        private static bool SelectsField(IOperation selector)
+        private static bool SelectsField(IOperation selector, bool ownOnly = false)
         {
             var lambda = Unwrap(selector) as IAnonymousFunctionOperation
                          ?? selector.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault();
@@ -391,6 +450,10 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             while (value is IPropertyReferenceOperation { Instance: { } instance })
             {
                 value = instance;
+                if (ownOnly && Unwrap(value) is not IParameterReferenceOperation)
+                {
+                    return false;
+                }
             }
 
             return value is IParameterReferenceOperation parameter && SymbolEqualityComparer.Default.Equals(parameter.Parameter, lambda.Symbol.Parameters[0])
@@ -414,9 +477,16 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             var method = invocation.TargetMethod;
             var location = OperatorLocation(invocation);
 
+            // All is !Any(x => !condition), a COUNT(), which SOQL can't page.
+            if (method.Name is "All" or "AllAsync" && Paged(invocation))
+            {
+                yield return (UnsupportedOperator, location, [method.Name,
+                    "SOQL's COUNT() counts every matching row whatever the Skip and Take, so All can't follow them. Filter instead of paging, or test the page on the client"], false);
+            }
+
             if (Operators.TryGetValue(method.Name, out var reason)
                 && (SymbolEqualityComparer.Default.Equals(method.ContainingType, queryable) || method.Name.EndsWith("Async", System.StringComparison.Ordinal))
-                && !IsValueContains(invocation))
+                && !IsValueContains(invocation) && !IsSemiJoinContains(invocation))
             {
                 yield return (UnsupportedOperator, location, [method.Name, reason], ClientOperators.Contains(method.Name));
                 yield break;
@@ -509,6 +579,18 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 {
                     if (Orderings.Contains(call.TargetMethod.Name))
                     {
+                        // OrderBy(a => 3) doesn't order (the provider drops it); a ThenBy of a constant leaves the order before it.
+                        if (OrdersByConstant(call))
+                        {
+                            if (call.TargetMethod.Name.StartsWith("ThenBy", System.StringComparison.Ordinal))
+                            {
+                                current = Unwrap(call.Arguments[0].Value);
+                                continue;
+                            }
+
+                            return maybeLimited ? null : (false, limited);
+                        }
+
                         return maybeLimited ? null : (true, limited);
                     }
 
@@ -539,6 +621,12 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 }
             }
         }
+
+        /// <summary>An ordering by a key that doesn't read the row (<c>OrderBy(a =&gt; 3)</c>, <c>ThenBy(a =&gt; variable)</c>).</summary>
+        private static bool OrdersByConstant(IInvocationOperation ordering)
+            => ordering.Arguments.Length == 2
+               && ordering.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is { Symbol.Parameters.Length: 1 } key
+               && !Reads(key.Body, key.Symbol.Parameters[0]);
 
         // Locals followed back from a query, at most (a chain of them: var a = context.Accounts; var b = a.Where(...); ...).
         private const int MaxLocals = 8;

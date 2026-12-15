@@ -29,9 +29,7 @@ A version tag runs the Release workflow, which publishes to NuGet.org with trust
 
 The Select, aggregate operators, GroupBy and miscellaneous suites' remaining failures are mostly what SOQL can't express (joins, subqueries of other objects, arithmetic, paging before aggregates) or the fixture ignoring Northwind's navigations. Translatable ones left:
 
-- **`Contains` over a query of another object in a filter**: `Where(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id))` could be the semi-join `Id IN (SELECT AccountId FROM Contact)`, as `a.Contacts.Any()` is. It fails translation today.
-- **A top-level `All`** (`context.Accounts.All(a => a.Name.StartsWith("A"))`) as `!Any(a => !(...))`: needs SOQL's null semantics for `NOT` checked against an org (whether `NOT Name LIKE 'A%'` matches a null `Name`).
-- **`OrderBy` of a constant or variable** (`OrderBy(c => 3)`, EF Core's `OrderBy_integer`/`OrderBy_parameter`) could be dropped, as it doesn't order; it fails translation.
+- **Null lookups in anti-joins aren't checked against an org**: `!context.Accounts.Any(a => a.Id == c.AccountId)` and `!ids.Contains(c.AccountId)` over a query are `AccountId NOT IN (SELECT ...)`, which the in-memory org (like LINQ) matches for a null `AccountId`. The org used for the live probes had no records to confirm Salesforce does.
 - **The in-memory evaluators order text ordinally, ignoring case**, while Salesforce sorts by the org's locale collation (punctuation and accents can sort differently). Neither the specification suites nor the provider tests depend on it yet.
 
 ## Follow-ups from the save/concurrency work

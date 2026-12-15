@@ -324,6 +324,21 @@ public class SoqlExpression : Expression
     {
         var copy = Copy();
         copy.Orderings = orderings;
+        copy.IsOrderedByConstant = false;
+        return copy;
+    }
+
+    /// <summary>
+    /// Ordered by a value that's the same for every row (<c>OrderBy(c =&gt; 3)</c>): no ORDER BY, so the rows have no order
+    /// (for <c>Last</c> and <c>ElementAt</c>), but a <c>ThenBy</c> can follow.
+    /// </summary>
+    public bool IsOrderedByConstant { get; private set; }
+
+    public SoqlExpression WithConstantOrdering()
+    {
+        var copy = Copy();
+        copy.Orderings = [];
+        copy.IsOrderedByConstant = true;
         return copy;
     }
 

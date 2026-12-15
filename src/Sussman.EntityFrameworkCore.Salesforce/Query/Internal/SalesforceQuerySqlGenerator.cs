@@ -56,7 +56,7 @@ public class SalesforceQuerySqlGenerator
 
         if (soql.Predicate != null)
         {
-            builder.Append(" WHERE ").Append(GeneratePredicate(soql.Predicate, parameterValues));
+            builder.Append(" WHERE ").Append(GenerateWhere(soql.Predicate, parameterValues));
         }
 
         if (soql.UserMode)
@@ -174,6 +174,36 @@ public class SalesforceQuerySqlGenerator
             SoqlNot not => ContainsIncludes(not.Operand),
             _ => false
         };
+
+    /// <summary>
+    /// The WHERE clause. With a semi-join, its conditions joined with AND are written one after another
+    /// (<c>(Name != 'x') AND Id IN (SELECT ...) AND (Type = 'y')</c>): Salesforce only allows semi-joins at the top level of
+    /// the WHERE, and rejects one in a parenthesized group of conditions (verified against an org).
+    /// </summary>
+    private string GenerateWhere(SoqlNode predicate, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (!ContainsSemiJoin(predicate))
+        {
+            return GeneratePredicate(predicate, parameterValues);
+        }
+
+        var conditions = new List<SoqlNode>();
+        Flatten(predicate);
+        return string.Join(" AND ", conditions.Select(c => GeneratePredicate(c, parameterValues)));
+
+        void Flatten(SoqlNode node)
+        {
+            if (node is SoqlBinary { Operator: "AND" } and)
+            {
+                Flatten(and.Left);
+                Flatten(and.Right);
+            }
+            else
+            {
+                conditions.Add(node);
+            }
+        }
+    }
 
     private static bool ContainsSemiJoin(SoqlNode node)
         => node switch
