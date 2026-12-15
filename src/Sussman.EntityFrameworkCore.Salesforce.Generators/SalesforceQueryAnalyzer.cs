@@ -17,7 +17,9 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Generators;
 /// computed or transformed fields).
 /// </summary>
 /// <remarks>
-/// Only queries written directly on a context's <c>DbSet</c> (or <c>Set&lt;T&gt;()</c>) are checked, and only for contexts
+/// Only queries over a context's <c>DbSet</c> (or <c>Set&lt;T&gt;()</c>) are checked: written on it, or through locals assigned
+/// from it (<c>var q = context.Accounts.Where(...); q.Last()</c>) when every assignment to them is known.
+/// Queries passed through helper methods aren't followed. They're checked only for contexts
 /// over Salesforce: every context, in a project that references no other EF Core database provider; otherwise those
 /// configured with <c>UseSalesforce</c> in the project, in their <c>OnConfiguring</c> (reported as code is edited) or
 /// where they're registered (<c>AddDbContext&lt;T&gt;(o =&gt; o.UseSalesforce())</c> and the like, reported on builds).
@@ -54,6 +56,18 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
     private static DiagnosticDescriptor OnBuild(DiagnosticDescriptor live)
         => new(live.Id, live.Title, live.MessageFormat, live.Category, live.DefaultSeverity, live.IsEnabledByDefault,
             customTags: WellKnownDiagnosticTags.CompilationEnd);
+
+    /// <summary>
+    /// A diagnostic's property: set where evaluating the operator on the client (<c>AsEnumerable()</c> before it) is what
+    /// the message suggests. The code fix checks the rest (the code still compiles, nothing after it changes meaning).
+    /// </summary>
+    internal const string ClientEvaluationProperty = "ClientEvaluation";
+
+    // Operators whose message suggests evaluating them on the client.
+    private static readonly HashSet<string> ClientOperators = ["Union", "UnionBy", "Concat", "SkipWhile", "TakeWhile", "Append", "Prepend", "Zip", "Aggregate"];
+
+    private static readonly ImmutableDictionary<string, string?> ClientEvaluation =
+        ImmutableDictionary<string, string?>.Empty.Add(ClientEvaluationProperty, "true");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(
         UnsupportedOperator, UntranslatableFilter, NeedsOrder, UnsupportedOperatorOnBuild, UntranslatableFilterOnBuild, NeedsOrderOnBuild);
@@ -228,15 +242,21 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             var live = !mixed || IsConfigured(root);
             foreach (var (descriptor, location, args) in Problems(invocation))
             {
+                // The operator's name (SFEF102 is reported on the filter's part), and whether to offer evaluating it on the client.
+                var name = OperatorLocation(invocation);
+                var properties = descriptor != NeedsOrder && !invocation.TargetMethod.Name.EndsWith("Async", System.StringComparison.Ordinal)
+                                 && (descriptor == UntranslatableFilter || ClientOperators.Contains(invocation.TargetMethod.Name))
+                    ? ClientEvaluation
+                    : null;
                 if (live)
                 {
-                    context.ReportDiagnostic(Diagnostic.Create(descriptor, location, args));
+                    context.ReportDiagnostic(Diagnostic.Create(descriptor, location, [name], properties, args));
                 }
                 else
                 {
                     _pending.Enqueue((root, Diagnostic.Create(
                         descriptor == UnsupportedOperator ? UnsupportedOperatorOnBuild : descriptor == UntranslatableFilter ? UntranslatableFilterOnBuild : NeedsOrderOnBuild,
-                        location, args)));
+                        location, [name], properties, args)));
                 }
             }
         }
@@ -312,9 +332,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         private IEnumerable<(DiagnosticDescriptor Descriptor, Location Location, object[] Args)> Problems(IInvocationOperation invocation)
         {
             var method = invocation.TargetMethod;
-            var location = (invocation.Syntax as InvocationExpressionSyntax)?.Expression is MemberAccessExpressionSyntax member
-                ? member.Name.GetLocation()
-                : invocation.Syntax.GetLocation();
+            var location = OperatorLocation(invocation);
 
             if (Operators.TryGetValue(method.Name, out var reason)
                 && (SymbolEqualityComparer.Default.Equals(method.ContainingType, queryable) || method.Name.EndsWith("Async", System.StringComparison.Ordinal)))
@@ -323,14 +341,14 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 yield break;
             }
 
-            if (LastMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is var (ordered, limited) && (!ordered || limited))
+            if (LastMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is { } order && (!order.Ordered || order.Limited))
             {
-                yield return (NeedsOrder, location, [method.Name, ordered
+                yield return (NeedsOrder, location, [method.Name, order.Ordered
                     ? "after Skip or Take, SOQL has no last row of the page. Use First with the order reversed, before Skip or Take"
                     : "SOQL has no last row otherwise. Add OrderBy(...) before it, or use First with the order reversed"]);
             }
 
-            if (ElementAtMethods.Contains(method.Name) && !OrderBeforeLimit(invocation).Ordered)
+            if (ElementAtMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is { Ordered: false })
             {
                 yield return (NeedsOrder, location, [method.Name, "SOQL has no row positions otherwise. Add OrderBy(...) before it"]);
             }
@@ -361,9 +379,26 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         private INamedTypeSymbol? Root(IInvocationOperation invocation)
         {
             IOperation? current = invocation;
-            while (current is IInvocationOperation { TargetMethod: var method } call && IsQueryOperator(method) && call.Arguments.Length > 0)
+            for (var locals = 0; ;)
             {
-                current = Unwrap(call.Arguments[0].Value);
+                if (current is IInvocationOperation { TargetMethod: var method } call && IsQueryOperator(method) && call.Arguments.Length > 0)
+                {
+                    current = Unwrap(call.Arguments[0].Value);
+                }
+                else if (current is ILocalReferenceOperation reference && locals++ < MaxLocals && TryFollow(reference, out var definition, out _))
+                {
+                    current = Unwrap(definition);
+                }
+                else if (current is IInvocationOperation { TargetMethod.Name: "AsQueryable", Arguments.Length: 0, Instance: { Type: INamedTypeSymbol owner } instance }
+                         && SymbolEqualityComparer.Default.Equals(owner.OriginalDefinition, dbSet))
+                {
+                    // IQueryable<Account> q = context.Accounts.AsQueryable() (DbSet's own, not an operator).
+                    current = Unwrap(instance);
+                }
+                else
+                {
+                    break;
+                }
             }
 
             return current switch
@@ -376,24 +411,171 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             };
         }
 
-        /// <summary>Whether the query before <paramref name="invocation"/> is ordered, and limited (Skip, Take) after its ordering.</summary>
-        private static (bool Ordered, bool Limited) OrderBeforeLimit(IInvocationOperation invocation)
+        /// <summary>
+        /// Whether the query before <paramref name="invocation"/> is ordered, and limited (Skip, Take) after its ordering; null
+        /// when that depends on which of a local's assignments ran (<c>if (...) q = q.OrderBy(...)</c>).
+        /// </summary>
+        private static (bool Ordered, bool Limited)? OrderBeforeLimit(IInvocationOperation invocation)
         {
             var limited = false;
+            var maybeLimited = false;
+            var locals = 0;
             IOperation? current = invocation.Arguments.Length > 0 ? Unwrap(invocation.Arguments[0].Value) : null;
-            while (current is IInvocationOperation call && call.Arguments.Length > 0)
+            while (true)
             {
-                if (Orderings.Contains(call.TargetMethod.Name))
+                if (current is IInvocationOperation call && call.Arguments.Length > 0)
                 {
-                    return (true, limited);
+                    if (Orderings.Contains(call.TargetMethod.Name))
+                    {
+                        return maybeLimited ? null : (true, limited);
+                    }
+
+                    limited |= call.TargetMethod.Name is "Skip" or "Take";
+                    current = Unwrap(call.Arguments[0].Value);
+                }
+                else if (current is ILocalReferenceOperation reference && locals++ < MaxLocals && TryFollow(reference, out var definition, out var updates))
+                {
+                    // Operators added by updates (q = q.Where(...)) may or may not have run.
+                    foreach (var update in updates)
+                    {
+                        for (var step = Unwrap(update); step is IInvocationOperation added && added.Arguments.Length > 0; step = Unwrap(added.Arguments[0].Value))
+                        {
+                            if (Orderings.Contains(added.TargetMethod.Name))
+                            {
+                                return null;
+                            }
+
+                            maybeLimited |= added.TargetMethod.Name is "Skip" or "Take";
+                        }
+                    }
+
+                    current = Unwrap(definition);
+                }
+                else
+                {
+                    return (false, limited);
+                }
+            }
+        }
+
+        // Locals followed back from a query, at most (a chain of them: var a = context.Accounts; var b = a.Where(...); ...).
+        private const int MaxLocals = 8;
+
+        /// <summary>
+        /// What a local holding a query was assigned: its one definition (in its declaration, or one assignment), and its
+        /// updates (assignments from queries over itself: <c>q = q.Where(...)</c>), all in the member's code. False, so the
+        /// query isn't followed, when any other write is possible: a second definition, a compound assignment, a <c>ref</c>
+        /// or <c>out</c> argument, a ref local, a deconstruction, or a local declared other than by a declaration statement
+        /// (<c>foreach</c>, <c>out var</c>, patterns).
+        /// </summary>
+        private static bool TryFollow(ILocalReferenceOperation reference, out IOperation definition, out List<IOperation> updates)
+        {
+            definition = null!;
+            updates = [];
+            var found = new List<IOperation>();
+            var local = reference.Local;
+            if (local.IsRef || local.DeclaringSyntaxReferences.Length != 1
+                || local.DeclaringSyntaxReferences[0].GetSyntax() is not VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Parent: LocalDeclarationStatementSyntax } } declaration)
+            {
+                return false;
+            }
+
+            // The member's code (lambdas and local functions included): where every write to the local is.
+            IOperation member = reference;
+            while (member.Parent != null)
+            {
+                member = member.Parent;
+            }
+
+            if (member.Syntax.SyntaxTree != declaration.SyntaxTree || !member.Syntax.Span.Contains(declaration.Span))
+            {
+                return false;
+            }
+
+            IOperation? single = null;
+            var declared = false;
+            var known = true;
+            foreach (var operation in member.DescendantsAndSelf())
+            {
+                switch (operation)
+                {
+                    case IVariableDeclaratorOperation declarator when SymbolEqualityComparer.Default.Equals(declarator.Symbol, local):
+                        declared = true;
+                        if (declarator.GetVariableInitializer() is { } initializer)
+                        {
+                            Add(initializer.Value);
+                        }
+
+                        break;
+                    case ILocalReferenceOperation use when SymbolEqualityComparer.Default.Equals(use.Local, local):
+                        switch (use.Parent)
+                        {
+                            case ISimpleAssignmentOperation { IsRef: false } assignment when assignment.Target == use:
+                                Add(assignment.Value);
+                                break;
+                            case ISimpleAssignmentOperation { IsRef: true }:   // either side: r = ref q
+                            case IAssignmentOperation compound when compound.Target == use:   // +=, ??=
+                            case IIncrementOrDecrementOperation:
+                            case IAddressOfOperation:
+                            case ITupleOperation:   // deconstruction targets
+                            case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out }:
+                            case IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol.IsRef: true } }:
+                                known = false;
+                                break;
+                        }
+
+                        break;
                 }
 
-                limited |= call.TargetMethod.Name is "Skip" or "Take";
+                if (!known)
+                {
+                    return false;
+                }
+            }
+
+            if (!declared || single == null)
+            {
+                return false;
+            }
+
+            definition = single;
+            updates = found;
+            return true;
+
+            void Add(IOperation value)
+            {
+                if (Updates(value, local))
+                {
+                    found.Add(value);
+                }
+                else if (single == null)
+                {
+                    single = value;
+                }
+                else
+                {
+                    known = false;
+                }
+            }
+        }
+
+        // Whether a value is the local itself with query operators applied (q = q.Where(...)).
+        private static bool Updates(IOperation value, ILocalSymbol local)
+        {
+            var current = Unwrap(value);
+            while (current is IInvocationOperation { TargetMethod: var method } call && IsQueryOperator(method) && call.Arguments.Length > 0)
+            {
                 current = Unwrap(call.Arguments[0].Value);
             }
 
-            return (false, limited);
+            return current is ILocalReferenceOperation reference && SymbolEqualityComparer.Default.Equals(reference.Local, local);
         }
+
+        // Where an operator is reported: its name (Where in context.Accounts.Where(...)), or the whole call.
+        private static Location OperatorLocation(IInvocationOperation invocation)
+            => (invocation.Syntax as InvocationExpressionSyntax)?.Expression is MemberAccessExpressionSyntax member
+                ? member.Name.GetLocation()
+                : invocation.Syntax.GetLocation();
 
         /// <summary>Whether a GroupBy's groups reach the client as such: materialized or enumerated, through operators that keep them groups.</summary>
         private static bool GroupsReturned(IOperation groupBy)

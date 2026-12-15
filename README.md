@@ -456,7 +456,16 @@ The provider's package includes an analyzer. It flags LINQ that SOQL can't expre
 context.Accounts.Where(a => a.Name == a.Site)      // SFEF102: SOQL compares a field with a value, not with another field
 ```
 
-- **What's checked:** only queries written directly on a context's `DbSet` (or `Set<T>()`).
+- **What's checked:** queries on a context's `DbSet` (or `Set<T>()`), written on it or held in locals:
+  - `var q = context.Accounts.Where(...); q.Last();`, chains of locals, and updates such as `if (...) q = q.Where(...);` are followed.
+  - A local is followed only when every write to it is known: one assignment of a query (in its declaration or later), plus updates of itself. A local that may hold something else (assigned twice, passed by `ref`/`out`, aliased by a ref local, `??=`, a `foreach` or pattern variable) isn't checked.
+  - `Last`/`ElementAt` on a local an update may order (`if (...) q = q.OrderBy(...)`) aren't flagged.
+  - Queries passed through helper methods (`Active(context.Accounts).Last()`) aren't followed.
+- **Code fix:** for `Union`, `UnionBy`, `Concat`, `SkipWhile`, `TakeWhile`, `Append`, `Prepend`, `Zip` and `Aggregate` (SFEF101), and for filters (SFEF102), *Evaluate on the client (AsEnumerable())* inserts `.AsEnumerable()` before the operator. The query up to there still runs in Salesforce. It's offered only where the code keeps compiling and meaning the same:
+  - The operator must then bind to LINQ to objects.
+  - The expression must keep its type, so not `var q = ...Where(...)`, nor an async operator such as `ToListAsync()` after it.
+  - It must not be inside another query's lambda.
+  - No lambda from there on may read a navigation or complex property, since those aren't loaded on the client.
 - **Which contexts:** in a project that references no other EF Core provider, every context. A provider is any assembly with a `Use*` extension of `DbContextOptionsBuilder`. Otherwise, only contexts configured with `UseSalesforce` in the project:
   - In their `OnConfiguring`: reported as you type.
   - Where they're registered (`AddDbContext<T>(o => o.UseSalesforce(...))` and the like): reported on builds.

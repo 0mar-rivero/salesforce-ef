@@ -24,7 +24,7 @@ A version tag runs the Release workflow, which publishes to NuGet.org with trust
 ## Follow-ups from the 0.1.0-preview.2 features
 
 - **Native AOT publishing in CI.** CI publishes a trimmed app over the clients (`eng/TrimSmoke`). A Native AOT publish needs the platform's native toolchain on the runner. HybridCache reports trim warnings from its own default serializer (upstream; the clients don't use it).
-- **The analyzer's reach.** It checks queries written directly on a context's `DbSet`, not ones built through variables or helper methods, and has no code fixes.
+- **The analyzer's reach.** It follows queries through locals, but not through helper methods (`Active(context.Accounts).Last()`). Following them would mean reading another member's body, which needs its semantic model (RS1030) and goes stale in the IDE when only the helper is edited. Its one code fix (client evaluation, `AsEnumerable()`) has no async counterpart (`AsAsyncEnumerable()` needs async LINQ operators), and the rewrites the messages suggest (`All` to `!Any`, `Contains` to `Any`, `Reverse` to `OrderByDescending`) aren't offered as fixes.
 - **Lead conversion's default status** uses `LeadStatus.MasterLabel`, as Salesforce's examples do. Verify it in an org where a converted status's label and API name differ.
 
 ## Follow-ups from the save/concurrency work

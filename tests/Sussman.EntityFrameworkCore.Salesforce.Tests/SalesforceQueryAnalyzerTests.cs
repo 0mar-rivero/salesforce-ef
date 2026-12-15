@@ -1,8 +1,11 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CodeActions;
+using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Sussman.EntityFrameworkCore.Salesforce.CodeFixes;
 using Sussman.EntityFrameworkCore.Salesforce.Generators;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
@@ -47,7 +50,7 @@ public class SalesforceQueryAnalyzerTests
         }
         """;
 
-    private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string code, bool otherProvider = false, MetadataReference? extra = null)
+    private static List<MetadataReference> References(bool otherProvider = false, MetadataReference? extra = null)
     {
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Where(path => Path.GetFileName(path) is var name
@@ -70,8 +73,14 @@ public class SalesforceQueryAnalyzerTests
             references.Add(extra);
         }
 
-        var compilation = CSharpCompilation.Create("App", [CSharpSyntaxTree.ParseText(Model), CSharpSyntaxTree.ParseText(code)], references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        return references;
+    }
+
+    private static readonly CSharpCompilationOptions Options = new(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable);
+
+    private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string code, bool otherProvider = false, MetadataReference? extra = null)
+    {
+        var compilation = CSharpCompilation.Create("App", [CSharpSyntaxTree.ParseText(Model), CSharpSyntaxTree.ParseText(code)], References(otherProvider, extra), Options);
         var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
         return await compilation.WithAnalyzers([new SalesforceQueryAnalyzer()]).GetAnalyzerDiagnosticsAsync();
@@ -198,4 +207,123 @@ public class SalesforceQueryAnalyzerTests
         // OtherContext could be that provider's: not checked.
         Assert.Empty(diagnostics);
     }
+
+    [Theory]
+    [InlineData("var q = context.Accounts.Where(a => a.Site == \"x\"); q.Last();", "SFEF103", "Last needs an order")]
+    [InlineData("IQueryable<Account> q = context.Accounts; q.Reverse().ToList();", "SFEF101", "Reverse")]
+    [InlineData("IQueryable<Account> q = context.Accounts.AsQueryable(); q.Reverse().ToList();", "SFEF101", "Reverse")]
+    [InlineData("IQueryable<Account> q; q = context.Set<Account>(); q.Reverse().ToList();", "SFEF101", "Reverse")]
+    [InlineData("var all = context.Accounts; var sited = all.Where(a => a.Site != null); sited.Where(a => a.Name == a.Site).ToList();", "SFEF102", "another field")]
+    [InlineData("var q = context.Accounts.Where(a => a.Site != null); Func<Account> last = () => q.Last();", "SFEF103", "Last needs an order")]
+    [InlineData("IQueryable<Account> q = context.Accounts; if (ids.Count > 0) q = q.Where(a => ids.Contains(a.Id)); q.Last();", "SFEF103", "Last needs an order")]
+    [InlineData("IQueryable<Account> q = context.Accounts; q = q.Where(a => a.Site != null).Take(5); q.ElementAt(2);", "SFEF103", "ElementAt needs an order")]
+    [InlineData("var q = context.Accounts.OrderBy(a => a.Name).Take(10); q.Last();", "SFEF103", "after Skip or Take")]
+    [InlineData("var q = context.Accounts; foreach (var g in q.GroupBy(a => a.Site)) { }", "SFEF101", "can't return groups")]
+    public async Task Queries_held_in_locals_are_followed(string query, string id, string message)
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync(Query(query)));
+
+        Assert.Equal(id, diagnostic.Id);
+        Assert.Contains(message, diagnostic.GetMessage());
+    }
+
+    [Theory]
+    // Ordered where it's held, or maybe ordered (or limited after its order) by an update.
+    [InlineData("var q = context.Accounts.OrderBy(a => a.Name); q.Last();")]
+    [InlineData("IQueryable<Account> q = context.Accounts; if (ids.Count > 0) q = q.OrderBy(a => a.Name); q.Last();")]
+    [InlineData("IQueryable<Account> q = context.Accounts.OrderBy(a => a.Name); if (ids.Count > 0) q = q.Take(5); q.Last();")]
+    [InlineData("var q = context.Accounts.OrderBy(a => a.Name); var page = q.Where(a => a.Site != null); page.ElementAt(3);")]
+    // Assigned from something else too, or written to in ways that aren't followed.
+    [InlineData("IQueryable<Account> q = context.Accounts; if (ids.Count > 0) q = ids.Select(i => new Account { Id = i }).AsQueryable(); q.Reverse().ToList();")]
+    [InlineData("IQueryable<Account> q = context.Accounts; Action reset = () => q = ids.Select(i => new Account { Id = i }).AsQueryable(); q.Reverse().ToList();")]
+    [InlineData("IQueryable<Account> q = context.Accounts; Replace(ref q); q.Reverse().ToList(); static void Replace(ref IQueryable<Account> query) { }")]
+    [InlineData("IQueryable<Account> q = context.Accounts; ref var alias = ref q; alias = ids.Select(i => new Account { Id = i }).AsQueryable(); q.Reverse().ToList();")]
+    [InlineData("IQueryable<Account>? q = null; q ??= context.Accounts; q.Reverse().ToList();")]
+    [InlineData("IQueryable<Account> q = context.Accounts, other2 = context.Accounts; (q, other2) = (other2, q); q.Reverse().ToList();")]
+    [InlineData("IQueryable<Account> q = ids.Select(i => new Account { Id = i }).AsQueryable(); q.Reverse().ToList();")]
+    [InlineData("foreach (var q in new[] { context.Accounts }) { q.Reverse().ToList(); }")]
+    [InlineData("if (context.Accounts is IQueryable<Account> q) { q.Reverse().ToList(); }")]
+    // Over the client's objects (Enumerable's operators), or through a helper method (not followed).
+    [InlineData("IEnumerable<Account> q = context.Accounts; q.Reverse().ToList();")]
+    [InlineData("Active(context.Accounts).Last(); static IQueryable<Account> Active(IQueryable<Account> query) => query.Where(a => a.Site != null);")]
+    public async Task Locals_that_may_hold_something_else_are_not_followed(string query)
+        => Assert.Empty(await AnalyzeAsync(Query(query)));
+
+    [Fact]
+    public async Task Locals_of_contexts_not_over_Salesforce_are_not_checked()
+    {
+        var diagnostics = await AnalyzeAsync(Query("var q = other.Accounts.Where(a => a.Site != null); q.Reverse().ToList();"), otherProvider: true);
+
+        Assert.Empty(diagnostics);
+    }
+
+    /// <summary>The code with the client evaluation fix applied to its one diagnostic, or null when it isn't offered.</summary>
+    private static async Task<string?> FixAsync(string code)
+    {
+        using var workspace = new AdhocWorkspace();
+        var project = workspace.AddProject("App", LanguageNames.CSharp).WithMetadataReferences(References()).WithCompilationOptions(Options);
+        project = project.AddDocument("Model.cs", Model).Project;
+        var document = project.AddDocument("Queries.cs", code);
+        var compilation = (await document.Project.GetCompilationAsync())!;
+        Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        var diagnostic = Assert.Single(await compilation.WithAnalyzers([new SalesforceQueryAnalyzer()]).GetAnalyzerDiagnosticsAsync());
+
+        var actions = new List<CodeAction>();
+        await new SalesforceClientEvaluationCodeFix().RegisterCodeFixesAsync(new CodeFixContext(document, diagnostic, (action, _) => actions.Add(action), CancellationToken.None));
+        if (actions.Count == 0)
+        {
+            return null;
+        }
+
+        var action = Assert.Single(actions);
+        Assert.Equal("Evaluate on the client (AsEnumerable())", action.Title);
+        var changed = Assert.Single((await action.GetOperationsAsync(CancellationToken.None)).OfType<ApplyChangesOperation>()).ChangedSolution;
+        var fixedDocument = changed.GetDocument(document.Id)!;
+        var fixedCompilation = (await fixedDocument.Project.GetCompilationAsync())!;
+        Assert.Empty(fixedCompilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.Empty(await fixedCompilation.WithAnalyzers([new SalesforceQueryAnalyzer()]).GetAnalyzerDiagnosticsAsync());
+        return (await fixedDocument.GetTextAsync()).ToString();
+    }
+
+    [Theory]
+    [InlineData("context.Accounts.Union(context.Accounts).ToList();", "context.Accounts.AsEnumerable().Union(context.Accounts).ToList();")]
+    [InlineData("context.Contacts.Concat(context.Contacts).ToList();", "context.Contacts.AsEnumerable().Concat(context.Contacts).ToList();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).SkipWhile(a => a.Name != \"x\").ToList();", "context.Accounts.OrderBy(a => a.Name).AsEnumerable().SkipWhile(a => a.Name != \"x\").ToList();")]
+    [InlineData("context.Accounts.Where(a => a.Name == a.Site).ToList();", "context.Accounts.AsEnumerable().Where(a => a.Name == a.Site).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.Site != null).Count(a => a.Name!.Length > 3);", "context.Accounts.Where(a => a.Site != null).AsEnumerable().Count(a => a.Name!.Length > 3);")]
+    [InlineData("var q = context.Accounts.Where(a => a.Site != null); q.Where(a => a.Name!.Trim() == \"x\").Select(a => a.Name).ToList();", "var q = context.Accounts.Where(a => a.Site != null); q.AsEnumerable().Where(a => a.Name!.Trim() == \"x\").Select(a => a.Name).ToList();")]
+    [InlineData("foreach (var account in context.Accounts.Where(a => a.Name == a.Site)) { }", "foreach (var account in context.Accounts.AsEnumerable().Where(a => a.Name == a.Site)) { }")]
+    public async Task Client_evaluation_is_offered_where_it_keeps_the_meaning(string query, string expected)
+        => Assert.Equal(Query(expected), await FixAsync(Query(query)));
+
+    [Fact]
+    public async Task Client_evaluation_keeps_a_chain_s_lines()
+    {
+        var query = Query("""
+            context.Accounts
+                        .Where(a => a.Name == a.Site)
+                        .ToList();
+            """);
+
+        Assert.Equal(query.Replace("context.Accounts\n", "context.Accounts.AsEnumerable()\n").Replace("context.Accounts\r\n", "context.Accounts.AsEnumerable()\r\n"), await FixAsync(query));
+    }
+
+    [Theory]
+    // The message suggests something else (an order, a rewrite), or nothing is mechanical.
+    [InlineData("context.Accounts.Reverse().ToList();")]
+    [InlineData("context.Accounts.All(a => a.Name != null);")]
+    [InlineData("context.Accounts.Last();")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).ToList();")]
+    // Async: no AsEnumerable equivalent.
+    [InlineData("await context.Accounts.Where(a => a.Name == a.Site).ToListAsync();")]
+    [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);")]
+    // It would change the type a query is held as, or doesn't compile as IEnumerable.
+    [InlineData("var q = context.Accounts.Where(a => a.Name == a.Site); q.ToList();")]
+    [InlineData("IQueryable<Account> q = context.Accounts.Concat(context.Accounts);")]
+    // Navigations (not loaded on the client), and queries inside another query's lambda.
+    [InlineData("context.Accounts.Where(a => a.Name == a.Site).Select(a => a.Contacts.Count).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.Name == a.Site && a.Contacts.Count > 0).ToList();")]
+    [InlineData("context.Contacts.Where(c => context.Accounts.Where(a => a.Name == a.Site).Any()).ToList();")]
+    public async Task Client_evaluation_is_not_offered_where_it_would_change_the_meaning(string query)
+        => Assert.Null(await FixAsync(Query(query)));
 }

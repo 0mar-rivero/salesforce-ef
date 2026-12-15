@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Code fixes for the query analyzer (Sussman.EntityFrameworkCore.Salesforce.Generators): shipped next to it in the
+    provider's package (analyzers/dotnet/cs), not as a package of its own. Apart from the analyzer because code fixes need
+    the Workspaces assemblies, which only IDEs load (the compiler doesn't).
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="4.14.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sussman.EntityFrameworkCore.Salesforce.Tests" />
+  </ItemGroup>
+
+</Project>
