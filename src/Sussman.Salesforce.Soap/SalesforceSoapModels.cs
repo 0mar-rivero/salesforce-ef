@@ -13,7 +13,9 @@ public sealed record SalesforceLeadConvert(string LeadId)
     /// <summary>The new records' owner (null: the lead's).</summary>
     public string? OwnerId { get; init; }
 
-    /// <summary>The converted status (null: the org's first converted status).</summary>
+    /// <summary>
+    /// The converted status's API name (<c>LeadStatus.ApiName</c>, not its label; null: the org's first converted status).
+    /// </summary>
     public string? ConvertedStatus { get; init; }
 
     /// <summary>Whether an opportunity is created too (Salesforce's default).</summary>

@@ -65,14 +65,15 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
     {
         SalesforceSoapInputs.CheckLeads(leads);
 
-        // The org's first converted status, read once, for leads that don't name one.
+        // The org's first converted status, read once, for leads that don't name one: its API name, which convertLead
+        // takes (its label, MasterLabel, fails with INVALID_STATUS when the two differ).
         string? defaultStatus = null;
         if (leads.Any(l => l.ConvertedStatus == null))
         {
             var query = await CallAsync(new XElement(Partner + "query",
-                    new XElement(Partner + "queryString", "SELECT MasterLabel FROM LeadStatus WHERE IsConverted = true ORDER BY SortOrder LIMIT 1")),
+                    new XElement(Partner + "queryString", "SELECT ApiName FROM LeadStatus WHERE IsConverted = true ORDER BY SortOrder LIMIT 1")),
                 cancellationToken).ConfigureAwait(false);
-            defaultStatus = query.Descendants(SObject + "MasterLabel").FirstOrDefault()?.Value;
+            defaultStatus = query.Descendants(SObject + "ApiName").FirstOrDefault()?.Value;
         }
 
         // Without one (the org has no converted status), those leads fail on their own; the others are sent.

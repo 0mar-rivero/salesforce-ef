@@ -2377,6 +2377,71 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.True(duplicates.IsSuccess);
     }
 
+    [LiveOrgSetupFact]
+    public async Task Leads_are_converted_with_the_default_status_by_its_API_name()
+    {
+        // A converted Lead Status whose label differs from its API name, first among the converted ones, added to the
+        // org's set for this test and removed after (redeploying the set as it was removes it entirely).
+        await using var services = LiveSettings.CreateServices();
+        var tooling = services.GetRequiredService<ISalesforceToolingClient>();
+        const string ApiName = "EfLive_Converted", Label = "EF Live Converted Label", SetPath = "standardValueSets/LeadStatus.standardValueSet";
+        const string Package = """<?xml version="1.0" encoding="UTF-8"?><Package xmlns="http://soap.sforce.com/2006/04/metadata"><types><members>LeadStatus</members><name>StandardValueSet</name></types><version>62.0</version></Package>""";
+        System.Xml.Linq.XNamespace md = "http://soap.sforce.com/2006/04/metadata";
+        var retrieved = await tooling.RetrieveMetadataAsync([new("StandardValueSet", "LeadStatus")]);
+        var original = System.Xml.Linq.XDocument.Parse(retrieved[SetPath]!.Text);
+        foreach (var leftover in original.Root!.Elements(md + "standardValue").Where(v => (string?)v.Element(md + "fullName") == ApiName).ToList())
+        {
+            leftover.Remove(); // a failed run's
+        }
+
+        var added = new System.Xml.Linq.XDocument(original);
+        added.Root!.Elements(md + "standardValue").First(v => (string?)v.Element(md + "converted") == "true").AddBeforeSelf(
+            new System.Xml.Linq.XElement(md + "standardValue",
+                new System.Xml.Linq.XElement(md + "fullName", ApiName), new System.Xml.Linq.XElement(md + "default", "false"),
+                new System.Xml.Linq.XElement(md + "label", Label), new System.Xml.Linq.XElement(md + "converted", "true")));
+        var deployed = await tooling.DeployMetadataAsync(new Dictionary<string, string> { ["package.xml"] = Package, [SetPath] = added.ToString() });
+        Assert.True(deployed.Success, string.Join("; ", deployed.Failures.Select(f => f.Problem)));
+
+        await using var context = CreateContext();
+        var client = context.Database.GetSalesforceClient();
+        var soap = context.GetService<Sussman.EntityFrameworkCore.Salesforce.Storage.Internal.SalesforceSoapClientAccessor>().Client;
+        var created = new List<(string Object, string Id)>();
+        try
+        {
+            var byDefault = await client.CreateAsync("Lead", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-lead-status", ["Company"] = $"{_runName}-lead-status" });
+            created.Add(("Lead", byDefault));
+            var byLabel = await client.CreateAsync("Lead", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-lead-label", ["Company"] = $"{_runName}-lead-label" });
+            created.Add(("Lead", byLabel));
+
+            var results = await soap.ConvertLeadsAsync(
+            [
+                new Sussman.Salesforce.Soap.SalesforceLeadConvert(byDefault) { CreateOpportunity = false },
+                new Sussman.Salesforce.Soap.SalesforceLeadConvert(byLabel) { CreateOpportunity = false, ConvertedStatus = Label }
+            ]);
+            output.WriteLine(string.Join("\n", results.Select(r => $"{r.LeadId}: {r.IsSuccess} {string.Join("; ", r.Errors.Select(e => $"{e.ErrorCode}: {e.Message}"))}")));
+            if (results[0].IsSuccess)
+            {
+                created.Insert(0, ("Contact", results[0].ContactId!));
+                created.Add(("Account", results[0].AccountId!));
+            }
+
+            Assert.True(results[0].IsSuccess);
+            var status = (await client.ExecuteSoqlAsync($"SELECT Status FROM Lead WHERE Id = '{byDefault}'")).Records.Single().GetProperty("Status").GetString();
+            Assert.Equal(ApiName, status);
+            Assert.Equal("INVALID_STATUS", results[1].Errors.Single().ErrorCode); // the label isn't taken
+        }
+        finally
+        {
+            foreach (var (objectName, id) in created)
+            {
+                await client.DeleteAsync(objectName, id);
+            }
+
+            var restored = await tooling.DeployMetadataAsync(new Dictionary<string, string> { ["package.xml"] = Package, [SetPath] = original.ToString() });
+            Assert.True(restored.Success, string.Join("; ", restored.Failures.Select(f => f.Problem)));
+        }
+    }
+
     [LiveFact]
     public async Task Record_counts_and_recently_viewed_records_are_read()
     {

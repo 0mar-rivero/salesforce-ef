@@ -50,7 +50,7 @@ public class SoapClientTests
     [Fact]
     public async Task Leads_are_converted_with_the_session_in_the_SOAP_header()
     {
-        Returns("<queryResponse><result><records xsi:type=\"sf:sObject\"><sf:type>LeadStatus</sf:type><sf:Id xsi:nil=\"true\"/><sf:MasterLabel>Closed - Converted</sf:MasterLabel></records><size>1</size></result></queryResponse>");
+        Returns("<queryResponse><result><records xsi:type=\"sf:sObject\"><sf:type>LeadStatus</sf:type><sf:Id xsi:nil=\"true\"/><sf:ApiName>Closed - Converted</sf:ApiName></records><size>1</size></result></queryResponse>");
         Returns("""
             <convertLeadResponse><result><accountId>001A</accountId><contactId>003A</contactId><leadId>00Q000000000001AAA</leadId><opportunityId xsi:nil="true"/><success>true</success></result>
             <result><accountId xsi:nil="true"/><contactId xsi:nil="true"/><errors><message>This lead was already converted.</message><statusCode>CANNOT_UPDATE_CONVERTED_LEAD</statusCode></errors><leadId>00Q000000000002AAA</leadId><opportunityId xsi:nil="true"/><success>false</success></result></convertLeadResponse>
@@ -121,6 +121,21 @@ public class SoapClientTests
         Assert.Equal(2, _tokens);
         Assert.Contains("token-2", _requests[1].Body);
         Assert.Equal("REQUEST_LIMIT_EXCEEDED", limit.ErrorCode);
+    }
+
+    [Fact]
+    public async Task The_default_converted_status_is_sent_by_its_API_name_not_its_label()
+    {
+        // Verified against an org: convertLead refuses a status's label when it differs from its API name
+        // (INVALID_STATUS: "invalid convertedStatus: <label>"), and takes the API name.
+        Returns("<queryResponse><result><records xsi:type=\"sf:sObject\"><sf:type>LeadStatus</sf:type><sf:Id xsi:nil=\"true\"/><sf:ApiName>Qualified_Converted</sf:ApiName></records><size>1</size></result></queryResponse>");
+        Returns("<convertLeadResponse><result><accountId>001A</accountId><contactId>003A</contactId><leadId>00Q000000000001AAA</leadId><opportunityId xsi:nil=\"true\"/><success>true</success></result></convertLeadResponse>");
+        await using var services = BuildServices();
+
+        await Client(services).ConvertLeadsAsync([new SalesforceLeadConvert("00Q000000000001AAA")]);
+
+        Assert.Contains("SELECT ApiName FROM LeadStatus WHERE IsConverted = true ORDER BY SortOrder LIMIT 1", _requests[0].Body);
+        Assert.Equal("Qualified_Converted", XDocument.Parse(_requests[1].Body).Descendants(XName.Get("convertedStatus", Partner)).Single().Value);
     }
 
     [Fact]

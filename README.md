@@ -986,6 +986,7 @@ foreach (var match in duplicates.Matches)                          // the existi
 ```
 
 - **Who it runs as:** the API user. A refusal (a converted lead, a locked record, a record no longer in the Recycle Bin) fails with Salesforce's error.
+- **Converted status:** by default the org's first converted Lead Status. Name another with `convertedStatus:` by its API name (`LeadStatus.ApiName`), not its label: Salesforce refuses a label that differs from the API name (`INVALID_STATUS`).
 - **Duplicate checks:** a saved entity is checked as it is in Salesforce. An unsaved one is checked by its fields, as an insert would send them.
 - **On the client:** `ISalesforceSoapClient` (`services.AddSalesforce().AddSoapClient()`) takes batches with a result per record: `ConvertLeadsAsync`, `MergeAsync`, `UndeleteAsync` and `FindDuplicatesAsync` (or `...ByIdsAsync`). With a client passed to `UseSalesforce(client)`, pass its SOAP client with `UseSoapClient(...)`.
 - **Testing:** an in-memory org runs these as Salesforce does: a merge moves related records to the master, and a restore brings back what was deleted with the record. Set its duplicate rules with `org.AddDuplicateRule(...)`.
