@@ -182,9 +182,11 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
             // Ranges of a null number, date or date/time are unknown; text sorts a null first.
             if (left == null || right == null)
             {
+                // Compared with null (a variable that's null), a number, date or date/time range is false, as the provider
+                // sends it; a null field's is unknown.
                 if (!isText)
                 {
-                    return null;
+                    return right == null ? false : null;
                 }
 
                 var nullComparison = left == null ? right == null ? 0 : -1 : 1;

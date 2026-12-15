@@ -455,7 +455,9 @@ public class SoqlTranslator(
                     return Polymorphic(boolField, new SoqlBinary("=", boolField, new SoqlValue(Expression.Constant(false), boolField.Property)), nullMatches: false);
                 }
 
-                return NonConjunctive(() => TranslatePredicate(not.Operand)) is { } operand ? Negate(operand) : null;
+                return NonConjunctive(() => TranslatePredicate(not.Operand)) is { } operand && Negate(operand) is { } negated
+                    ? NoSemiJoinUnderOr(negated)
+                    : null;
             }
 
             case MethodCallExpression call:
@@ -512,14 +514,23 @@ public class SoqlTranslator(
     private SoqlNode? Negate(SoqlNode node)
         => node switch
         {
-            // NOT (F <= v OR F = null), a negated range negated again: F > v.
+            // NOT (F <= v OR F = null), a negated range negated again: F > v (for a null F it's unknown, so not true). Not
+            // for text, where F <= v holds for a null F.
             SoqlBinary
             {
                 Operator: "OR",
                 Left: SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field } range,
                 Right: SoqlBinary { Operator: "=", Left: SoqlField nullField, Right: SoqlValue { Value: ConstantExpression { Value: null } } }
-            } when nullField == NullCheckField(field)
+            } when HasUnknownRanges(field) && nullField == NullCheckField(field)
                 => range with { Operator = Complement(range.Operator) },
+            // The same with a value that may be null when the query runs: NOT (NOT (F > :v) OR F = null) is F > :v.
+            SoqlBinary
+            {
+                Operator: "OR",
+                Left: SoqlNot { Operand: SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field } range },
+                Right: SoqlBinary { Operator: "=", Left: SoqlField nullField, Right: SoqlValue { Value: ConstantExpression { Value: null } } }
+            } when HasUnknownRanges(field) && nullField == NullCheckField(field)
+                => range,
             // = with a date literal is a range (unknown for a null), != has the nulls: NOT (F = TODAY) is F != TODAY.
             SoqlBinary { Operator: "=" or "!=", Left: SoqlField, Right: SoqlDateLiteral } dated
                 => dated with { Operator = dated.Operator == "=" ? "!=" : "=" },
@@ -551,17 +562,39 @@ public class SoqlTranslator(
     {
         if (field.Function == "DISTANCE")
         {
+            var opposite = range.Operator is "<" or "<=" ? ">" : "<";
             reportError?.Invoke(
-                "SOQL leaves the records without a location out of NOT (DISTANCE(...) < d), which LINQ keeps, and compares DISTANCE only "
-                + "with < and >: write the opposite comparison (EF.Functions.Distance(...) > d), with || and a null check of the "
-                + "location's latitude if records without one should match.");
+                $"SOQL leaves the records without a location out of NOT (DISTANCE(...) {range.Operator} d), which LINQ keeps, and compares "
+                + $"DISTANCE only with < and >: write the opposite comparison (EF.Functions.Distance(...) {opposite} d), with || and a null "
+                + "check of the location's latitude if records without one should match.");
             return null;
         }
 
         var nullable = NullCheckField(field);
         var isNull = new SoqlBinary("=", nullable, new SoqlValue(Expression.Constant(null), nullable.Property));
-        return Combine(false, range with { Operator = Complement(range.Operator) }, isNull);
+
+        // A value that's null when the query runs makes the range false (it's sent as such), and its negation true: the
+        // complement (F <= :v) would be false too, so the range is negated as written.
+        return range.Right is SoqlValue { Value: var value } && MayBeNullValue(value)
+            ? Combine(false, new SoqlNot(range), isNull)
+            : Combine(false, range with { Operator = Complement(range.Operator) }, isNull);
     }
+
+    /// <summary>
+    /// An enum stored as a picklist: as its names (without a value converter, or converted to text), not converted to a
+    /// number (<c>HasConversion&lt;int&gt;()</c>, a number field).
+    /// </summary>
+    private static bool IsPicklistEnum(SoqlField? field)
+        => field?.Property is { } property
+           && Unwrap(property.ClrType).IsEnum
+           && Unwrap(property.GetTypeMapping().Converter?.ProviderClrType ?? property.ClrType) is var stored
+           && (stored == typeof(string) || stored.IsEnum);
+
+    /// <summary>Whether a compared value can be null: a null constant, or a parameter or computed value of a nullable type.</summary>
+    private static bool MayBeNullValue(Expression value)
+        => value is ConstantExpression constant
+            ? constant.Value == null
+            : !value.Type.IsValueType || Nullable.GetUnderlyingType(value.Type) != null;
 
     /// <summary>
     /// The field whose null makes a range comparison of <paramref name="field"/> unknown: a date function's (the date
@@ -878,13 +911,9 @@ public class SoqlTranslator(
             && (compare is { Object: null, Arguments.Count: 2 } || compare is { Object: not null, Arguments.Count: 1 }))
         {
             var (first, second) = compare.Object == null ? (compare.Arguments[0], compare.Arguments[1]) : (compare.Object, compare.Arguments[0]);
-            var comparison = TranslateComparison(first, second, op);
-
-            // A null string compares less than any other: a null field matches when it's on the smaller side.
-            var (field, fieldOp) = Resolve(first) is { IsOuter: false } ? (first, op) : (second, Mirror(op));
-            return comparison != null && fieldOp is "<" or "<=" && TranslateComparison(field, Expression.Constant(null, typeof(string)), "=") is { } isNull
-                ? new SoqlBinary("OR", comparison, isNull)
-                : comparison;
+            // A null string compares less than any other, as in Salesforce (checked in an org: Name < 'B' has the records
+            // without a name), so the comparison is the same.
+            return TranslateComparison(first, second, op);
         }
 
         // (a.Industry ?? "None") == "None": Industry = 'None' OR Industry = null.
@@ -930,7 +959,7 @@ public class SoqlTranslator(
         }
 
         // Checked in an org: picklist ranges compare the values as text, and don't treat nulls consistently.
-        if (op is "<" or "<=" or ">" or ">=" && new[] { left?.Field, right?.Field }.FirstOrDefault(f => f?.Property != null && Unwrap(f.Property.ClrType).IsEnum) is { } picklist)
+        if (op is "<" or "<=" or ">" or ">=" && new[] { left?.Field, right?.Field }.FirstOrDefault(IsPicklistEnum) is { } picklist)
         {
             reportError?.Invoke(
                 $"SOQL compares the picklist '{picklist.Name}' as text ('High' < 'Low'), not in the enum's order, and not consistently for nulls: "

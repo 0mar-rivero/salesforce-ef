@@ -254,9 +254,11 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
             if (left == null || right == null)
             {
+                // Compared with null (a variable that's null), a number, date or date/time range is false, as the provider
+                // sends it; a null field's is unknown.
                 if (!isText)
                 {
-                    return null;
+                    return right == null ? false : null;
                 }
 
                 // Text sorts a null first (checked in an org: Name < 'M' has the records without a name).

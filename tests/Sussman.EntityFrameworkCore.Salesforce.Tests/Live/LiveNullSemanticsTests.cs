@@ -208,6 +208,15 @@ public class LiveNullSemanticsTests(ITestOutputHelper output)
         await Check("!(LastLoginDate > d)", u => !(u.LastLoginDate > login));
         await Check("!(SuAccessExpirationDate < d)", u => !(u.SuAccessExpirationDate < expiry));
         await Check("!(Department > 'M')", u => !(string.Compare(u.Department, "M") > 0));
+        await Check("Department < 'M'", u => string.Compare(u.Department, "M") < 0);
+
+        // A variable that's null: the range is false, its negation true.
+        int? none = null;
+        string? noName = null;
+        await Check("NumberOfFailedLogins > null", u => u.NumberOfFailedLogins > none);
+        await Check("!(NumberOfFailedLogins > null)", u => !(u.NumberOfFailedLogins > none));
+        await Check("Department > null || LastName <= null", u => string.Compare(u.Department, noName) > 0 || string.Compare(u.LastName, noName) <= 0);
+        await Check("Department >= null", u => string.Compare(u.Department, noName) >= 0);
         await Check("!(n > x && IsActive)", u => !(u.NumberOfFailedLogins > failed && u.IsActive));
         await Check("!(d > x || Department == null)", u => !(u.LastLoginDate > login || u.Department == null));
         await Check("!(Manager.NumberOfFailedLogins > n)", u => !(u.Manager!.NumberOfFailedLogins > failed), u => !(managerFailed[u.Id] > failed));
@@ -288,5 +297,6 @@ public class LiveNullSemanticsTests(ITestOutputHelper output)
         public DateTimeOffset? LastLoginDate { get; set; }
         public DateOnly? SuAccessExpirationDate { get; set; }
         public string? Department { get; set; }
+        public string? LastName { get; set; }
     }
 }
