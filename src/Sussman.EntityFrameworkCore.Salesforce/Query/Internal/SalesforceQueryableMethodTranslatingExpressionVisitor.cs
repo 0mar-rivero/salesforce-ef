@@ -597,12 +597,54 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 // a.Contacts.GroupBy(c => c.LastName): the groups of a GroupBy left in a projection, in EF Core's own (private)
                 // node (was an ArgumentException, "must be reducible node").
                 case not null when node.GetType().Name == "GroupByNavigationExpansionExpression":
-                    visitor.AddTranslationErrorDetails(GroupedChildren);
+                    visitor.AddTranslationErrorDetails(GroupedQuery(node));
                     Failed = true;
                     return node;
 
                 default:
                     return base.VisitExtension(node);
+            }
+        }
+
+        /// <summary>
+        /// Why the groups of a GroupBy in a projection can't be read: of a child relationship's records, or of a query
+        /// of another object (from the node's <c>Source</c>, the query up to its GroupBy).
+        /// </summary>
+        private string GroupedQuery(Expression groups)
+        {
+            var source = groups.GetType().GetProperty("Source")?.GetValue(groups) as Expression;
+            var grouped = source is MethodCallExpression { Method.Name: nameof(Queryable.GroupBy), Arguments: [var ungrouped, ..] } ? ungrouped : null;
+            // EF Core leaves the enclosing row's parameter in the node (it isn't translated), so a query of a child object
+            // that reads it is the child relationship's.
+            return grouped != null && StartsFromChildObject(grouped) && FreeParameters.Any(grouped)
+                ? GroupedChildren
+                : "SOQL nests only child relationship subqueries in a SELECT, and can't return groups of records: run the grouped "
+                  + "query separately, with a Select of the key and aggregates after GroupBy.";
+        }
+
+        /// <summary>Whether an expression reads a parameter its own lambdas don't declare (an enclosing query's row).</summary>
+        private sealed class FreeParameters : ExpressionVisitor
+        {
+            private readonly HashSet<ParameterExpression> _declared = [];
+            private bool _found;
+
+            public static bool Any(Expression expression)
+            {
+                var finder = new FreeParameters();
+                finder.Visit(expression);
+                return finder._found;
+            }
+
+            protected override Expression VisitLambda<T>(Expression<T> node)
+            {
+                _declared.UnionWith(node.Parameters);
+                return base.VisitLambda(node);
+            }
+
+            protected override Expression VisitParameter(ParameterExpression node)
+            {
+                _found |= !_declared.Contains(node);
+                return node;
             }
         }
 

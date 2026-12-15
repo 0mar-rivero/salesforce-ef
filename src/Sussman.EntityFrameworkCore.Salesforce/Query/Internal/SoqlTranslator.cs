@@ -94,6 +94,15 @@ public class SoqlTranslator(
                 }
 
                 var inner = StripConvert(instance);
+
+                // c.Birthdate.Value.Year: the nullable field's date part (null when the field is).
+                if (inner is MemberExpression { Member.Name: nameof(Nullable<int>.Value), Expression: { } nullableDate }
+                    && Nullable.GetUnderlyingType(nullableDate.Type) != null
+                    && DatePartFunction(member) != null)
+                {
+                    inner = StripConvert(nullableDate);
+                }
+
                 if (inner is StructuralTypeShaperExpression shaper)
                 {
                     return FromShaper(shaper, FindProperty(shaper.StructuralType as IEntityType, member));
@@ -444,8 +453,14 @@ public class SoqlTranslator(
                 return TranslateComparison(binary, op);
 
             // p.UnitsInStock >= 20 ? false : true => NOT (UnitsInStock >= 20)
-            case ConditionalExpression conditional when conditional.Type == typeof(bool):
+            case ConditionalExpression conditional when conditional.Type == typeof(bool) || conditional.Type == typeof(bool?):
                 return TranslateConditional(conditional.Test, conditional.IfTrue, conditional.IfFalse);
+
+            // The null branch EF Core makes of a member of a null ((x ? (DateTime?)null : a.Founded).Value.Year == 2024 is
+            // x ? null : a.Founded.Year == 2024): a comparison of a null, false as C#'s lifted comparisons are (and so its
+            // negation true, as for a null field).
+            case ConstantExpression { Value: null } when expression.Type == typeof(bool?):
+                return new SoqlBool(false);
 
             case UnaryExpression { NodeType: ExpressionType.Not } not:
             {
@@ -742,11 +757,23 @@ public class SoqlTranslator(
     }
 
     /// <summary>
-    /// A method of a null value is null, and a condition over it false, as a condition over a null field is in SOQL
-    /// (<c>Site LIKE 'P%'</c> is false for a null site, and its <c>NOT</c> true, checked in an org): the null branch of
-    /// <c>(a.Name == "x" ? null : a.Site).StartsWith("P")</c>, which LINQ to objects would throw for, also when the
-    /// branch is a variable that's null when the query runs.
+    /// Members and methods of a null value are null, as a field's are in a filter, where LINQ to objects would throw: the
+    /// null branch of <c>(a.Name == "x" ? null : a.Site).StartsWith("P")</c> (the condition over each branch is translated),
+    /// also when the branch is a variable that's null when the query runs.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A condition of a null string (<c>StartsWith</c>, <c>Contains</c>, ...) is false, and its negation true, as <c>LIKE</c>
+    /// and <c>NOT ... LIKE</c> of a null text field are in Salesforce (checked in an org). <c>Equals</c> of a null is whether
+    /// the argument is null, as <c>c.LastName.Equals(name)</c> is <c>LastName = null</c> for a null name.
+    /// </para>
+    /// <para>
+    /// A null value of a non-nullable type (<c>((DateTime?)null).Value.Year</c>) is null in a comparison, which is then
+    /// lifted as C# lifts comparisons of nullable values (<c>==</c> false, <c>!=</c> true, ranges false), as EF Core's
+    /// relational providers compare a null. Only reference types propagate: methods of a <see cref="Nullable{T}"/> work on
+    /// a null (<c>n.Equals(null)</c>, <c>n.HasValue</c>), except its <c>Value</c>.
+    /// </para>
+    /// </remarks>
     private sealed class NullPropagator : ExpressionVisitor
     {
         public static readonly NullPropagator Instance = new();
@@ -754,24 +781,131 @@ public class SoqlTranslator(
         public override Expression? Visit(Expression? node)
             => node is null or LambdaExpression || node.NodeType == ExpressionType.Extension ? node : base.Visit(node);
 
-        protected override Expression VisitMethodCall(MethodCallExpression node)
+        /// <summary>A null known now: a null constant, or a null of a non-nullable type (<see cref="NullOf"/>).</summary>
+        private static bool IsNull(Expression expression)
+            => StripConvert(expression) is ConstantExpression { Value: null };
+
+        /// <summary>
+        /// A null of any type: <c>(T)(T?)null</c> for a non-nullable value type, which only a comparison (or a member of it)
+        /// reads, lifted.
+        /// </summary>
+        private static Expression NullOf(Type type)
+            => type == typeof(bool) ? Expression.Constant(false)
+                : !type.IsValueType || Nullable.GetUnderlyingType(type) != null ? Expression.Constant(null, type)
+                : Expression.Convert(Expression.Constant(null, typeof(Nullable<>).MakeGenericType(type)), type);
+
+        private static bool CanBeNull(Type type)
+            => !type.IsValueType || Nullable.GetUnderlyingType(type) != null;
+
+        private static Expression IsNullCheck(Expression value)
+            => !value.Type.IsValueType ? Expression.ReferenceEqual(value, Expression.Constant(null, value.Type))
+                : Nullable.GetUnderlyingType(value.Type) != null ? Expression.Not(Expression.Property(value, nameof(Nullable<int>.HasValue)))
+                : IsNull(value) ? Expression.Constant(true) : Expression.Constant(false);
+
+        /// <summary>Whether a member or method of <paramref name="receiver"/> propagates its null.</summary>
+        private static bool Propagates(Expression receiver, System.Reflection.MemberInfo member)
+            => Nullable.GetUnderlyingType(receiver.Type) != null
+                ? member.Name == nameof(Nullable<int>.Value) && IsNull(receiver)
+                : !receiver.Type.IsValueType || IsNull(receiver);
+
+        protected override Expression VisitMember(MemberExpression node)
         {
-            var visited = (MethodCallExpression)base.VisitMethodCall(node);
-            if (visited.Object is not { } receiver
-                || (receiver.Type.IsValueType && Nullable.GetUnderlyingType(receiver.Type) == null)
-                || (visited.Type != typeof(bool) && visited.Type.IsValueType && Nullable.GetUnderlyingType(visited.Type) == null))
+            var visited = (MemberExpression)base.VisitMember(node);
+            if (visited.Expression is not { } receiver || !Propagates(receiver, visited.Member))
             {
                 return visited;
             }
 
-            var whenNull = Expression.Constant(visited.Type == typeof(bool) ? false : null, visited.Type);
-            return StripConvert(receiver) switch
+            return IsNull(receiver)
+                ? NullOf(visited.Type)
+                : Guarded(receiver, value => visited.Update(value), NullOf(visited.Type));
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            var visited = (MethodCallExpression)base.VisitMethodCall(node);
+            if (visited.Object is not { } receiver || !Propagates(receiver, visited.Method))
             {
-                ConstantExpression { Value: null } => whenNull,
-                ConstantExpression => visited,
-                // A variable's value, which may be null when the query runs: checked then.
-                _ => Expression.Condition(Expression.Equal(receiver, Expression.Constant(null, receiver.Type)), whenNull, visited)
+                return visited;
+            }
+
+            // null.Equals(x): whether x is null, as a null field compared with x is.
+            if (visited is { Method.Name: nameof(Equals), Arguments: [var argument] })
+            {
+                if (IsNull(receiver))
+                {
+                    return IsNullCheck(argument);
+                }
+
+                var bound = Expression.Variable(argument.Type, "argument");
+                return Expression.Block(
+                    [bound],
+                    Expression.Assign(bound, argument),
+                    Guarded(receiver, value => visited.Update(value, [bound]), IsNullCheck(bound)));
+            }
+
+            return IsNull(receiver)
+                ? NullOf(visited.Type)
+                : Guarded(receiver, value => visited.Update(value, visited.Arguments), NullOf(visited.Type));
+        }
+
+        /// <summary>
+        /// A member of a variable's value, which may be null when the query runs: checked then, the value read once.
+        /// Constants that aren't null need no check, and nor does a result that can't hold the null (a non-nullable value).
+        /// </summary>
+        private static Expression Guarded(Expression receiver, Func<Expression, Expression> access, Expression whenNull)
+        {
+            if (StripConvert(receiver) is ConstantExpression || receiver.Type.IsValueType || whenNull is UnaryExpression)
+            {
+                return access(receiver);
+            }
+
+            var value = Expression.Variable(receiver.Type, "value");
+            var accessed = access(value);
+            return Expression.Block(
+                [value],
+                Expression.Assign(value, receiver),
+                Expression.Condition(
+                    Expression.ReferenceEqual(value, Expression.Constant(null, receiver.Type)),
+                    whenNull.Type == accessed.Type ? whenNull : Expression.Convert(whenNull, accessed.Type),
+                    accessed));
+        }
+
+        protected override Expression VisitUnary(UnaryExpression node)
+        {
+            var visited = (UnaryExpression)base.VisitUnary(node);
+            return visited.NodeType is ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.Negate or ExpressionType.Not
+                   && visited.Operand.Type.IsValueType && !CanBeNull(visited.Operand.Type) && IsNull(visited.Operand) && visited.Type != typeof(bool)
+                ? NullOf(visited.Type)
+                : visited;
+        }
+
+        protected override Expression VisitBinary(BinaryExpression node)
+        {
+            var visited = (BinaryExpression)base.VisitBinary(node);
+            if (visited.NodeType is ExpressionType.AndAlso or ExpressionType.OrElse or ExpressionType.Coalesce
+                || !(IsLiftedNull(visited.Left) || IsLiftedNull(visited.Right)))
+            {
+                return visited;
+            }
+
+            // ((DateTime?)null).Value.Year == 2000: the comparison of a null, lifted.
+            var type = typeof(Nullable<>).MakeGenericType(visited.Left.Type);
+            Expression Lift(Expression operand)
+                => IsLiftedNull(operand) ? Expression.Constant(null, type) : Expression.Convert(operand, type);
+            return visited.NodeType switch
+            {
+                ExpressionType.Equal or ExpressionType.NotEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+                    or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual
+                    when visited.Left.Type == visited.Right.Type
+                    => Expression.MakeBinary(visited.NodeType, Lift(visited.Left), Lift(visited.Right), liftToNull: false, method: null),
+                // Arithmetic of a null is null.
+                _ when visited.Type.IsValueType && !CanBeNull(visited.Type) && visited.Type != typeof(bool) => NullOf(visited.Type),
+                _ => visited
             };
+
+            static bool IsLiftedNull(Expression operand)
+                => operand.Type.IsValueType && !CanBeNull(operand.Type) && IsNull(operand);
         }
     }
 
@@ -1084,6 +1218,10 @@ public class SoqlTranslator(
         const string Instead = "add a formula field that computes it and filter by that, or filter on the client";
         return expression switch
         {
+            BinaryExpression { NodeType: ExpressionType.Add } concat when concat.Type == typeof(string)
+                => $"SOQL filters can't concatenate text with fields: {Instead}.",
+            MethodCallExpression { Method: { Name: nameof(string.Concat), DeclaringType: var concatType } } when concatType == typeof(string)
+                => $"SOQL filters can't concatenate text with fields: {Instead}.",
             BinaryExpression { NodeType: ExpressionType.Add or ExpressionType.Subtract or ExpressionType.Multiply or ExpressionType.Divide or ExpressionType.Modulo }
                 => $"SOQL filters can't compute with fields (arithmetic): {Instead}.",
             MemberExpression { Member.Name: nameof(string.Length), Expression.Type: var lengthOf } when lengthOf == typeof(string)

@@ -126,7 +126,8 @@ public class SalesforceSpecificationGapTests
         Assert.Contains("Translation of member 'Unmapped' on entity type 'Contact' failed", Assert.Throws<InvalidOperationException>(() =>
             context.Accounts.Select(a => a.Contacts.All(c => c.Unmapped == "x")).ToList()).Message);
 
-        // GroupBy of a child relationship in a projection: was an ArgumentException ("must be reducible node").
+        // GroupBy of a child relationship in a projection: was an ArgumentException ("must be reducible node"). The provider
+        // recognizes EF Core's private node by its type name, so these fail on a framework where it changes.
         const string Grouped = "SOQL can't group records in a SELECT: a child relationship subquery has no GROUP BY";
         Assert.Contains(Grouped, Assert.Throws<InvalidOperationException>(() =>
             context.Accounts.Select(a => a.Contacts.GroupBy(c => c.LastName).ToList()).ToList()).Message);
@@ -137,10 +138,14 @@ public class SalesforceSpecificationGapTests
         Assert.Contains(Grouped, Assert.Throws<InvalidOperationException>(() =>
             context.Accounts.Select(a => a.Contacts.GroupBy(c => c.LastName).Count()).ToList()).Message);
 
+        // A grouped query of another object in a projection isn't called the children's.
+        Assert.Contains("SOQL nests only child relationship subqueries in a SELECT, and can't return groups of records", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => context.Contacts.GroupBy(c => c.LastName).ToList()).ToList()).Message);
+
         // A string method of a computed value says why (was no reason given).
-        Assert.Contains("SOQL filters can't compute with fields (arithmetic)", Assert.Throws<InvalidOperationException>(() =>
+        Assert.Contains("SOQL filters can't concatenate text with fields", Assert.Throws<InvalidOperationException>(() =>
             context.Contacts.Where(c => (c.LastName + "x").StartsWith("D")).ToList()).Message);
-        Assert.Contains("SOQL filters can't compute with fields (arithmetic)", Assert.Throws<InvalidOperationException>(() =>
+        Assert.Contains("SOQL filters can't concatenate text with fields", Assert.Throws<InvalidOperationException>(() =>
             context.Contacts.Where(c => (c == null ? null : c.LastName + "x").StartsWith("D")).ToList()).Message);
     }
 
@@ -165,6 +170,33 @@ public class SalesforceSpecificationGapTests
             var variable = context.Contacts.Where(c => (c.AccountId == "001A" ? name : c.LastName).StartsWith("Z"));
             Assert.Equal(expected, (await variable.Select(c => c.LastName).ToListAsync()).Order());
         }
+
+        // Methods of a variable chained (each value read once), null or not when the query runs.
+        foreach (var (name, expected) in new[] { ((string?)null, new[] { "Zed" }), (" zoe ", ["Doe", "Roe", "Zed"]) })
+        {
+            var other = "zed";
+            var chained = context.Contacts.Where(c => (c.AccountId == "001A" ? name : c.AccountId == "001B" ? other : "lee").Trim().ToUpper().StartsWith("Z"));
+            Assert.Equal(expected, (await chained.Select(c => c.LastName).ToListAsync()).Order());
+        }
+
+        // Equals of a null is whether the argument is null, as LastName = null is for the field's branch.
+        foreach (var (name, expected) in new[] { ((string?)null, new[] { "Zed" }), ("Doe", ["Doe"]) })
+        {
+            var equals = context.Contacts.Where(c => (c.AccountId == "001B" ? null : c.LastName).Equals(name));
+            Assert.Equal(expected, (await equals.Select(c => c.LastName).ToListAsync()).Order());
+        }
+
+        // A member of a null of a non-nullable type (null.Length) compares as a null, lifted: > false, negated true.
+        Assert.Equal(["Doe", "Roe", "Zed"], (await context.Contacts.Where(c => (c.AccountId == null ? null : "abc").Length > 2)
+            .Select(c => c.LastName).ToListAsync()).Order());
+        Assert.Equal(["Lee"], await context.Contacts.Where(c => !((c.AccountId == null ? null : "abc").Length > 2))
+            .Select(c => c.LastName).ToListAsync());
+
+        // A Nullable<T>'s methods work on a null, as in .NET: they aren't propagated.
+        Assert.Equal(["Doe", "Roe"], (await context.Contacts.Where(c => (c.AccountId == "001A" ? (int?)null : 5).Equals(null))
+            .Select(c => c.LastName).ToListAsync()).Order());
+        Assert.Equal(["Doe", "Roe"], (await context.Contacts.Where(c => (c.AccountId == "001A" ? (int?)null : 5).ToString() == "")
+            .Select(c => c.LastName).ToListAsync()).Order());
 
         // Negated, the null branch is true, as NOT of a null text field's LIKE is in Salesforce.
         var negated = context.Contacts.Where(c => !(c.AccountId == "001A" ? null : c.LastName).EndsWith("e"));

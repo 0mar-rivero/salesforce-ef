@@ -45,12 +45,20 @@ public static class ParameterValueExpression
         public bool HasParameter => Found.Count > 0;
         public List<QueryParameterExpression> Found { get; } = [];
 
+        // Variables of a block in the value (a value read once to check it for null), not rows of the query.
+        private readonly HashSet<ParameterExpression> _variables = [];
+
         public override Expression? Visit(Expression? node)
         {
             switch (node)
             {
                 case QueryParameterExpression parameter:
                     Found.Add(parameter);
+                    return node;
+                case BlockExpression block:
+                    _variables.UnionWith(block.Variables);
+                    return base.Visit(node);
+                case ParameterExpression variable when _variables.Contains(variable):
                     return node;
                 // Lambda parameters and EF Core's query nodes (shapers, query roots) reference rows of the query.
                 case ParameterExpression or LambdaExpression:
