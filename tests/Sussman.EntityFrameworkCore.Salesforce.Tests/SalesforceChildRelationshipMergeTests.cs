@@ -1,4 +1,6 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Testing;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
@@ -16,8 +18,10 @@ public class SalesforceChildRelationshipMergeTests
     {
         _org.Add("Account", new Dictionary<string, object?> { ["Id"] = "001A", ["Name"] = "Acme" });
         _org.Add("Account", new Dictionary<string, object?> { ["Id"] = "001B", ["Name"] = "Beta" });
-        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = "001A" });
+        var doe = _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = "001A" });
         _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Roe", ["AccountId"] = "001A" });
+        _org.Add("Case", new Dictionary<string, object?> { ["Subject"] = "Broken", ["ContactId"] = doe });
+        _org.Add("Case", new Dictionary<string, object?> { ["Subject"] = "Late", ["ContactId"] = doe });
     }
 
     private CrmContext CreateContext() => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org).Options);
@@ -107,7 +111,7 @@ public class SalesforceChildRelationshipMergeTests
             .Select(a => new { Accounts = a.Contacts.Select(c => a).ToList() })
             .ToQueryString());
 
-        Assert.Contains("selects only the children's fields, so its rows can't project the parent", error.Message);
+        Assert.Contains("selects only the children's fields, so its rows can't project an enclosing query's records or fields", error.Message);
     }
 
     [Fact]
@@ -120,7 +124,83 @@ public class SalesforceChildRelationshipMergeTests
             .Select(a => new { Contacts = a.Contacts.Select(c => new { c.LastName, a.Name }).ToList() })
             .ToQueryString());
 
-        Assert.Contains("selects only the children's fields, so its rows can't project the parent", error.Message);
+        Assert.Contains("selects only the children's fields, so its rows can't project an enclosing query's records or fields", error.Message);
+    }
+
+    [Fact]
+    public async Task Grandchildren_read_twice_through_merged_children_are_one_subquery()
+    {
+        await using var context = CreateContext();
+
+        // Both reads of Contacts select Cases: merged, the contacts' subquery had (SELECT ... FROM Cases) twice.
+        var query = context.Accounts.Include(a => a.Contacts).ThenInclude(c => c.Cases).OrderBy(a => a.Name)
+            .Select(a => new { Account = a, CaseCounts = a.Contacts.Select(c => c.Cases.Count()).ToList() });
+
+        Assert.Equal(
+            "SELECT Id, Name, (SELECT Id, AccountId, LastName, (SELECT Id, ContactId, Subject FROM Cases) FROM Contacts) FROM Account ORDER BY Name ASC",
+            query.ToQueryString());
+        var rows = await query.ToListAsync();
+        Assert.Equal([2, 0], rows[0].Account.Contacts.OrderBy(c => c.LastName).Select(c => c.Cases.Count));
+        Assert.Equal([0, 2], rows[0].CaseCounts.Order());
+        Assert.Empty(rows[1].CaseCounts);
+    }
+
+    [Fact]
+    public void Grandchildren_projecting_a_grandparent_field_fail_translation()
+    {
+        using var context = CreateContext();
+
+        // a.Name was read from the case row.
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => a.Contacts.Select(c => c.Cases.Select(x => new { x.Subject, a.Name }).ToList()).ToList())
+            .ToQueryString());
+
+        Assert.Contains("can't project an enclosing query's records or fields", error.Message);
+    }
+
+    [Fact]
+    public void Children_read_twice_with_one_variable_are_one_subquery()
+    {
+        using var context = CreateContext();
+        var name = "Doe";
+
+        var soql = context.Accounts
+            .Select(a => new { Count = a.Contacts.Count(c => c.LastName == name), Names = a.Contacts.Where(c => c.LastName == name).Select(c => c.LastName).ToList() })
+            .ToQueryString();
+
+        Assert.Equal(1, soql.Split("FROM Contacts").Length - 1);
+    }
+
+    [Fact]
+    public void Children_read_twice_with_two_variables_say_to_use_one()
+    {
+        using var context = CreateContext();
+        var first = "Doe";
+        var second = "Doe";
+
+        // The values are only known when the query runs, so the filters are compared with the variables' names.
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => new { One = a.Contacts.Count(c => c.LastName == first), Two = a.Contacts.Count(c => c.LastName == second) })
+            .ToQueryString());
+
+        Assert.Contains("differ only in the variables they use, which are compared by name, not value: use one variable for both", error.Message);
+    }
+
+    [Fact]
+    public void A_parameter_is_unbound_outside_the_lambda_that_declares_it()
+    {
+        var x = Expression.Parameter(typeof(int), "x");
+        var inner = Expression.Lambda<Func<int, int>>(x, x);
+
+        // (k, g) => new { f = (x => x), y = x }: the second x is outside its lambda.
+        var k = Expression.Parameter(typeof(int), "k");
+        var g = Expression.Parameter(typeof(int), "g");
+        var body = Expression.New(
+            typeof(Tuple<Func<int, int>, int>).GetConstructors()[0], inner, x);
+
+        Assert.True(SalesforceQueryableMethodTranslatingExpressionVisitor.UnboundParameterFinder.HasUnbound(Expression.Lambda(body, k, g)));
+        Assert.False(SalesforceQueryableMethodTranslatingExpressionVisitor.UnboundParameterFinder.HasUnbound(
+            Expression.Lambda(Expression.New(typeof(Tuple<Func<int, int>, int>).GetConstructors()[0], inner, k), k, g)));
     }
 
     [Fact]
@@ -142,6 +222,7 @@ public class SalesforceChildRelationshipMergeTests
     {
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<Contact> Contacts => Set<Contact>();
+        public DbSet<Case> Cases => Set<Case>();
     }
 
     private class Account
@@ -157,5 +238,14 @@ public class SalesforceChildRelationshipMergeTests
         public string? LastName { get; set; }
         public string? AccountId { get; set; }
         public Account? Account { get; set; }
+        public List<Case> Cases { get; set; } = [];
+    }
+
+    private class Case
+    {
+        public string Id { get; set; } = null!;
+        public string? Subject { get; set; }
+        public string? ContactId { get; set; }
+        public Contact? Contact { get; set; }
     }
 }
