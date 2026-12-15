@@ -73,7 +73,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         }
 
         private IEnumerable<Record> Filter(IEnumerable<Record> rows, SoqlExpression soql)
-            => soql.Predicate == null ? rows : rows.Where(r => Test(soql.Predicate, soql, r, null));
+            => soql.Predicate == null ? rows : rows.Where(r => Test(soql.Predicate, soql, r, null) == true);
 
         private List<JsonElement> Shape(SoqlExpression soql, List<Record> rows)
         {
@@ -98,7 +98,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
             {
                 var groups = soql.GroupBy.Count == 0 ? [rows] : Groups(soql, rows);
                 var results = groups
-                    .Where(g => soql.Having == null || Test(soql.Having, soql, g.FirstOrDefault(), g))
+                    .Where(g => soql.Having == null || Test(soql.Having, soql, g.FirstOrDefault(), g) == true)
                     .Select(g => (Row: g.FirstOrDefault(), Group: (List<Record>?)g))
                     .ToList();
                 return Page(Order(results, soql), soql).Select(r => Serialize(soql, r.Row, r.Group)).ToList();
@@ -186,18 +186,22 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
         // --- Conditions ---
 
-        private bool Test(SoqlNode node, SoqlExpression soql, Record? row, List<Record>? group)
+        // As in Salesforce (verified against an org), three-valued: a range comparison (<, >, ...) of a null number, date,
+        // date/time or time is unknown (null), and so are NOT of it and AND / OR as in SQL; text ranges and equality are
+        // true or false. Only rows that test true are kept.
+        private bool? Test(SoqlNode node, SoqlExpression soql, Record? row, List<Record>? group)
             => node switch
             {
                 SoqlBool b => b.Value,
                 SoqlBoolParameter p => parameters.GetValueOrDefault(p.Parameter.Name) is true,
                 SoqlBoolValue v => SalesforceQuerySqlGenerator.ResolveValue(new SoqlValue(v.Value, null), parameters) is true,
-                SoqlBinary { Operator: "AND" } and => Test(and.Left, soql, row, group) && Test(and.Right, soql, row, group),
-                SoqlBinary { Operator: "OR" } or => Test(or.Left, soql, row, group) || Test(or.Right, soql, row, group),
+                SoqlBinary { Operator: "AND" } and => And(Test(and.Left, soql, row, group), Test(and.Right, soql, row, group)),
+                SoqlBinary { Operator: "OR" } or => Or(Test(or.Left, soql, row, group), Test(or.Right, soql, row, group)),
                 SoqlNot not => !Test(not.Operand, soql, row, group),
                 SoqlBinary { Left: SoqlField field, Right: SoqlDateLiteral literal } dated
                     => DateCompare(dated.Operator, Value(field, soql, row, group), Literal(literal)),
-                SoqlBinary { Left: SoqlField field } comparison => Compare(comparison.Operator, Value(field, soql, row, group), Operand(comparison.Right)),
+                SoqlBinary { Left: SoqlField field } comparison
+                    => Compare(comparison.Operator, Value(field, soql, row, group), Operand(comparison.Right), IsText(field, comparison.Right)),
                 SoqlLike like => Like(like, Value(like.Field, soql, row, group)),
                 SoqlIn @in => In(Value(@in.Field, soql, row, group), @in.Values.Select(v => Normalize(SalesforceQuerySqlGenerator.ResolveValue(v, parameters)))),
                 SoqlInParameter inParameter => In(Value(inParameter.Field, soql, row, group),
@@ -229,7 +233,19 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 _ => value
             };
 
-        private static bool Compare(string op, object? left, object? right)
+        private static bool? And(bool? left, bool? right)
+            => left == false || right == false ? false : left == null || right == null ? null : true;
+
+        private static bool? Or(bool? left, bool? right)
+            => left == true || right == true ? true : left == null || right == null ? null : false;
+
+        /// <summary>A comparison of text (or a picklist), whose ranges put a null first instead of being unknown.</summary>
+        private bool IsText(SoqlField field, SoqlNode value)
+            => (Nullable.GetUnderlyingType(field.ProviderClrType) ?? field.ProviderClrType) is var type
+               && (type == typeof(string) || type.IsEnum || type == typeof(char) || type == typeof(Guid)
+                   || (value is SoqlValue soqlValue && Operand(soqlValue) is string));
+
+        private static bool? Compare(string op, object? left, object? right, bool isText)
         {
             if (op is "=" or "!=")
             {
@@ -238,7 +254,21 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
             if (left == null || right == null)
             {
-                return false;
+                if (!isText)
+                {
+                    return null;
+                }
+
+                // Text sorts a null first (checked in an org: Name < 'M' has the records without a name).
+                var nullComparison = left == null ? right == null ? 0 : -1 : 1;
+                return op switch
+                {
+                    "<" => nullComparison < 0,
+                    "<=" => nullComparison <= 0,
+                    ">" => nullComparison > 0,
+                    ">=" => nullComparison >= 0,
+                    _ => throw new NotSupportedException($"The in-memory org can't evaluate the operator '{op}'.")
+                };
             }
 
             var comparison = CompareValues(left, right);
@@ -301,7 +331,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         }
 
         // Type = T AND filter, or (for a filter a null satisfies) Type != T OR filter.
-        private bool Polymorphic(SoqlPolymorphicComparison comparison, SoqlExpression soql, Record? row, List<Record>? group)
+        private bool? Polymorphic(SoqlPolymorphicComparison comparison, SoqlExpression soql, Record? row, List<Record>? group)
         {
             var parent = row == null ? null : Follow(row, comparison.Path.Split('.'), soql.EntityType.Model);
             var matches = comparison.RecordTypes != null
@@ -309,7 +339,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 : parent != null && string.Equals(parent.ObjectName, comparison.Type, StringComparison.OrdinalIgnoreCase);
             return matches
                 ? Test(comparison.Comparison, soql, row, group)
-                : Compare(comparison.Comparison.Operator, null, Operand(comparison.Value));
+                : Compare(comparison.Comparison.Operator, null, Operand(comparison.Value), IsText((SoqlField)comparison.Comparison.Left, comparison.Value));
         }
 
         // --- Date literals: TODAY, THIS_MONTH, LAST_N_DAYS:30, ... (UTC, from the org's clock) ---
@@ -352,11 +382,12 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
             };
         }
 
-        private static bool DateCompare(string op, object? value, (DateTime Start, DateTime End) range)
+        private static bool? DateCompare(string op, object? value, (DateTime Start, DateTime End) range)
         {
             if (value == null)
             {
-                return op == "!=";
+                // As in Salesforce (checked in an org): = with a date literal is a range, unknown for a null; != has the nulls.
+                return op == "!=" ? true : null;
             }
 
             var date = Date(value) ?? throw new NotSupportedException("The in-memory org compares date literals only with dates and times.");

@@ -46,8 +46,8 @@ public class SalesforceConditionTests
         Assert.Equal(["Bob"], await Names(isTrue));
 
         var isFalse = context.Contacts.Where(c => (c.NumberOfReports > 5) == false);
-        Assert.EndsWith("WHERE (NOT (NumberOfReports > 5))", isFalse.ToQueryString());
-        // A null NumberOfReports isn't > 5, as in LINQ.
+        Assert.EndsWith("WHERE ((NumberOfReports <= 5) OR (NumberOfReports = null))", isFalse.ToQueryString());
+        // A null NumberOfReports isn't > 5, as in LINQ (Salesforce's NOT (NumberOfReports > 5) would leave it out).
         Assert.Equal(["Cid"], await Names(isFalse));
     }
 
@@ -58,11 +58,11 @@ public class SalesforceConditionTests
         await using var context = CreateContext();
 
         var same = context.Contacts.Where(c => c.DoNotCall == (c.NumberOfReports > 5));
-        Assert.EndsWith("WHERE (((DoNotCall = TRUE) AND (NumberOfReports > 5)) OR ((DoNotCall = FALSE) AND (NOT (NumberOfReports > 5))))", same.ToQueryString());
+        Assert.EndsWith("WHERE (((DoNotCall = TRUE) AND (NumberOfReports > 5)) OR ((DoNotCall = FALSE) AND ((NumberOfReports <= 5) OR (NumberOfReports = null))))", same.ToQueryString());
         Assert.Equal(["Ann", "Cid"], await Names(same));
 
         var different = context.Contacts.Where(c => !c.DoNotCall != (c.NumberOfReports > 5));
-        Assert.EndsWith("WHERE (((DoNotCall = FALSE) AND (NOT (NumberOfReports > 5))) OR ((DoNotCall = TRUE) AND (NumberOfReports > 5)))", different.ToQueryString());
+        Assert.EndsWith("WHERE (((DoNotCall = FALSE) AND ((NumberOfReports <= 5) OR (NumberOfReports = null))) OR ((DoNotCall = TRUE) AND (NumberOfReports > 5)))", different.ToQueryString());
         Assert.Equal(["Ann", "Cid"], await Names(different));
 
         // Two checkboxes: SOQL can't compare fields, but can say "both true or both false".
@@ -89,12 +89,12 @@ public class SalesforceConditionTests
 
         var conditional = context.Contacts.Where(c => c.NumberOfReports >= 5 ? c.DoNotCall : c.HasOptedOutOfEmail);
         Assert.EndsWith(
-            "WHERE (((NumberOfReports >= 5) AND (DoNotCall = TRUE)) OR ((NOT (NumberOfReports >= 5)) AND (HasOptedOutOfEmail = TRUE)))",
+            "WHERE (((NumberOfReports >= 5) AND (DoNotCall = TRUE)) OR (((NumberOfReports < 5) OR (NumberOfReports = null)) AND (HasOptedOutOfEmail = TRUE)))",
             conditional.ToQueryString());
         Assert.Equal(["Ann"], await Names(conditional));
 
-        // Constant branches fold away; !(...) of NOT (...) is the condition itself.
-        Assert.EndsWith("WHERE (NOT (NumberOfReports >= 5))", context.Contacts.Where(c => c.NumberOfReports >= 5 ? false : true).ToQueryString());
+        // Constant branches fold away; !(...) of the negation is the condition itself.
+        Assert.EndsWith("WHERE ((NumberOfReports < 5) OR (NumberOfReports = null))", context.Contacts.Where(c => c.NumberOfReports >= 5 ? false : true).ToQueryString());
         Assert.EndsWith("WHERE (NumberOfReports >= 5)", context.Contacts.Where(c => !(c.NumberOfReports >= 5 ? false : true)).ToQueryString());
         Assert.EndsWith("WHERE (Id = null)", context.Contacts.Where(c => c is Contact ? false : true).ToQueryString());
 

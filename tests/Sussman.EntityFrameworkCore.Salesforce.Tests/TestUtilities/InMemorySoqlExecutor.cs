@@ -111,7 +111,7 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
                     : rows.GroupBy(r => new GroupKey(soql.GroupBy.Select(f => Value(f, r)).ToArray())).Select(g => g.ToList()).ToList();
 
                 var results = groups
-                    .Where(g => soql.Having == null || Test(soql.Having, g[0], g))
+                    .Where(g => soql.Having == null || Test(soql.Having, g[0], g) == true)
                     .Select(g => (Group: g, Row: g.Count > 0 ? g[0] : null))
                     .ToList();
                 results = Order(results, soql.Orderings, r => r.Row, r => r.Group).ToList();
@@ -128,18 +128,22 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
         }
 
         public IEnumerable<object> Filter(IEnumerable<object> rows, SoqlNode? predicate)
-            => predicate == null ? rows : rows.Where(r => Test(predicate, r, null));
+            => predicate == null ? rows : rows.Where(r => Test(predicate, r, null) == true);
 
-        public bool Test(SoqlNode node, object? row, List<object>? group)
+        // As in Salesforce (verified against an org), three-valued: a range comparison of a null number, date, date/time or
+        // time is unknown (null), and so are NOT of it and AND / OR as in SQL; text ranges (a null first) and equality are
+        // true or false. Only rows that test true are kept.
+        public bool? Test(SoqlNode node, object? row, List<object>? group)
             => node switch
             {
                 SoqlBool b => b.Value,
                 SoqlBoolParameter p => parameters[p.Parameter.Name] is true,
                 SoqlBoolValue v => SalesforceQuerySqlGenerator.ResolveValue(new SoqlValue(v.Value, null), parameters) is true,
-                SoqlBinary { Operator: "AND" } and => Test(and.Left, row, group) && Test(and.Right, row, group),
-                SoqlBinary { Operator: "OR" } or => Test(or.Left, row, group) || Test(or.Right, row, group),
+                SoqlBinary { Operator: "AND" } and => And(Test(and.Left, row, group), Test(and.Right, row, group)),
+                SoqlBinary { Operator: "OR" } or => Or(Test(or.Left, row, group), Test(or.Right, row, group)),
                 SoqlNot not => !Test(not.Operand, row, group),
-                SoqlBinary comparison => Compare(comparison.Operator, Value((SoqlField)comparison.Left, row, group), Operand(comparison.Right)),
+                SoqlBinary comparison => Compare(comparison.Operator, Value((SoqlField)comparison.Left, row, group), Operand(comparison.Right),
+                    IsText((SoqlField)comparison.Left, comparison.Right)),
                 SoqlLike like => Like(like, Value(like.Field, row, group)),
                 SoqlIn @in => In(Value(@in.Field, row, group), @in.Values.Select(v => SalesforceQuerySqlGenerator.ResolveValue(v, parameters))),
                 SoqlInParameter inParameter => In(Value(inParameter.Field, row, group), SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters)),
@@ -157,17 +161,41 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
         public long Integer(System.Linq.Expressions.Expression expression)
             => Convert.ToInt64(SalesforceQuerySqlGenerator.ResolveValue(new SoqlValue(expression, null), parameters), CultureInfo.InvariantCulture);
 
-        private static bool Compare(string op, object? left, object? right)
+        private static bool? And(bool? left, bool? right)
+            => left == false || right == false ? false : left == null || right == null ? null : true;
+
+        private static bool? Or(bool? left, bool? right)
+            => left == true || right == true ? true : left == null || right == null ? null : false;
+
+        /// <summary>A comparison of text (or a picklist), whose ranges put a null first instead of being unknown.</summary>
+        private bool IsText(SoqlField field, SoqlNode value)
+            => (Nullable.GetUnderlyingType(field.ProviderClrType) ?? field.ProviderClrType) is var type
+               && (type == typeof(string) || type.IsEnum || type == typeof(char) || type == typeof(Guid) || Operand(value) is string or Enum);
+
+        private static bool? Compare(string op, object? left, object? right, bool isText)
         {
             if (op is "=" or "!=")
             {
                 return AreEqual(left, right) == (op == "=");
             }
 
-            // SOQL range comparisons with null are false.
+            // Ranges of a null number, date or date/time are unknown; text sorts a null first.
             if (left == null || right == null)
             {
-                return false;
+                if (!isText)
+                {
+                    return null;
+                }
+
+                var nullComparison = left == null ? right == null ? 0 : -1 : 1;
+                return op switch
+                {
+                    "<" => nullComparison < 0,
+                    "<=" => nullComparison <= 0,
+                    ">" => nullComparison > 0,
+                    ">=" => nullComparison >= 0,
+                    _ => throw new NotSupportedException(op)
+                };
             }
 
             var comparison = CompareValues(left, right);
