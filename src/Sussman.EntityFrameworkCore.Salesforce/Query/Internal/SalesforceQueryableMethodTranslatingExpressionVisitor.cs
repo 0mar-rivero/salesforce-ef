@@ -200,6 +200,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        if (SemiJoinProblem(soql.Predicate is { } existing && soql.GroupBy.Count == 0 ? new SoqlBinary("AND", existing, translated) : translated) is { } problem)
+        {
+            AddTranslationErrorDetails(problem);
+            return null;
+        }
+
         if (translator.Correlation is var (outer, inner))
         {
             // Correlation to an enclosing query only exists in subqueries (child relationships, semi-joins).
@@ -240,14 +246,21 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             // FromSoql: replaces the SOQL's ORDER BY.
             if (!TryGetComposableRaw(source, "An ordering",
                     (c, raw) => c is { Limit: null, Offset: null, GroupBy: null } && !raw.HasLimitOrOffset, out soql)
-                || (thenBy && soql.Orderings.Count == 0))
+                || (thenBy && soql.Orderings.Count == 0 && !soql.IsOrderedByConstant))
             {
                 return null;
             }
         }
-        else if (!TryGetComposable(source, out soql) || soql.HasLimitOrOffset || (thenBy && soql.Orderings.Count == 0))
+        else if (!TryGetComposable(source, out soql) || soql.HasLimitOrOffset || (thenBy && soql.Orderings.Count == 0 && !soql.IsOrderedByConstant))
         {
             return null;
+        }
+
+        // OrderBy(c => 3), OrderBy(c => variable): every row has the same key, so it doesn't order (EF Core's relational
+        // providers order by a constant too). The query is unordered for Last and ElementAt; a ThenBy after it orders.
+        if (ParameterValueExpression.IsQueryIndependent(keySelector.Body))
+        {
+            return thenBy ? source : source.UpdateQueryExpression(soql.WithConstantOrdering());
         }
 
         var translator = Translator(soql);
@@ -1613,6 +1626,14 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     private ShapedQueryExpression? TranslateCountCore(ShapedQueryExpression source, LambdaExpression? predicate, Type resultType)
     {
+        // COUNT() doesn't apply LIMIT/OFFSET the way LINQ does (refused below, and by a predicate's Where).
+        if (source.QueryExpression is SoqlExpression { HasLimitOrOffset: true, IsRaw: false })
+        {
+            AddTranslationErrorDetails(
+                "SOQL's COUNT() counts every matching row, whatever the LIMIT and OFFSET, so Count, Any and All can't follow Skip or Take: "
+                + "count the page on the client (ToList().Count), or filter instead of paging.");
+        }
+
         if (predicate != null)
         {
             source = TranslateWhere(source, predicate)!;
@@ -1673,7 +1694,22 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     #region Unsupported operators
 
-    protected override ShapedQueryExpression? TranslateAll(ShapedQueryExpression source, LambdaExpression predicate) => null;
+    /// <summary>
+    /// <c>context.Accounts.All(a =&gt; condition)</c>: <c>!Any(a =&gt; !condition)</c>, a count of the rows that don't match.
+    /// The negated condition is translated as a filter's, with C#'s null semantics (verified against an org: <c>NOT (x &gt; 'M')</c>
+    /// matches a null x, as <c>!(x &gt; "M")</c> does).
+    /// </summary>
+    protected override ShapedQueryExpression? TranslateAll(ShapedQueryExpression source, LambdaExpression predicate)
+    {
+        // In a filter (a.Contacts.All(...)), All is a semi-join, translated with the filter.
+        if (_isSubquery)
+        {
+            return null;
+        }
+
+        var any = TranslateAny(source, Expression.Lambda(Expression.Not(predicate.Body), predicate.Parameters));
+        return any?.UpdateShaperExpression(Expression.Not(any.ShaperExpression));
+    }
     protected override ShapedQueryExpression? TranslateCast(ShapedQueryExpression source, Type castType) => null;
     protected override ShapedQueryExpression? TranslateConcat(ShapedQueryExpression source1, ShapedQueryExpression source2)
         => NoSetOperations("Concat");
@@ -1759,6 +1795,35 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
         var reversed = soql.WithOrderings(soql.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList());
         return TranslateSingleResult(source.UpdateQueryExpression(reversed), predicate, returnType, returnDefaultOnEmpty, limit: 1);
+    }
+
+    /// <summary>
+    /// Why Salesforce would reject a filter's semi-joins (verified against an org): more than two, or one under OR or NOT
+    /// (only top-level conditions joined with AND can be subqueries).
+    /// </summary>
+    private static string? SemiJoinProblem(SoqlNode predicate)
+    {
+        const string Subquery = "a subquery (Any(), All(), or Contains over a query of another object)";
+        if (SemiJoins(predicate) > 2)
+        {
+            return $"SOQL allows at most two semi-joins in a filter, and this one has {SemiJoins(predicate)} (each {Subquery} is one): "
+                   + "filter by some of them in another query, or on the client.";
+        }
+
+        return Nested(predicate, nested: false)
+            ? $"SOQL doesn't allow {Subquery} inside OR or a negated condition (NOT (... && ...)): keep each subquery a condition of its own, "
+              + "joined to the rest with &&, or filter on the client."
+            : null;
+
+        static bool Nested(SoqlNode node, bool nested)
+            => node switch
+            {
+                SoqlSemiJoin => nested,
+                SoqlBinary { Operator: "AND" } and => Nested(and.Left, nested) || Nested(and.Right, nested),
+                SoqlBinary binary => Nested(binary.Left, true) || Nested(binary.Right, true),
+                SoqlNot not => Nested(not.Operand, true),
+                _ => false
+            };
     }
 
     private static int SemiJoins(SoqlNode node)

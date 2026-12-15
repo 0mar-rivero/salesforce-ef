@@ -18,6 +18,136 @@ public class SalesforceLinqGapsTests
         _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Roe", ["AccountId"] = acme });
         _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Zed", ["AccountId"] = other });
         _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = null });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Lonely" });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Big", ["AccountId"] = other });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Orphan" });
+    }
+
+    [Fact]
+    public async Task Contains_over_a_query_of_another_object_is_a_semi_join()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        var with = context.Accounts.Where(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id)).OrderBy(a => a.Name);
+        Assert.Equal("SELECT Id, Name FROM Account WHERE Id IN (SELECT AccountId FROM Contact) ORDER BY Name ASC", with.ToQueryString());
+        Assert.Equal(["Acme", "Other"], (await with.ToListAsync()).Select(a => a.Name));
+
+        var without = context.Accounts.Where(a => !context.Contacts.Where(c => c.LastName != "Zed").Select(c => c.AccountId).Contains(a.Id)).OrderBy(a => a.Name);
+        Assert.Equal("SELECT Id, Name FROM Account WHERE Id NOT IN (SELECT AccountId FROM Contact WHERE (LastName != 'Zed')) ORDER BY Name ASC",
+            without.ToQueryString());
+        Assert.Equal(["Lonely", "Other"], (await without.ToListAsync()).Select(a => a.Name));
+
+        // A lookup tested against another object's Ids; the order and Distinct of the inner query don't matter.
+        var contacts = context.Contacts
+            .Where(c => context.Accounts.Where(a => a.Name == "Acme").Select(a => a.Id).Distinct().Contains(c.AccountId!))
+            .OrderBy(c => c.LastName);
+        Assert.Equal("SELECT Id, AccountId, LastName FROM Contact WHERE AccountId IN (SELECT Id FROM Account WHERE (Name = 'Acme')) ORDER BY LastName ASC",
+            contacts.ToQueryString());
+        Assert.Equal(["Doe", "Roe"], (await contacts.ToListAsync()).Select(c => c.LastName));
+        Assert.EndsWith("WHERE AccountId IN (SELECT Id FROM Account)",
+            context.Contacts.Where(c => context.Accounts.OrderBy(a => a.Name).Select(a => a.Id).Contains(c.AccountId!)).ToQueryString());
+
+        // Two lookups that may both be null: with the inner query's nulls excluded, LINQ and SOQL agree.
+        var sameAccount = context.Contacts.Where(c => context.Opportunities.Where(o => o.AccountId != null).Select(o => o.AccountId).Contains(c.AccountId));
+        Assert.EndsWith("WHERE AccountId IN (SELECT AccountId FROM Opportunity WHERE (AccountId != null))", sameAccount.ToQueryString());
+        Assert.Equal(["Zed"], (await sameAccount.ToListAsync()).Select(c => c.LastName));
+        Assert.Equal([null, "Doe", "Roe"],
+            (await context.Contacts.Where(c => !context.Opportunities.Where(o => o.AccountId != null).Select(o => o.AccountId).Contains(c.AccountId))
+                .ToListAsync()).Select(c => c.LastName).OrderBy(n => n));
+
+        // Combined with other conditions and with Any (two semi-joins): Salesforce takes semi-joins only at the WHERE's top
+        // level, not in a group of conditions in parentheses.
+        var combined = context.Accounts
+            .Where(a => a.Name != "Acme" && context.Contacts.Select(c => c.AccountId).Contains(a.Id) && a.Contacts.Any(c => c.LastName == "Zed"))
+            .Where(a => a.Name != "Lonely")
+            .Select(a => a.Name);
+        Assert.Equal("SELECT Name FROM Account WHERE (Name != 'Acme') AND Id IN (SELECT AccountId FROM Contact) "
+                     + "AND Id IN (SELECT AccountId FROM Contact WHERE (LastName = 'Zed')) AND (Name != 'Lonely')", combined.ToQueryString());
+        Assert.Equal(["Other"], await combined.ToListAsync());
+    }
+
+    [Fact]
+    public void Contains_over_a_query_refuses_what_Salesforce_would()
+    {
+        Seed();
+        using var context = CreateContext();
+
+        string Error(Func<object> query) => Assert.Throws<InvalidOperationException>(query).Message;
+
+        Assert.Contains("can't query the same object", Error(() => context.Accounts.Where(a => context.Accounts.Select(p => p.Id).Contains(a.Id)).ToList()));
+        Assert.Contains("SOQL doesn't allow LIMIT or OFFSET in it", Error(() => context.Accounts.Where(a => context.Contacts.Select(c => c.AccountId).Take(5).Contains(a.Id)).ToList()));
+        Assert.Contains("isn't the key or a foreign key", Error(() => context.Accounts.Where(a => context.Contacts.Select(c => c.LastName).Contains(a.Name)).ToList()));
+        Assert.Contains("don't point to the same object", Error(() => context.Accounts.Where(a => context.Contacts.Select(c => c.Id).Contains(a.Id)).ToList()));
+        Assert.Contains("must select one field of Opportunity itself", Error(() => context.Contacts.Where(c => context.Opportunities.Select(o => o.Account!.Name).Contains(c.AccountId)).ToList()));
+        Assert.Contains("LINQ matches a null to a null", Error(() => context.Contacts.Where(c => context.Opportunities.Select(o => o.AccountId).Contains(c.AccountId)).ToList()));
+        Assert.Contains("doesn't nest semi-joins", Error(() => context.Accounts
+            .Where(a => context.Contacts.Where(c => context.Opportunities.Where(o => o.AccountId != null).Select(o => o.AccountId).Contains(c.AccountId)).Select(c => c.AccountId).Contains(a.Id))
+            .ToList()));
+
+        // Not nested in another semi-join (Any or All over a query), nor paged inside one.
+        Assert.Contains("SOQL doesn't nest semi-joins", Error(() => context.Accounts
+            .Where(a => a.Contacts.Any(c => context.Opportunities.Where(o => o.AccountId != null).Select(o => o.AccountId).Contains(c.AccountId)))
+            .ToList()));
+        Assert.Contains("SOQL doesn't nest semi-joins", Error(() => context.Accounts
+            .Where(a => a.Contacts.All(c => !context.Opportunities.Where(o => o.AccountId != null).Select(o => o.AccountId).Contains(c.AccountId)))
+            .ToList()));
+        Assert.Contains("SOQL doesn't nest semi-joins", Error(() => context.Contacts
+            .Where(c => context.Accounts.Any(a => a.Id == c.AccountId && a.Contacts.Any(o => o.LastName == "Doe")))
+            .ToList()));
+        Assert.Contains("can't page", Error(() => context.Accounts.Where(a => a.Contacts.Take(2).Any()).ToList()));
+
+        // Salesforce's rules for any subquery in a filter: not under OR or NOT, at most two.
+        Assert.Contains("inside OR or a negated condition", Error(() => context.Accounts.Where(a => a.Name == "x" || context.Contacts.Select(c => c.AccountId).Contains(a.Id)).ToList()));
+        Assert.Contains("inside OR or a negated condition", Error(() => context.Accounts.Where(a => !(a.Name == "x" && a.Contacts.Any())).ToList()));
+        Assert.Contains("at most two semi-joins", Error(() => context.Accounts
+            .Where(a => a.Contacts.Any(c => c.LastName == "Doe") && a.Contacts.Any(c => c.LastName == "Roe"))
+            .Where(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id))
+            .ToList()));
+    }
+
+    [Fact]
+    public async Task All_is_the_negation_of_Any()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        Assert.True(await context.Contacts.AllAsync(c => c.LastName != "Nobody"));
+        Assert.False(await context.Contacts.AllAsync(c => c.LastName != "Doe"));
+        // As in C#: a null LastName isn't "D...", so it fails the condition.
+        Assert.False(await context.Contacts.Where(c => c.LastName != "Zed" && c.LastName != "Roe").AllAsync(c => c.LastName!.StartsWith("D")));
+        Assert.True(await context.Contacts.Where(c => c.LastName != null && c.LastName != "Zed").AllAsync(c => c.LastName!.EndsWith("oe")));
+        // A null LastName is != "Doe".
+        Assert.True(context.Contacts.Where(c => c.LastName == null).All(c => c.LastName != "Doe"));
+        Assert.True(await context.Contacts.Where(c => c.LastName == "Nobody").AllAsync(c => c.LastName == "Doe"));
+
+        // In a filter: Id NOT IN (SELECT AccountId FROM Contact WHERE NOT ...).
+        var allDoes = context.Accounts.Where(a => a.Contacts.All(c => c.LastName == "Doe" || c.LastName == "Roe")).OrderBy(a => a.Name);
+        Assert.Equal("SELECT Id, Name FROM Account WHERE Id NOT IN (SELECT AccountId FROM Contact WHERE (NOT ((LastName = 'Doe') OR (LastName = 'Roe')))) ORDER BY Name ASC",
+            allDoes.ToQueryString());
+        Assert.Equal(["Acme", "Lonely"], (await allDoes.ToListAsync()).Select(a => a.Name));
+
+        Assert.Contains("can't follow Skip or Take", Assert.Throws<InvalidOperationException>(() => context.Contacts.Take(2).All(c => c.LastName != null)).Message);
+    }
+
+    [Fact]
+    public async Task OrderBy_a_constant_or_a_variable_doesn_t_order()
+    {
+        Seed();
+        await using var context = CreateContext();
+        var key = 3;
+
+        Assert.Equal("SELECT Id, AccountId, LastName FROM Contact", context.Contacts.OrderBy(c => 3).ToQueryString());
+        Assert.Equal("SELECT Id, AccountId, LastName FROM Contact", context.Contacts.OrderBy(c => c.LastName).OrderByDescending(c => key).ToQueryString());
+        Assert.Equal("SELECT Id, AccountId, LastName FROM Contact ORDER BY LastName ASC", context.Contacts.OrderBy(c => key).ThenBy(c => c.LastName).ToQueryString());
+        Assert.Equal("SELECT Id, AccountId, LastName FROM Contact ORDER BY LastName DESC", context.Contacts.OrderByDescending(c => c.LastName).ThenBy(c => 1).ToQueryString());
+        Assert.Equal(4, (await context.Contacts.OrderBy(c => 3).ToListAsync()).Count);
+        Assert.Equal(["Zed", "Roe", "Doe", null], (await context.Contacts.OrderBy(c => key).ThenByDescending(c => c.LastName).ToListAsync()).Select(c => c.LastName));
+
+        // The rows still have no order for Last and ElementAt.
+        Assert.Contains("Last needs an order", Assert.Throws<InvalidOperationException>(() => context.Contacts.OrderBy(c => 3).Last()).Message);
+        Assert.Contains("ElementAt needs an order", Assert.Throws<InvalidOperationException>(() => context.Contacts.OrderBy(c => key).ThenBy(c => 1).ElementAt(1)).Message);
+        Assert.Equal("Zed", (await context.Contacts.OrderBy(c => 3).ThenBy(c => c.LastName).LastAsync()).LastName);
     }
 
     [Fact]
@@ -98,6 +228,15 @@ public class SalesforceLinqGapsTests
     {
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<Contact> Contacts => Set<Contact>();
+        public DbSet<Opportunity> Opportunities => Set<Opportunity>();
+    }
+
+    private class Opportunity
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? AccountId { get; set; }
+        public Account? Account { get; set; }
     }
 
     private class Account

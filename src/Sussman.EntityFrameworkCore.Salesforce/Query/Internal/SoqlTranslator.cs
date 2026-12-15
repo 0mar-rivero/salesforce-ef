@@ -1123,6 +1123,17 @@ public class SoqlTranslator(
             return TranslateSemiJoin(call.Arguments[0], call.Arguments.Count == 2 ? call.Arguments[1] : null);
         }
 
+        // a.Contacts.All(c => ...) as !a.Contacts.Any(c => !(...)): Id NOT IN (SELECT AccountId FROM Contact WHERE NOT ...)
+        if (method.Name == nameof(Queryable.All)
+            && (method.DeclaringType == typeof(Queryable) || method.DeclaringType == typeof(Enumerable))
+            && call.Arguments.Count == 2
+            && StripQuote(call.Arguments[1]) is LambdaExpression all)
+        {
+            return TranslateSemiJoin(call.Arguments[0], Expression.Lambda(Expression.Not(all.Body), all.Parameters)) is { } any
+                ? Negate(any)
+                : null;
+        }
+
         // a.Interests.HasFlag(Interest.Golf) on a [Flags] enum multi-select picklist => Interests INCLUDES ('Golf')
         if (method.Name == nameof(Enum.HasFlag) && method.DeclaringType == typeof(Enum) && call.Object != null
             && TranslateField(call.Object) is { } flagsField && SalesforceMultiSelect.IsFlagsEnum(flagsField.ProviderClrType))
@@ -1154,6 +1165,12 @@ public class SoqlTranslator(
 
             if (collection != null && item != null && TranslateField(item) is { IsPlainField: true } inField)
             {
+                // context.Contacts.Select(c => c.AccountId).Contains(a.Id) => Id IN (SELECT AccountId FROM Contact)
+                if (IsQuery(StripSpanConversion(collection)))
+                {
+                    return TranslateContainsSemiJoin(inField, StripSpanConversion(collection));
+                }
+
                 return TranslateIn(inField, StripSpanConversion(collection)) is { } @in
                     ? Polymorphic(inField, @in, nullMatches: false)
                     : null;
@@ -1355,9 +1372,142 @@ public class SoqlTranslator(
             return null;
         }
 
+        // As Salesforce takes a semi-join (verified against an org): not paged, and with no semi-join of its own.
+        if (child.HasLimitOrOffset)
+        {
+            reportError?.Invoke("Any() and All() over a query in a filter become a semi-join (Id IN (SELECT ...)), which SOQL can't page: remove Take and Skip from the subquery.");
+            return null;
+        }
+
+        if (child.Predicate != null && HasSemiJoin(child.Predicate))
+        {
+            reportError?.Invoke("SOQL doesn't nest semi-joins: the condition of Any() or All() over a query in a filter can't use another subquery "
+                                + "(Any(), All(), or Contains over a query of another object). Filter by one of them, and the other in a separate query or on the client.");
+            return null;
+        }
+
         // The subquery selects only the correlated field: Id IN (SELECT AccountId FROM Contact WHERE ...)
         return new SoqlSemiJoin(outer, child.WithProjection([inner], []), Negated: false);
     }
+
+    /// <summary>A query of an object (<c>context.Contacts.Select(c =&gt; c.AccountId)</c>), not a list of values.</summary>
+    private static bool IsQuery(Expression expression)
+    {
+        while (expression is MethodCallExpression { Arguments.Count: > 0 } call
+               && (call.Method.DeclaringType == typeof(Queryable) || call.Method.DeclaringType == typeof(Enumerable)))
+        {
+            expression = call.Arguments[0];
+        }
+
+        return expression is EntityQueryRootExpression;
+    }
+
+    // Objects Salesforce doesn't allow in a semi-join's inner query (verified against an org for Task).
+    private static readonly HashSet<string> NoSemiJoinObjects = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ActivityHistory", "Attachment", "Event", "EventAttendee", "Note", "OpenActivity", "Task"
+    };
+
+    /// <summary>
+    /// <c>context.Contacts.Select(c =&gt; c.AccountId).Contains(a.Id)</c>: the semi-join <c>Id IN (SELECT AccountId FROM
+    /// Contact)</c>, as Salesforce allows it (verified against an org): Id or lookup fields of the two objects themselves,
+    /// pointing to the same object, the inner query on another object, without ORDER BY, LIMIT or its own semi-joins.
+    /// </summary>
+    private SoqlNode? TranslateContainsSemiJoin(SoqlField outer, Expression source)
+    {
+        var subquery = translateSubquery?.Invoke(source);
+        if (subquery is not { QueryExpression: SoqlExpression child })
+        {
+            reportError?.Invoke("Contains over a query of another object becomes a semi-join (Id IN (SELECT ...)), but its query can't be translated.");
+            return null;
+        }
+
+        // Distinct (or GroupBy(x).Select(g => g.Key)) doesn't change which values the query has.
+        if (child is { GroupBy.Count: 1, Having: null, GroupByModifier: null, HasLimitOrOffset: false, IsCount: false }
+            && child.Projection.All(f => !f.IsAggregate))
+        {
+            child = child.WithGroupBy([]).WithProjection(child.Projection.Select(f => f with { Alias = null, IsOptional = f.Name.Contains('.') }).ToList(), child.Blocks);
+            subquery = subquery.UpdateQueryExpression(child);
+        }
+
+        var inner = new SoqlTranslator(child).TranslateField(subquery.ShaperExpression);
+        var objectName = child.ObjectName;
+        string? refused = child switch
+        {
+            { IsRaw: true } or { IsSearch: true } => "its query can't be a FromSoql or Search() query",
+            { IsCount: true } or { CountsRows: true } or { IsAggregate: true } => "its query can't be grouped or aggregated",
+            { HasLimitOrOffset: true } => "SOQL doesn't allow LIMIT or OFFSET in it: remove Take and Skip from the inner query",
+            { Correlation: not null } => "its query can't read the outer row (as a navigation's collection does): use Any with a condition instead, "
+                                         + "e.g. a.Contacts.Any(c => c.LastName == x)",
+            _ when string.Equals(objectName, soql.ObjectName, StringComparison.OrdinalIgnoreCase)
+                => $"SOQL's semi-joins can't query the same object as the outer query ({objectName})",
+            _ when NoSemiJoinObjects.Contains(objectName) => $"Salesforce doesn't allow {objectName} in a semi-join's inner query",
+            _ when child.Predicate != null && HasSemiJoin(child.Predicate)
+                => "SOQL doesn't nest semi-joins: the inner query's filter can't use Any() or Contains over another query",
+            _ when inner is not { IsPlainField: true } || inner.Name.Contains('.')
+                => $"its query must select one field of {objectName} itself (an Id or a lookup), not a computed value or a parent's field",
+            _ when outer.Name.Contains('.') => $"the value tested must be a field of the queried object itself, not a parent's ('{outer.Name}')",
+            _ when !IsReference(outer) => $"SOQL's semi-joins compare Id or lookup fields, and '{outer.Name}' isn't the key or a foreign key of the model",
+            _ when !IsReference(inner) => $"SOQL's semi-joins compare Id or lookup fields, and the inner query's '{inner.Name}' isn't the key or a foreign key of the model",
+            _ when ReferencedObjects(outer) is { } left && ReferencedObjects(inner) is { } right && !left.Overlaps(right)
+                => $"'{outer.Name}' and '{inner.Name}' don't point to the same object ({string.Join("/", left)} and {string.Join("/", right)})",
+            // LINQ matches a null value to a null in the query's results; SOQL's IN doesn't.
+            _ when MayBeNull(outer) && MayBeNull(inner) && !(child.Predicate != null && FiltersOutNull(child.Predicate, inner))
+                => $"both '{outer.Name}' and the inner query's '{inner.Name}' can be null, and LINQ matches a null to a null where SOQL doesn't: "
+                   + $"exclude the nulls in the inner query (Where(x => x.{inner.Property?.Name ?? inner.Name} != null))",
+            _ => null
+        };
+        if (refused != null)
+        {
+            reportError?.Invoke($"Contains over a query of {objectName} becomes a semi-join ({outer.Name} IN (SELECT ... FROM {objectName})), but {refused}.");
+            return null;
+        }
+
+        // The order doesn't change which values the query has (and SOQL doesn't allow it in the inner query).
+        return new SoqlSemiJoin(outer, child.AsInnerQuery().WithOrderings([]).WithProjection([inner! with { Alias = null }], []), Negated: false);
+    }
+
+    private static bool HasSemiJoin(SoqlNode node)
+        => node switch
+        {
+            SoqlSemiJoin => true,
+            SoqlBinary binary => HasSemiJoin(binary.Left) || HasSemiJoin(binary.Right),
+            SoqlNot not => HasSemiJoin(not.Operand),
+            _ => false
+        };
+
+    /// <summary>An Id or lookup field: the entity's key, or a foreign key.</summary>
+    private static bool IsReference(SoqlField field)
+        => field.Property is { } property && (property.IsPrimaryKey() || property.IsForeignKey());
+
+    /// <summary>The objects an Id or lookup field points to (the entity's own for its key), or null when not known.</summary>
+    private static HashSet<string>? ReferencedObjects(SoqlField field)
+    {
+        if (field.Property is not { } property)
+        {
+            return null;
+        }
+
+        var objects = property.IsPrimaryKey() && property.DeclaringType is IEntityType owner
+            ? [owner.GetRootType().GetSalesforceObjectName()]
+            : property.GetContainingForeignKeys().Select(fk => fk.PrincipalEntityType.GetRootType().GetSalesforceObjectName()).ToList();
+        return objects.Count == 0 ? null : new HashSet<string>(objects, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static bool MayBeNull(SoqlField field)
+        => field.Property is not { } property || (!property.IsPrimaryKey() && property.IsNullable);
+
+    /// <summary>Whether a filter has <c>field != null</c> among its top-level conditions (joined with AND).</summary>
+    private static bool FiltersOutNull(SoqlNode predicate, SoqlField field)
+        => predicate switch
+        {
+            SoqlBinary { Operator: "AND" } and => FiltersOutNull(and.Left, field) || FiltersOutNull(and.Right, field),
+            SoqlBinary { Operator: "!=", Left: SoqlField compared, Right: SoqlValue { Value: ConstantExpression { Value: null } } }
+                => SameField(compared, field),
+            SoqlBinary { Operator: "!=", Left: SoqlValue { Value: ConstantExpression { Value: null } }, Right: SoqlField compared }
+                => SameField(compared, field),
+            _ => false
+        };
 
     private static SoqlNode? TranslateIn(SoqlField field, Expression collection)
     {

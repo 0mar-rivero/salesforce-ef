@@ -127,12 +127,26 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => (a.Name ?? a.Site) == \"x\").ToList();", "SFEF102", "?? between fields")]
     [InlineData("context.Contacts.Where(c => c.Account!.IsPartner == (c.LastName == \"x\")).ToList();", "SFEF102", "another field")]
     [InlineData("context.Accounts.Where(a => a.Name!.Length == a.Name.Length).ToList();", "SFEF102", "another field")]
-    [InlineData("context.Accounts.All(a => a.Name != null);", "SFEF101", "All can't be translated")]
+    [InlineData("context.Accounts.Take(5).All(a => a.Name != null);", "SFEF101", "All can't follow them")]
+    [InlineData("await context.Accounts.OrderBy(a => a.Name).Skip(5).AllAsync(a => a.Name != null);", "SFEF101", "AllAsync can't be translated")]
+    [InlineData("context.Accounts.All(a => a.Name == a.Site);", "SFEF102", "not with another field")]
     [InlineData("context.Accounts.Contains(new Account());", "SFEF101", "Contains can't be translated")]
     [InlineData("context.Accounts.Where(a => context.Contacts.Select(c => c.LastName).Contains(\"Doe\")).ToList();", "SFEF101", "Contains can't be translated")]
     [InlineData("context.Accounts.Select(a => a.Name).Take(5).Contains(\"x\");", "SFEF101", "Contains can't be translated")]
     [InlineData("context.Accounts.Select(a => a.Name + \"x\").Contains(\"x\");", "SFEF101", "Contains can't be translated")]
-    [InlineData("context.Accounts.Where(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id)).ToList();", "SFEF101", "Contains can't be translated")]
+    [InlineData("context.Accounts.Where(a => context.Contacts.Select(c => c.AccountId).Take(5).Contains(a.Id)).ToList();", "SFEF101", "Contains can't be translated")]
+    [InlineData("context.Accounts.Where(a => context.Contacts.Select(c => c.Account!.Id).Contains(a.Id)).ToList();", "SFEF101", "Contains can't be translated")]
+    // A semi-join only in a filter, and not in a subquery's (SOQL doesn't nest them).
+    [InlineData("context.Accounts.Select(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id)).ToList();", "SFEF101", "Contains can't be translated")]
+    [InlineData("context.Accounts.OrderBy(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id)).ToList();", "SFEF101", "Contains can't be translated")]
+    [InlineData("context.Accounts.Where(a => context.Contacts.Any(c => context.Accounts.Select(x => x.Id).Contains(c.AccountId!))).ToList();", "SFEF101", "Contains can't be translated")]
+    [InlineData("var contacts = context.Contacts.Take(5); context.Accounts.Where(a => contacts.Select(c => c.AccountId).Contains(a.Id)).ToList();", "SFEF101", "Contains can't be translated")]
+    [InlineData("context.Accounts.Take(5).Count();", "SFEF101", "Count can't follow them")]
+    [InlineData("await context.Accounts.Skip(5).Where(a => a.Site != null).LongCountAsync();", "SFEF101", "LongCountAsync can't follow them")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Take(5).Any(a => a.Site != null);", "SFEF101", "Any can't follow them")]
+    [InlineData("await context.Accounts.Take(5).AnyAsync();", "SFEF101", "AnyAsync can't follow them")]
+    [InlineData("context.Accounts.OrderBy(a => 3).Last();", "SFEF103", "Last needs an order")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).OrderBy(a => true).ElementAt(1);", "SFEF103", "ElementAt needs an order")]
     [InlineData("context.Accounts.OrderBy(a => a.Name).Take(10).Last();", "SFEF103", "after Skip or Take")]
     [InlineData("context.Accounts.ElementAt(5);", "SFEF103", "ElementAt needs an order")]
     [InlineData("context.Accounts.GroupBy(a => a.Site, a => a.Name).ToList();", "SFEF101", "can't return groups")]
@@ -151,6 +165,18 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => a.Name == \"x\" && a.NumberOfEmployees > 10 || a.Site != null).ToList();")]
     [InlineData("context.Accounts.Where(a => a.Name!.StartsWith(\"A\") && a.Site!.Contains(\"x\") && ids.Contains(a.Id)).ToList();")]
     [InlineData("context.Accounts.OrderBy(a => a.Name).Last();")]
+    [InlineData("context.Accounts.OrderBy(a => 3).ThenBy(a => a.Name).Last();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).ThenBy(a => ids.Count).Last();")]
+    [InlineData("context.Accounts.All(a => a.Name != null);")]
+    [InlineData("await context.Accounts.Where(a => a.Site != null).AllAsync(a => a.Name!.StartsWith(\"A\"));")]
+    [InlineData("context.Accounts.Where(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id)).ToList();")]
+    [InlineData("context.Accounts.Where(a => !context.Contacts.Where(c => c.LastName == \"Doe\").OrderBy(c => c.LastName).Select(c => c.AccountId).Distinct().Contains(a.Id)).ToList();")]
+    [InlineData("context.Contacts.Where(c => context.Set<Account>().Select(a => a.Id).Contains(c.AccountId!)).ToList();")]
+    [InlineData("var contacts = context.Contacts; context.Accounts.Where(a => contacts.Select(c => c.AccountId).Contains(a.Id)).ToList();")]
+    [InlineData("var vips = context.Contacts.Where(c => c.LastName != null); await context.Accounts.CountAsync(a => vips.Select(c => c.AccountId).Contains(a.Id));")]
+    [InlineData("context.Accounts.Count(a => a.Site != null);")]
+    [InlineData("context.Accounts.Take(5).ToList().Count();")]
+    [InlineData("context.Accounts.Where(a => a.Contacts.All(c => c.LastName != null)).ToList();")]
     [InlineData("context.Accounts.Select(a => a.Id).Contains(\"001\");")]
     [InlineData("context.Accounts.Select(a => a.NumberOfEmployees).Contains(ids.Count);")]
     [InlineData("context.Accounts.Select(a => a.Name).Contains(ids.First(n => n.Length > 3));")]
@@ -280,7 +306,11 @@ public class SalesforceQueryAnalyzerTests
     }
 
     /// <summary>The code with the client evaluation fix applied to its one diagnostic, or null when it isn't offered.</summary>
-    private static async Task<string?> FixAsync(string code)
+    private static Task<string?> FixAsync(string code)
+        => FixAsync(code, new SalesforceClientEvaluationCodeFix(), "Evaluate on the client (AsEnumerable())");
+
+    /// <summary>The code with a fix applied to its one diagnostic, or null when it isn't offered.</summary>
+    private static async Task<string?> FixAsync(string code, CodeFixProvider fix, string title)
     {
         using var workspace = new AdhocWorkspace();
         var project = workspace.AddProject("App", LanguageNames.CSharp).WithMetadataReferences(References()).WithCompilationOptions(Options);
@@ -291,14 +321,14 @@ public class SalesforceQueryAnalyzerTests
         var diagnostic = Assert.Single(await compilation.WithAnalyzers([new SalesforceQueryAnalyzer()]).GetAnalyzerDiagnosticsAsync());
 
         var actions = new List<CodeAction>();
-        await new SalesforceClientEvaluationCodeFix().RegisterCodeFixesAsync(new CodeFixContext(document, diagnostic, (action, _) => actions.Add(action), CancellationToken.None));
+        await fix.RegisterCodeFixesAsync(new CodeFixContext(document, diagnostic, (action, _) => actions.Add(action), CancellationToken.None));
         if (actions.Count == 0)
         {
             return null;
         }
 
         var action = Assert.Single(actions);
-        Assert.Equal("Evaluate on the client (AsEnumerable())", action.Title);
+        Assert.Equal(title, action.Title);
         var changed = Assert.Single((await action.GetOperationsAsync(CancellationToken.None)).OfType<ApplyChangesOperation>()).ChangedSolution;
         var fixedDocument = changed.GetDocument(document.Id)!;
         var fixedCompilation = (await fixedDocument.Project.GetCompilationAsync())!;
@@ -334,7 +364,7 @@ public class SalesforceQueryAnalyzerTests
     [Theory]
     // The message suggests something else (an order, a rewrite), or nothing is mechanical.
     [InlineData("context.Accounts.Reverse().ToList();")]
-    [InlineData("context.Accounts.All(a => a.Name != null);")]
+    [InlineData("context.Accounts.Take(5).All(a => a.Name != null);")]
     [InlineData("context.Accounts.Last();")]
     [InlineData("context.Accounts.GroupBy(a => a.Site).ToList();")]
     // Async: no AsEnumerable equivalent.
@@ -384,4 +414,52 @@ public class SalesforceQueryAnalyzerTests
         // The key the code fix reads (shared with it as SalesforceDiagnosticProperties.ClientEvaluation).
         Assert.Equal(offered, diagnostic.Properties.ContainsKey("ClientEvaluation"));
     }
+
+    private static Task<string?> ReorderAsync(string code)
+        => FixAsync(code, new SalesforceReverseOrderingCodeFix(), "Order the other way instead of Reverse()");
+
+    [Theory]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Reverse().ToList();", "context.Accounts.OrderByDescending(a => a.Name).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.Site != null).OrderByDescending(a => a.Name).ThenBy(a => a.Site).ThenByDescending(a => a.Id).Reverse().ToList();",
+        "context.Accounts.Where(a => a.Site != null).OrderBy(a => a.Name).ThenByDescending(a => a.Site).ThenBy(a => a.Id).ToList();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name, StringComparer.Ordinal).Reverse().First();", "context.Accounts.OrderByDescending(a => a.Name, StringComparer.Ordinal).First();")]
+    [InlineData("context.Accounts.Select(a => a.Name).Order().Reverse().ToList();", "context.Accounts.Select(a => a.Name).OrderDescending().ToList();")]
+    [InlineData("IQueryable<Account> q = context.Accounts.OrderBy(a => a.Name).Reverse();", "IQueryable<Account> q = context.Accounts.OrderByDescending(a => a.Name);")]
+    [InlineData("await context.Accounts.OrderBy(a => a.NumberOfEmployees).Reverse().Take(5).ToListAsync();", "await context.Accounts.OrderByDescending(a => a.NumberOfEmployees).Take(5).ToListAsync();")]
+    [InlineData("foreach (var a in context.Accounts.OrderBy(a => a.Name).Reverse()) { }", "foreach (var a in context.Accounts.OrderByDescending(a => a.Name)) { }")]
+    [InlineData("context.Contacts.Where(c => context.Accounts.OrderBy(a => a.Name).Reverse().Any(a => a.Site != null)).ToList();",
+        "context.Contacts.Where(c => context.Accounts.OrderByDescending(a => a.Name).Any(a => a.Site != null)).ToList();")]
+    public async Task Reverse_after_an_ordering_orders_the_other_way(string query, string expected)
+        => Assert.Equal(Query(expected), await ReorderAsync(Query(query)));
+
+    [Fact]
+    public async Task Reverse_keeps_a_chain_s_lines()
+    {
+        var query = Query("""
+            context.Accounts
+                        .OrderBy(a => a.Name)
+                        .ThenBy(a => a.Site)
+                        .Reverse()
+                        .ToList();
+            """);
+        var expected = Query("""
+            context.Accounts
+                        .OrderByDescending(a => a.Name)
+                        .ThenByDescending(a => a.Site)
+                        .ToList();
+            """);
+
+        Assert.Equal(expected, await ReorderAsync(query));
+    }
+
+    [Theory]
+    // Not right after the orderings: rows between them (a page, a filter) or none at all.
+    [InlineData("context.Accounts.Reverse().ToList();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Take(5).Reverse().ToList();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Where(a => a.Site != null).Reverse().ToList();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Select(a => a.Site).Reverse().ToList();")]
+    // The type the query is held as would change.
+    [InlineData("var q = context.Accounts.OrderBy(a => a.Name).Reverse(); q = q.Where(a => a.Site != null);")]
+    public async Task Reverse_is_not_reordered_where_it_would_change_the_meaning_or_the_type(string query)
+        => Assert.Null(await ReorderAsync(Query(query)));
 }

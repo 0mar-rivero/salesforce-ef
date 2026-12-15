@@ -56,7 +56,7 @@ public class SalesforceQuerySqlGenerator
 
         if (soql.Predicate != null)
         {
-            builder.Append(" WHERE ").Append(GeneratePredicate(soql.Predicate, parameterValues));
+            builder.Append(" WHERE ").Append(GenerateWhere(soql.Predicate, parameterValues));
         }
 
         if (soql.UserMode)
@@ -175,6 +175,36 @@ public class SalesforceQuerySqlGenerator
             _ => false
         };
 
+    /// <summary>
+    /// The WHERE clause. With a semi-join, its conditions joined with AND are written one after another
+    /// (<c>(Name != 'x') AND Id IN (SELECT ...) AND (Type = 'y')</c>): Salesforce only allows semi-joins at the top level of
+    /// the WHERE, and rejects one in a parenthesized group of conditions (verified against an org).
+    /// </summary>
+    private string GenerateWhere(SoqlNode predicate, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (!ContainsSemiJoin(predicate))
+        {
+            return GeneratePredicate(predicate, parameterValues);
+        }
+
+        var conditions = new List<SoqlNode>();
+        Flatten(predicate);
+        return string.Join(" AND ", conditions.Select(c => GeneratePredicate(c, parameterValues)));
+
+        void Flatten(SoqlNode node)
+        {
+            if (node is SoqlBinary { Operator: "AND" } and)
+            {
+                Flatten(and.Left);
+                Flatten(and.Right);
+            }
+            else
+            {
+                conditions.Add(node);
+            }
+        }
+    }
+
     private static bool ContainsSemiJoin(SoqlNode node)
         => node switch
         {
@@ -224,6 +254,12 @@ public class SalesforceQuerySqlGenerator
         return builder.ToString();
     }
 
+    /// <summary>Whether SOQL text has a subquery (<c>(SELECT ...</c>) outside its string literals.</summary>
+    private static bool HasSubquery(string text)
+        => System.Text.RegularExpressions.Regex.IsMatch(
+            System.Text.RegularExpressions.Regex.Replace(text, @"'(?:[^'\\]|\\.)*'", "''"),
+            @"\(\s*SELECT\s", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     /// <summary>LINQ operators composed onto FromSoql text: merged into its clauses (validated when translated).</summary>
     private string ComposeRaw(string text, SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
     {
@@ -232,8 +268,13 @@ public class SalesforceQuerySqlGenerator
 
         if (soql.Predicate != null)
         {
-            var predicate = GeneratePredicate(soql.Predicate, parameterValues);
-            clauses = clauses with { Where = clauses.Where == null ? predicate : $"({clauses.Where}) AND {predicate}" };
+            // As in GenerateWhere: a semi-join only at the WHERE's top level, not in a parenthesized group of conditions. The text's
+            // own conditions stay in parentheses, unless they have a semi-join (and so, to be valid, are already ANDed at the top level).
+            var predicate = GenerateWhere(soql.Predicate, parameterValues);
+            var own = clauses.Where == null ? null
+                : HasSubquery(clauses.Where) ? clauses.Where
+                : $"({clauses.Where})";
+            clauses = clauses with { Where = own == null ? predicate : $"{own} AND {predicate}" };
         }
 
         // WithUserMode() on FromSoql text: added unless the text already says so. Another WITH clause can't be combined

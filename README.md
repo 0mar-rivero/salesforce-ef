@@ -331,7 +331,10 @@ public class Account
 | `c.Account.Name` in `Where`, `OrderBy` or `Select` | `Account.Name` (up to Salesforce's five levels: `Account.Owner.Name`) |
 | `Include(c => c.Account)`, `ThenInclude(...)` | parent fields in the same query |
 | `Include(a => a.Contacts)`, including filtered includes (`Where`, `OrderBy`, `Take`) | a child subquery: `(SELECT ... FROM Contacts WHERE ...)` |
-| `Where(a => a.Contacts.Any(c => ...))`, `!Any()` | semi-join / anti-join: `Id IN (SELECT AccountId FROM Contact WHERE ...)` |
+| `Where(a => a.Contacts.Any(c => ...))`, `!Any()`, `a.Contacts.All(c => ...)` | semi-join / anti-join: `Id IN (SELECT AccountId FROM Contact WHERE ...)`; `All` is `Id NOT IN (SELECT ... WHERE NOT ...)` |
+| `Where(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id))`, `!...Contains(...)` | `Id IN (SELECT AccountId FROM Contact)` / `NOT IN`: an Id or lookup field (the key or a foreign key in the model) of each object, pointing to the same object; the inner query on another object, filtered (its order and `Distinct` are dropped), not paged. Where both fields can be null, exclude the inner query's nulls (`.Where(o => o.AccountId != null)`): LINQ matches a null to a null, SOQL doesn't |
+
+As Salesforce requires, a filter has at most two subqueries (`Any`, `All`, `Contains` over a query), each a condition of its own joined to the rest with `&&` (not under `||` or a negated `!(... && ...)`), not paged, and they aren't nested (no `Any()` in the condition of another `Any()` over a query); the provider refuses the others, saying why.
 
 Child subqueries are only supported on the queried object itself, not on joined parents. Large child result sets are paged automatically.
 
@@ -409,13 +412,14 @@ Supported LINQ, translated to SOQL:
 | `list.Contains(e.Field)` | `IN (...)`; long lists are split into several queries (see below) |
 | `e.Interests.Contains("Golf")`, `e.Interests.HasFlag(Interest.Golf)` on multi-select picklists | `INCLUDES ('Golf')`; negated: `EXCLUDES` |
 | `values.Any(v => e.Interests.Contains(v))`, `e.Interests.Contains("Golf") \|\| e.Interests.Contains("Chess")` | `INCLUDES ('Golf', 'Chess')` (any of them); negated (or `!Contains(a) && !Contains(b)`): `EXCLUDES ('Golf', 'Chess')` |
-| `OrderBy` / `ThenBy` (and descending) | `ORDER BY` |
+| `OrderBy` / `ThenBy` (and descending) | `ORDER BY`; by a constant or a variable (`OrderBy(a => 3)`), nothing: the rows stay unordered (`Last`/`ElementAt` need another order), and a `ThenBy` after it orders |
 | `Take` / `Skip` | `LIMIT` / `OFFSET` |
 | `Select` of members / anonymous types | only the fields used are selected; `Where`/`OrderBy` can follow the `Select` |
 | `First`, `FirstOrDefault`, `Single`, `SingleOrDefault`, `Find` | `LIMIT 1` / `LIMIT 2` |
 | `ElementAt(n)`, `Last` after `OrderBy` | `LIMIT 1 OFFSET n`; `Last` reverses the ordering (nulls stay where they were) |
 | `Accounts.Where(...).SelectMany(a => a.Contacts)` | the children whose parent matches: `FROM Contact WHERE AccountId IN (SELECT Id FROM Account WHERE ...)` (only the children: reach the parent through the child's navigation) |
 | `Count`, `LongCount`, `Any` | `SELECT COUNT()` |
+| `All(a => condition)` | `!Any(a => !condition)`: `SELECT COUNT() ... WHERE NOT (condition)`, with C#'s null semantics as in filters |
 | `Select(a => a.Name).Contains(name)` | `SELECT COUNT() ... WHERE Name = ...` (a value, not an entity) |
 | `Select(...).Distinct()` | `GROUP BY` on the selected fields (entities are already distinct); `.Count()` counts the distinct values |
 | `GroupBy(...).Count()` | the number of groups (`GROUP BY` without returning rows to the client) |
@@ -451,9 +455,9 @@ The provider's package includes an analyzer. It flags LINQ that SOQL can't expre
 
 | ID | Flags | E.g. |
 |----|-------|------|
-| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `All`, `Contains` on a query other than a top-level one of a field's values, `Cast`, `RightJoin`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
+| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `Count`/`Any`/`All` after `Skip`/`Take`, `Contains` on a query other than a top-level one of a field's values or, in a top-level query's filter, one of another object's own field tested for a field of the row, `Cast`, `RightJoin`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
 | SFEF102 | Filters SOQL can't express | two fields compared (also with `Equals`), arithmetic or concatenation, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `??` over fields (`?:` only where a branch is one of these) |
-| SFEF103 | `Last` without an order (or after `Skip`/`Take`), `ElementAt` without an order | `context.Contacts.Last()` |
+| SFEF103 | `Last` without an order (or after `Skip`/`Take`), `ElementAt` without an order (ordering by a constant isn't one) | `context.Contacts.Last()` |
 
 ```csharp
 context.Accounts.Where(a => a.Name == a.Site)      // SFEF102: SOQL compares a field with a value, not with another field
@@ -472,6 +476,7 @@ context.Accounts.Where(a => a.Name == a.Site)      // SFEF102: SOQL compares a f
     - It reads no navigation or complex property. Those aren't loaded on the client.
     - It calls no member of a nullable field. `a.Site.Trim()` throws where SOQL reads null.
     - It compares or passes on none of the record's text: `==`, `Equals`, `StartsWith`, `ids.Contains(a.Id)`... SOQL compares text case-insensitively, .NET case-sensitively. So the fix isn't offered for, e.g., `a.Name == a.Site`.
+- **Code fix:** *Order the other way instead of Reverse()* rewrites `Reverse()` right after an ordering as the ordering reversed: `OrderBy(a => a.Name).ThenByDescending(a => a.Site).Reverse()` becomes `OrderByDescending(a => a.Name).ThenBy(a => a.Site)`, the same rows in the same order (SOQL sorts nulls first ascending and last descending). It's offered only when `Reverse()` directly follows `OrderBy`/`ThenBy` (not after `Take`, `Where` or `Select`) and the code keeps its type (not `var q = ...Reverse()`, which would become an `IOrderedQueryable`).
 - **Which contexts:** in a project that references no other EF Core provider, every context. A provider is any assembly with a `Use*` extension of `DbContextOptionsBuilder`. Otherwise, only contexts configured with `UseSalesforce` in the project:
   - In their `OnConfiguring`: reported as you type.
   - Where they're registered (`AddDbContext<T>(o => o.UseSalesforce(...))` and the like): reported on builds.

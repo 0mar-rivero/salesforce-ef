@@ -282,14 +282,45 @@ public class SalesforceFromSoqlTests
         Assert.Throws<ArgumentException>(() => context.Accounts.FromSoqlRaw("DELETE FROM Account"));
     }
 
+    [Fact]
+    public void Semi_joins_composed_onto_FromSoql_stay_at_the_WHERE_s_top_level()
+    {
+        using var context = CreateContext();
+
+        // Salesforce rejects a semi-join in a parenthesized group of conditions (verified against an org).
+        context.Accounts.FromSoql($"SELECT Id, Name FROM Account WHERE Name != 'x'")
+            .Where(a => a.Name != "y" && a.Contacts.Any() && a.Name != "z").ToList();
+        context.Accounts.FromSoql($"SELECT Id, Name FROM Account WHERE Id IN (SELECT AccountId FROM Contact) AND Name != 'x'")
+            .Where(a => a.Name != "y").ToList();
+        // Text that only mentions SELECT in a literal keeps its parentheses (it may have an OR).
+        context.Accounts.FromSoql($"SELECT Id, Name FROM Account WHERE Name = '(SELECT x' OR Name = 'z'")
+            .Where(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id)).ToList();
+
+        Assert.Equal(
+        [
+            "SELECT Id, Name FROM Account WHERE (Name != 'x') AND (Name != 'y') AND Id IN (SELECT AccountId FROM Contact) AND (Name != 'z')",
+            "SELECT Id, Name FROM Account WHERE Id IN (SELECT AccountId FROM Contact) AND Name != 'x' AND (Name != 'y')",
+            "SELECT Id, Name FROM Account WHERE (Name = '(SELECT x' OR Name = 'z') AND Id IN (SELECT AccountId FROM Contact)"
+        ], _executedSoql);
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
+        public DbSet<Contact> Contacts => Set<Contact>();
     }
 
     private class Account
     {
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
+        public List<Contact> Contacts { get; set; } = [];
+    }
+
+    private class Contact
+    {
+        public string Id { get; set; } = null!;
+        public string? AccountId { get; set; }
+        public Account? Account { get; set; }
     }
 }
