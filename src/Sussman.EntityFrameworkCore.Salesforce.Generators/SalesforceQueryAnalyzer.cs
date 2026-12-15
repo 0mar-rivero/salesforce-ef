@@ -100,6 +100,9 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         "LastAsync", "LastOrDefaultAsync"
     ];
 
+    // Operators that are a COUNT() (All as !Any(x => !condition)).
+    private static readonly HashSet<string> Counts = ["Count", "LongCount", "Any", "All", "CountAsync", "LongCountAsync", "AnyAsync", "AllAsync"];
+
     // Methods needing an order (none before, or only one before a Skip or Take, for Last).
     private static readonly HashSet<string> LastMethods = ["Last", "LastOrDefault", "LastAsync", "LastOrDefaultAsync"];
     private static readonly HashSet<string> ElementAtMethods = ["ElementAt", "ElementAtOrDefault", "ElementAtAsync", "ElementAtOrDefaultAsync"];
@@ -358,15 +361,16 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
         /// <summary>
         /// <c>context.Contacts.Select(c =&gt; c.AccountId).Contains(a.Id)</c> in another query's lambda, as the provider translates
-        /// it (a semi-join): a query of a field of another object's own, filtered and ordered but not paged, tested for a field of
-        /// the enclosing query's row. Whether the fields are Ids or lookups is left to the provider.
+        /// it (a semi-join): in the filter of a query (not of a subquery, as SOQL doesn't nest semi-joins), a query of a field of
+        /// another object's own, filtered and ordered but not paged (written on a context's set or held in locals), tested for a
+        /// field of the enclosing query's row. Whether the fields are Ids or lookups is left to the provider.
         /// </summary>
-        private static bool IsSemiJoinContains(IInvocationOperation invocation)
+        private bool IsSemiJoinContains(IInvocationOperation invocation)
         {
             if (invocation.TargetMethod is not { Name: "Contains", IsGenericMethod: true } contains
                 || invocation.Arguments.Length != 2
                 || !IsScalar(contains.TypeArguments[0])
-                || !InQueryLambda(invocation)
+                || !InTopLevelFilter(invocation)
                 || !IsRowField(invocation.Arguments[1].Value))
             {
                 return false;
@@ -374,18 +378,33 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
             var selected = false;
             var current = Unwrap(invocation.Arguments[0].Value);
-            for (; current is IInvocationOperation { Arguments.Length: > 0 } call; current = Unwrap(call.Arguments[0].Value))
+            for (var locals = 0; ;)
             {
-                switch (call.TargetMethod.Name)
+                if (current is IInvocationOperation { Arguments.Length: > 0 } call && call.TargetMethod.Name != "Set")
                 {
-                    case "Select" when !selected && call.Arguments.Length == 2 && SelectsField(call.Arguments[1].Value, ownOnly: true):
-                        selected = true;
-                        break;
-                    case "Where" or "Distinct" or "AsNoTracking" or "AsTracking" or "TagWith" or "IgnoreQueryFilters":
-                    case var name when Orderings.Contains(name):
-                        break;
-                    default:
-                        return false;
+                    switch (call.TargetMethod.Name)
+                    {
+                        case "Select" when !selected && call.Arguments.Length == 2 && SelectsField(call.Arguments[1].Value, ownOnly: true):
+                            selected = true;
+                            break;
+                        case "Where" or "Distinct" or "AsNoTracking" or "AsTracking" or "TagWith" or "IgnoreQueryFilters":
+                        case var name when Orderings.Contains(name):
+                            break;
+                        default:
+                            return false;
+                    }
+
+                    current = Unwrap(call.Arguments[0].Value);
+                }
+                else if (current is ILocalReferenceOperation reference && locals++ < MaxLocals
+                         && TryFollow(reference, out var definition, out var updates) && updates.Count == 0)
+                {
+                    // var contacts = context.Contacts.Where(...); ... contacts.Select(c => c.AccountId).Contains(a.Id)
+                    current = Unwrap(definition);
+                }
+                else
+                {
+                    break;
                 }
             }
 
@@ -398,6 +417,30 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 var value = Unwrap(item);
                 return value is IPropertyReferenceOperation { Instance: { } instance } && Unwrap(instance) is IParameterReferenceOperation;
             }
+        }
+
+        /// <summary>
+        /// Whether the operation is in a filter's lambda (the predicate of Where, Any, Count, ...) of a query that isn't itself
+        /// inside another query's lambda.
+        /// </summary>
+        private static bool InTopLevelFilter(IOperation operation)
+        {
+            var lambda = operation.Parent;
+            while (lambda != null && lambda is not IAnonymousFunctionOperation)
+            {
+                lambda = lambda.Parent;
+            }
+
+            var argument = lambda?.Parent;
+            while (argument is IConversionOperation or IDelegateCreationOperation)
+            {
+                argument = argument.Parent;
+            }
+
+            return argument is IArgumentOperation { Parent: IInvocationOperation owner } predicate
+                   && PredicateMethods.Contains(owner.TargetMethod.Name) && IsQueryOperator(owner.TargetMethod)
+                   && owner.Arguments.Length > 1 && owner.Arguments[1] == predicate
+                   && !InQueryLambda(owner);
         }
 
         /// <summary>Whether Skip or Take comes before <paramref name="invocation"/> in its chain of operators.</summary>
@@ -477,11 +520,11 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             var method = invocation.TargetMethod;
             var location = OperatorLocation(invocation);
 
-            // All is !Any(x => !condition), a COUNT(), which SOQL can't page.
-            if (method.Name is "All" or "AllAsync" && Paged(invocation))
+            // Count and Any are a COUNT() (All is !Any(x => !condition)), which SOQL can't page.
+            if (Counts.Contains(method.Name) && Paged(invocation))
             {
                 yield return (UnsupportedOperator, location, [method.Name,
-                    "SOQL's COUNT() counts every matching row whatever the Skip and Take, so All can't follow them. Filter instead of paging, or test the page on the client"], false);
+                    $"SOQL's COUNT() counts every matching row whatever the Skip and Take, so {method.Name} can't follow them. Filter instead of paging, or count the page on the client"], false);
             }
 
             if (Operators.TryGetValue(method.Name, out var reason)

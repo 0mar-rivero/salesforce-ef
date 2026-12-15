@@ -1372,6 +1372,20 @@ public class SoqlTranslator(
             return null;
         }
 
+        // As Salesforce takes a semi-join (verified against an org): not paged, and with no semi-join of its own.
+        if (child.HasLimitOrOffset)
+        {
+            reportError?.Invoke("Any() and All() over a query in a filter become a semi-join (Id IN (SELECT ...)), which SOQL can't page: remove Take and Skip from the subquery.");
+            return null;
+        }
+
+        if (child.Predicate != null && HasSemiJoin(child.Predicate))
+        {
+            reportError?.Invoke("SOQL doesn't nest semi-joins: the condition of Any() or All() over a query in a filter can't use another subquery "
+                                + "(Any(), All(), or Contains over a query of another object). Filter by one of them, and the other in a separate query or on the client.");
+            return null;
+        }
+
         // The subquery selects only the correlated field: Id IN (SELECT AccountId FROM Contact WHERE ...)
         return new SoqlSemiJoin(outer, child.WithProjection([inner], []), Negated: false);
     }

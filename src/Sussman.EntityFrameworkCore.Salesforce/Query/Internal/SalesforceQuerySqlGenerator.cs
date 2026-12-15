@@ -254,6 +254,12 @@ public class SalesforceQuerySqlGenerator
         return builder.ToString();
     }
 
+    /// <summary>Whether SOQL text has a subquery (<c>(SELECT ...</c>) outside its string literals.</summary>
+    private static bool HasSubquery(string text)
+        => System.Text.RegularExpressions.Regex.IsMatch(
+            System.Text.RegularExpressions.Regex.Replace(text, @"'(?:[^'\\]|\\.)*'", "''"),
+            @"\(\s*SELECT\s", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     /// <summary>LINQ operators composed onto FromSoql text: merged into its clauses (validated when translated).</summary>
     private string ComposeRaw(string text, SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
     {
@@ -262,8 +268,13 @@ public class SalesforceQuerySqlGenerator
 
         if (soql.Predicate != null)
         {
-            var predicate = GeneratePredicate(soql.Predicate, parameterValues);
-            clauses = clauses with { Where = clauses.Where == null ? predicate : $"({clauses.Where}) AND {predicate}" };
+            // As in GenerateWhere: a semi-join only at the WHERE's top level, not in a parenthesized group of conditions. The text's
+            // own conditions stay in parentheses, unless they have a semi-join (and so, to be valid, are already ANDed at the top level).
+            var predicate = GenerateWhere(soql.Predicate, parameterValues);
+            var own = clauses.Where == null ? null
+                : HasSubquery(clauses.Where) ? clauses.Where
+                : $"({clauses.Where})";
+            clauses = clauses with { Where = own == null ? predicate : $"{own} AND {predicate}" };
         }
 
         // WithUserMode() on FromSoql text: added unless the text already says so. Another WITH clause can't be combined

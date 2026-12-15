@@ -85,6 +85,18 @@ public class SalesforceLinqGapsTests
             .Where(a => context.Contacts.Where(c => context.Opportunities.Where(o => o.AccountId != null).Select(o => o.AccountId).Contains(c.AccountId)).Select(c => c.AccountId).Contains(a.Id))
             .ToList()));
 
+        // Not nested in another semi-join (Any or All over a query), nor paged inside one.
+        Assert.Contains("SOQL doesn't nest semi-joins", Error(() => context.Accounts
+            .Where(a => a.Contacts.Any(c => context.Opportunities.Where(o => o.AccountId != null).Select(o => o.AccountId).Contains(c.AccountId)))
+            .ToList()));
+        Assert.Contains("SOQL doesn't nest semi-joins", Error(() => context.Accounts
+            .Where(a => a.Contacts.All(c => !context.Opportunities.Where(o => o.AccountId != null).Select(o => o.AccountId).Contains(c.AccountId)))
+            .ToList()));
+        Assert.Contains("SOQL doesn't nest semi-joins", Error(() => context.Contacts
+            .Where(c => context.Accounts.Any(a => a.Id == c.AccountId && a.Contacts.Any(o => o.LastName == "Doe")))
+            .ToList()));
+        Assert.Contains("can't page", Error(() => context.Accounts.Where(a => a.Contacts.Take(2).Any()).ToList()));
+
         // Salesforce's rules for any subquery in a filter: not under OR or NOT, at most two.
         Assert.Contains("inside OR or a negated condition", Error(() => context.Accounts.Where(a => a.Name == "x" || context.Contacts.Select(c => c.AccountId).Contains(a.Id)).ToList()));
         Assert.Contains("inside OR or a negated condition", Error(() => context.Accounts.Where(a => !(a.Name == "x" && a.Contacts.Any())).ToList()));
