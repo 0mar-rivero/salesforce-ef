@@ -1412,6 +1412,9 @@ public class SoqlTranslator(
     /// <c>context.Contacts.Select(c =&gt; c.AccountId).Contains(a.Id)</c>: the semi-join <c>Id IN (SELECT AccountId FROM
     /// Contact)</c>, as Salesforce allows it (verified against an org): Id or lookup fields of the two objects themselves,
     /// pointing to the same object, the inner query on another object, without ORDER BY, LIMIT or its own semi-joins.
+    /// A null matches a null in the inner query's results, as in LINQ (verified against an org: <c>AccountId IN (SELECT
+    /// AccountId FROM Opportunity)</c> has a contact with no account when an opportunity has none, and <c>NOT IN</c>
+    /// doesn't, and the inner query's nulls don't empty a <c>NOT IN</c> as they would in SQL).
     /// </summary>
     private SoqlNode? TranslateContainsSemiJoin(SoqlField outer, Expression source)
     {
@@ -1451,10 +1454,6 @@ public class SoqlTranslator(
             _ when !IsReference(inner) => $"SOQL's semi-joins compare Id or lookup fields, and the inner query's '{inner.Name}' isn't the key or a foreign key of the model",
             _ when ReferencedObjects(outer) is { } left && ReferencedObjects(inner) is { } right && !left.Overlaps(right)
                 => $"'{outer.Name}' and '{inner.Name}' don't point to the same object ({string.Join("/", left)} and {string.Join("/", right)})",
-            // LINQ matches a null value to a null in the query's results; SOQL's IN doesn't.
-            _ when MayBeNull(outer) && MayBeNull(inner) && !(child.Predicate != null && FiltersOutNull(child.Predicate, inner))
-                => $"both '{outer.Name}' and the inner query's '{inner.Name}' can be null, and LINQ matches a null to a null where SOQL doesn't: "
-                   + $"exclude the nulls in the inner query (Where(x => x.{inner.Property?.Name ?? inner.Name} != null))",
             _ => null
         };
         if (refused != null)
@@ -1493,21 +1492,6 @@ public class SoqlTranslator(
             : property.GetContainingForeignKeys().Select(fk => fk.PrincipalEntityType.GetRootType().GetSalesforceObjectName()).ToList();
         return objects.Count == 0 ? null : new HashSet<string>(objects, StringComparer.OrdinalIgnoreCase);
     }
-
-    private static bool MayBeNull(SoqlField field)
-        => field.Property is not { } property || (!property.IsPrimaryKey() && property.IsNullable);
-
-    /// <summary>Whether a filter has <c>field != null</c> among its top-level conditions (joined with AND).</summary>
-    private static bool FiltersOutNull(SoqlNode predicate, SoqlField field)
-        => predicate switch
-        {
-            SoqlBinary { Operator: "AND" } and => FiltersOutNull(and.Left, field) || FiltersOutNull(and.Right, field),
-            SoqlBinary { Operator: "!=", Left: SoqlField compared, Right: SoqlValue { Value: ConstantExpression { Value: null } } }
-                => SameField(compared, field),
-            SoqlBinary { Operator: "!=", Left: SoqlValue { Value: ConstantExpression { Value: null } }, Right: SoqlField compared }
-                => SameField(compared, field),
-            _ => false
-        };
 
     private static SoqlNode? TranslateIn(SoqlField field, Expression collection)
     {

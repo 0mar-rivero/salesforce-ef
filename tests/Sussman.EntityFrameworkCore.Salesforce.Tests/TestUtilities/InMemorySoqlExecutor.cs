@@ -180,9 +180,11 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
             };
         }
 
+        // As in Salesforce (verified against an org): a null in the list matches a null.
         private static bool In(object? value, IEnumerable<object?> values)
-            => value != null && values.Any(v => AreEqual(value, v));
+            => values.Any(v => AreEqual(value, v));
 
+        // As in Salesforce (verified against an org): a null matches a null among the inner query's values.
         private bool SemiJoin(SoqlSemiJoin semiJoin, object? row)
         {
             var outer = Value(semiJoin.Field, row, null);

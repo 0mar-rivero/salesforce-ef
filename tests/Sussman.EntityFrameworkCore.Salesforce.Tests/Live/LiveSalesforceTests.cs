@@ -2004,6 +2004,114 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Null_lookups_in_semi_joins_and_anti_joins()
+    {
+        await using var context = new NullLookupContext(new DbContextOptionsBuilder<NullLookupContext>()
+            .UseSalesforce(LiveSettings.CreateConfig())
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+        var client = context.Database.GetSalesforceClient();
+        var created = new List<(string Object, string Id)>();
+        try
+        {
+            // Account a with a contact and an opportunity, account b with neither; a contact and an opportunity with no account.
+            var a = await client.CreateAsync("Account", new Dictionary<string, object?> { ["Name"] = $"{_runName}-a" });
+            created.Add(("Account", a));
+            var b = await client.CreateAsync("Account", new Dictionary<string, object?> { ["Name"] = $"{_runName}-b" });
+            created.Add(("Account", b));
+            var withAccount = await client.CreateAsync("Contact", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-with", ["AccountId"] = a });
+            created.Add(("Contact", withAccount));
+            var without = await client.CreateAsync("Contact", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-without" });
+            created.Add(("Contact", without));
+            foreach (var (suffix, accountId) in new[] { ("with", a), ("without", (string?)null) })
+            {
+                created.Add(("Opportunity", await client.CreateAsync("Opportunity", new Dictionary<string, object?>
+                {
+                    ["Name"] = $"{_runName}-{suffix}", ["StageName"] = "Prospecting", ["CloseDate"] = "2030-01-01", ["AccountId"] = accountId,
+                })));
+            }
+
+            var run = _runName + "%";
+            async Task<string> Contacts(string where)
+            {
+                var names = await context.Contacts.FromSoqlRaw($"SELECT Id, LastName, AccountId FROM Contact WHERE LastName LIKE '{run}' AND {where}")
+                    .Select(c => c.LastName!.Substring(_runName.Length + 1)).ToListAsync();
+                return string.Join(",", names.Order());
+            }
+
+            async Task<string> Accounts(string where)
+            {
+                var names = await context.Accounts.FromSoqlRaw($"SELECT Id, Name, Description, CreatedDate, LastModifiedDate FROM Account WHERE Name LIKE '{run}' AND {where}")
+                    .Select(c => c.Name!.Substring(_runName.Length + 1)).ToListAsync();
+                return string.Join(",", names.Order());
+            }
+
+            // Salesforce matches a null to a null among the inner query's values, as LINQ does: a null lookup is NOT IN a
+            // query of Ids, IN a query whose values include a null, and the inner query's nulls don't empty a NOT IN (as
+            // they would in SQL).
+            var inner = $"Name LIKE '{run}'";
+            Assert.Equal("with", await Contacts($"AccountId IN (SELECT Id FROM Account WHERE {inner})"));
+            Assert.Equal("without", await Contacts($"AccountId NOT IN (SELECT Id FROM Account WHERE {inner})"));
+            Assert.Equal("a", await Accounts($"Id IN (SELECT AccountId FROM Contact WHERE LastName LIKE '{run}')"));
+            Assert.Equal("b", await Accounts($"Id NOT IN (SELECT AccountId FROM Contact WHERE LastName LIKE '{run}')"));
+            Assert.Equal("a,b", await Accounts($"Id NOT IN (SELECT AccountId FROM Contact WHERE LastName = '{_runName}-without')"));
+            Assert.Equal("with,without", await Contacts($"AccountId IN (SELECT AccountId FROM Opportunity WHERE {inner})"));
+            Assert.Equal("", await Contacts($"AccountId NOT IN (SELECT AccountId FROM Opportunity WHERE {inner})"));
+            Assert.Equal("without", await Contacts($"AccountId NOT IN (SELECT AccountId FROM Opportunity WHERE Name = '{_runName}-with')"));
+            Assert.Equal("without", await Contacts($"AccountId IN (SELECT AccountId FROM Opportunity WHERE Name = '{_runName}-without')"));
+            Assert.Equal("with", await Contacts($"AccountId NOT IN (SELECT AccountId FROM Opportunity WHERE Name = '{_runName}-without')"));
+
+            // A null in an IN list matches a null lookup too, and SOQL's NOT isn't three-valued: NOT (AccountId IN ('001...'))
+            // has the contact with no account.
+            Assert.Equal("with,without", await Contacts($"AccountId IN (null, '{a}')"));
+            Assert.Equal("", await Contacts($"AccountId NOT IN (null, '{a}')"));
+            Assert.Equal("", await Contacts($"(NOT (AccountId IN (null, '{a}')))"));
+            Assert.Equal("without", await Contacts("AccountId IN (null)"));
+            Assert.Equal("with", await Contacts("AccountId NOT IN (null)"));
+            Assert.Equal("without", await Contacts($"AccountId NOT IN ('{a}')"));
+            Assert.Equal("without", await Contacts($"(NOT (AccountId IN ('{a}')))"));
+
+            // The provider's LINQ forms, which the in-memory org evaluates the same way.
+            var skip = _runName.Length + 1;
+            async Task<string> Names(IQueryable<string?> query) => string.Join(",", (await query.ToListAsync()).Select(n => n![skip..]).Order());
+            var mine = context.Contacts.Where(c => c.LastName!.StartsWith(_runName));
+            var accounts = context.Accounts.Where(x => x.Name!.StartsWith(_runName));
+            var opportunities = context.Opportunities.Where(o => o.Name!.StartsWith(_runName)).Select(o => o.AccountId);
+            Assert.Equal("without", await Names(mine.Where(c => !context.Accounts.Any(x => x.Id == c.AccountId && x.Name!.StartsWith(_runName))).Select(c => c.LastName)));
+            Assert.Equal("without", await Names(mine.Where(c => !accounts.Select(x => x.Id).Contains(c.AccountId!)).Select(c => c.LastName)));
+            Assert.Equal("with", await Names(mine.Where(c => accounts.Select(x => x.Id).Contains(c.AccountId!)).Select(c => c.LastName)));
+            Assert.Equal("a,b", await Names(accounts.Where(x => x.Contacts.All(c => c.LastName != _runName + "-without")).Select(x => x.Name)));
+            Assert.Equal("b", await Names(accounts.Where(x => !x.Contacts.Any(c => c.LastName!.StartsWith(_runName))).Select(x => x.Name)));
+            Assert.Equal("with,without", await Names(mine.Where(c => opportunities.Contains(c.AccountId)).Select(c => c.LastName)));
+            Assert.Equal("", await Names(mine.Where(c => !opportunities.Contains(c.AccountId)).Select(c => c.LastName)));
+            List<string?> withNull = [null, a];
+            List<string?> onlyA = [a];
+            Assert.Equal("with,without", await Names(mine.Where(c => withNull.Contains(c.AccountId)).Select(c => c.LastName)));
+            Assert.Equal("", await Names(mine.Where(c => !withNull.Contains(c.AccountId)).Select(c => c.LastName)));
+            Assert.Equal("without", await Names(mine.Where(c => !onlyA.Contains(c.AccountId)).Select(c => c.LastName)));
+            Assert.Equal("with,without", await Names(mine.Where(c => new[] { null, a }.Contains(c.AccountId)).Select(c => c.LastName)));
+            Assert.Equal("", await Names(mine.Where(c => !new[] { null, a }.Contains(c.AccountId)).Select(c => c.LastName)));
+        }
+        finally
+        {
+            foreach (var (objectName, id) in Enumerable.Reverse(created))
+            {
+                try
+                {
+                    await client.DeleteAsync(objectName, id);
+                }
+                catch (SalesforceApiException e) when (e.ErrorCode is "ENTITY_IS_DELETED" or "NOT_FOUND")
+                {
+                }
+                catch (Exception e)
+                {
+                    output.WriteLine($"Cleanup of {objectName} {id} failed: {e.Message}");
+                }
+            }
+        }
+    }
+
+    [LiveFact]
     public async Task Filters_on_the_current_time_patterns_and_case_run_in_the_org()
     {
         await using var context = CreateContext();
@@ -2890,6 +2998,31 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
                 b.Property(v => v.ContentDocumentId).ValueGeneratedOnAddOrUpdate();
             });
         }
+    }
+
+    private class NullLookupContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LiveAccount> Accounts => Set<LiveAccount>();
+        public DbSet<LiveContact> Contacts => Set<LiveContact>();
+        public DbSet<LiveOpportunity> Opportunities => Set<LiveOpportunity>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<LiveAccount>().ToSalesforceObject("Account");
+            modelBuilder.Entity<LiveContact>().ToSalesforceObject("Contact");
+            modelBuilder.Entity<LiveOpportunity>(b =>
+            {
+                b.ToSalesforceObject("Opportunity");
+                b.HasOne<LiveAccount>().WithMany().HasForeignKey(o => o.AccountId);
+            });
+        }
+    }
+
+    private class LiveOpportunity
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? AccountId { get; set; }
     }
 
     private class SearchContext(DbContextOptions options) : DbContext(options)

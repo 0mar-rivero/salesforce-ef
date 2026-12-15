@@ -48,7 +48,26 @@ public class SalesforceLinqGapsTests
         Assert.EndsWith("WHERE AccountId IN (SELECT Id FROM Account)",
             context.Contacts.Where(c => context.Accounts.OrderBy(a => a.Name).Select(a => a.Id).Contains(c.AccountId!)).ToQueryString());
 
-        // Two lookups that may both be null: with the inner query's nulls excluded, LINQ and SOQL agree.
+        // Two lookups that may both be null: as in LINQ, Salesforce matches a null to a null among the inner query's values
+        // (verified against an org), so the contact with no account is IN the opportunities' accounts (one has none).
+        var nullable = context.Contacts.Where(c => context.Opportunities.Select(o => o.AccountId).Contains(c.AccountId));
+        Assert.EndsWith("WHERE AccountId IN (SELECT AccountId FROM Opportunity)", nullable.ToQueryString());
+        Assert.Equal([null, "Zed"], (await nullable.ToListAsync()).Select(c => c.LastName).OrderBy(n => n));
+        Assert.Equal(["Doe", "Roe"],
+            (await context.Contacts.Where(c => !context.Opportunities.Select(o => o.AccountId).Contains(c.AccountId)).ToListAsync()).Select(c => c.LastName).OrderBy(n => n));
+
+        // A null lookup is NOT IN a query of Ids, and the inner query's nulls don't empty a NOT IN as they would in SQL
+        // (both verified against an org).
+        var noAccount = context.Contacts.Where(c => !context.Accounts.Any(a => a.Id == c.AccountId));
+        Assert.EndsWith("WHERE AccountId NOT IN (SELECT Id FROM Account)", noAccount.ToQueryString());
+        Assert.Null(Assert.Single(await noAccount.ToListAsync()).LastName);
+        Assert.Equal(["Doe", "Roe", "Zed"],
+            (await context.Contacts.Where(c => context.Accounts.Select(a => a.Id).Contains(c.AccountId!)).ToListAsync()).Select(c => c.LastName).OrderBy(n => n));
+        var allNamed = context.Accounts.Where(a => a.Contacts.All(c => c.LastName != null)).OrderBy(a => a.Name);
+        Assert.EndsWith("WHERE Id NOT IN (SELECT AccountId FROM Contact WHERE (NOT (LastName != null))) ORDER BY Name ASC", allNamed.ToQueryString());
+        Assert.Equal(["Acme", "Lonely", "Other"], (await allNamed.ToListAsync()).Select(a => a.Name));
+
+        // With the inner query's nulls excluded, the contact with no account isn't IN them.
         var sameAccount = context.Contacts.Where(c => context.Opportunities.Where(o => o.AccountId != null).Select(o => o.AccountId).Contains(c.AccountId));
         Assert.EndsWith("WHERE AccountId IN (SELECT AccountId FROM Opportunity WHERE (AccountId != null))", sameAccount.ToQueryString());
         Assert.Equal(["Zed"], (await sameAccount.ToListAsync()).Select(c => c.LastName));
@@ -80,7 +99,6 @@ public class SalesforceLinqGapsTests
         Assert.Contains("isn't the key or a foreign key", Error(() => context.Accounts.Where(a => context.Contacts.Select(c => c.LastName).Contains(a.Name)).ToList()));
         Assert.Contains("don't point to the same object", Error(() => context.Accounts.Where(a => context.Contacts.Select(c => c.Id).Contains(a.Id)).ToList()));
         Assert.Contains("must select one field of Opportunity itself", Error(() => context.Contacts.Where(c => context.Opportunities.Select(o => o.Account!.Name).Contains(c.AccountId)).ToList()));
-        Assert.Contains("LINQ matches a null to a null", Error(() => context.Contacts.Where(c => context.Opportunities.Select(o => o.AccountId).Contains(c.AccountId)).ToList()));
         Assert.Contains("doesn't nest semi-joins", Error(() => context.Accounts
             .Where(a => context.Contacts.Where(c => context.Opportunities.Where(o => o.AccountId != null).Select(o => o.AccountId).Contains(c.AccountId)).Select(c => c.AccountId).Contains(a.Id))
             .ToList()));
