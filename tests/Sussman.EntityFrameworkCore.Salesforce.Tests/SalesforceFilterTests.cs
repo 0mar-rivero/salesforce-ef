@@ -29,7 +29,8 @@ public class SalesforceFilterTests
 
         Assert.Matches(@"WHERE \(\(CreatedDate < :\w+\) AND \(CreatedDate > :\w+\)\)$", query.ToQueryString());
         Assert.Equal(2, await query.CountAsync());
-        Assert.Equal(0, await context.Accounts.CountAsync(a => a.CreatedDate > DateTime.Today.AddDays(1)));
+        // Local midnight two days ahead: later than now in UTC (the records' CreatedDate) in any time zone, at any hour.
+        Assert.Equal(0, await context.Accounts.CountAsync(a => a.CreatedDate > DateTime.Today.AddDays(2)));
     }
 
     [Fact]
