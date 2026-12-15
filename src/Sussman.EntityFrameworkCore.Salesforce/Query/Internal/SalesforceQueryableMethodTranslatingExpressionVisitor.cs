@@ -1690,8 +1690,20 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         }
 
         var row = Expression.Parameter(source.ShaperExpression.Type, "row");
-        var value = item.Type == row.Type ? item : Expression.Convert(item, row.Type);
-        return TranslateAny(source, Expression.Lambda(Expression.Equal(row, value), row));
+        BinaryExpression equal;
+        try
+        {
+            equal = Expression.Equal(row, item.Type == row.Type ? item : Expression.Convert(item, row.Type));
+        }
+        catch (InvalidOperationException)
+        {
+            // A type without ==, e.g. a struct mapped through a value converter.
+            AddTranslationErrorDetails(
+                $"Contains needs values that can be compared with ==, which '{row.Type.Name}' can't. Filter with Any(x => ...) on its fields instead.");
+            return null;
+        }
+
+        return TranslateAny(source, Expression.Lambda(equal, row));
     }
     protected override ShapedQueryExpression? TranslateDefaultIfEmpty(ShapedQueryExpression source, Expression? defaultValue) => null;
     /// <summary><c>OrderBy(...).ElementAt(n)</c>: <c>LIMIT 1 OFFSET n</c>.</summary>
@@ -1771,9 +1783,13 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return false;
         }
 
-        AddTranslationErrorDetails(
-            $"SOQL nests only child relationship subqueries in a SELECT, not a query of {subquery.EntityType.DisplayName()}: "
-            + "run it as a separate query, or reach the related records through a navigation.");
+        AddTranslationErrorDetails(finder.Correlated
+            // a.Contacts.FirstOrDefault(), context.Contacts.Where(c => c.AccountId == a.Id).Count() > 2 ? ... : ...
+            ? $"SOQL can't take one record (or a value) of a query of {subquery.EntityType.DisplayName()} matched to each row in a SELECT: "
+              + "it nests only a child relationship's records. Select the children (a.Contacts.Select(c => new { ... }).ToList()) "
+              + "and choose one on the client, or query the child object."
+            : $"SOQL nests only child relationship subqueries in a SELECT, not a query of {subquery.EntityType.DisplayName()}: "
+              + "run it as a separate query, or reach the related records through a navigation.");
         return true;
     }
 
@@ -1781,10 +1797,21 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     {
         public EntityQueryRootExpression? Found { get; private set; }
 
+        /// <summary>Whether the query found reads the enclosing query's rows.</summary>
+        public bool Correlated { get; private set; }
+
         public override Expression? Visit(Expression? node)
         {
             if (Found != null || node == null)
             {
+                return node;
+            }
+
+            // A query operator over a query root: the subquery, correlated when it reads the enclosing row.
+            if (node is MethodCallExpression call && QueryRoot(call) is { } subqueryRoot)
+            {
+                Found = subqueryRoot;
+                Correlated = ReadsRow(call);
                 return node;
             }
 
@@ -1797,16 +1824,47 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             // The shapers' own nodes (entities, child collections) aren't subqueries left in the projection.
             return node is StructuralTypeShaperExpression or SoqlCollectionShaperExpression or ShapedQueryExpression ? node : base.Visit(node);
         }
+
+        private static EntityQueryRootExpression? QueryRoot(MethodCallExpression call)
+        {
+            Expression? source = call;
+            while (source is MethodCallExpression { Arguments.Count: > 0 } method
+                   && (method.Method.DeclaringType == typeof(Queryable) || method.Method.DeclaringType == typeof(Enumerable)))
+            {
+                source = method.Arguments[0];
+            }
+
+            return source as EntityQueryRootExpression;
+        }
     }
 
-    private static bool ReferencesShaper(Expression expression, Expression shaper)
+    /// <summary>Whether the expression reads a row of an enclosing query (its shaper, or a value read from its buffer).</summary>
+    private static bool ReadsRow(Expression expression)
     {
-        var finder = new ReferenceFinder(shaper);
+        var finder = new BindingFinder(_ => true);
         finder.Visit(expression);
         return finder.Found;
     }
 
-    private sealed class ReferenceFinder(Expression target) : ExpressionVisitor
+    /// <summary>
+    /// Whether <paramref name="expression"/> reads <paramref name="source"/>'s rows: its shaper (an entity), or a value its
+    /// projection reads (<c>Select(a =&gt; new { a.Id, a.Name })</c> before, then <c>x.Name</c>).
+    /// </summary>
+    private static bool ReadsRowsOf(Expression expression, ShapedQueryExpression source)
+    {
+        var queries = new HashSet<Expression>(ReferenceEqualityComparer.Instance) { source.QueryExpression };
+        new BindingFinder(b =>
+        {
+            queries.Add(b.QueryExpression);
+            return false;
+        }).Visit(source.ShaperExpression);
+
+        var finder = new BindingFinder(b => queries.Contains(b.QueryExpression));
+        finder.Visit(expression);
+        return finder.Found;
+    }
+
+    private sealed class BindingFinder(Func<ProjectionBindingExpression, bool> match) : ExpressionVisitor
     {
         public bool Found { get; private set; }
 
@@ -1817,9 +1875,9 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 return node;
             }
 
-            if (ReferenceEquals(node, target))
+            if (node is ProjectionBindingExpression binding)
             {
-                Found = true;
+                Found = match(binding);
                 return node;
             }
 
@@ -1904,7 +1962,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         {
             // from a in Accounts from c in Contacts.Where(c => c.AccountId == a.Id).Select(c => new { c.LastName, a.Name }):
             // the rows are the children, so the parent's fields can't be read.
-            _ when ReferencesShaper(children.ShaperExpression, source.ShaperExpression)
+            _ when ReadsRowsOf(children.ShaperExpression, source)
                 => "the rows are the children only, so the children's projection can't use the parent's fields: query the child object and "
                    + "reach the parent through its navigation, e.g. context.Contacts.Select(c => new { c.LastName, c.Account!.Name })",
             { IsSearch: true } => "a Search() query can't be the parent: search the child object, or select the parents' Ids first",

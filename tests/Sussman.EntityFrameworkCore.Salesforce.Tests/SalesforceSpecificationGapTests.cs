@@ -101,6 +101,22 @@ public class SalesforceSpecificationGapTests
              from c in context.Contacts.Where(c => c.AccountId == a.Id).Select(c => new { c.LastName, a.Name })
              select c).ToList()).Message);
 
+        // The same through a parent projected by an earlier Select, and through the navigation.
+        Assert.Contains("the children's projection can't use the parent's fields", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => new { a.Id, a.Name })
+                .SelectMany(x => context.Contacts.Where(c => c.AccountId == x.Id).Select(c => new { c.LastName, x.Name })).ToList()).Message);
+        Assert.Contains("the children's projection can't use the parent's fields", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => new { a.Name, a.Contacts })
+                .SelectMany(x => x.Contacts.Select(c => new { c.LastName, x.Name })).ToList()).Message);
+
+        // One child of a relationship: SOQL nests only the children.
+        Assert.Contains("choose one on the client", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => a.Contacts.FirstOrDefault()).ToList()).Message);
+
+        // Contains over values without ==.
+        Assert.Contains("compared with ==", Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.Select(c => c.Code).Contains(new Code("x"))).Message);
+
         // An unmapped member in an aggregate says which.
         Assert.Contains("Translation of member 'Unmapped' on entity type 'Account' failed", Assert.Throws<InvalidOperationException>(() =>
             context.Accounts.Sum(a => a.Unmapped)).Message);
@@ -149,6 +165,15 @@ public class SalesforceSpecificationGapTests
     {
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<Contact> Contacts => Set<Contact>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Contact>().Property(c => c.Code).HasConversion(c => c.Value, v => new Code(v));
+    }
+
+    /// <summary>A value without ==, stored through a converter.</summary>
+    private readonly struct Code(string value)
+    {
+        public string Value { get; } = value;
     }
 
     private class Account
@@ -156,6 +181,7 @@ public class SalesforceSpecificationGapTests
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
         [NotMapped] public int Unmapped { get; set; }
+        public List<Contact> Contacts { get; set; } = [];
     }
 
     private class Contact
@@ -163,5 +189,7 @@ public class SalesforceSpecificationGapTests
         public string Id { get; set; } = null!;
         public string? LastName { get; set; }
         public string? AccountId { get; set; }
+        public Account? Account { get; set; }
+        public Code Code { get; set; }
     }
 }

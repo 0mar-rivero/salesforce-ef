@@ -451,7 +451,7 @@ The provider's package includes an analyzer. It flags LINQ that SOQL can't expre
 
 | ID | Flags | E.g. |
 |----|-------|------|
-| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `All`, `Contains` of an entity (or of an enclosing query's value) on a query, `Cast`, `RightJoin`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
+| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `All`, `Contains` on a query other than a top-level one of a field's values, `Cast`, `RightJoin`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
 | SFEF102 | Filters SOQL can't express | two fields compared (also with `Equals`), arithmetic or concatenation, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `??` over fields (`?:` only where a branch is one of these) |
 | SFEF103 | `Last` without an order (or after `Skip`/`Take`), `ElementAt` without an order | `context.Contacts.Last()` |
 

@@ -321,15 +321,81 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             });
 
         /// <summary>
-        /// <c>query.Select(a =&gt; a.Name).Contains(name)</c>: a field's values tested for a value that doesn't come from
-        /// the query, which the provider translates as a count. (An entity, or a value of an enclosing query's rows, isn't.)
+        /// <c>query.Select(a =&gt; a.Name).Contains(name)</c>, as the provider translates it (a count): a top-level query
+        /// (not inside another query's lambda) of a field's values, filtered and ordered but not paged, tested for a value.
+        /// An entity, a computed value, or <c>Take</c>/<c>Skip</c> before it aren't translated.
         /// </summary>
         private static bool IsValueContains(IInvocationOperation invocation)
-            => invocation.TargetMethod is { Name: "Contains" or "ContainsAsync", IsGenericMethod: true } contains
-               && invocation.Arguments.Length >= 2
-               && IsScalar(contains.TypeArguments[0])
-               && !invocation.Arguments[1].Value.DescendantsAndSelf().OfType<IParameterReferenceOperation>()
-                   .Any(p => p.Parameter.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction });
+        {
+            if (invocation.TargetMethod is not { Name: "Contains" or "ContainsAsync", IsGenericMethod: true } contains
+                || invocation.Arguments.Length < 2
+                || !IsScalar(contains.TypeArguments[0])
+                || InQueryLambda(invocation))
+            {
+                return false;
+            }
+
+            // Back to the set: one Select of a field (or a parent's), and only filters and orderings around it.
+            var selected = false;
+            for (var current = Unwrap(invocation.Arguments[0].Value);
+                 current is IInvocationOperation { Arguments.Length: > 0 } call;
+                 current = Unwrap(call.Arguments[0].Value))
+            {
+                switch (call.TargetMethod.Name)
+                {
+                    case "Select" when !selected && call.Arguments.Length == 2 && SelectsField(call.Arguments[1].Value):
+                        selected = true;
+                        break;
+                    case "Where" or "AsNoTracking" or "AsTracking" or "TagWith" or "IgnoreQueryFilters":
+                    case var name when Orderings.Contains(name):
+                        break;
+                    default:
+                        return false;
+                }
+            }
+
+            return selected;
+        }
+
+        /// <summary>Whether the operation is inside a lambda that becomes an expression tree (another query's).</summary>
+        private static bool InQueryLambda(IOperation operation)
+        {
+            for (var parent = operation.Parent; parent != null; parent = parent.Parent)
+            {
+                if (parent is IAnonymousFunctionOperation && parent.Parent is { Type: { Name: "Expression", ContainingNamespace: var ns } }
+                    && ns.ToDisplayString() == "System.Linq.Expressions")
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary><c>a =&gt; a.Name</c> or <c>a =&gt; a.Account.Name</c>: members of the row, nothing computed.</summary>
+        private static bool SelectsField(IOperation selector)
+        {
+            var lambda = Unwrap(selector) as IAnonymousFunctionOperation
+                         ?? selector.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault();
+            if (lambda is not { Body.Operations.Length: 1 } || lambda.Body.Operations[0] is not IReturnOperation { ReturnedValue: { } body })
+            {
+                return false;
+            }
+
+            var value = body;
+            while (value is IConversionOperation conversion)
+            {
+                value = conversion.Operand;
+            }
+
+            while (value is IPropertyReferenceOperation { Instance: { } instance })
+            {
+                value = instance;
+            }
+
+            return value is IParameterReferenceOperation parameter && SymbolEqualityComparer.Default.Equals(parameter.Parameter, lambda.Symbol.Parameters[0])
+                   && body is not IParameterReferenceOperation;
+        }
 
         private static bool IsScalar(ITypeSymbol type)
         {
