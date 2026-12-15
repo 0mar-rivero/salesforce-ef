@@ -542,6 +542,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             }
         }
 
+        private static readonly HashSet<string> ChildElements =
+        [
+            nameof(Queryable.First), nameof(Queryable.FirstOrDefault), nameof(Queryable.Single), nameof(Queryable.SingleOrDefault),
+            nameof(Queryable.Last), nameof(Queryable.LastOrDefault), nameof(Queryable.ElementAt), nameof(Queryable.ElementAtOrDefault)
+        ];
+
         private static readonly HashSet<string> ChildAggregates =
         [
             nameof(Queryable.Count), nameof(Queryable.LongCount), nameof(Queryable.Any),
@@ -617,6 +623,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         /// </summary>
         protected override Expression VisitUnary(UnaryExpression node)
         {
+            // (IEnumerable<int>)c.Orders.Select(o => o.OrderID): the children as a sequence, as in a member of that type.
+            if (node.NodeType == ExpressionType.Convert && TryTranslateChildSequence(node.Operand, node.Type) is { } sequence)
+            {
+                return Failed ? node : sequence.Type == node.Type ? sequence : Expression.Convert(sequence, node.Type);
+            }
+
             if (node is { NodeType: ExpressionType.Convert, Operand: MethodCallExpression { Method.Name: nameof(Queryable.Min) or nameof(Queryable.Max) or nameof(Queryable.Average) } call }
                 && Nullable.GetUnderlyingType(node.Type) == call.Type)
             {
@@ -654,6 +666,16 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         /// </summary>
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
+            // c.Orders.OrderBy(o => o.OrderDate).FirstOrDefault(): one child, from a child relationship subquery.
+            if (ChildElements.Contains(node.Method.Name)
+                && node.Method is { IsGenericMethod: true }
+                && node.Method.DeclaringType == typeof(Queryable)
+                && typeof(IQueryable).IsAssignableFrom(node.Arguments[0].Type)
+                && StartsFromChildObject(node.Arguments[0]))
+            {
+                return TranslateChildElement(node);
+            }
+
             // a.Contacts.Select(c => new { c.LastName }).ToList(): the children, shaped, from a child relationship subquery.
             if (node.Method is { IsGenericMethod: true, Name: nameof(Enumerable.ToList) or nameof(Enumerable.ToArray) or nameof(Enumerable.AsEnumerable) }
                 && node.Method.DeclaringType == typeof(Enumerable)
@@ -759,12 +781,24 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             if (Soql.IsRaw
                 || navigation is not INavigation { IsCollection: true, ForeignKey: var foreignKey }
                 || (translatedSubquery ?? visitor.TranslateSubquery(subquery)) is not { QueryExpression: SoqlExpression child } translated
-                || child is { IsCount: true } or { IsAggregate: true } or { Offset: not null }
+                || child is { IsCount: true } or { IsAggregate: true }
                 || child.Correlation is not var (outer, inner)
                 || outer.Name.Contains('.')
                 || inner.Property == null
                 || !foreignKey.Properties.Contains(inner.Property))
             {
+                Failed = true;
+                return Expression.Constant(null, type);
+            }
+
+            // context.Contacts.Where(c => c.AccountId == a.ParentId): the lookup compared with another field than the one
+            // it holds, so not the relationship's children.
+            if (outer.Property == null || !foreignKey.PrincipalKey.Properties.Contains(outer.Property))
+            {
+                visitor.AddTranslationErrorDetails(
+                    $"The query of {child.EntityType.DisplayName()} matches {inner.Property.Name} to {Soql.EntityType.DisplayName()}'s {outer.Property?.Name ?? outer.Name}, "
+                    + $"not to the {string.Join(", ", foreignKey.PrincipalKey.Properties.Select(p => p.Name))} the lookup holds, so it isn't the child relationship "
+                    + $"{navigation.GetSalesforceChildRelationshipName()}: SOQL nests only a relationship's children. Query {child.EntityType.DisplayName()} separately.");
                 Failed = true;
                 return Expression.Constant(null, type);
             }
@@ -784,6 +818,15 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 return Expression.Constant(null, type);
             }
 
+            // Skip and Take of the children are applied to the rows on the client: Salesforce allows OFFSET in a child
+            // subquery only when the query returns one record (checked in an org), so the subquery reads the rows up
+            // to the window's end (LIMIT offset + limit). Take alone stays the subquery's LIMIT, and is applied again
+            // to the rows in case the subquery is merged with another read of the relationship that reads more.
+            // A negative Skip or Take (a variable's value) counts as 0, as in LINQ.
+            var (clientOffset, clientLimit) = (child.Offset, child.Limit);
+            child = child.WithOffset(null).WithLimit(
+                child.Limit == null ? null : RowCount(SalesforceShaperMethods.RowsThroughMethod, child.Offset ?? Expression.Constant(0), child.Limit));
+
             child = child.AsChildSubquery(navigation.GetSalesforceChildRelationshipName());
             Soql = Soql.AddSubquery(child, out var index);
 
@@ -793,7 +836,142 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 child,
                 forInclude ? navigation : null,
                 elementType ?? navigation.TargetEntityType.ClrType,
-                type);
+                type,
+                clientOffset,
+                clientLimit);
+        }
+
+        /// <summary>
+        /// One child of a relationship (<c>c.Orders.OrderBy(o =&gt; o.OrderDate).FirstOrDefault()</c>, also <c>First</c>,
+        /// <c>Single</c>, <c>Last</c> and <c>ElementAt</c>, and their <c>OrDefault</c> forms): the child subquery limited to
+        /// the rows needed (<c>LIMIT 1</c>, <c>LIMIT 2</c> for <c>Single</c> to tell more than one, <c>LIMIT n + 1</c> for
+        /// <c>ElementAt(n)</c>), the element chosen on the client. As with EF Core's relational providers, no child is
+        /// null (or the default of a non-nullable value type for the <c>OrDefault</c> forms), also for <c>First</c>, so a
+        /// member of it (<c>c.Orders.FirstOrDefault().OrderDate</c>, which EF Core reads as nullable) is null.
+        /// </summary>
+        private Expression TranslateChildElement(MethodCallExpression node)
+        {
+            var method = node.Method.Name;
+            var kind = method.EndsWith("OrDefault", StringComparison.Ordinal) ? method[..^"OrDefault".Length] : method;
+            var elementType = node.Method.GetGenericArguments()[0];
+            var source = node.Arguments[0];
+            if (kind != nameof(Queryable.ElementAt) && node.Arguments.Count == 2)
+            {
+                source = Expression.Call(QueryableMethods.Where.MakeGenericMethod(elementType), source, node.Arguments[1]);
+            }
+
+            if (FindChildNavigation(source) is not var (navigation, translated)
+                || translated.QueryExpression is not SoqlExpression { IsCount: false, IsAggregate: false } child)
+            {
+                return base.VisitMethodCall(node);
+            }
+
+            var relationship = navigation.GetSalesforceChildRelationshipName();
+            string? problem = null;
+            Expression? position = null;
+            Expression offset = child.Offset ?? Expression.Constant(0);
+            Expression limit;
+            switch (kind)
+            {
+                case nameof(Queryable.Last):
+                    problem = ReverseForLast(ref child, method, relationship);
+                    limit = Expression.Constant(1);
+                    break;
+
+                case nameof(Queryable.ElementAt):
+                    position = node.Arguments[1];
+                    if (position.Type == typeof(Index))
+                    {
+                        // ElementAt(^n): ElementAt(n - 1) in the reversed order; ElementAt(new Index(n)) is ElementAt(n).
+                        // new Index(1, true) is left as it's written (^1 can't be in an expression tree).
+                        if (position is not ConstantExpression && ParameterValueExpression.IsQueryIndependent(position)
+                            && !ParameterValueExpression.Parameters(position).Any())
+                        {
+                            position = Expression.Constant(Expression.Lambda<Func<Index>>(position).Compile(preferInterpretation: true)());
+                        }
+
+                        if (position is not ConstantExpression { Value: Index index })
+                        {
+                            problem = $"{method} of the children ({relationship}) with an Index needs a constant one (^1, not a variable): "
+                                      + "whether it counts from the end decides the order. Pass an int, or use Last.";
+                            limit = Expression.Constant(0);
+                            break;
+                        }
+
+                        if (index.IsFromEnd)
+                        {
+                            problem = ReverseForLast(ref child, method, relationship);
+                        }
+
+                        position = Expression.Constant(index.IsFromEnd ? index.Value - 1 : index.Value);
+                    }
+
+                    if (child.Orderings.Count == 0)
+                    {
+                        problem ??= $"{method} of the children ({relationship}) needs an order: SOQL returns rows in no particular order otherwise. Add OrderBy(...).";
+                    }
+                    else if (!IsValue(position))
+                    {
+                        problem ??= $"{method} of the children ({relationship}) needs a position known before the query runs (a constant or a variable), not '{position}'.";
+                    }
+
+                    // ElementAt(n) of Skip(m).Take(k): the row at m + n, if 0 <= n < k (see ElementLimit).
+                    offset = RowCount(SalesforceShaperMethods.ElementOffsetMethod, offset, position);
+                    limit = RowCount(SalesforceShaperMethods.ElementLimitMethod, position, child.Limit ?? Expression.Constant(int.MaxValue));
+                    break;
+
+                default:
+                    var rows = Expression.Constant(kind == nameof(Queryable.Single) ? 2 : 1);
+                    limit = child.Limit == null ? rows : Min(rows, child.Limit);
+                    break;
+            }
+
+            if (problem != null)
+            {
+                visitor.AddTranslationErrorDetails(problem);
+                Failed = true;
+                return node;
+            }
+
+            child = child.WithOffset(offset is ConstantExpression { Value: 0 } ? null : offset).WithLimit(limit);
+            var sequenceType = typeof(IEnumerable<>).MakeGenericType(elementType);
+            var children = TranslateCollection(
+                source, navigation, sequenceType, forInclude: false, elementType, translated.UpdateQueryExpression(child));
+            if (Failed)
+            {
+                return node;
+            }
+
+            // First, Single and the others throw for no element only when there's no null to return.
+            var required = method == kind && elementType.IsValueType && Nullable.GetUnderlyingType(elementType) == null;
+            var pick = (kind == nameof(Queryable.Single) ? nameof(Enumerable.Single) : nameof(Enumerable.First)) + (required ? "" : "OrDefault");
+            Expression element = Expression.Call(EnumerableMethod(pick, elementType, generic: true), children);
+            if (method == nameof(Queryable.ElementAt) && position is not ConstantExpression { Value: >= 0 })
+            {
+                element = Expression.Block(Expression.Call(SalesforceShaperMethods.CheckPositionMethod, AsInt(position!)), element);
+            }
+
+            return element.Type == node.Type ? element : Expression.Convert(element, node.Type);
+        }
+
+        /// <summary>
+        /// <c>Last</c> (or <c>ElementAt(^n)</c>): the first rows of the reversed order. SOQL sorts nulls first ascending and
+        /// last descending, so the reversed order keeps them where they were. Returns why it can't, or null.
+        /// </summary>
+        private static string? ReverseForLast(ref SoqlExpression child, string method, string relationship)
+        {
+            if (child.Orderings.Count == 0)
+            {
+                return $"{method} of the children ({relationship}) needs an order: SOQL has no last row otherwise. Add OrderBy(...), or use First with the order reversed.";
+            }
+
+            if (child.HasLimitOrOffset)
+            {
+                return $"{method} of the children ({relationship}) after Skip or Take can't be expressed in SOQL (the order would have to be reversed within the page). Select the page and take its last row on the client.";
+            }
+
+            child = child.WithOrderings(child.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList()).WithOrderReversed();
+            return null;
         }
     }
 
@@ -838,6 +1016,23 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         => type.IsValueType && Nullable.GetUnderlyingType(type) == null ? typeof(Nullable<>).MakeGenericType(type) : type;
 
     private static Type Unwrap(Type type) => Nullable.GetUnderlyingType(type) ?? type;
+
+    // Row counts of LIMIT and the client's window (see SalesforceShaperMethods): folded for constants, computed when the
+    // query runs for query parameters (see ParameterValueExpression), and in the shaper for the window.
+    private static Expression RowCount(System.Reflection.MethodInfo method, Expression left, Expression right)
+        => left is ConstantExpression { Value: int a } && right is ConstantExpression { Value: int b }
+            ? Expression.Constant((int)method.Invoke(null, [a, b])!)
+            : Expression.Call(method, AsInt(left), AsInt(right));
+
+    private static Expression Min(Expression left, Expression right)
+        => left is ConstantExpression { Value: int a } && right is ConstantExpression { Value: int b }
+            ? Expression.Constant(Math.Min(a, b))
+            : Expression.Call(MathMin, AsInt(left), AsInt(right));
+
+    private static readonly System.Reflection.MethodInfo MathMin = typeof(Math).GetMethod(nameof(Math.Min), [typeof(int), typeof(int)])!;
+
+    private static Expression AsInt(Expression expression)
+        => expression.Type == typeof(int) ? expression : Expression.Convert(expression, typeof(int));
 
     protected override ShapedQueryExpression? TranslateLeftJoin(
         ShapedQueryExpression outer, ShapedQueryExpression inner,
@@ -2016,10 +2211,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         }
 
         AddTranslationErrorDetails(finder.Correlated
-            // a.Contacts.FirstOrDefault(), context.Contacts.Where(c => c.AccountId == a.Id).Count() > 2 ? ... : ...
-            ? $"SOQL can't take one record (or a value) of a query of {subquery.EntityType.DisplayName()} matched to each row in a SELECT: "
-              + "it nests only a child relationship's records. Select the children (a.Contacts.Select(c => new { ... }).ToList()) "
-              + "and choose one on the client, or query the child object."
+            // context.Contacts.Where(c => c.LastName == a.Name).FirstOrDefault()
+            ? $"SOQL can't nest this query of {subquery.EntityType.DisplayName()} matched to each row in a SELECT: it nests only a child "
+              + "relationship's records, which can be selected (a.Contacts.Select(c => new { ... }).ToList()), aggregated (a.Contacts.Count()) "
+              + "or taken one (a.Contacts.OrderBy(c => c.LastName).FirstOrDefault()). Query the object separately for other uses."
             : $"SOQL nests only child relationship subqueries in a SELECT, not a query of {subquery.EntityType.DisplayName()}: "
               + "run it as a separate query, or reach the related records through a navigation.");
         return true;

@@ -88,6 +88,12 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 throw new NotSupportedException($"Cannot follow the same aggregate relationship twice: {twice.Key}.");
             }
 
+            // Checked in an org: a child subquery's OFFSET needs the query to return one record (LIMIT 1).
+            if (soql.Projection.Any(f => f.Subquery is { Offset: not null }) && (soql.Limit == null || Integer(soql.Limit) != 1))
+            {
+                throw new NotSupportedException("SOQL OFFSET clause may not appear in a sub-query where the parent query retrieves more than one record.");
+            }
+
             if (soql.IsAggregate)
             {
                 var groups = soql.GroupBy.Count == 0 ? [rows] : Groups(soql, rows);

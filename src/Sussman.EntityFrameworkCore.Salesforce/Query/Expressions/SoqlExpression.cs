@@ -235,6 +235,19 @@ public class SoqlExpression : Expression
     /// </summary>
     public int? ClientRowLimit { get; private set; }
 
+    /// <summary>
+    /// A child subquery whose order is its read's reversed (<c>Last</c>): merged with another read of the relationship
+    /// that takes some of the children in no order, that read would take them from the end.
+    /// </summary>
+    public bool IsOrderReversed { get; private set; }
+
+    public SoqlExpression WithOrderReversed()
+    {
+        var copy = Copy();
+        copy.IsOrderReversed = true;
+        return copy;
+    }
+
     public SoqlExpression WithClientRowLimit(int limit)
     {
         var copy = Copy();
@@ -546,13 +559,21 @@ public sealed record SoqlGroupOperation(string Method, LambdaExpression Lambda, 
 /// <summary>
 /// Shaper placeholder for a child collection read from a subquery column of the value buffer.
 /// </summary>
+/// <remarks>
+/// The rows are the window <see cref="ClientOffset"/>/<see cref="ClientLimit"/> of the subquery's (<c>Skip</c> and
+/// <c>Take</c> of the children, or the element <c>c.Orders.ElementAt(n)</c> reads): the subquery itself has no
+/// <c>OFFSET</c> (Salesforce allows it in a child subquery only when the query returns one record), and may return
+/// more rows once merged with another read of the same relationship.
+/// </remarks>
 public sealed class SoqlCollectionShaperExpression(
     int columnIndex,
     Expression childShaper,
     SoqlExpression childQuery,
     INavigationBase? navigation,
     Type elementType,
-    Type type) : Expression
+    Type type,
+    Expression? clientOffset = null,
+    Expression? clientLimit = null) : Expression
 {
     public int ColumnIndex { get; } = columnIndex;
     public Expression ChildShaper { get; } = childShaper;
@@ -560,11 +581,20 @@ public sealed class SoqlCollectionShaperExpression(
     public INavigationBase? Navigation { get; } = navigation;
     public Type ElementType { get; } = elementType;
 
+    /// <summary>The subquery rows skipped (null for none): a constant, a query parameter, or a value computed from them.</summary>
+    public Expression? ClientOffset { get; } = clientOffset;
+
+    /// <summary>The most rows read after <see cref="ClientOffset"/> (null for all).</summary>
+    public Expression? ClientLimit { get; } = clientLimit;
+
     public override ExpressionType NodeType => ExpressionType.Extension;
     public override Type Type { get; } = type;
 
     public SoqlCollectionShaperExpression WithColumnIndex(int index)
-        => new(index, ChildShaper, ChildQuery, Navigation, ElementType, Type);
+        => Update(index, ChildShaper, ChildQuery);
+
+    public SoqlCollectionShaperExpression Update(int columnIndex, Expression childShaper, SoqlExpression childQuery)
+        => new(columnIndex, childShaper, childQuery, Navigation, ElementType, Type, ClientOffset, ClientLimit);
 
     protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
 }

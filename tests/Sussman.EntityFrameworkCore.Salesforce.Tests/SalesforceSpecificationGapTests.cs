@@ -109,9 +109,10 @@ public class SalesforceSpecificationGapTests
             context.Accounts.Select(a => new { a.Name, a.Contacts })
                 .SelectMany(x => x.Contacts.Select(c => new { c.LastName, x.Name })).ToList()).Message);
 
-        // One child of a relationship: SOQL nests only the children.
-        Assert.Contains("choose one on the client", Assert.Throws<InvalidOperationException>(() =>
-            context.Accounts.Select(a => a.Contacts.FirstOrDefault()).ToList()).Message);
+        // One record of a query matched to each row other than through a child relationship (one child of it is a
+        // child subquery with LIMIT 1, see SalesforceSingleChildTests).
+        Assert.Contains("SOQL can't nest this query of Contact matched to each row in a SELECT: it nests only a child relationship's records", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => context.Contacts.Where(c => c.LastName == a.Name).FirstOrDefault()).ToList()).Message);
 
         // Contains over values without ==.
         Assert.Contains("compared with ==", Assert.Throws<InvalidOperationException>(() =>

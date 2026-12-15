@@ -741,7 +741,7 @@ public class SalesforceQuerySqlGenerator
             ? null
             : expression is QueryParameterExpression parameter
                 ? ":" + parameter.Name
-                : ":" + string.Join("_", ParameterValueExpression.Parameters(expression).Select(p => p.Name));
+                : ":" + string.Join("_", ParameterValueExpression.Parameters(expression).Select(p => p.Name).Distinct());
 
     private static string GenerateLike(SoqlLike like, IReadOnlyDictionary<string, object?>? parameterValues)
     {
