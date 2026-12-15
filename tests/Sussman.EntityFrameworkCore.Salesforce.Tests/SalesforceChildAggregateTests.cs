@@ -49,7 +49,7 @@ public class SalesforceChildAggregateTests
     }
 
     [Fact]
-    public void Any_Max_and_counting_with_a_predicate()
+    public void Any_Count_and_Max()
     {
         using var context = CreateContext();
 
@@ -57,18 +57,29 @@ public class SalesforceChildAggregateTests
             .Select(a => new
             {
                 HasContacts = a.Contacts.Any(),
-                Named = a.Contacts.Count(c => c.LastName == "Smith"),
+                Contacts = a.Contacts.Count(),
                 Largest = a.Opportunities.Max(o => o.Amount)
             })
             .ToList();
 
-        Assert.Equal(
-            "SELECT (SELECT Id FROM Contacts), (SELECT Id FROM Contacts WHERE (LastName = 'Smith')), (SELECT Amount FROM Opportunities) FROM Account",
-            _executedSoql.Single());
-        Assert.True(rows[0].HasContacts);
-        Assert.Equal(100m, rows[0].Largest);
-        Assert.False(rows[1].HasContacts);
-        Assert.Null(rows[1].Largest);
+        // One subquery per relationship: Salesforce rejects one followed twice.
+        Assert.Equal("SELECT (SELECT Id FROM Contacts), (SELECT Amount FROM Opportunities) FROM Account", _executedSoql.Single());
+        Assert.Equal([(true, 2, 100m), (false, 0, null)], rows.Select(r => (r.HasContacts, r.Contacts, r.Largest)));
+    }
+
+    [Fact]
+    public void Children_counted_with_and_without_a_predicate_are_refused()
+    {
+        using var context = CreateContext();
+
+        // Salesforce rejects "(SELECT Id FROM Contacts), (SELECT Id FROM Contacts WHERE ...)": "Cannot follow the same
+        // aggregate relationship twice".
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => new { HasContacts = a.Contacts.Any(), Named = a.Contacts.Count(c => c.LastName == "Smith") })
+            .ToList());
+
+        Assert.Contains("can follow the child relationship 'Contacts' of Account only once in a query", error.Message);
+        Assert.Empty(_executedSoql);
     }
 
     [Fact]

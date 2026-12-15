@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 using Sussman.Salesforce.Bulk;
@@ -37,35 +38,8 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
             throw new NotSupportedException("FromSoql queries can't be evaluated in memory.");
         }
 
-        var evaluator = new Evaluator(this, parameterValues);
-        var rows = evaluator.Filter(Rows(soql.EntityType), soql.Predicate).ToList();
-
-        if (soql.IsCount)
-        {
-            return Task.FromResult(new SalesforceQueryResult(rows.Count, true, null, []));
-        }
-
-        List<JsonElement> records;
-        if (soql.IsAggregate)
-        {
-            var groups = soql.GroupBy.Count == 0
-                ? [rows]
-                : rows.GroupBy(r => new GroupKey(soql.GroupBy.Select(f => evaluator.Value(f, r)).ToArray())).Select(g => g.ToList()).ToList();
-
-            var results = groups
-                .Where(g => soql.Having == null || evaluator.Test(soql.Having, g[0], g))
-                .Select(g => (Group: g, Row: g.Count > 0 ? g[0] : null))
-                .ToList();
-            results = evaluator.Order(results, soql.Orderings, r => r.Row, r => r.Group).ToList();
-            records = Page(results, soql, evaluator).Select(r => evaluator.ToRecord(soql.Projection, r.Row, r.Group)).ToList();
-        }
-        else
-        {
-            var ordered = evaluator.Order(rows.Select(r => (Group: (List<object>?)null, Row: (object?)r)).ToList(), soql.Orderings, r => r.Row, _ => null);
-            records = Page(ordered, soql, evaluator).Select(r => evaluator.ToRecord(soql.Projection, r.Row!, null)).ToList();
-        }
-
-        return Task.FromResult(new SalesforceQueryResult(records.Count, true, null, records));
+        var records = new Evaluator(this, parameterValues, soql.EntityType.Model).Run(soql, Rows(soql.EntityType), out var count);
+        return Task.FromResult(new SalesforceQueryResult(count, true, null, records));
     }
 
     private static IEnumerable<T> Page<T>(IEnumerable<T> rows, SoqlExpression soql, Evaluator evaluator)
@@ -97,8 +71,56 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
             => _values.Aggregate(0, (hash, v) => HashCode.Combine(hash, v is string s ? s.ToUpperInvariant().GetHashCode() : v?.GetHashCode() ?? 0));
     }
 
-    private sealed class Evaluator(InMemorySoqlExecutor executor, IReadOnlyDictionary<string, object?> parameters)
+    private sealed class Evaluator(InMemorySoqlExecutor executor, IReadOnlyDictionary<string, object?> parameters, IModel model)
     {
+        private readonly Dictionary<IEntityType, Dictionary<object, object>> _byKey = [];
+
+        /// <summary>The records of a query (or of a child relationship subquery, over one parent's children).</summary>
+        public List<JsonElement> Run(SoqlExpression soql, IEnumerable<object> source, out int count)
+        {
+            // As Salesforce rejects them.
+            if (soql.IsAggregate && soql.Projection.Any(f => f.Subquery != null))
+            {
+                throw new NotSupportedException("Grouped query cannot use child relationships in the SELECT list.");
+            }
+
+            if (soql.Projection.Where(f => f.Subquery != null).GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1) is { } twice)
+            {
+                throw new NotSupportedException($"Cannot follow the same aggregate relationship twice: {twice.Key}.");
+            }
+
+            var rows = Filter(source, soql.Predicate).ToList();
+
+            if (soql.IsCount)
+            {
+                count = rows.Count;
+                return [];
+            }
+
+            List<JsonElement> records;
+            if (soql.IsAggregate)
+            {
+                var groups = soql.GroupBy.Count == 0
+                    ? [rows]
+                    : rows.GroupBy(r => new GroupKey(soql.GroupBy.Select(f => Value(f, r)).ToArray())).Select(g => g.ToList()).ToList();
+
+                var results = groups
+                    .Where(g => soql.Having == null || Test(soql.Having, g[0], g))
+                    .Select(g => (Group: g, Row: g.Count > 0 ? g[0] : null))
+                    .ToList();
+                results = Order(results, soql.Orderings, r => r.Row, r => r.Group).ToList();
+                records = Page(results, soql, this).Select(r => ToRecord(soql, r.Row, r.Group)).ToList();
+            }
+            else
+            {
+                var ordered = Order(rows.Select(r => (Group: (List<object>?)null, Row: (object?)r)).ToList(), soql.Orderings, r => r.Row, _ => null);
+                records = Page(ordered, soql, this).Select(r => ToRecord(soql, r.Row!, null)).ToList();
+            }
+
+            count = records.Count;
+            return records;
+        }
+
         public IEnumerable<object> Filter(IEnumerable<object> rows, SoqlNode? predicate)
             => predicate == null ? rows : rows.Where(r => Test(predicate, r, null));
 
@@ -264,14 +286,7 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
                 };
             }
 
-            if (row == null)
-            {
-                return null;
-            }
-
-            var value = field.Property != null
-                ? ReadProperty(field.Property, row)
-                : FindPropertyByField(field, row);
+            var value = Read(field, row, out _);
 
             return field.Function switch
             {
@@ -286,13 +301,99 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
             };
         }
 
-        private static object? FindPropertyByField(SoqlField field, object row)
+        /// <summary>
+        /// A field's value, its path (<c>Customer.City</c>) followed through the parents' lookups, as SOQL does: null when a
+        /// parent on the path is missing. <paramref name="missingParent"/> is the index of the first missing parent's
+        /// segment, or -1.
+        /// </summary>
+        private object? Read(SoqlField field, object? row, out int missingParent)
         {
-            // Function and aggregate items (e.g. CALENDAR_YEAR(OrderDate)) don't carry the property; find it by field
-            // name, which matches the CLR property name in the test models.
-            var entityProperty = row.GetType().GetProperty(field.Name);
-            return entityProperty?.GetValue(row);
+            missingParent = -1;
+            if (row == null)
+            {
+                return null;
+            }
+
+            if (field.PolymorphicType != null || field.RecordTypes != null)
+            {
+                throw new NotSupportedException($"Polymorphic and record type parents can't be evaluated in memory ('{field.Name}').");
+            }
+
+            var segments = field.Name.Split('.');
+            var current = row;
+            var entityType = EntityType(row);
+            for (var i = 0; i < segments.Length - 1; i++)
+            {
+                (current, entityType) = Parent(current, entityType, segments[i]);
+                if (current == null)
+                {
+                    missingParent = i;
+                    return null;
+                }
+            }
+
+            // Function and aggregate items (e.g. CALENDAR_YEAR(OrderDate)) don't carry the property: found by field name.
+            var property = field.Property is { DeclaringType: IEntityType declaring } p && declaring.ClrType.IsInstanceOfType(current)
+                ? p
+                : entityType!.GetProperties().FirstOrDefault(p => string.Equals(p.GetSalesforceFieldName(), segments[^1], StringComparison.OrdinalIgnoreCase))
+                  ?? throw new NotSupportedException($"No field '{segments[^1]}' on {entityType.GetSalesforceObjectName()} ('{field.Name}').");
+            return ReadProperty(property, current);
         }
+
+        private IEntityType EntityType(object row)
+            => model.FindEntityType(row.GetType())
+               ?? throw new NotSupportedException($"'{row.GetType().Name}' isn't an entity type of the model.");
+
+        /// <summary>The parent a relationship (<c>Customer</c>) points to: the record whose Id the lookup holds, or null.</summary>
+        private (object? Parent, IEntityType? EntityType) Parent(object row, IEntityType entityType, string relationship)
+        {
+            // Salesforce rejects a relationship the object doesn't have ("Didn't understand relationship").
+            var foreignKey = entityType.GetForeignKeys()
+                                 .FirstOrDefault(fk => string.Equals(fk.GetSalesforceParentRelationshipName(), relationship, StringComparison.OrdinalIgnoreCase))
+                             ?? throw new NotSupportedException($"{entityType.GetSalesforceObjectName()} has no relationship '{relationship}'.");
+            var id = RawValue(foreignKey.Properties[0], row);
+            if (id == null)
+            {
+                return (null, null);
+            }
+
+            var principal = foreignKey.PrincipalEntityType;
+            if (!_byKey.TryGetValue(principal, out var byKey))
+            {
+                var key = principal.FindPrimaryKey()!.Properties[0];
+                _byKey[principal] = byKey = executor.Rows(principal).ToDictionary(r => RawValue(key, r)!);
+            }
+
+            return byKey.TryGetValue(id, out var parent) ? (parent, EntityType(parent)) : (null, null);
+        }
+
+        /// <summary>
+        /// A child relationship subquery (<c>(SELECT ... FROM Orders)</c>): the parent's children, as the REST API nests
+        /// them (null when there are none).
+        /// </summary>
+        private JsonObject? Children(SoqlExpression child, object parent)
+        {
+            var parentType = EntityType(parent);
+            var navigation = parentType.GetNavigations()
+                                 .FirstOrDefault(n => n.IsCollection && string.Equals(n.GetSalesforceChildRelationshipName(), child.FromRelationship, StringComparison.OrdinalIgnoreCase))
+                             ?? throw new NotSupportedException($"{parentType.GetSalesforceObjectName()} has no child relationship '{child.FromRelationship}'.");
+            var foreignKey = navigation.ForeignKey;
+            var id = RawValue(foreignKey.PrincipalKey.Properties[0], parent);
+            var children = executor.Rows(child.EntityType).Where(r => id != null && Equals(RawValue(foreignKey.Properties[0], r), id));
+
+            var records = Run(child, children, out var count);
+            return count == 0
+                ? null
+                : new JsonObject
+                {
+                    ["totalSize"] = count,
+                    ["done"] = true,
+                    ["records"] = new JsonArray(records.Select(r => JsonNode.Parse(r.GetRawText())).ToArray())
+                };
+        }
+
+        private static object? RawValue(IProperty property, object row)
+            => property.PropertyInfo?.GetValue(row) ?? property.FieldInfo?.GetValue(row);
 
         private static object? DatePart(object? value, Func<DateTime, int> part)
             => value switch
@@ -305,34 +406,45 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
 
         private static object? ReadProperty(IProperty property, object row)
         {
-            if (property.DeclaringType.ClrType.IsInstanceOfType(row) is false)
-            {
-                throw new NotSupportedException($"Relationship paths can't be evaluated in memory ('{property.Name}').");
-            }
-
-            var value = property.PropertyInfo?.GetValue(row) ?? property.FieldInfo?.GetValue(row);
+            var value = RawValue(property, row);
             var converter = property.GetTypeMapping().Converter;
             return value != null && converter != null ? converter.ConvertToProvider(value) : value;
         }
 
-        public JsonElement ToRecord(IReadOnlyList<SoqlField> projection, object? row, List<object>? group)
+        private JsonElement ToRecord(SoqlExpression soql, object? row, List<object>? group)
         {
             var record = new JsonObject();
-            foreach (var field in projection)
+            foreach (var field in soql.Projection)
             {
                 if (field.Subquery != null)
                 {
-                    throw new NotSupportedException("Child relationship subqueries can't be evaluated in memory.");
+                    record[field.ResultName] = row == null ? null : Children(field.Subquery, row);
+                    continue;
                 }
 
-                var value = Value(field, field.IsAggregate ? null : row, group);
-                Set(record, field.ResultName.Split('.'), value == null ? null : JsonValue.Create(Format(value)));
+                var path = field.ResultName.Split('.');
+                if (field.IsAggregate || field.Function != null || group != null)
+                {
+                    var value = Value(field, field.IsAggregate ? null : row, group);
+                    Set(record, path, value == null ? null : JsonValue.Create(Format(value)));
+                    continue;
+                }
+
+                var read = Read(field, row, out var missingParent);
+                if (missingParent >= 0)
+                {
+                    // A missing parent is null, not an object of nulls.
+                    Set(record, path[..(missingParent + 1)], null, keep: true);
+                    continue;
+                }
+
+                Set(record, path, read == null ? null : JsonValue.Create(Format(read)));
             }
 
             return JsonSerializer.SerializeToElement(record);
         }
 
-        private static void Set(JsonObject record, string[] path, JsonNode? value)
+        private static void Set(JsonObject record, string[] path, JsonNode? value, bool keep = false)
         {
             for (var i = 0; i < path.Length - 1; i++)
             {
@@ -344,7 +456,10 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
                 record = inner;
             }
 
-            record[path[^1]] = value;
+            if (!keep || !record.ContainsKey(path[^1]))
+            {
+                record[path[^1]] = value;
+            }
         }
 
         /// <summary>Formats a value the way the Salesforce REST API returns it.</summary>
