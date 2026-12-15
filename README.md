@@ -605,7 +605,20 @@ var texasAndCo = picklists["BillingStateCode"].ValuesFor("US");
 ```
 
 - **Record type:** the values are the entity type's record type's (`HasSalesforceRecordType`), or pass a `recordTypeId`. Otherwise they're the master record type's.
-- **Source:** values are read through the UI API (`GetPicklistValuesAsync` on the client) on each call. Cache them if you read them often.
+- **Source:** values are read through the UI API (`GetPicklistValuesAsync` on the client) on each call, unless the context caches them.
+- **Caching:** for forms that read them on every request, keep them in memory for a while (off by default):
+
+  ```csharp
+  services.AddDbContext<CrmContext>(o => o.UseSalesforce(s => s.CachePicklists(TimeSpan.FromMinutes(10))));
+  ```
+
+  - **Keys:** the cache is the connection's (`SalesforcePicklistCache`, one per connection, so tenants never share entries), by org and API version, user, object and record type.
+  - **Users:** the user is the client's `ISalesforceUserContext` (its own token, else its username), read once per call, or the configured user without one. A client passed to `UseSalesforce(client)` whose `HttpClient` authenticates per user some other way (its own handler) must not cache, or must have a cache per user (`SalesforceClient.PicklistCache`). A client built by hand with neither a user context nor a cache set reads each time.
+  - **Lifetime:** values older than the lifetime are read again. Concurrent reads of the same values make one request, and failed reads aren't kept. Expired entries are swept at most once a minute. Past 10,000 entries, values are read without being kept until some expire.
+  - **Clearing:** after an admin edits a picklist, call `Clear()` on the connection's `SalesforcePicklistCache` (`GetRequiredService`, or `GetRequiredKeyedService(key)` for a keyed connection), or wait for the lifetime.
+  - **Record types:** the Id of an entity type's record type (`HasSalesforceRecordType`) is still looked up once per context.
+  - **Without EF:** `client.GetPicklistValuesAsync(object, recordTypeId, maxAge)`.
+- **Read-only results:** `GetPicklistValuesAsync` returns read-only values (a frozen dictionary, read-only lists), cached or not, so they can be shared. Code that cast them to `Dictionary<,>` or `List<>` to change them must copy them instead. This is a breaking change in 0.1.0-preview.2.
 - **Testing:** with an in-memory org, set them with `org.SetPicklist(...)`.
 
 ### Recently viewed records and record counts

@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Sussman.Salesforce.Configuration;
 using Sussman.EntityFrameworkCore.Salesforce.Testing;
 using Sussman.Salesforce.Rest;
 
@@ -62,6 +64,100 @@ public class SalesforcePicklistTests
         Assert.Contains("'Account.Name'", exception.Message);
         Assert.Contains("isn't a picklist field", exception.Message);
         await Assert.ThrowsAsync<ArgumentException>(() => context.Accounts.GetPicklistAsync(a => a.Name!.Length));
+    }
+
+    [Fact]
+    public async Task The_in_memory_org_reads_its_picklists_with_the_cache_on()
+    {
+        await using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>()
+            .UseSalesforceInMemory(_org, s => s.CachePicklists(TimeSpan.FromMinutes(10))).Options);
+
+        Assert.Equal("Retail (partners)", (await context.Partners.GetPicklistAsync(p => p.Industry)).Values.Single().Label);
+
+        // The in-memory org doesn't cache: a change shows at once.
+        _org.SetPicklist("Account", new SalesforcePicklistField("Industry", [new("Energy", "Energy", [])], null, new Dictionary<string, int>()));
+        Assert.Equal(["Energy"], (await context.Accounts.GetPicklistAsync(a => a.Industry)).Values.Select(v => v.Value));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org, s => s.CachePicklists(TimeSpan.Zero)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Contexts_that_cache_picklists_share_the_connection_s_values(bool cache)
+    {
+        var requests = new List<string>();
+        var services = new ServiceCollection();
+        foreach (var tenant in new[] { "acme", "globex" })
+        {
+            services.AddKeyedSalesforce(tenant, c =>
+                {
+                    c.DomainUrl = $"https://{tenant}.my.salesforce.com";
+                    c.Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" };
+                })
+                .AddRestClient()
+                .Services.ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new StubHandler(request =>
+                {
+                    var path = request.RequestUri!.AbsolutePath;
+                    if (path == "/services/oauth2/token")
+                    {
+                        return Json($$"""{"access_token":"t","instance_url":"https://{{request.RequestUri.Host}}","id":"i","token_type":"Bearer","issued_at":"0","signature":"s"}""");
+                    }
+
+                    lock (requests)
+                    {
+                        requests.Add($"{request.RequestUri.Host} {path}");
+                    }
+
+                    return path.EndsWith("/query")
+                        ? Json("""{"totalSize":1,"done":true,"records":[{"attributes":{"type":"RecordType"},"Id":"012P","DeveloperName":"Partner"}]}""")
+                        : Json($$$$"""{"picklistFieldValues":{"Industry":{"controllerValues":{},"defaultValue":null,"values":[{"label":"{{{{request.RequestUri.Host}}}}","validFor":[],"value":"Retail"}]}}}""");
+                })));
+        }
+
+        services.AddScoped<Tenant>();
+        services.AddDbContext<CrmContext>(o => o.UseSalesforce(s =>
+        {
+            s.UseConnection(sp => sp.GetRequiredService<Tenant>().Id!);
+            if (cache)
+            {
+                s.CachePicklists(TimeSpan.FromMinutes(10));
+            }
+        }));
+        await using var provider = services.BuildServiceProvider();
+
+        // A context per request, as a web app's forms would.
+        foreach (var _ in Enumerable.Range(0, 2))
+        {
+            foreach (var tenant in new[] { "acme", "globex" })
+            {
+                await using var scope = provider.CreateAsyncScope();
+                scope.ServiceProvider.GetRequiredService<Tenant>().Id = tenant;
+                var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+
+                Assert.Equal($"{tenant}.my.salesforce.com", (await context.Accounts.GetPicklistAsync(a => a.Industry)).LabelOf("Retail"));
+                Assert.Equal($"{tenant}.my.salesforce.com", (await context.Partners.GetPicklistsAsync())["Industry"].LabelOf("Retail"));
+            }
+        }
+
+        // Per org and record type (the master's, the partners'); the record type's Id is looked up once per context.
+        var picklistReads = requests.Where(r => r.Contains("/picklist-values/")).ToList();
+        Assert.Equal(cache ? 4 : 8, picklistReads.Count);
+        Assert.Equal(cache ? 1 : 2, picklistReads.Count(r => r == "globex.my.salesforce.com /services/data/v67.0/ui-api/object-info/Account/picklist-values/012P"));
+        Assert.Equal(cache ? 1 : 2, picklistReads.Count(r => r == "acme.my.salesforce.com /services/data/v67.0/ui-api/object-info/Account/picklist-values/012000000000000AAA"));
+    }
+
+    private sealed class Tenant
+    {
+        public string? Id { get; set; }
+    }
+
+    private static HttpResponseMessage Json(string json)
+        => new(System.Net.HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") };
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(respond(request));
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

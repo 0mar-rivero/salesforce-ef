@@ -43,7 +43,14 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         MultipartBinaryThreshold = copyFrom.MultipartBinaryThreshold;
         ConnectionKey = copyFrom.ConnectionKey;
         ConnectionKeySelector = copyFrom.ConnectionKeySelector;
+        PicklistCacheLifetime = copyFrom.PicklistCacheLifetime;
     }
+
+    /// <summary>How long picklist values read by <c>GetPicklistAsync</c> are kept (<c>CachePicklists</c>); null: not cached.</summary>
+    public TimeSpan? PicklistCacheLifetime { get; private set; }
+
+    public SalesforceOptionsExtension WithPicklistCacheLifetime(TimeSpan? lifetime)
+        => new SalesforceOptionsExtension(this) { PicklistCacheLifetime = lifetime };
 
     /// <summary>The key of the application's connection to use (<c>AddKeyedSalesforce(key, ...)</c>), or null: the default one.</summary>
     public object? ConnectionKey { get; private set; }
@@ -323,7 +330,9 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         public override string LogFragment
             => Extension.Config != null ? $"DomainUrl={Extension.Config.DomainUrl} " : "";
 
-        // The explicit client is resolved per context, so only the config affects the service provider.
+        // The explicit client is resolved per context, so only the config affects the service provider. The other
+        // settings (e.g. the picklist cache's lifetime: the cache is the connection's, registered either way) are read per
+        // call, so contexts that differ only in them share one.
         public override int GetServiceProviderHashCode()
             => Extension.Config?.GetHashCode() ?? 0;
 

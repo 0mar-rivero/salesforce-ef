@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Sussman.EntityFrameworkCore.Salesforce;
+using Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 using Sussman.Salesforce.Rest;
 
@@ -16,8 +17,8 @@ public static class SalesforcePicklistExtensions
     /// </summary>
     /// <remarks>
     /// The values are those of the entity type's record type (<c>HasSalesforceRecordType</c>), or of
-    /// <paramref name="recordTypeId"/>, or else the master record type's. Each call reads the org: cache the result if
-    /// it's read often (picklists change when an admin edits them).
+    /// <paramref name="recordTypeId"/>, or else the master record type's. Each call reads the org, unless the context
+    /// caches picklists (<c>UseSalesforce(..., s =&gt; s.CachePicklists(lifetime))</c>).
     /// </remarks>
     public static async Task<SalesforcePicklistField> GetPicklistAsync<TEntity, TProperty>(
         this DbSet<TEntity> set,
@@ -41,7 +42,7 @@ public static class SalesforcePicklistExtensions
         var fieldName = mapped.GetSalesforceFieldName();
 
         recordTypeId ??= await set.GetService<SalesforceRecordTypeResolver>().FindIdAsync(entityType, async: true, cancellationToken).ConfigureAwait(false);
-        var picklists = await set.GetService<ISalesforceClient>().GetPicklistValuesAsync(objectName, recordTypeId, cancellationToken).ConfigureAwait(false);
+        var picklists = await ReadAsync(set, objectName, recordTypeId, cancellationToken).ConfigureAwait(false);
         return picklists.TryGetValue(fieldName, out var picklist)
             ? picklist
             : throw new InvalidOperationException(
@@ -62,7 +63,17 @@ public static class SalesforcePicklistExtensions
     {
         ArgumentNullException.ThrowIfNull(set);
         recordTypeId ??= await set.GetService<SalesforceRecordTypeResolver>().FindIdAsync(set.EntityType, async: true, cancellationToken).ConfigureAwait(false);
-        return await set.GetService<ISalesforceClient>()
-            .GetPicklistValuesAsync(set.EntityType.GetSalesforceObjectName(), recordTypeId, cancellationToken).ConfigureAwait(false);
+        return await ReadAsync(set, set.EntityType.GetSalesforceObjectName(), recordTypeId, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Through the connection's cache when the context caches picklists (CachePicklists).
+    private static Task<IReadOnlyDictionary<string, SalesforcePicklistField>> ReadAsync<TEntity>(
+        DbSet<TEntity> set, string objectName, string? recordTypeId, CancellationToken cancellationToken)
+        where TEntity : class
+    {
+        var client = set.GetService<ISalesforceClient>();
+        return set.GetService<IDbContextOptions>().FindExtension<SalesforceOptionsExtension>()?.PicklistCacheLifetime is { } lifetime
+            ? client.GetPicklistValuesAsync(objectName, recordTypeId, lifetime, cancellationToken)
+            : client.GetPicklistValuesAsync(objectName, recordTypeId, cancellationToken);
     }
 }

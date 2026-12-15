@@ -36,6 +36,10 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
   - `ISalesforceToolingClient` has a new member for it. Its default implementation throws `NotSupportedException`, so your own implementations still compile.
   - `SalesforceToolingClient` has a new `ApiVersion` property; `AddToolingClient()` sets it.
 - Event Monitoring log files: `client.GetEventLogFilesAsync(eventType?, from?, to?, interval?)` lists `EventLogFile` records, and `client.ReadEventLogFileAsync(file)` reads one's CSV as it downloads, as rows keyed by its header (with `EventType`, `UserId` and `Timestamp`). Without access to event log files, listing fails with a message saying what to check. An in-memory org lists and reads seeded `EventLogFile` records.
+- Picklist cache: `UseSalesforce(..., s => s.CachePicklists(TimeSpan.FromMinutes(10)))` keeps the values `GetPicklistAsync`/`GetPicklistsAsync` read for that long. It's off by default.
+  - The cache is the connection's (`SalesforcePicklistCache`, with `Clear()`). Entries are keyed by org, API version, user, object and record type. Concurrent reads share one request.
+  - `ISalesforceClient` has a new overload, `GetPicklistValuesAsync(object, recordTypeId, maxAge)`. Its default implementation reads without caching, so your own implementations still compile.
+  - `GetPicklistValuesAsync` now returns read-only values: a frozen dictionary and read-only lists.
 
 ## 0.1.0-preview.1
 

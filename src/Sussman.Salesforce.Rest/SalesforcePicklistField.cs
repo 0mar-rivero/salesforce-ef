@@ -1,7 +1,7 @@
 namespace Sussman.Salesforce.Rest;
 
 /// <summary>
-/// A picklist field's values for a record type, as users see them (see <see cref="ISalesforceClient.GetPicklistValuesAsync"/>).
+/// A picklist field's values for a record type, as users see them (see <see cref="ISalesforceClient.GetPicklistValuesAsync(string, string?, CancellationToken)"/>).
 /// </summary>
 /// <param name="FieldName">The field's API name, e.g. <c>Industry</c>.</param>
 /// <param name="Values">The values available for the record type, in order, with their labels.</param>

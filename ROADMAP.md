@@ -26,7 +26,6 @@ A tag (`v0.1.0-preview.2`) runs the Release workflow, which publishes to NuGet.o
 - **Approval processes, end to end.** The live test covers the listing and the errors (the developer org has no approval process). Approving and rejecting need one: deploying an `ApprovalProcess` through the Metadata API would make it testable.
 - **Native AOT publishing in CI.** CI publishes a trimmed app over the clients (`eng/TrimSmoke`). A Native AOT publish needs the platform's native toolchain on the runner. HybridCache reports trim warnings from its own default serializer (upstream; the clients don't use it).
 - **The analyzer's reach.** It checks queries written directly on a context's `DbSet`, not ones built through variables or helper methods, and has no code fixes.
-- **Picklist values are read on each call.** An opt-in cache (per record type, with a lifetime) would suit forms that read them often.
 - **Lead conversion's default status** uses `LeadStatus.MasterLabel`, as Salesforce's examples do. Verify it in an org where a converted status's label and API name differ.
 
 ## Follow-ups from the save/concurrency work
