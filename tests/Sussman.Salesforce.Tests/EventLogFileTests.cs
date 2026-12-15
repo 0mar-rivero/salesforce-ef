@@ -68,6 +68,34 @@ public class EventLogFileTests
             SalesforceEventLogExtensions.EventLogFilesQuery(null, null, null, null));
 
     [Fact]
+    public void Bounds_with_a_fraction_of_a_second_keep_to_the_range()
+    {
+        // LogDate is to the second: rounded up, ">= 00:00:00.5" excludes a log starting at 00:00:00, "< 10:00:00.5" includes one at 10:00:00.
+        var query = SalesforceEventLogExtensions.EventLogFilesQuery(null,
+            new DateTimeOffset(2026, 12, 1, 0, 0, 0, 500, TimeSpan.Zero), new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero).AddTicks(5_000_001), null);
+        Assert.Contains("WHERE LogDate >= 2026-12-01T00:00:01Z AND LogDate < 2026-12-01T10:00:01Z ORDER BY", query);
+
+        // Whole seconds are kept as they are.
+        Assert.Contains("WHERE LogDate >= 2026-12-01T00:00:00Z AND LogDate < 2026-12-01T10:00:00Z ORDER BY", SalesforceEventLogExtensions.EventLogFilesQuery(null,
+            new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 1, 11, 0, 0, TimeSpan.FromHours(1)), null));
+    }
+
+    [Fact]
+    public void Reading_a_log_file_checks_its_arguments_when_called()
+    {
+        var client = new ServiceCollection().BuildServiceProvider().GetService<ISalesforceClient>();
+
+        // Not enumerated: the checks don't wait for the first row.
+        Assert.Throws<ArgumentNullException>(() => client!.ReadEventLogFileAsync("0ATA"));
+        Assert.Throws<ArgumentNullException>(() => client!.ReadEventLogFileAsync(new SalesforceEventLogFile("0ATA", "Login", default, "Daily", 0, 1)));
+        using var services = BuildServices();
+        var real = services.GetRequiredService<ISalesforceClient>();
+        Assert.Throws<ArgumentException>(() => real.ReadEventLogFileAsync(" "));
+        Assert.Throws<ArgumentNullException>(() => real.ReadEventLogFileAsync((SalesforceEventLogFile)null!));
+        Assert.Empty(_requests);
+    }
+
+    [Fact]
     public async Task Names_that_are_not_names_and_reversed_ranges_are_refused()
     {
         await using var services = BuildServices();
@@ -153,7 +181,12 @@ public class EventLogFileTests
         var exception = await Assert.ThrowsAsync<FormatException>(async () =>
             await SalesforceEventLogExtensions.ReadRowsAsync(new StringReader("A,B\n1,2\n3\n"), CancellationToken.None).ToListAsync());
 
-        Assert.Contains("Row 2 of the log file has 1 values, but its header has 2 columns", exception.Message);
+        Assert.Contains("Event row 2 of the log file has 1 values, but its header has 2 columns", exception.Message);
+
+        // Blank lines aren't events: they don't count.
+        exception = await Assert.ThrowsAsync<FormatException>(async () =>
+            await SalesforceEventLogExtensions.ReadRowsAsync(new StringReader("A,B\n\n1,2\n\n\n3\n"), CancellationToken.None).ToListAsync());
+        Assert.Contains("Event row 2 of", exception.Message);
         await Assert.ThrowsAsync<FormatException>(async () =>
             await SalesforceEventLogExtensions.ReadRowsAsync(new StringReader("A,A\n1,2\n"), CancellationToken.None).ToListAsync());
     }

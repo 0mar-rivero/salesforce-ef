@@ -36,5 +36,18 @@ public class SalesforceEventLogTests
         Assert.Empty(await client.GetEventLogFilesAsync(to: new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)));
     }
 
+    [Fact]
+    public async Task A_seeded_log_file_that_is_not_base64_is_listed_with_no_length()
+    {
+        _org.Add("EventLogFile", new Dictionary<string, object?> { ["EventType"] = "Login", ["LogDate"] = "2026-12-13T00:00:00Z", ["LogFile"] = "not base64!" });
+        _org.Add("EventLogFile", new Dictionary<string, object?> { ["EventType"] = "Logout", ["LogDate"] = "2026-12-12T00:00:00Z", ["LogFile"] = 42 });
+        _org.Add("EventLogFile", new Dictionary<string, object?> { ["EventType"] = "Report", ["LogDate"] = "2026-12-11T00:00:00Z", ["LogFile"] = "AAEC" });
+        await using var context = CreateContext();
+
+        var files = await context.Database.GetSalesforceClient().GetEventLogFilesAsync();
+
+        Assert.Equal([("Login", 0L), ("Logout", 0L), ("Report", 3L)], files.Select(f => (f.EventType, f.LogFileLength)));
+    }
+
     private class LogContext(DbContextOptions options) : DbContext(options);
 }

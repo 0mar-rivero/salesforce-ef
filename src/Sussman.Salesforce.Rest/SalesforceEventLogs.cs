@@ -168,14 +168,20 @@ public static class SalesforceEventLogExtensions
     /// file is never held in memory whole: one row per event, by the header's columns.
     /// </summary>
     /// <exception cref="FormatException">A row doesn't have the header's number of values (e.g. the download was cut off).</exception>
-    public static async IAsyncEnumerable<SalesforceEventLogRow> ReadEventLogFileAsync(
+    public static IAsyncEnumerable<SalesforceEventLogRow> ReadEventLogFileAsync(
         this ISalesforceClient client,
         string eventLogFileId,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
     {
+        // Checked when called, not when the rows are first read.
         ArgumentNullException.ThrowIfNull(client);
         ArgumentException.ThrowIfNullOrWhiteSpace(eventLogFileId);
+        return ReadEventLogFileCoreAsync(client, eventLogFileId, cancellationToken);
+    }
 
+    private static async IAsyncEnumerable<SalesforceEventLogRow> ReadEventLogFileCoreAsync(
+        ISalesforceClient client, string eventLogFileId, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         var stream = await client.OpenBlobAsync("EventLogFile", eventLogFileId, "LogFile", cancellationToken).ConfigureAwait(false);
         await using (stream.ConfigureAwait(false))
         {
@@ -191,6 +197,7 @@ public static class SalesforceEventLogExtensions
     public static IAsyncEnumerable<SalesforceEventLogRow> ReadEventLogFileAsync(
         this ISalesforceClient client, SalesforceEventLogFile file, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(file);
         return client.ReadEventLogFileAsync(file.Id, cancellationToken);
     }
@@ -200,10 +207,9 @@ public static class SalesforceEventLogExtensions
     {
         Dictionary<string, int>? columns = null;
         List<string>? header = null;
-        var line = 0;
+        var events = 0;
         await foreach (var values in SalesforceCsv.ReadAsync(reader, cancellationToken).ConfigureAwait(false))
         {
-            line++;
             if (columns == null)
             {
                 header = values;
@@ -225,10 +231,11 @@ public static class SalesforceEventLogExtensions
                 continue;
             }
 
+            events++;
             if (values.Count != columns.Count)
             {
                 throw new FormatException(
-                    $"Row {line - 1} of the log file has {values.Count} values, but its header has {columns.Count} columns: the file is malformed or was cut off.");
+                    $"Event row {events} of the log file has {values.Count} values, but its header has {columns.Count} columns: the file is malformed or was cut off.");
             }
 
             yield return new SalesforceEventLogRow(columns, header!, values);
@@ -269,7 +276,19 @@ public static class SalesforceEventLogExtensions
         + "edition has them: most event types need the Event Monitoring add-on; every org gets a few (e.g. Login, Logout, "
         + "ApiTotalUsage) as daily logs.";
 
-    private static string Soql(DateTimeOffset date) => date.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    // LogDate is to the second: a bound with a fraction is rounded up to the next second, which keeps the same logs in
+    // [from, to) (written without its fraction, ">= 00:00:00.5" would include a log starting at 00:00:00).
+    private static string Soql(DateTimeOffset date)
+    {
+        var utc = date.UtcDateTime;
+        var fraction = utc.Ticks % TimeSpan.TicksPerSecond;
+        if (fraction != 0)
+        {
+            utc = utc.AddTicks(TimeSpan.TicksPerSecond - fraction);
+        }
+
+        return utc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    }
 
     // Names only: they're put into SOQL.
     private static void CheckName(string? name, string parameter)

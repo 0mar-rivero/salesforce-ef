@@ -96,7 +96,7 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
                         ["Interval"] = l.Record["Interval"]?.DeepClone() ?? "Daily",
                         // The file's size, unless seeded.
                         ["LogFileLength"] = l.Record["LogFileLength"]?.DeepClone()
-                                            ?? (l.Record["LogFile"]?.GetValue<string>() is { } base64 ? Convert.FromBase64String(base64).Length : 0),
+                                            ?? LogFileLength(l.Record["LogFile"]),
                         ["Sequence"] = l.Record["Sequence"]?.DeepClone() ?? 1
                     }))
                     .ToList();
@@ -164,6 +164,18 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
 
     public Task<IReadOnlyList<SalesforceObjectSummary>> DescribeGlobalAsync(CancellationToken cancellationToken = default)
         => Unsupported<IReadOnlyList<SalesforceObjectSummary>>("Describe");
+
+    // A seeded log file's size: 0 for content that isn't base64 text, so one bad seed doesn't break the listing.
+    private static int LogFileLength(JsonNode? content)
+    {
+        if (content is not JsonValue value || !value.TryGetValue<string>(out var base64))
+        {
+            return 0;
+        }
+
+        var bytes = new byte[base64.Length];
+        return Convert.TryFromBase64String(base64, bytes, out var length) ? length : 0;
+    }
 
     private static DateTime? ViewedAt(InMemorySalesforceOrg.Record record)
     {
