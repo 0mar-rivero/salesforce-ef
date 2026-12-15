@@ -23,7 +23,7 @@ A version tag runs the Release workflow, which publishes to NuGet.org with trust
 
 ## Follow-ups from the 0.1.0-preview.2 features
 
-- **The analyzer's reach.** It follows queries through locals, but not through helper methods (`Active(context.Accounts).Last()`). Following them would mean reading another member's body, which needs its semantic model (RS1030) and goes stale in the IDE when only the helper is edited. Its one code fix (client evaluation, `AsEnumerable()`) has no async counterpart (`AsAsyncEnumerable()` needs async LINQ operators), and the rewrites the messages suggest (`All` to `!Any`, `Contains` to `Any`, `Reverse` to `OrderByDescending`) aren't offered as fixes.
+- **The analyzer's reach.** It follows queries through locals, but not through helper methods (`Active(context.Accounts).Last()`). Following them would mean reading another member's body, which needs its semantic model (RS1030) and goes stale in the IDE when only the helper is edited. The client evaluation fix (`AsEnumerable()`) has no async counterpart (`AsAsyncEnumerable()` needs async LINQ operators). Of the rewrites the messages suggest, only `Reverse` to the opposite ordering is a fix: `Contains(entity)` to `Any(x => x.Id == entity.Id)` isn't mechanical (the key is configured in the model, which the analyzer doesn't see, and `Any` throws for a null entity where `Contains` is false), and `TakeLast`/`SkipLast` to the opposite order with `Take`/`Skip` returns the rows in the other order.
 
 ## Follow-ups from the specification suites
 

@@ -293,7 +293,11 @@ public class SalesforceQueryAnalyzerTests
     }
 
     /// <summary>The code with the client evaluation fix applied to its one diagnostic, or null when it isn't offered.</summary>
-    private static async Task<string?> FixAsync(string code)
+    private static Task<string?> FixAsync(string code)
+        => FixAsync(code, new SalesforceClientEvaluationCodeFix(), "Evaluate on the client (AsEnumerable())");
+
+    /// <summary>The code with a fix applied to its one diagnostic, or null when it isn't offered.</summary>
+    private static async Task<string?> FixAsync(string code, CodeFixProvider fix, string title)
     {
         using var workspace = new AdhocWorkspace();
         var project = workspace.AddProject("App", LanguageNames.CSharp).WithMetadataReferences(References()).WithCompilationOptions(Options);
@@ -304,14 +308,14 @@ public class SalesforceQueryAnalyzerTests
         var diagnostic = Assert.Single(await compilation.WithAnalyzers([new SalesforceQueryAnalyzer()]).GetAnalyzerDiagnosticsAsync());
 
         var actions = new List<CodeAction>();
-        await new SalesforceClientEvaluationCodeFix().RegisterCodeFixesAsync(new CodeFixContext(document, diagnostic, (action, _) => actions.Add(action), CancellationToken.None));
+        await fix.RegisterCodeFixesAsync(new CodeFixContext(document, diagnostic, (action, _) => actions.Add(action), CancellationToken.None));
         if (actions.Count == 0)
         {
             return null;
         }
 
         var action = Assert.Single(actions);
-        Assert.Equal("Evaluate on the client (AsEnumerable())", action.Title);
+        Assert.Equal(title, action.Title);
         var changed = Assert.Single((await action.GetOperationsAsync(CancellationToken.None)).OfType<ApplyChangesOperation>()).ChangedSolution;
         var fixedDocument = changed.GetDocument(document.Id)!;
         var fixedCompilation = (await fixedDocument.Project.GetCompilationAsync())!;
@@ -397,4 +401,52 @@ public class SalesforceQueryAnalyzerTests
         // The key the code fix reads (shared with it as SalesforceDiagnosticProperties.ClientEvaluation).
         Assert.Equal(offered, diagnostic.Properties.ContainsKey("ClientEvaluation"));
     }
+
+    private static Task<string?> ReorderAsync(string code)
+        => FixAsync(code, new SalesforceReverseOrderingCodeFix(), "Order the other way instead of Reverse()");
+
+    [Theory]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Reverse().ToList();", "context.Accounts.OrderByDescending(a => a.Name).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.Site != null).OrderByDescending(a => a.Name).ThenBy(a => a.Site).ThenByDescending(a => a.Id).Reverse().ToList();",
+        "context.Accounts.Where(a => a.Site != null).OrderBy(a => a.Name).ThenByDescending(a => a.Site).ThenBy(a => a.Id).ToList();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name, StringComparer.Ordinal).Reverse().First();", "context.Accounts.OrderByDescending(a => a.Name, StringComparer.Ordinal).First();")]
+    [InlineData("context.Accounts.Select(a => a.Name).Order().Reverse().ToList();", "context.Accounts.Select(a => a.Name).OrderDescending().ToList();")]
+    [InlineData("IQueryable<Account> q = context.Accounts.OrderBy(a => a.Name).Reverse();", "IQueryable<Account> q = context.Accounts.OrderByDescending(a => a.Name);")]
+    [InlineData("await context.Accounts.OrderBy(a => a.NumberOfEmployees).Reverse().Take(5).ToListAsync();", "await context.Accounts.OrderByDescending(a => a.NumberOfEmployees).Take(5).ToListAsync();")]
+    [InlineData("foreach (var a in context.Accounts.OrderBy(a => a.Name).Reverse()) { }", "foreach (var a in context.Accounts.OrderByDescending(a => a.Name)) { }")]
+    [InlineData("context.Contacts.Where(c => context.Accounts.OrderBy(a => a.Name).Reverse().Any(a => a.Site != null)).ToList();",
+        "context.Contacts.Where(c => context.Accounts.OrderByDescending(a => a.Name).Any(a => a.Site != null)).ToList();")]
+    public async Task Reverse_after_an_ordering_orders_the_other_way(string query, string expected)
+        => Assert.Equal(Query(expected), await ReorderAsync(Query(query)));
+
+    [Fact]
+    public async Task Reverse_keeps_a_chain_s_lines()
+    {
+        var query = Query("""
+            context.Accounts
+                        .OrderBy(a => a.Name)
+                        .ThenBy(a => a.Site)
+                        .Reverse()
+                        .ToList();
+            """);
+        var expected = Query("""
+            context.Accounts
+                        .OrderByDescending(a => a.Name)
+                        .ThenByDescending(a => a.Site)
+                        .ToList();
+            """);
+
+        Assert.Equal(expected, await ReorderAsync(query));
+    }
+
+    [Theory]
+    // Not right after the orderings: rows between them (a page, a filter) or none at all.
+    [InlineData("context.Accounts.Reverse().ToList();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Take(5).Reverse().ToList();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Where(a => a.Site != null).Reverse().ToList();")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Select(a => a.Site).Reverse().ToList();")]
+    // The type the query is held as would change.
+    [InlineData("var q = context.Accounts.OrderBy(a => a.Name).Reverse(); q = q.Where(a => a.Site != null);")]
+    public async Task Reverse_is_not_reordered_where_it_would_change_the_meaning_or_the_type(string query)
+        => Assert.Null(await ReorderAsync(Query(query)));
 }
