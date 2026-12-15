@@ -4,7 +4,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 
 ## Unreleased
 
-- `Contains` over a query where both fields can be null (`context.Opportunities.Select(o => o.AccountId).Contains(c.AccountId)`) translates instead of failing: it was refused unless the inner query excluded its nulls, on the claim that SOQL doesn't match a null to a null. Checked in an org, it does, as LINQ does: a contact with no account is `IN (SELECT AccountId FROM Opportunity)` when an opportunity has no account, and `NOT IN (SELECT Id FROM Account)`; the inner query's nulls don't empty a `NOT IN` as they would in SQL. The in-memory org (`UseSalesforceInMemory`) now matches a null lookup to a null in a semi-join too (it never matched a null lookup with `IN`).
+- `Contains` over a query where both fields can be null (`context.Opportunities.Select(o => o.AccountId).Contains(c.AccountId)`) translates instead of failing: it was refused unless the inner query excluded its nulls, on the claim that SOQL doesn't match a null to a null. Checked in an org, it does, as LINQ does: a contact with no account is `IN (SELECT AccountId FROM Opportunity)` when an opportunity has no account, and `NOT IN (SELECT Id FROM Account)`; the inner query's nulls don't empty a `NOT IN` as they would in SQL. The in-memory org (`UseSalesforceInMemory`) now matches a null lookup to a null in a semi-join too (it never matched a null lookup with `IN`), and a null in a `Contains` list (`AccountId IN (null, '001...')`, which Salesforce matches to the records with no account) matches them too.
 
 ## 0.1.0-preview.3
 
