@@ -42,6 +42,7 @@
     <ProjectReference Include="..\..\src\Sussman.Salesforce.Tooling\Sussman.Salesforce.Tooling.csproj" />
     <ProjectReference Include="..\..\src\Sussman.Salesforce.GraphQL\Sussman.Salesforce.GraphQL.csproj" />
     <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.Generators\Sussman.EntityFrameworkCore.Salesforce.Generators.csproj" OutputItemType="Analyzer" />
+    <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.CodeFixes\Sussman.EntityFrameworkCore.Salesforce.CodeFixes.csproj" />
     <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.PubSub\Sussman.EntityFrameworkCore.Salesforce.PubSub.csproj" />
     <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce\Sussman.EntityFrameworkCore.Salesforce.csproj" />
     <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.Testing\Sussman.EntityFrameworkCore.Salesforce.Testing.csproj" />
