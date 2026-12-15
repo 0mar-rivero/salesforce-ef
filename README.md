@@ -605,7 +605,18 @@ var texasAndCo = picklists["BillingStateCode"].ValuesFor("US");
 ```
 
 - **Record type:** the values are the entity type's record type's (`HasSalesforceRecordType`), or pass a `recordTypeId`. Otherwise they're the master record type's.
-- **Source:** values are read through the UI API (`GetPicklistValuesAsync` on the client) on each call. Cache them if you read them often.
+- **Source:** values are read through the UI API (`GetPicklistValuesAsync` on the client) on each call, unless the context caches them.
+- **Caching:** for forms that read them on every request, keep them in memory for a while (off by default):
+
+  ```csharp
+  services.AddDbContext<CrmContext>(o => o.UseSalesforce(s => s.CachePicklists(TimeSpan.FromMinutes(10))));
+  ```
+
+  - **Keys:** the cache is the connection's (`SalesforcePicklistCache`, one per connection, so tenants never share entries), by org and API version, user (their username or own token), object and record type.
+  - **Lifetime:** values older than the lifetime are read again. Concurrent reads of the same values make one request, and failed reads aren't kept.
+  - **Clearing:** after an admin edits a picklist, call `Clear()` on the connection's `SalesforcePicklistCache` (`GetRequiredService`, or `GetRequiredKeyedService(key)` for a keyed connection), or wait for the lifetime.
+  - **Record types:** the Id of an entity type's record type (`HasSalesforceRecordType`) is still looked up once per context.
+  - **Without EF:** `client.GetPicklistValuesAsync(object, recordTypeId, maxAge)`.
 - **Testing:** with an in-memory org, set them with `org.SetPicklist(...)`.
 
 ### Recently viewed records and record counts

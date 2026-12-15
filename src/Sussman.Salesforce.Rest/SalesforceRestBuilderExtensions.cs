@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Sussman.Salesforce.Authentication;
 using Sussman.Salesforce.Configuration;
 using Sussman.Salesforce.Rest;
@@ -14,11 +15,16 @@ public static class SalesforceRestBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
 
+        // One picklist cache per connection (its own services for a keyed one), read only when asked with a maximum age.
+        builder.Services.TryAddSingleton(sp => new SalesforcePicklistCache(sp.GetService<TimeProvider>()));
+        builder.Expose<SalesforcePicklistCache>();
+
         // The user context (usually a singleton reading the current request) is read on every call.
         builder.AddApiClient<ISalesforceClient>((http, sp) => new SalesforceClient(http)
         {
             SupportsSynchronousIO = true,
-            UserContext = sp.GetService<ISalesforceUserContext>()
+            UserContext = sp.GetService<ISalesforceUserContext>(),
+            PicklistCache = sp.GetRequiredService<SalesforcePicklistCache>()
         });
         return builder;
     }

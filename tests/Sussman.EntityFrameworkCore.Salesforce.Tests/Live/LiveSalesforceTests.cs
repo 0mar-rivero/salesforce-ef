@@ -2379,6 +2379,31 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         await Assert.ThrowsAsync<SalesforceApiException>(async () => await client.ReadEventLogFileAsync("0AT000000000000").ToListAsync());
     }
 
+    [LiveFact]
+    public async Task Picklist_values_are_cached_when_asked()
+    {
+        // Only reads. Contexts over the same configuration share the connection, and so its cache.
+        LiveContext Create() => new(new DbContextOptionsBuilder<LiveContext>()
+            .UseSalesforce(LiveSettings.CreateConfig(), s => s.CachePicklists(TimeSpan.FromMinutes(5)))
+            .Options);
+
+        await using var first = Create();
+        await using var second = Create();
+        var cached = await first.Accounts.GetPicklistsAsync();
+        Assert.Same(cached, await second.Accounts.GetPicklistsAsync());
+
+        // Without the cache, a fresh read of the same values.
+        await using var uncached = CreateContext();
+        Assert.Equal(cached["Industry"], (await uncached.Accounts.GetPicklistsAsync())["Industry"]);
+
+        await using var services = LiveSettings.CreateServices();
+        var client = services.GetRequiredService<ISalesforceClient>();
+        var values = await client.GetPicklistValuesAsync("Account", null, TimeSpan.FromMinutes(5));
+        Assert.Same(values, await services.GetRequiredService<ISalesforceClient>().GetPicklistValuesAsync("Account", null, TimeSpan.FromMinutes(5)));
+        Assert.Equal(values["Industry"], cached["Industry"]);
+        output.WriteLine($"{values.Count} picklists cached; Industry has {values["Industry"].Values.Count} values");
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

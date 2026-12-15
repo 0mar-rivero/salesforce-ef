@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -71,6 +72,18 @@ public interface ISalesforceClient
     /// each value of its controlling field. By field name; <paramref name="recordTypeId"/> is the master record type by default.
     /// </summary>
     Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The values of an object's picklist fields for a record type (see <see cref="GetPicklistValuesAsync(string, string?, CancellationToken)"/>),
+    /// from the connection's <see cref="SalesforcePicklistCache"/> if they were read at most <paramref name="maxAge"/> ago:
+    /// for forms that read them often. Cached by org, API version, user, object and record type; concurrent reads of the
+    /// same values make one request. Clients that don't cache (e.g. an in-memory org) read them each time.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId, TimeSpan maxAge, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxAge, TimeSpan.Zero);
+        return GetPicklistValuesAsync(objectName, recordTypeId, cancellationToken);
+    }
 
     /// <summary>An object's list views the API user can see (<c>sobjects/{object}/listviews</c>), with their Ids and developer names.</summary>
     Task<IReadOnlyList<SalesforceListView>> GetListViewsAsync(string objectName, CancellationToken cancellationToken = default);
@@ -437,25 +450,84 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
     /// <summary>The Id of an object's master record type (every object has one, even without record types).</summary>
     public const string MasterRecordTypeId = "012000000000000AAA";
 
-    public async Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// The cache of <see cref="GetPicklistValuesAsync(string, string?, TimeSpan, CancellationToken)"/>: the connection's
+    /// (<c>AddRestClient()</c> sets it), or by default one of this client's own.
+    /// </summary>
+    public SalesforcePicklistCache PicklistCache
+    {
+        get => _picklistCache ?? LazyInitializer.EnsureInitialized(ref _ownPicklistCache, static () => new SalesforcePicklistCache());
+        init => _picklistCache = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    private readonly SalesforcePicklistCache? _picklistCache;
+    private SalesforcePicklistCache? _ownPicklistCache;
+
+    public Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default)
+    {
+        ValidatePicklistArguments(objectName, recordTypeId);
+        return ReadPicklistValuesAsync(objectName, recordTypeId, cancellationToken);
+    }
+
+    public async Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId, TimeSpan maxAge, CancellationToken cancellationToken = default)
+    {
+        ValidatePicklistArguments(objectName, recordTypeId);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maxAge, TimeSpan.Zero);
+
+        // The values depend on the org and API version (the base address), the user (labels in their language, the
+        // fields they can see), the object and the record type.
+        var key = new SalesforcePicklistCache.Key(
+            httpClient.BaseAddress?.AbsoluteUri ?? "",
+            await GetPicklistUserKeyAsync(cancellationToken).ConfigureAwait(false),
+            objectName,
+            recordTypeId ?? MasterRecordTypeId);
+        return await PicklistCache.GetOrReadAsync(key, maxAge, () => ReadPicklistValuesAsync(objectName, recordTypeId, CancellationToken.None), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Who requests act as, as <see cref="Sussman.Salesforce.Authentication.SalesforceTokenProvider"/> picks them: the user's own token, a username, or the configured user.</summary>
+    private async ValueTask<string> GetPicklistUserKeyAsync(CancellationToken cancellationToken)
+    {
+        if (UserContext == null)
+        {
+            return "";
+        }
+
+        if (await UserContext.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false) is { } token)
+        {
+            // The identity URL names the org and user; without it, the token itself (hashed: never kept as is).
+            return token.Id is { Length: > 0 } id
+                ? "id:" + id
+                : "token:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token.AccessToken)));
+        }
+
+        // Usernames are case-insensitive.
+        return UserContext.Username is { Length: > 0 } username ? "user:" + username.ToLowerInvariant() : "";
+    }
+
+    private static void ValidatePicklistArguments(string objectName, string? recordTypeId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
         if (recordTypeId != null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(recordTypeId);
         }
+    }
 
+    private async Task<IReadOnlyDictionary<string, SalesforcePicklistField>> ReadPicklistValuesAsync(string objectName, string? recordTypeId, CancellationToken cancellationToken)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Get,
             $"ui-api/object-info/{EscapeSegment(objectName)}/picklist-values/{EscapeSegment(recordTypeId ?? MasterRecordTypeId)}");
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         var result = await ReadJsonAsync<PicklistValuesDto>(response, sync: false, cancellationToken).ConfigureAwait(false);
-        return (result?.PicklistFieldValues ?? []).ToDictionary(
+        // Read-only throughout, so that cached values can be shared.
+        return (result?.PicklistFieldValues ?? []).ToFrozenDictionary(
             f => f.Key,
             f => new SalesforcePicklistField(
                 f.Key,
-                f.Value.Values?.Select(v => new SalesforcePicklistEntry(v.Value, v.Label ?? v.Value, v.ValidFor ?? [])).ToList() ?? [],
+                Array.AsReadOnly(f.Value.Values?.Select(v => new SalesforcePicklistEntry(v.Value, v.Label ?? v.Value, Array.AsReadOnly(v.ValidFor?.ToArray() ?? []))).ToArray() ?? []),
                 f.Value.DefaultValue?.Value,
-                f.Value.ControllerValues ?? new Dictionary<string, int>()),
+                (f.Value.ControllerValues ?? []).ToFrozenDictionary()),
             StringComparer.OrdinalIgnoreCase);
     }
 
