@@ -2,6 +2,10 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
+## Unreleased
+
+- `SalesforceApprovalProcess.Name` was documented as the process's developer name. It's its label (as `process/approvals` returns it), which `SalesforceApprovalRequest.ProcessDefinitionNameOrId` and `SubmitForApprovalAsync(process: ...)` don't accept: pass the developer name or the process's `Id`.
+
 ## 0.1.0-preview.2
 
 - Partial saves: `context.SaveChangesPartialAsync()` saves what Salesforce accepts and reports each refused record (with its errors, and whether it's a concurrency conflict), still in its state to fix and save again.

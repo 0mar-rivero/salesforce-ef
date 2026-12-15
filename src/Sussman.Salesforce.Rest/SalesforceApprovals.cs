@@ -54,8 +54,8 @@ public sealed record SalesforceApprovalResult(
 public sealed record SalesforceApprovalWorkitem(string Id, string? ActorId, DateTimeOffset CreatedDate);
 
 /// <summary>An active approval process (see <see cref="ISalesforceClient.GetApprovalProcessesAsync"/>).</summary>
-/// <param name="Id">Its Id (<c>04a...</c>).</param>
-/// <param name="Name">Its developer name, as <see cref="SalesforceApprovalRequest.ProcessDefinitionNameOrId"/> takes it.</param>
+/// <param name="Id">Its Id (<c>04a...</c>, 15 characters), as <see cref="SalesforceApprovalRequest.ProcessDefinitionNameOrId"/> takes it.</param>
+/// <param name="Name">Its label, as Setup shows it: not its developer name, and not accepted by <see cref="SalesforceApprovalRequest.ProcessDefinitionNameOrId"/> (pass <paramref name="Id"/>).</param>
 /// <param name="Object">The object whose records it approves.</param>
 /// <param name="SortOrder">The order in which Salesforce tries the object's processes on submission.</param>
 /// <param name="Description">Its description.</param>
