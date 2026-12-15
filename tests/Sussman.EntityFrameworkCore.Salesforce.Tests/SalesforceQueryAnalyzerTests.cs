@@ -16,6 +16,7 @@ public class SalesforceQueryAnalyzerTests
     private const string Model = """
         using System;
         using System.Collections.Generic;
+        using System.ComponentModel.DataAnnotations.Schema;
         using System.Linq;
         using System.Threading.Tasks;
         using Microsoft.EntityFrameworkCore;
@@ -29,6 +30,14 @@ public class SalesforceQueryAnalyzerTests
             public decimal? AnnualRevenue { get; set; }
             public bool IsPartner { get; set; }
             public List<Contact> Contacts { get; set; } = new();
+            [NotMapped] public List<Contact> Recent { get; set; } = new();
+            public List<Phone> Phones { get; set; } = new();
+        }
+
+        [ComplexType]
+        public class Phone
+        {
+            public string? Number { get; set; }
         }
 
         public class Contact
@@ -186,6 +195,7 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Take(5).ToList().Count();")]
     [InlineData("context.Accounts.Where(a => a.Contacts.All(c => c.LastName != null)).ToList();")]
     [InlineData("context.Accounts.Select(a => a.Id).Contains(\"001\");")]
+    [InlineData("EF.CompileQuery((CrmContext ctx) => ctx.Accounts.Select(a => a.Id).Contains(\"001\"));")]
     [InlineData("context.Accounts.Select(a => a.NumberOfEmployees).Contains(ids.Count);")]
     [InlineData("context.Accounts.Select(a => a.Name).Contains(ids.First(n => n.Length > 3));")]
     [InlineData("context.Contacts.Where(c => c.LastName != null).OrderBy(c => c.LastName).Select(c => c.Account!.Name).Contains(\"x\");")]
@@ -331,13 +341,20 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("await context.Set<Account>().Select(a => a.Contacts.Last()).ToListAsync();", "SFEF103", "Last needs an order")]
     // What the provider refuses on the children as on the query.
     [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).Reverse().ToList()).ToList();", "SFEF101", "Reverse can't be translated")]
-    [InlineData("context.Accounts.Select(a => a.Contacts.Concat(a.Contacts).ToList()).ToList();", "SFEF101", "SOQL has no UNION ALL")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Concat(a.Contacts).ToList()).ToList();", "SFEF101", "SOQL has no UNION ALL. Select the children of each (...ToList()) and combine them after the query")]
     [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).TakeLast(1).ToList()).ToList();", "SFEF101", "TakeLast can't be translated")]
     [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).SkipWhile(c => c.LastName != \"x\").ToList()).ToList();", "SFEF101", "SkipWhile can't be translated")]
     [InlineData("context.Accounts.Select(a => a.Contacts.Where(c => c.LastName == c.Id).ToList()).ToList();", "SFEF102", "not with another field")]
     [InlineData("context.Accounts.Select(a => a.Contacts.Count(c => c.LastName!.Length > 2)).ToList();", "SFEF102", "string length")]
     [InlineData("context.Accounts.Select(a => a.Contacts.FirstOrDefault(c => c.LastName!.ToLower() == \"x\")).ToList();", "SFEF102", "case-insensitively already")]
     [InlineData("context.Accounts.Where(a => a.Contacts.Any(c => c.LastName == c.Id)).ToList();", "SFEF102", "not with another field")]
+    // In any lambda of the query's operators, and in a compiled query.
+    [InlineData("context.Accounts.SelectMany(a => a.Contacts, (a, c) => a.Contacts.Count(x => x.LastName == x.Id)).ToList();", "SFEF102", "not with another field")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site, a => a.Contacts.Count(c => c.LastName == c.Id)).Select(g => new { g.Key, Total = g.Sum() }).ToList();", "SFEF102", "not with another field")]
+    [InlineData("EF.CompileQuery((CrmContext ctx) => ctx.Accounts.Select(a => a.Contacts.Last()));", "SFEF103", "Last needs an order")]
+    // A paged count in a projection that isn't a query of the child object matched to the row, or not in a top-level query's.
+    [InlineData("context.Accounts.Select(a => context.Contacts.Skip(1).Count()).ToList();", "SFEF101", "Count can't follow them")]
+    [InlineData("context.Accounts.Where(a => context.Contacts.Select(c => context.Accounts.Where(x => x.Id == c.AccountId).Skip(1).Count()).Any()).ToList();", "SFEF101", "Count can't follow them")]
     public async Task Untranslatable_LINQ_on_a_child_relationship_is_flagged(string query, string id, string message)
     {
         var diagnostic = Assert.Single(await AnalyzeAsync(Query(query)));
@@ -368,6 +385,10 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Select(a => a.Name!.Last()).ToList();")]
     [InlineData("context.Contacts.Select(c => c.Account!.Contacts.Last()).ToList();")]
     [InlineData("context.Accounts.Select(a => a.Contacts.Select(c => a.Contacts.Last()).ToList()).ToList();")]
+    [InlineData("var cached = new List<Account>(); context.Accounts.Select(a => cached.Select(x => x.Contacts.Last()).ToList()).ToList();")]
+    // Not entities: a [NotMapped] property, complex types.
+    [InlineData("context.Accounts.Select(a => a.Recent.Last()).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Phones.Last()).ToList();")]
     // Not one child in a projection (refused otherwise, ordered or not), nor ElementAt(Index) (not translated at all).
     [InlineData("context.Accounts.Where(a => a.Contacts.Last().LastName == \"x\").ToList();")]
     [InlineData("context.Accounts.Select(a => a.Contacts.ElementAtOrDefault(new Index(1, true))).ToList();")]
@@ -376,7 +397,14 @@ public class SalesforceQueryAnalyzerTests
 
     [Fact]
     public async Task Child_relationships_of_contexts_not_over_Salesforce_are_not_checked()
-        => Assert.Empty(await AnalyzeAsync(Query("other.Accounts.Select(a => a.Contacts.Last()).ToList();"), otherProvider: true));
+    {
+        Assert.Empty(await AnalyzeAsync(Query("other.Accounts.Select(a => a.Contacts.Last()).ToList();"), otherProvider: true));
+
+        // The outermost query's context decides, as for the query's own operators.
+        var outer = await AnalyzeAsync(Query("context.Accounts.Select(a => other.Accounts.Select(x => x.Contacts.Count(c => c.LastName == c.Id)).Sum()).ToList();"), otherProvider: true);
+        Assert.Equal(["SFEF102"], outer.Select(d => d.Id));
+        Assert.Empty(await AnalyzeAsync(Query("other.Accounts.Select(a => context.Accounts.Select(x => x.Contacts.Count(c => c.LastName == c.Id)).Sum()).ToList();"), otherProvider: true));
+    }
 
     /// <summary>The code with the client evaluation fix applied to its one diagnostic, or null when it isn't offered.</summary>
     private static Task<string?> FixAsync(string code)

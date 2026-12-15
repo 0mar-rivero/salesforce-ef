@@ -10,11 +10,12 @@ The provider's package includes an analyzer. It flags LINQ that SOQL can't expre
 
 On a child relationship in a query (`a.Contacts....`, `Enumerable`'s operators, which EF Core makes the child subquery's), what the provider refuses there is flagged too:
 
-- SFEF101: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast` of the children.
-- SFEF102: the children's filters (`Where`, and the predicates of `Count`, `Any`, `First`...), as a query's.
-- SFEF103: `Last` or `ElementAt` of the children in a projection (`context.Accounts.Select(a => a.Contacts.Last())`, also of grandchildren), as at the top level: without an order, or `Last` after `Skip`/`Take`.
-- Not `Count`/`Any` after `Skip`/`Take` in a projection, where a child query (`a.Contacts.Skip(1).Count()`, or `context.Contacts.Where(c => c.AccountId == a.Id).Take(1).Any()`) is counted as its rows are read.
-- Only a navigation read on the lambda's own parameter is checked (not a parent's children, `c.Account.Contacts`), and one child only in a projection (`Last` in a filter or an ordering is refused ordered or not). `ElementAt(Index)` of the children isn't flagged: EF Core doesn't translate it, ordered or not.
+- SFEF101: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast` of the children, with what to do on children (select them with `ToList()` and combine after the query, order them the other way...).
+- SFEF102: the children's filters (`Where`, and the predicates of `Count`, `Any`, `First`...), as a query's, in any lambda of the query's operators (`Select`, `Where`, `GroupBy`'s and `SelectMany`'s selectors...).
+- SFEF103: `Last` or `ElementAt` of the children in a top-level query's projection (`context.Accounts.Select(a => a.Contacts.Last())`, also of grandchildren, and in `EF.CompileQuery`), as at the top level: without an order, or `Last` after `Skip`/`Take`.
+- Not `Count`/`Any` after `Skip`/`Take` of a query of the child object matched to the row (a filter comparing one of its fields with one of the row's: `context.Contacts.Where(c => c.AccountId == a.Id).Take(1).Any()`) in a top-level query's projection, which is counted as its rows are read. Other paged counts in a projection still are.
+- A child relationship is a navigation read on the lambda's own parameter, where that parameter is a row of a query over a context's set (or a child of one: `a.Contacts.Select(c => c.Cases....)`), not of a captured list (`cached.Select(x => x.Contacts.Last())`), nor a parent's children (`c.Account.Contacts`). Its elements must be an entity type of the context as far as its types tell: its sets' types and the classes their properties reach, not `[NotMapped]` properties nor `[Owned]`/`[ComplexType]` types. The outermost query's context decides whether it's over Salesforce.
+- One child is checked only in a projection (`Last` in a filter or an ordering is refused ordered or not). `ElementAt(Index)` of the children isn't flagged: EF Core doesn't translate it, ordered or not.
 - The client evaluation fix isn't offered for these (the children are read by the query either way). The *Order the other way* fix is.
 
 ```csharp
