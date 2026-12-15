@@ -2,7 +2,7 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
-## 0.1.0-preview.2 (unreleased)
+## 0.1.0-preview.2
 
 - Partial saves: `context.SaveChangesPartialAsync()` saves what Salesforce accepts and reports each refused record (with its errors, and whether it's a concurrency conflict), still in its state to fix and save again.
 - Picklist values at runtime: `context.Accounts.GetPicklistAsync(a => a.Industry)` (and `GetPicklistsAsync()`) reads a picklist's values for the entity type's record type, through the UI API. It returns labels, the default, and dependent picklists' values per controlling value (`ValuesFor`). Set them in an in-memory org with `SetPicklist`.
@@ -42,7 +42,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
   - `GetPicklistValuesAsync` now returns read-only values: a frozen dictionary and read-only lists.
 - Quick actions and page layouts: `context.InvokeQuickActionAsync(account, "LogACall", fields)` runs a quick action on an entity's record and returns the created or updated record's Id (`SalesforceQuickActionResult`). On the client, `GetQuickActionsAsync(object)` lists an object's actions, `DescribeQuickActionAsync(name)` gives an action's target object and form fields, `GetQuickActionDefaultsAsync(name, contextId)` its default values for a record, and `InvokeQuickActionAsync(name, contextId, fields)` runs it. `DescribeLayoutAsync(object, recordTypeId)` reads a page layout's sections and fields (`SalesforceLayout`), with which are required or read-only.
   - Actions are named as Salesforce lists them: global ones (`LogACall`) are run through `quickActions/{name}`, an object's (`Account.Update_Rating`) through `sobjects/{object}/quickActions/{name}`, which needs a context record to run. The Chatter publisher's actions (`FeedItem.TextPost`, ...) have no REST resource: the list leaves them out, and naming one throws `NotSupportedException`.
-  - `ISalesforceClient` has five new members, `DescribeLayoutAsync`, `GetQuickActionsAsync`, `DescribeQuickActionAsync`, `GetQuickActionDefaultsAsync` and `InvokeQuickActionAsync`: implementations of the interface must add them (plain members rather than default implementations, so that mocking libraries such as NSubstitute can substitute them). The in-memory org throws `NotSupportedException` for them.
+  - `ISalesforceClient` has five new members, `DescribeLayoutAsync`, `GetQuickActionsAsync`, `DescribeQuickActionAsync`, `GetQuickActionDefaultsAsync` and `InvokeQuickActionAsync`: implementations of the interface must add them (plain members, like the interface's other members). The in-memory org throws `NotSupportedException` for them.
 
 ## 0.1.0-preview.1
 
