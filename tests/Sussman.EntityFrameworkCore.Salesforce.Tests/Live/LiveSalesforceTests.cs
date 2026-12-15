@@ -2404,6 +2404,60 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         output.WriteLine($"{values.Count} picklists cached; Industry has {values["Industry"].Values.Count} values");
     }
 
+    [LiveFact]
+    public async Task Layouts_and_quick_actions_are_described_and_an_action_runs_for_an_entity()
+    {
+        var created = await CreateAccountAsync("quick-action");
+        await using var context = CreateContext();
+        var client = context.Database.GetSalesforceClient();
+
+        var layout = await client.DescribeLayoutAsync("Account");
+        output.WriteLine($"layout {layout.Id}: " + string.Join(" | ", layout.EditSections.Select(s =>
+            $"{s.Heading} ({s.Columns}): {string.Join(", ", s.Items.Select(i => $"{string.Join("+", i.FieldNames)}{(i.Required ? "*" : "")}{(i.ReadOnly ? " ro" : "")}"))}")));
+        Assert.Contains(layout.EditSections.SelectMany(s => s.Items), i => i.FieldNames.Contains("Name") && i.Required);
+        Assert.Contains(layout.DetailSections.SelectMany(s => s.Items), i => i.FieldNames.Contains("CreatedById") && i.ReadOnly);
+        var master = await client.DescribeLayoutAsync("Account", SalesforceClient.MasterRecordTypeId);
+        output.WriteLine($"master record type's layout: {master.Id}");
+
+        var actions = await client.GetQuickActionsAsync("Account");
+        output.WriteLine("actions: " + string.Join(", ", actions.Select(a => $"{a.Name} ({a.Type})")));
+        Assert.Contains(actions, a => a is { Name: "LogACall", Type: "LogACall" });
+
+        var logACall = await client.DescribeQuickActionAsync("LogACall");
+        output.WriteLine($"LogACall -> {logACall.TargetObjectName}: {string.Join(", ", logACall.Fields.Select(f => string.Join("+", f.FieldNames)))}");
+        Assert.Equal("Task", logACall.TargetObjectName);
+        Assert.Contains(logACall.Fields, f => f.FieldNames.Contains("Subject"));
+
+        var defaults = await client.GetQuickActionDefaultsAsync("LogACall", created.Id);
+        output.WriteLine("defaults: " + string.Join(", ", defaults.Select(d => $"{d.Key}={d.Value}")));
+        Assert.Equal(created.Id, defaults["WhatId"].GetString());
+
+        var account = new LiveAccount { Id = created.Id, Name = created.Name };
+        context.Attach(account);
+        string? taskId = null;
+        try
+        {
+            var result = await context.InvokeQuickActionAsync(account, "LogACall", new Dictionary<string, object?> { ["Subject"] = $"{_runName}-call" });
+            taskId = result.Id;
+            output.WriteLine($"ran: {result.Id} {result.SuccessMessage} created={result.Created} feed={string.Join(",", result.FeedItemIds)}");
+            Assert.True(result.IsSuccess && result.Created);
+            var task = Assert.Single((await client.ExecuteSoqlAsync($"SELECT Id, WhatId, Subject, TaskSubtype FROM Task WHERE Id = '{result.Id}'")).Records);
+            Assert.Equal((created.Id, "Call"), (task.GetProperty("WhatId").GetString(), task.GetProperty("TaskSubtype").GetString()));
+
+            // A refused action fails the call with Salesforce's error (here, an owner that doesn't exist); nothing is created.
+            var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => client.InvokeQuickActionAsync(
+                "NewTask", created.Id, new Dictionary<string, object?> { ["Subject"] = $"{_runName}-x", ["OwnerId"] = "005000000000000AAA" }));
+            output.WriteLine($"refused: {refused.ErrorCode} {refused.Message}");
+        }
+        finally
+        {
+            if (taskId != null)
+            {
+                await client.DeleteAsync("Task", taskId);
+            }
+        }
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

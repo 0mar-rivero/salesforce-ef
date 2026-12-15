@@ -150,6 +150,22 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     public Task<SalesforceListViewDescription> DescribeListViewAsync(string objectName, string listViewId, CancellationToken cancellationToken = default)
         => Unsupported<SalesforceListViewDescription>("List views");
 
+    public Task<SalesforceLayout> DescribeLayoutAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default)
+        => Unsupported<SalesforceLayout>("Page layouts");
+
+    public Task<IReadOnlyList<SalesforceQuickAction>> GetQuickActionsAsync(string objectName, CancellationToken cancellationToken = default)
+        => Unsupported<IReadOnlyList<SalesforceQuickAction>>("Quick actions");
+
+    public Task<SalesforceQuickActionDescription> DescribeQuickActionAsync(string actionName, CancellationToken cancellationToken = default)
+        => Unsupported<SalesforceQuickActionDescription>("Quick actions");
+
+    public Task<IReadOnlyDictionary<string, JsonElement>> GetQuickActionDefaultsAsync(string actionName, string? contextId = null, CancellationToken cancellationToken = default)
+        => Unsupported<IReadOnlyDictionary<string, JsonElement>>("Quick actions");
+
+    public Task<SalesforceQuickActionResult> InvokeQuickActionAsync(
+        string actionName, string? contextId, IReadOnlyDictionary<string, object?> record, CancellationToken cancellationToken = default)
+        => Unsupported<SalesforceQuickActionResult>("Quick actions");
+
     public Task<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>> GetApprovalProcessesAsync(CancellationToken cancellationToken = default)
         => Unsupported<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>>("Approval processes");
 
