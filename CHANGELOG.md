@@ -35,6 +35,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 - Retrieving metadata: `tooling.RetrieveMetadataAsync([new("ApexClass", "OrderService"), ...])` returns components as source files (with `package.xml`) and lists what couldn't be retrieved. It uses the Metadata API's SOAP `retrieve`, waited for.
   - `ISalesforceToolingClient` has a new member for it. Its default implementation throws `NotSupportedException`, so your own implementations still compile.
   - `SalesforceToolingClient` has a new `ApiVersion` property; `AddToolingClient()` sets it.
+- Event Monitoring log files: `client.GetEventLogFilesAsync(eventType?, from?, to?, interval?)` lists `EventLogFile` records, and `client.ReadEventLogFileAsync(file)` reads one's CSV as it downloads, as rows keyed by its header (with `EventType`, `UserId` and `Timestamp`). Without access to event log files, listing fails with a message saying what to check. An in-memory org lists and reads seeded `EventLogFile` records.
 
 ## 0.1.0-preview.1
 
