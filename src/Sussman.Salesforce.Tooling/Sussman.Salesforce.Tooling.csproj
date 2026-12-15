@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <PackageId>Sussman.Salesforce.Tooling</PackageId>
     <IsAotCompatible>true</IsAotCompatible>
-    <Description>A Salesforce Tooling API client: tooling queries and records (custom fields, Apex classes), Change Data Capture setup, field access through permission sets, and anonymous Apex.</Description>
+    <Description>A Salesforce Tooling API client: tooling queries and records (custom fields, Apex classes), Change Data Capture setup, field access through permission sets, anonymous Apex, Metadata API deployments and retrieves, running Apex tests, and debug logs.</Description>
   </PropertyGroup>
 
   <ItemGroup>
