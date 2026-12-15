@@ -21,7 +21,7 @@ public static class SalesforceRecordOperationExtensions
     /// <remarks>The lead's record changes (IsConverted, ...): reload the entity to see it.</remarks>
     /// <param name="accountId">An existing account to convert into (null: a new one, named after the lead's company).</param>
     /// <param name="contactId">An existing contact, on <paramref name="accountId"/>, to merge the lead into (null: a new one).</param>
-    /// <param name="convertedStatus">The converted status (null: the org's first converted status).</param>
+    /// <param name="convertedStatus">The converted status's API name (<c>LeadStatus.ApiName</c>, not its label; null: the org's first converted status).</param>
     public static async Task<SalesforceLeadConvertResult> ConvertLeadAsync(
         this DbContext context,
         object lead,

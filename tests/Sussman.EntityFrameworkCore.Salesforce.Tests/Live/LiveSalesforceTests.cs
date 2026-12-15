@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -2375,6 +2376,106 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         var duplicates = await context.FindDuplicatesAsync(new LiveAccount { Name = master.Name });
         output.WriteLine($"duplicate rules: {string.Join(", ", duplicates.Rules.Select(r => $"{r.Name} ({r.Matches.Count} matches)"))}");
         Assert.True(duplicates.IsSuccess);
+    }
+
+    [LiveOrgSetupFact]
+    public async Task Leads_are_converted_with_the_default_status_by_its_API_name()
+    {
+        // A converted Lead Status whose label differs from its API name, first among the converted ones, added to the
+        // org's set for this test and removed after: redeploying the set without it removes it entirely (also with a
+        // lead of that status in the Recycle Bin).
+        await using var services = LiveSettings.CreateServices();
+        var tooling = services.GetRequiredService<ISalesforceToolingClient>();
+        const string ApiName = "EfLive_Converted", Label = "EF Live Converted Label", SetPath = "standardValueSets/LeadStatus.standardValueSet";
+        const string Package = """<?xml version="1.0" encoding="UTF-8"?><Package xmlns="http://soap.sforce.com/2006/04/metadata"><types><members>LeadStatus</members><name>StandardValueSet</name></types><version>62.0</version></Package>""";
+        XNamespace md = "http://soap.sforce.com/2006/04/metadata";
+        Task<SalesforceDeployResult> DeployAsync(XDocument set) => tooling.DeployMetadataAsync(new Dictionary<string, string> { ["package.xml"] = Package, [SetPath] = set.ToString() });
+
+        var retrieved = await tooling.RetrieveMetadataAsync([new("StandardValueSet", "LeadStatus")]);
+        var original = XDocument.Parse(retrieved[SetPath]!.Text);
+        var leftovers = original.Root!.Elements(md + "standardValue").Where(v => (string?)v.Element(md + "fullName") == ApiName).ToList();
+        if (leftovers.Count > 0)
+        {
+            // A failed run's value: removed from the org first, so the set restored at the end is the org's own.
+            leftovers.ForEach(v => v.Remove());
+            var cleaned = await DeployAsync(original);
+            Assert.True(cleaned.Success, $"Removing a previous run's {ApiName}: {string.Join("; ", cleaned.Failures.Select(f => f.Problem))}");
+        }
+
+        var added = new XDocument(original);
+        added.Root!.Elements(md + "standardValue").First(v => (string?)v.Element(md + "converted") == "true").AddBeforeSelf(
+            new XElement(md + "standardValue",
+                new XElement(md + "fullName", ApiName), new XElement(md + "default", "false"),
+                new XElement(md + "label", Label), new XElement(md + "converted", "true")));
+        var deployed = await DeployAsync(added);
+        Assert.True(deployed.Success, string.Join("; ", deployed.Failures.Select(f => f.Problem)));
+
+        await using var context = CreateContext();
+        var client = context.Database.GetSalesforceClient();
+        var soap = context.GetService<Sussman.EntityFrameworkCore.Salesforce.Storage.Internal.SalesforceSoapClientAccessor>().Client;
+        var created = new List<(string Object, string Id)>();
+        SalesforceDeployResult? restored = null;
+        Exception? restoreError = null;
+        try
+        {
+            var byDefault = await client.CreateAsync("Lead", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-lead-status", ["Company"] = $"{_runName}-lead-status" });
+            created.Add(("Lead", byDefault));
+            var byLabel = await client.CreateAsync("Lead", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-lead-label", ["Company"] = $"{_runName}-lead-label" });
+            created.Add(("Lead", byLabel));
+
+            var results = await soap.ConvertLeadsAsync(
+            [
+                new Sussman.Salesforce.Soap.SalesforceLeadConvert(byDefault) { CreateOpportunity = false },
+                new Sussman.Salesforce.Soap.SalesforceLeadConvert(byLabel) { CreateOpportunity = false, ConvertedStatus = Label }
+            ]);
+            output.WriteLine(string.Join("\n", results.Select(r => $"{r.LeadId}: {r.IsSuccess} {string.Join("; ", r.Errors.Select(e => $"{e.ErrorCode}: {e.Message}"))}")));
+            foreach (var result in results)
+            {
+                created.AddRange(new[] { ("Opportunity", result.OpportunityId), ("Contact", result.ContactId), ("Account", result.AccountId) }
+                    .Where(r => r.Item2 != null).Select(r => (r.Item1, r.Item2!)));
+            }
+
+            Assert.True(results[0].IsSuccess);
+            var status = (await client.ExecuteSoqlAsync($"SELECT Status FROM Lead WHERE Id = '{byDefault}'")).Records.Single().GetProperty("Status").GetString();
+            Assert.Equal(ApiName, status);
+            Assert.False(results[1].IsSuccess, "The status's label was accepted as convertedStatus.");
+            Assert.Equal("INVALID_STATUS", results[1].Errors.Single().ErrorCode);
+        }
+        finally
+        {
+            // The org's set restored first, whatever else fails; then the records, each on its own.
+            try
+            {
+                restored = await DeployAsync(original);
+                output.WriteLine($"restored: {restored.Status} {string.Join("; ", restored.Failures.Select(f => f.Problem))}");
+            }
+            catch (Exception e)
+            {
+                restoreError = e;
+                output.WriteLine($"Restoring the LeadStatus set failed: {e}");
+            }
+
+            var order = new[] { "Opportunity", "Contact", "Lead", "Account" };
+            foreach (var (objectName, id) in created.OrderBy(c => Array.IndexOf(order, c.Object)))
+            {
+                try
+                {
+                    await client.DeleteAsync(objectName, id);
+                }
+                catch (SalesforceApiException e) when (e.ErrorCode is "ENTITY_IS_DELETED" or "NOT_FOUND")
+                {
+                }
+                catch (Exception e)
+                {
+                    output.WriteLine($"Deleting {objectName} {id} failed: {e.Message}");
+                }
+            }
+        }
+
+        Assert.Null(restoreError);
+        Assert.True(restored!.Success, string.Join("; ", restored.Failures.Select(f => f.Problem)));
+        var statuses = (await client.ExecuteSoqlAsync("SELECT ApiName FROM LeadStatus")).Records.Select(r => r.GetProperty("ApiName").GetString()).ToList();
+        Assert.DoesNotContain(ApiName, statuses);
     }
 
     [LiveFact]
