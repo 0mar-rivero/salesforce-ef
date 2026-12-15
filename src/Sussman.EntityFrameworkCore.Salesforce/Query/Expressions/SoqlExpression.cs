@@ -235,6 +235,19 @@ public class SoqlExpression : Expression
     /// </summary>
     public int? ClientRowLimit { get; private set; }
 
+    /// <summary>
+    /// A child subquery whose order is its read's reversed (<c>Last</c>): merged with another read of the relationship
+    /// that takes some of the children in no order, that read would take them from the end.
+    /// </summary>
+    public bool IsOrderReversed { get; private set; }
+
+    public SoqlExpression WithOrderReversed()
+    {
+        var copy = Copy();
+        copy.IsOrderReversed = true;
+        return copy;
+    }
+
     public SoqlExpression WithClientRowLimit(int limit)
     {
         var copy = Copy();

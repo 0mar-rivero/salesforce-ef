@@ -263,6 +263,16 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     : "Select the children once (e.g. into a list) and compute the other values from them on the client."));
         }
 
+        // Last's read reverses the order: a read taking some children in no order (Take(n) without OrderBy) would take
+        // them from the end, where SOQL would take the first ones of its own query. Refused rather than changed.
+        if (subqueries.Any(q => q.IsOrderReversed) && subqueries.Any(q => q is { Orderings.Count: 0, Limit: not null }))
+        {
+            throw new InvalidOperationException(
+                $"SOQL can follow the child relationship '{relationship}' of {soql.ObjectName} only once in a query, and this one reads "
+                + "the last children of an order (Last) and some children in no order (Take without OrderBy). Select the children once "
+                + "(e.g. into a list) and compute the other values from them on the client.");
+        }
+
         Expression? limit = null;
         if (subqueries.All(q => q.Limit != null))
         {

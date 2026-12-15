@@ -791,6 +791,18 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 return Expression.Constant(null, type);
             }
 
+            // context.Contacts.Where(c => c.AccountId == a.ParentId): the lookup compared with another field than the one
+            // it holds, so not the relationship's children.
+            if (outer.Property == null || !foreignKey.PrincipalKey.Properties.Contains(outer.Property))
+            {
+                visitor.AddTranslationErrorDetails(
+                    $"The query of {child.EntityType.DisplayName()} matches {inner.Property.Name} to {Soql.EntityType.DisplayName()}'s {outer.Property?.Name ?? outer.Name}, "
+                    + $"not to the {string.Join(", ", foreignKey.PrincipalKey.Properties.Select(p => p.Name))} the lookup holds, so it isn't the child relationship "
+                    + $"{navigation.GetSalesforceChildRelationshipName()}: SOQL nests only a relationship's children. Query {child.EntityType.DisplayName()} separately.");
+                Failed = true;
+                return Expression.Constant(null, type);
+            }
+
             // a.Contacts.Select(c => a), or a.Contacts.Select(c => c.Cases.Select(x => a.Name)): a child subquery selects only
             // the children's fields, so an enclosing query's entity (or its fields) would be read from the children's.
             var childQuery = child.QueryId;
@@ -810,11 +822,10 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             // subquery only when the query returns one record (checked in an org), so the subquery reads the rows up
             // to the window's end (LIMIT offset + limit). Take alone stays the subquery's LIMIT, and is applied again
             // to the rows in case the subquery is merged with another read of the relationship that reads more.
+            // A negative Skip or Take (a variable's value) counts as 0, as in LINQ.
             var (clientOffset, clientLimit) = (child.Offset, child.Limit);
-            if (child.Offset != null)
-            {
-                child = child.WithOffset(null).WithLimit(child.Limit == null ? null : Sum(child.Offset, child.Limit));
-            }
+            child = child.WithOffset(null).WithLimit(
+                child.Limit == null ? null : RowCount(SalesforceShaperMethods.RowsThroughMethod, child.Offset ?? Expression.Constant(0), child.Limit));
 
             child = child.AsChildSubquery(navigation.GetSalesforceChildRelationshipName());
             Soql = Soql.AddSubquery(child, out var index);
@@ -857,43 +868,56 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
             var relationship = navigation.GetSalesforceChildRelationshipName();
             string? problem = null;
+            Expression? position = null;
             Expression offset = child.Offset ?? Expression.Constant(0);
             Expression limit;
             switch (kind)
             {
                 case nameof(Queryable.Last):
-                    if (child.Orderings.Count == 0)
-                    {
-                        problem = $"{method} of the children ({relationship}) needs an order: SOQL has no last row otherwise. Add OrderBy(...), or use First with the order reversed.";
-                    }
-                    else if (child.HasLimitOrOffset)
-                    {
-                        problem = $"{method} of the children ({relationship}) after Skip or Take can't be expressed in SOQL (the order would have to be reversed within the page). Select the page and take its last row on the client.";
-                    }
-
-                    // SOQL sorts nulls first ascending and last descending, so the reversed order keeps them where they were.
-                    child = child.WithOrderings(child.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList());
+                    problem = ReverseForLast(ref child, method, relationship);
                     limit = Expression.Constant(1);
                     break;
 
                 case nameof(Queryable.ElementAt):
-                    var position = node.Arguments[1];
+                    position = node.Arguments[1];
+                    if (position.Type == typeof(Index))
+                    {
+                        // ElementAt(^n): ElementAt(n - 1) in the reversed order; ElementAt(new Index(n)) is ElementAt(n).
+                        // new Index(1, true) is left as it's written (^1 can't be in an expression tree).
+                        if (position is not ConstantExpression && ParameterValueExpression.IsQueryIndependent(position)
+                            && !ParameterValueExpression.Parameters(position).Any())
+                        {
+                            position = Expression.Constant(Expression.Lambda<Func<Index>>(position).Compile(preferInterpretation: true)());
+                        }
+
+                        if (position is not ConstantExpression { Value: Index index })
+                        {
+                            problem = $"{method} of the children ({relationship}) with an Index needs a constant one (^1, not a variable): "
+                                      + "whether it counts from the end decides the order. Pass an int, or use Last.";
+                            limit = Expression.Constant(0);
+                            break;
+                        }
+
+                        if (index.IsFromEnd)
+                        {
+                            problem = ReverseForLast(ref child, method, relationship);
+                        }
+
+                        position = Expression.Constant(index.IsFromEnd ? index.Value - 1 : index.Value);
+                    }
+
                     if (child.Orderings.Count == 0)
                     {
-                        problem = $"{method} of the children ({relationship}) needs an order: SOQL returns rows in no particular order otherwise. Add OrderBy(...).";
+                        problem ??= $"{method} of the children ({relationship}) needs an order: SOQL returns rows in no particular order otherwise. Add OrderBy(...).";
                     }
                     else if (!IsValue(position))
                     {
-                        problem = $"{method} of the children ({relationship}) needs a position known before the query runs (a constant or a variable), not '{position}'.";
-                    }
-                    else if (position is ConstantExpression { Value: < 0 })
-                    {
-                        problem = $"{method} of the children ({relationship}) needs a position of 0 or more, not {((ConstantExpression)position).Value}.";
+                        problem ??= $"{method} of the children ({relationship}) needs a position known before the query runs (a constant or a variable), not '{position}'.";
                     }
 
-                    // ElementAt(n) of Skip(m).Take(k): the row at m + n, if n < k.
-                    offset = Sum(offset, position);
-                    limit = child.Limit == null ? Expression.Constant(1) : Min(Expression.Constant(1), Difference(child.Limit, position));
+                    // ElementAt(n) of Skip(m).Take(k): the row at m + n, if 0 <= n < k (see ElementLimit).
+                    offset = RowCount(SalesforceShaperMethods.ElementOffsetMethod, offset, position);
+                    limit = RowCount(SalesforceShaperMethods.ElementLimitMethod, position, child.Limit ?? Expression.Constant(int.MaxValue));
                     break;
 
                 default:
@@ -922,7 +946,32 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             var required = method == kind && elementType.IsValueType && Nullable.GetUnderlyingType(elementType) == null;
             var pick = (kind == nameof(Queryable.Single) ? nameof(Enumerable.Single) : nameof(Enumerable.First)) + (required ? "" : "OrDefault");
             Expression element = Expression.Call(EnumerableMethod(pick, elementType, generic: true), children);
+            if (method == nameof(Queryable.ElementAt) && position is not ConstantExpression { Value: >= 0 })
+            {
+                element = Expression.Block(Expression.Call(SalesforceShaperMethods.CheckPositionMethod, AsInt(position!)), element);
+            }
+
             return element.Type == node.Type ? element : Expression.Convert(element, node.Type);
+        }
+
+        /// <summary>
+        /// <c>Last</c> (or <c>ElementAt(^n)</c>): the first rows of the reversed order. SOQL sorts nulls first ascending and
+        /// last descending, so the reversed order keeps them where they were. Returns why it can't, or null.
+        /// </summary>
+        private static string? ReverseForLast(ref SoqlExpression child, string method, string relationship)
+        {
+            if (child.Orderings.Count == 0)
+            {
+                return $"{method} of the children ({relationship}) needs an order: SOQL has no last row otherwise. Add OrderBy(...), or use First with the order reversed.";
+            }
+
+            if (child.HasLimitOrOffset)
+            {
+                return $"{method} of the children ({relationship}) after Skip or Take can't be expressed in SOQL (the order would have to be reversed within the page). Select the page and take its last row on the client.";
+            }
+
+            child = child.WithOrderings(child.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList()).WithOrderReversed();
+            return null;
         }
     }
 
@@ -968,22 +1017,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     private static Type Unwrap(Type type) => Nullable.GetUnderlyingType(type) ?? type;
 
-    // Row counts of LIMIT and the client's window: constants are folded, query parameters are computed when the query
-    // runs (see ParameterValueExpression).
-    private static Expression Sum(Expression left, Expression right)
+    // Row counts of LIMIT and the client's window (see SalesforceShaperMethods): folded for constants, computed when the
+    // query runs for query parameters (see ParameterValueExpression), and in the shaper for the window.
+    private static Expression RowCount(System.Reflection.MethodInfo method, Expression left, Expression right)
         => left is ConstantExpression { Value: int a } && right is ConstantExpression { Value: int b }
-            ? Expression.Constant(a + b)
-            : left is ConstantExpression { Value: 0 }
-                ? right
-                : right is ConstantExpression { Value: 0 }
-                    ? left
-                    : Expression.Add(AsInt(left), AsInt(right));
-
-    /// <summary><c>max(left - right, 0)</c>.</summary>
-    private static Expression Difference(Expression left, Expression right)
-        => left is ConstantExpression { Value: int a } && right is ConstantExpression { Value: int b }
-            ? Expression.Constant(Math.Max(a - b, 0))
-            : Expression.Call(MathMax, Expression.Subtract(AsInt(left), AsInt(right)), Expression.Constant(0));
+            ? Expression.Constant((int)method.Invoke(null, [a, b])!)
+            : Expression.Call(method, AsInt(left), AsInt(right));
 
     private static Expression Min(Expression left, Expression right)
         => left is ConstantExpression { Value: int a } && right is ConstantExpression { Value: int b }
@@ -991,7 +1030,6 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             : Expression.Call(MathMin, AsInt(left), AsInt(right));
 
     private static readonly System.Reflection.MethodInfo MathMin = typeof(Math).GetMethod(nameof(Math.Min), [typeof(int), typeof(int)])!;
-    private static readonly System.Reflection.MethodInfo MathMax = typeof(Math).GetMethod(nameof(Math.Max), [typeof(int), typeof(int)])!;
 
     private static Expression AsInt(Expression expression)
         => expression.Type == typeof(int) ? expression : Expression.Convert(expression, typeof(int));

@@ -174,7 +174,7 @@ public class SalesforceSingleChildTests
         var query = context.Accounts.AsNoTracking().Include(a => a.Contacts.OrderBy(c => c.LastName).Skip(1)).OrderBy(a => a.Name);
 
         Assert.Equal(
-            "SELECT Id, Name, (SELECT Id, AccountId, Birthdate, LastName FROM Contacts ORDER BY LastName ASC) FROM Account ORDER BY Name ASC",
+            "SELECT Id, Name, ParentId, (SELECT Id, AccountId, Birthdate, LastName FROM Contacts ORDER BY LastName ASC) FROM Account ORDER BY Name ASC",
             query.ToQueryString());
         Assert.Equal(["Moe,Roe", "", ""], (await query.ToListAsync()).Select(a => string.Join(",", a.Contacts.Select(c => c.LastName))));
     }
@@ -234,14 +234,92 @@ public class SalesforceSingleChildTests
     }
 
     [Fact]
-    public void A_negative_position_is_refused()
+    public async Task A_negative_position_is_the_default_or_throws_as_in_LINQ()
+    {
+        await using var context = CreateContext();
+        var position = -2;
+
+        // Sent LIMIT -1, which Salesforce rejects.
+        Assert.Equal(
+            [null, null, null],
+            await context.Accounts.OrderBy(a => a.Name)
+                .Select(a => a.Contacts.OrderBy(c => c.LastName).ElementAtOrDefault(position)!.LastName).ToListAsync());
+        Assert.Equal(
+            [null, null, null],
+            await context.Accounts.OrderBy(a => a.Name).Select(a => a.Contacts.OrderBy(c => c.LastName).ElementAtOrDefault(-1)).ToListAsync());
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => context.Accounts
+            .Select(a => a.Contacts.OrderBy(c => c.LastName).ElementAt(position)).ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_negative_Skip_skips_nothing_as_in_LINQ()
+    {
+        await using var context = CreateContext();
+        var skip = -3;
+
+        // Read LIMIT 0 (skip + 3) and returned no children.
+        var rows = await context.Accounts.OrderBy(a => a.Name)
+            .Select(a => a.Contacts.OrderBy(c => c.LastName).Skip(skip).Take(3).Select(c => c.LastName).ToList())
+            .ToListAsync();
+
+        Assert.Equal(["Doe,Moe,Roe", "", "Solo"], rows.Select(names => string.Join(",", names)));
+    }
+
+    [Fact]
+    public async Task A_window_past_int_MaxValue_reads_at_most_int_MaxValue_rows()
+    {
+        await using var context = CreateContext();
+
+        // Skip + Take overflowed to a negative LIMIT.
+        var query = context.Accounts.OrderBy(a => a.Name)
+            .Select(a => a.Contacts.OrderBy(c => c.LastName).Skip(int.MaxValue).Take(5).Select(c => c.LastName).ToList());
+
+        Assert.Contains("ORDER BY LastName ASC LIMIT 2147483647)", query.ToQueryString());
+        Assert.All(await query.ToListAsync(), Assert.Empty);
+    }
+
+    [Fact]
+    public void ElementAt_with_an_Index_fails_translation()
+    {
+        using var context = CreateContext();
+        var index = new Index(1, true);
+
+        // EF Core's navigation expansion (10 and 11) rejects the Index overloads before the provider sees them. Where
+        // one reaches it, it no longer converts the Index to an int: ^n is ElementAt(n - 1) in the reversed order, and a
+        // variable Index is refused.
+        Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => context.Contacts.Where(c => c.AccountId == a.Id).OrderBy(c => c.LastName).ElementAtOrDefault(new Index(1, true)))
+            .ToQueryString()).Message);
+        Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => context.Contacts.Where(c => c.AccountId == a.Id).OrderBy(c => c.LastName).ElementAt(index))
+            .ToQueryString()).Message);
+    }
+
+    [Fact]
+    public void Last_with_children_taken_in_no_order_is_refused()
     {
         using var context = CreateContext();
 
+        // The unordered Take(2) would take its children in the order Last reverses.
         var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
-            .Select(a => a.Contacts.OrderBy(c => c.LastName).ElementAtOrDefault(-1)).ToQueryString());
+            .Select(a => new { Last = a.Contacts.OrderBy(c => c.LastName).LastOrDefault(), Two = a.Contacts.Take(2).ToList() })
+            .ToQueryString());
 
-        Assert.Contains("needs a position of 0 or more", error.Message);
+        Assert.Contains("reads the last children of an order (Last) and some children in no order", error.Message);
+    }
+
+    [Fact]
+    public void A_query_of_the_child_object_matched_to_another_field_is_refused()
+    {
+        using var context = CreateContext();
+
+        // Was read as the account's own contacts (the Contacts subquery).
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => context.Contacts.Where(c => c.AccountId == a.ParentId).FirstOrDefault())
+            .ToQueryString());
+
+        Assert.Contains("matches AccountId to Account's ParentId, not to the Id the lookup holds, so it isn't the child relationship Contacts", error.Message);
     }
 
     [Fact]
@@ -306,6 +384,7 @@ public class SalesforceSingleChildTests
     {
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
+        public string? ParentId { get; set; }
         public List<Contact> Contacts { get; set; } = [];
     }
 

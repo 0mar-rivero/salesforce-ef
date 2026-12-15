@@ -19,6 +19,37 @@ public static class SalesforceShaperMethods
     public static readonly MethodInfo DateOnlyToDateTimeMethod = GetMethod(nameof(DateOnlyToDateTime));
     public static readonly MethodInfo SetPolymorphicMethod = GetMethod(nameof(SetPolymorphic));
     public static readonly MethodInfo WindowMethod = GetMethod(nameof(Window));
+    public static readonly MethodInfo RowsThroughMethod = GetMethod(nameof(RowsThrough));
+    public static readonly MethodInfo ElementOffsetMethod = GetMethod(nameof(ElementOffset));
+    public static readonly MethodInfo ElementLimitMethod = GetMethod(nameof(ElementLimit));
+    public static readonly MethodInfo CheckPositionMethod = GetMethod(nameof(CheckPosition));
+
+    /// <summary>
+    /// The rows a child subquery reads for the window <c>Skip(offset).Take(limit)</c>: <c>offset + limit</c>, with a
+    /// negative count as 0 (as LINQ's Skip and Take take it), and at most <see cref="int.MaxValue"/>.
+    /// </summary>
+    public static int RowsThrough(int offset, int limit)
+        => (int)Math.Min((long)Math.Max(offset, 0) + Math.Max(limit, 0), int.MaxValue);
+
+    /// <summary>The window's offset for <c>ElementAt(position)</c> of <c>Skip(offset)</c>: the row at offset + position.</summary>
+    public static int ElementOffset(int offset, int position)
+        => RowsThrough(offset, position);
+
+    /// <summary>
+    /// The window's limit for <c>ElementAt(position)</c> of a page of <paramref name="limit"/> rows: 1 when the position
+    /// is in the page, 0 when it's after it or negative (<c>ElementAtOrDefault</c> is then the default).
+    /// </summary>
+    public static int ElementLimit(int position, int limit)
+        => position >= 0 && position < limit ? 1 : 0;
+
+    /// <summary><c>ElementAt</c> with a negative position throws, as LINQ's does (<c>ElementAtOrDefault</c> doesn't).</summary>
+    public static void CheckPosition(int position)
+    {
+        if (position < 0)
+        {
+            throw new ArgumentOutOfRangeException("index", position, "ElementAt's position must not be negative.");
+        }
+    }
 
     /// <summary>
     /// The rows of a child subquery that a read of it uses (<c>c.Orders.OrderBy(...).Skip(1).Take(2)</c>, or the element
