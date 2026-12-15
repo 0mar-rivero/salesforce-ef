@@ -4,7 +4,7 @@ The provider's package includes an analyzer. It flags LINQ that SOQL can't expre
 
 | ID | Flags | E.g. |
 |----|-------|------|
-| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `Count`/`Any`/`All` after `Skip`/`Take`, `Contains` on a query other than a top-level one of a field's values or, in a top-level query's filter, one of another object's own field tested for a field of the row, `Cast`, `RightJoin`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
+| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `Count`/`Any`/`All` after `Skip`/`Take` in another query's lambda (a query's own are counted from the page's rows), `Contains` on a query other than a top-level one of a field's values (also of a page) or, in a top-level query's filter, one of another object's own field tested for a field of the row, `Cast`, `RightJoin`, `GroupBy` returning groups after `Where`, `OrderBy`, `Skip`/`Take` or `Distinct` of them, or to `First`/`Single`, or in another query's lambda (a query's final `GroupBy` is grouped on the client) | `context.Accounts.Union(...)` |
 | SFEF102 | Filters SOQL can't express | two fields compared (also with `Equals`), arithmetic or concatenation, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `??` over fields (`?:` only where a branch is one of these) |
 | SFEF103 | `Last` without an order (or after `Skip`/`Take`), `ElementAt` without an order (ordering by a constant isn't one) | `context.Contacts.Last()` |
 

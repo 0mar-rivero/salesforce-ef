@@ -1,0 +1,220 @@
+using System.Collections;
+using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Storage;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+
+namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
+
+/// <summary>
+/// <c>Count</c>, <c>LongCount</c>, <c>Any</c> or <c>All</c> after <c>Skip</c>/<c>Take</c>: SOQL's <c>COUNT()</c> counts
+/// every matching row whatever the <c>LIMIT</c> and <c>OFFSET</c>, so the page's rows are read (their Ids) and counted
+/// here. With a condition, it's counted by Salesforce over the page's Ids
+/// (<c>SELECT COUNT() ... WHERE condition AND Id IN (...)</c>), so that it has SOQL's semantics, as in any filter.
+/// </summary>
+public sealed class SalesforcePageCountEnumerable<TRow, TResult>(
+    SalesforceQueryContext queryContext,
+    SalesforceQueryingEnumerable<TRow> rows,
+    SoqlClientOperation operation,
+    bool threadSafetyChecksEnabled)
+    : IEnumerable<TResult>, IAsyncEnumerable<TResult>, IQueryingEnumerable
+{
+    public IEnumerator<TResult> GetEnumerator()
+    {
+        yield return CountAsync(async: false, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public async IAsyncEnumerator<TResult> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+    {
+        yield return await CountAsync(async: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    public string ToQueryString() => rows.ToQueryString();
+
+    private async ValueTask<TResult> CountAsync(bool async, CancellationToken cancellationToken)
+    {
+        var ids = operation.CountQuery == null ? null : new List<string>();
+        var count = 0;
+        var enumerator = async ? rows.GetAsyncEnumerator(cancellationToken) : null;
+        using var syncEnumerator = async ? null : rows.GetEnumerator();
+        try
+        {
+            while (async ? await enumerator!.MoveNextAsync().ConfigureAwait(false) : syncEnumerator!.MoveNext())
+            {
+                count++;
+                if (ids != null)
+                {
+                    ids.Add((string)(object)(async ? enumerator!.Current : syncEnumerator!.Current)!);
+                }
+                else if (operation.Kind == SoqlClientOperationKind.Any)
+                {
+                    // One row is enough.
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            if (enumerator != null)
+            {
+                await enumerator.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        if (ids is { Count: > 0 })
+        {
+            var idField = operation.IdField!;
+            var counted = operation.CountQuery!.WithPredicate(
+                new SoqlIn(idField, ids.Select(id => new SoqlValue(Expression.Constant(id), idField.Property)).ToList()));
+            var counts = new SalesforceQueryingEnumerable<int>(
+                queryContext, counted, static (_, valueBuffer) => Convert.ToInt32(valueBuffer[0]), false, threadSafetyChecksEnabled);
+            if (async)
+            {
+                await using var countEnumerator = counts.GetAsyncEnumerator(cancellationToken);
+                count = await countEnumerator.MoveNextAsync().ConfigureAwait(false) ? countEnumerator.Current : 0;
+            }
+            else
+            {
+                using var countEnumerator = counts.GetEnumerator();
+                count = countEnumerator.MoveNext() ? countEnumerator.Current : 0;
+            }
+        }
+        else if (ids != null)
+        {
+            count = 0;
+        }
+
+        object result = operation.Kind switch
+        {
+            SoqlClientOperationKind.Count => count,
+            SoqlClientOperationKind.LongCount => (long)count,
+            SoqlClientOperationKind.Any => count > 0,
+            SoqlClientOperationKind.All => count == 0,
+            _ => throw new InvalidOperationException($"Unexpected client operation {operation.Kind}.")
+        };
+
+        return (TResult)result;
+    }
+}
+
+/// <summary>
+/// A final <c>GroupBy</c> (<c>context.Accounts.GroupBy(a =&gt; a.Industry).ToList()</c>): SOQL returns no groups of
+/// records, so the rows are read and grouped here, in the order their keys first appear, as LINQ groups them. Rows are
+/// in a group when their key's values are equal (the fields, and an entity's key), as EF Core's relational providers
+/// compare keys, whether or not the key's type defines equality.
+/// </summary>
+public sealed class SalesforceGroupingEnumerable<TKey, TElement>(SalesforceQueryingEnumerable<SalesforceGroupRow<TKey, TElement>> rows)
+    : IEnumerable<IGrouping<TKey, TElement>>, IAsyncEnumerable<IGrouping<TKey, TElement>>, IQueryingEnumerable
+{
+    public IEnumerator<IGrouping<TKey, TElement>> GetEnumerator() => Group(rows).GetEnumerator();
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public async IAsyncEnumerator<IGrouping<TKey, TElement>> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+    {
+        var read = new List<SalesforceGroupRow<TKey, TElement>>();
+        await foreach (var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            read.Add(row);
+        }
+
+        foreach (var group in Group(read))
+        {
+            yield return group;
+        }
+    }
+
+    public string ToQueryString() => rows.ToQueryString();
+
+    private static List<IGrouping<TKey, TElement>> Group(IEnumerable<SalesforceGroupRow<TKey, TElement>> rows)
+    {
+        var groups = new List<IGrouping<TKey, TElement>>();
+        var byKey = new Dictionary<object?[], Grouping>(KeyValuesComparer.Instance);
+        foreach (var row in rows)
+        {
+            if (!byKey.TryGetValue(row.KeyValues, out var group))
+            {
+                byKey[row.KeyValues] = group = new Grouping(row.Key);
+                groups.Add(group);
+            }
+
+            group.Add(row.Element);
+        }
+
+        return groups;
+    }
+
+    private sealed class Grouping(TKey key) : List<TElement>, IGrouping<TKey, TElement>
+    {
+        public TKey Key { get; } = key;
+    }
+
+    private sealed class KeyValuesComparer : IEqualityComparer<object?[]>
+    {
+        public static readonly KeyValuesComparer Instance = new();
+
+        public bool Equals(object?[]? x, object?[]? y)
+            => x!.Length == y!.Length && x.Zip(y).All(p => object.Equals(p.First, p.Second));
+
+        public int GetHashCode(object?[] values)
+        {
+            var hash = new HashCode();
+            foreach (var value in values)
+            {
+                hash.Add(value);
+            }
+
+            return hash.ToHashCode();
+        }
+    }
+}
+
+/// <summary>A row of a final <c>GroupBy</c>: the values its key is compared by, the key, and the element.</summary>
+public sealed class SalesforceGroupRow<TKey, TElement>(object?[] keyValues, TKey key, TElement element)
+{
+    public object?[] KeyValues { get; } = keyValues;
+    public TKey Key { get; } = key;
+    public TElement Element { get; } = element;
+}
+
+/// <summary><c>DefaultIfEmpty()</c>: the rows, or one default row when there are none.</summary>
+public sealed class SalesforceDefaultIfEmptyEnumerable<T>(
+    SalesforceQueryContext queryContext, SalesforceQueryingEnumerable<T> rows, Func<QueryContext, ValueBuffer, T> defaultRow)
+    : IEnumerable<T>, IAsyncEnumerable<T>, IQueryingEnumerable
+{
+    public IEnumerator<T> GetEnumerator()
+    {
+        var any = false;
+        foreach (var row in rows)
+        {
+            any = true;
+            yield return row;
+        }
+
+        if (!any)
+        {
+            yield return defaultRow(queryContext, ValueBuffer.Empty);
+        }
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public async IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+    {
+        var any = false;
+        await foreach (var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            any = true;
+            yield return row;
+        }
+
+        if (!any)
+        {
+            yield return defaultRow(queryContext, ValueBuffer.Empty);
+        }
+    }
+
+    public string ToQueryString() => rows.ToQueryString();
+}

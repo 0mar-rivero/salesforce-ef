@@ -41,13 +41,45 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         var standAloneStateManager = QueryCompilationContext.QueryTrackingBehavior
                                      == QueryTrackingBehavior.NoTrackingWithIdentityResolution;
 
-        return Expression.New(
+        var queryContext = Expression.Convert(QueryCompilationContext.QueryContextParameter, typeof(SalesforceQueryContext));
+        var threadSafetyChecks = Dependencies.CoreSingletonOptions.AreThreadSafetyChecksEnabled;
+        Expression rows = Expression.New(
             typeof(SalesforceQueryingEnumerable<>).MakeGenericType(shaperLambda.ReturnType).GetConstructors()[0],
-            Expression.Convert(QueryCompilationContext.QueryContextParameter, typeof(SalesforceQueryContext)),
+            queryContext,
             Expression.Constant(soql),
             Expression.Constant(shaperLambda.Compile()),
             Expression.Constant(standAloneStateManager),
-            Expression.Constant(Dependencies.CoreSingletonOptions.AreThreadSafetyChecksEnabled));
+            Expression.Constant(threadSafetyChecks));
+
+        // Computed from the rows on the client (see SoqlExpression.ClientOperation).
+        switch (soql.ClientOperation)
+        {
+            case { Kind: SoqlClientOperationKind.Groups }:
+                return Expression.New(
+                    typeof(SalesforceGroupingEnumerable<,>).MakeGenericType(shaperLambda.ReturnType.GetGenericArguments()).GetConstructors()[0],
+                    rows);
+
+            case { Kind: SoqlClientOperationKind.DefaultIfEmpty, DefaultRow: { } defaultRow }:
+                var defaultLambda = CompileShaper(
+                    soql, defaultRow.Type == shaperLambda.ReturnType ? defaultRow : Expression.Convert(defaultRow, shaperLambda.ReturnType));
+                return Expression.New(
+                    typeof(SalesforceDefaultIfEmptyEnumerable<>).MakeGenericType(shaperLambda.ReturnType).GetConstructors()[0],
+                    queryContext, rows, Expression.Constant(defaultLambda.Compile()));
+
+            case { } operation:
+                var resultType = operation.Kind switch
+                {
+                    SoqlClientOperationKind.Count => typeof(int),
+                    SoqlClientOperationKind.LongCount => typeof(long),
+                    _ => typeof(bool)
+                };
+                return Expression.New(
+                    typeof(SalesforcePageCountEnumerable<,>).MakeGenericType(shaperLambda.ReturnType, resultType).GetConstructors()[0],
+                    queryContext, rows, Expression.Constant(operation), Expression.Constant(threadSafetyChecks));
+
+            default:
+                return rows;
+        }
     }
 
     /// <summary>Builds <c>(QueryContext, ValueBuffer) =&gt; result</c> for a query's (or child subquery's) rows.</summary>
@@ -100,6 +132,8 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         collector.Visit(shaper);
 
         var used = collector.Used;
+
+
 
         // The record type check (Account.RecordType.DeveloperName) of a parent mapped to a record type, when it's read.
         var checkedPaths = used.Select(i => soql.Projection[i]).Where(f => f.RecordTypes != null).Select(f => f.RecordTypePath).ToHashSet();

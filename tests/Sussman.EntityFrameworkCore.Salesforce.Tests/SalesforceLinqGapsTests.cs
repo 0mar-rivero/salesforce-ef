@@ -145,7 +145,9 @@ public class SalesforceLinqGapsTests
             allDoes.ToQueryString());
         Assert.Equal(["Acme", "Lonely"], (await allDoes.ToListAsync()).Select(a => a.Name));
 
-        Assert.Contains("can't follow Skip or Take", Assert.Throws<InvalidOperationException>(() => context.Contacts.Take(2).All(c => c.LastName != null)).Message);
+        // Of a page: its rows, then a count of those that fail the condition (see SalesforceClientOperationTests).
+        Assert.False(context.Contacts.OrderBy(c => c.LastName).Take(2).All(c => c.LastName != null));
+        Assert.True(context.Contacts.OrderBy(c => c.LastName).Skip(1).Take(2).All(c => c.LastName != null));
     }
 
     [Fact]

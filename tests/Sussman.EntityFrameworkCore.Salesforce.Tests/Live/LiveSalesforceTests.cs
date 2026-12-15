@@ -2112,6 +2112,38 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Counts_of_a_page_final_groups_and_DefaultIfEmpty_match_the_rows()
+    {
+        // Read-only: users and their profiles. Each result is compared with the same LINQ over the rows read.
+        await using var context = new ProfileContext(new DbContextOptionsBuilder<ProfileContext>()
+            .UseSalesforce(LiveSettings.CreateConfig())
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+
+        var page = context.Users.OrderBy(u => u.Id).Skip(1).Take(5);
+        var rows = await page.AsNoTracking().ToListAsync();
+        Assert.Equal(rows.Count, await page.CountAsync());
+        Assert.Equal(rows.Count, page.LongCount());
+        Assert.Equal(rows.Count > 0, await page.AnyAsync());
+        Assert.Equal(rows.Count(u => u.IsActive), await page.CountAsync(u => u.IsActive));
+        Assert.Equal(rows.Any(u => !u.IsActive), await page.AnyAsync(u => !u.IsActive));
+        Assert.Equal(rows.All(u => u.LastLoginDate != null), await page.AllAsync(u => u.LastLoginDate != null));
+        Assert.Equal(rows.All(u => u.NumberOfFailedLogins > 0), await page.AllAsync(u => u.NumberOfFailedLogins > 0));
+
+        // SOQL's OFFSET is at most 2,000, also for a page that's counted.
+        output.WriteLine(Assert.ThrowsAny<Exception>(() => context.Users.OrderBy(u => u.Id).Skip(2001).Count()).Message);
+
+        var users = await context.Users.AsNoTracking().ToListAsync();
+        var groups = await context.Users.AsNoTracking().GroupBy(u => new { u.ProfileId, u.IsActive }).ToListAsync();
+        Assert.Equal(
+            users.GroupBy(u => (u.ProfileId, u.IsActive)).Select(g => (g.Key, g.Count())).OrderBy(g => g.Key.ProfileId).ThenBy(g => g.Key.IsActive),
+            groups.Select(g => ((g.Key.ProfileId, g.Key.IsActive), g.Count())).OrderBy(g => g.Item1.ProfileId).ThenBy(g => g.Item1.IsActive));
+
+        Assert.Equal([null], await context.Profiles.Where(p => p.Name == "No such profile (live tests)").DefaultIfEmpty().ToListAsync());
+        Assert.Equal(await context.Profiles.CountAsync(), (await context.Profiles.DefaultIfEmpty().ToListAsync()).Count);
+    }
+
+    [LiveFact]
     public async Task Child_reads_merged_across_filters_and_orders_match_separate_queries()
     {
         // Read-only: profiles and their users. Salesforce follows a relationship once per query, so these reads are one

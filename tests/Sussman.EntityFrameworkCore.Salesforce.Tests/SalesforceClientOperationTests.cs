@@ -1,0 +1,217 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Sussman.EntityFrameworkCore.Salesforce.Testing;
+
+namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
+
+/// <summary>
+/// What SOQL can't compute and the provider does from the rows: counts of a page (after Skip/Take), a final GroupBy,
+/// and a top-level DefaultIfEmpty.
+/// </summary>
+public class SalesforceClientOperationTests
+{
+    private readonly InMemorySalesforceOrg _org = new();
+    private readonly List<string> _log = [];
+
+    private CrmContext CreateContext(bool tracking = true)
+    {
+        var builder = new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org).LogTo(_log.Add, LogLevel.Information);
+        if (!tracking)
+        {
+            builder.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
+        }
+
+        return new CrmContext(builder.Options);
+    }
+
+    private IReadOnlyList<string> Queries() => _log.Where(l => l.Contains("SELECT", StringComparison.Ordinal)).Select(Soql).ToList();
+
+    // The SOQL logged, with its parameters (Take's and Skip's counts) as '?'.
+    private static string Soql(string line)
+        => System.Text.RegularExpressions.Regex.Replace(
+            line[line.IndexOf("SELECT", StringComparison.Ordinal)..].ReplaceLineEndings("\n").Split('\n')[0].Trim(), @":\w+", "?");
+
+    private void Seed()
+    {
+        var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["Industry"] = "Tech" });
+        var beta = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Beta", ["Industry"] = "Tech" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Gamma", ["Industry"] = "Retail" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Delta", ["Industry"] = null });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Roe", ["AccountId"] = acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Zed", ["AccountId"] = beta });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = null });
+    }
+
+    [Fact]
+    public async Task Count_of_a_page_counts_its_rows_on_the_client()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        Assert.Equal(2, await context.Accounts.OrderBy(a => a.Name).Take(2).CountAsync());
+        Assert.Equal("SELECT Id FROM Account ORDER BY Name ASC LIMIT ?", Queries()[^1]);
+        Assert.Equal(1, context.Accounts.OrderBy(a => a.Name).Skip(3).Take(5).Count());
+        Assert.Equal("SELECT Id FROM Account ORDER BY Name ASC LIMIT ? OFFSET ?", Queries()[^1]);
+        Assert.Equal(0L, await context.Accounts.OrderBy(a => a.Name).Skip(10).LongCountAsync());
+        Assert.Equal(4, context.Accounts.Take(10).Count());
+
+        // An ordering after the page doesn't change the count; Distinct of entities neither.
+        Assert.Equal(3, context.Accounts.Take(3).OrderBy(a => a.Name).Count());
+        Assert.Equal("SELECT Id FROM Account LIMIT ?", Queries()[^1]);
+        Assert.Equal(3, await context.Accounts.Take(3).Distinct().CountAsync());
+        Assert.Equal(2, context.Accounts.Distinct().Take(2).Count());
+
+        // A projection selects only the Id.
+        Assert.Equal(2, context.Accounts.Select(a => new { a.Name, Contacts = a.Contacts.Count }).Take(2).Count());
+        Assert.Equal("SELECT Id FROM Account LIMIT ?", Queries()[^1]);
+
+        // A page of distinct values (GROUP BY) is counted by its rows.
+        Assert.Equal(2, context.Accounts.Select(a => a.Industry).Distinct().Take(2).Count());
+        Assert.Equal("SELECT Industry g0 FROM Account GROUP BY Industry LIMIT ?", Queries()[^1]);
+    }
+
+    [Fact]
+    public async Task Any_of_a_page_reads_one_row()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        Assert.True(await context.Accounts.OrderBy(a => a.Name).Skip(3).AnyAsync());
+        Assert.Equal("SELECT Id FROM Account ORDER BY Name ASC OFFSET ?", Queries()[^1]);
+        Assert.False(context.Accounts.OrderBy(a => a.Name).Skip(4).Take(2).Any());
+        Assert.False(context.Accounts.Take(0).Any());
+    }
+
+    [Fact]
+    public async Task A_condition_over_a_page_is_counted_for_the_page_s_Ids()
+    {
+        Seed();
+        await using var context = CreateContext();
+        var page = context.Accounts.OrderBy(a => a.Name).Take(2);
+
+        // Acme and Beta.
+        Assert.True(await page.AnyAsync(a => a.Name == "Beta"));
+        var queries = Queries();
+        Assert.Equal("SELECT Id FROM Account ORDER BY Name ASC LIMIT ?", queries[^2]);
+        Assert.Equal("SELECT COUNT() FROM Account WHERE ((Name = 'Beta') AND Id IN ('001000000000001AAA', '001000000000002AAA'))", queries[^1]);
+        Assert.False(page.Any(a => a.Name == "Gamma"));
+        Assert.Equal(1, await page.CountAsync(a => a.Name!.StartsWith("B")));
+        Assert.Equal(2L, page.LongCount(a => a.Industry == "Tech"));
+
+        // All: none of the page's rows fails the condition, with C#'s null semantics (as in filters).
+        Assert.True(await page.AllAsync(a => a.Industry == "Tech"));
+        Assert.Equal("SELECT COUNT() FROM Account WHERE ((NOT (Industry = 'Tech')) AND Id IN ('001000000000001AAA', '001000000000002AAA'))", Queries()[^1]);
+        Assert.False(context.Accounts.OrderBy(a => a.Name).Skip(1).Take(2).All(a => a.Industry == "Tech"));
+        Assert.False(context.Accounts.OrderBy(a => a.Name).Skip(1).Take(3).All(a => a.Industry != null));
+
+        // An empty page: no second query.
+        var before = Queries().Count;
+        Assert.True(context.Accounts.OrderBy(a => a.Name).Skip(10).All(a => a.Name == "x"));
+        Assert.False(context.Accounts.OrderBy(a => a.Name).Skip(10).Any(a => a.Name != "x"));
+        Assert.Equal(before + 2, Queries().Count);
+
+        // Contains of a value of the page.
+        Assert.True(context.Accounts.OrderBy(a => a.Name).Take(2).Select(a => a.Name).Contains("Acme"));
+        Assert.False(context.Accounts.OrderBy(a => a.Name).Skip(1).Select(a => a.Name).Contains("Acme"));
+
+        // A page of distinct values has no Ids.
+        Assert.Contains("needs the page's records' Ids",
+            Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Industry).Distinct().Take(2).Any(i => i == "Tech")).Message);
+    }
+
+    [Fact]
+    public async Task A_final_GroupBy_groups_the_rows_on_the_client()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        var byIndustry = await context.Accounts.GroupBy(a => a.Industry).ToListAsync();
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Equal(["Retail", "Tech", null], byIndustry.Select(g => g.Key).OrderBy(k => k == null).ThenBy(k => k));
+        Assert.Equal(["Acme", "Beta"], byIndustry.Single(g => g.Key == "Tech").Select(a => a.Name).OrderBy(n => n));
+        Assert.Equal(["Delta"], byIndustry.Single(g => g.Key == null).Select(a => a.Name));
+
+        // In the order of the rows, within and between groups, as in LINQ.
+        var ordered = context.Accounts.OrderBy(a => a.Name).GroupBy(a => a.Industry, a => a.Name).ToList();
+        Assert.Equal("SELECT Industry, Name FROM Account ORDER BY Name ASC", Queries()[^1]);
+        Assert.Equal(["Tech", null, "Retail"], ordered.Select(g => g.Key));
+        Assert.Equal(["Acme", "Beta"], ordered[0]);
+
+        // An anonymous key, and a class without equality: grouped by their values.
+        var anonymous = context.Accounts.Where(a => a.Industry != null).GroupBy(a => new { a.Industry, Two = 2 }).ToList();
+        Assert.Equal([2, 1], anonymous.OrderBy(g => g.Key.Industry).Select(g => g.Count()).Reverse());
+        var nominal = context.Accounts.GroupBy(a => new IndustryKey { Industry = a.Industry }).ToList();
+        Assert.Equal(3, nominal.Count);
+        Assert.Equal(2, nominal.Single(g => g.Key.Industry == "Tech").Count());
+
+        // By a parent: by its Id, the contacts without one together.
+        foreach (var tracking in new[] { true, false })
+        {
+            await using var other = CreateContext(tracking);
+            var byAccount = other.Contacts.GroupBy(c => c.Account).ToList();
+            Assert.Equal(3, byAccount.Count);
+            Assert.Equal(["Doe", "Roe"], byAccount.Single(g => g.Key?.Name == "Acme").Select(c => c.LastName).OrderBy(n => n));
+            Assert.Equal([null], byAccount.Single(g => g.Key == null).Select(c => c.LastName));
+        }
+
+        // With TagWith and a projection of the children.
+        var tagged = context.Accounts.TagWith("groups").Where(a => a.Industry == "Tech")
+            .Select(a => new { a.Industry, a.Name, Contacts = a.Contacts.Select(c => c.LastName).ToList() })
+            .GroupBy(a => a.Industry).ToList();
+        Assert.Equal(3, tagged.Single().SelectMany(a => a.Contacts).Count());
+
+        // Anything after the GroupBy other than Select of aggregates still fails.
+        Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.Account).Select(g => g.Count()).ToList());
+    }
+
+    [Fact]
+    public async Task DefaultIfEmpty_yields_the_default_when_there_are_no_rows()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        Assert.Equal([null], await context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().ToListAsync());
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE (Name = 'None')", Queries()[^1]);
+        Assert.Equal(["Acme", "Beta"], context.Accounts.Where(a => a.Industry == "Tech").DefaultIfEmpty().AsEnumerable().Select(a => a!.Name).OrderBy(n => n));
+        Assert.Equal([0], context.Contacts.Where(c => c.LastName == "None").Select(c => c.LastName!.Length).DefaultIfEmpty().ToList());
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").Select(a => "Foo").DefaultIfEmpty().ToList());
+
+        // A value that doesn't depend on the row is the default row's too.
+        Assert.Equal(["Foo"], await context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Select(a => "Foo").ToListAsync());
+        Assert.Equal("SELECT Id FROM Account WHERE (Name = 'None')", Queries()[^1]);
+        Assert.Equal(["Foo", "Foo"], context.Accounts.Where(a => a.Industry == "Tech").DefaultIfEmpty().Select(a => "Foo").ToList());
+
+        Assert.Contains("After DefaultIfEmpty()",
+            Assert.Throws<InvalidOperationException>(() => context.Accounts.DefaultIfEmpty().Select(a => a!.Name).ToList()).Message);
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.DefaultIfEmpty().Where(a => a!.Name == "x").ToList());
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.DefaultIfEmpty(new Account()).ToList());
+    }
+
+    private sealed class IndustryKey
+    {
+        public string? Industry { get; init; }
+    }
+
+    private class CrmContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Account> Accounts => Set<Account>();
+        public DbSet<Contact> Contacts => Set<Contact>();
+    }
+
+    private class Account
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? Industry { get; set; }
+        public List<Contact> Contacts { get; set; } = [];
+    }
+
+    private class Contact
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public string? AccountId { get; set; }
+        public Account? Account { get; set; }
+    }
+}

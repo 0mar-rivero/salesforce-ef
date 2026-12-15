@@ -385,7 +385,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     case "Select" when !selected && call.Arguments.Length == 2 && SelectsField(call.Arguments[1].Value):
                         selected = true;
                         break;
-                    case "Where" or "AsNoTracking" or "AsTracking" or "TagWith" or "IgnoreQueryFilters":
+                    // A page: its rows' Ids, then a count of those with the value.
+                    case "Where" or "AsNoTracking" or "AsTracking" or "TagWith" or "IgnoreQueryFilters" or "Skip" or "Take":
                     case var name when Orderings.Contains(name):
                         break;
                     default:
@@ -559,10 +560,11 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             var method = invocation.TargetMethod;
             var location = OperatorLocation(invocation);
 
-            // Count and Any are a COUNT() (All is !Any(x => !condition)), which SOQL can't page. Not a query of a child object
+            // Count and Any are a COUNT() (All is !Any(x => !condition)), which SOQL can't page. A query's own is counted from
+            // the page's rows on the client; one in another query's lambda can't be, unless it's a query of a child object
             // matched to the row in a top-level query's projection (context.Contacts.Where(c => c.AccountId == a.Id).Skip(1).Count()),
             // the child relationship's subquery, counted on the client.
-            if (Counts.Contains(method.Name) && Paged(invocation) && !IsCorrelatedChildCount(invocation))
+            if (Counts.Contains(method.Name) && Paged(invocation) && InQueryLambda(invocation) && !IsCorrelatedChildCount(invocation))
             {
                 yield return (UnsupportedOperator, location, [method.Name,
                     $"SOQL's COUNT() counts every matching row whatever the Skip and Take, so {method.Name} can't follow them. Filter instead of paging, or count the page on the client"], false);
@@ -589,7 +591,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             }
 
             if (method.Name == "GroupBy" && method.ReturnType is INamedTypeSymbol { TypeArguments.Length: 1 } groups
-                && groups.TypeArguments[0] is INamedTypeSymbol { Name: "IGrouping" } && GroupsReturned(invocation))
+                && groups.TypeArguments[0] is INamedTypeSymbol { Name: "IGrouping" } && (InQueryLambda(invocation) ? GroupsReturned(invocation, out _) : GroupsReturned(invocation, out var composed) && composed))
             {
                 yield return (UnsupportedOperator, location, ["GroupBy",
                     "SOQL can't return groups of records. Follow GroupBy with a Select of the key and aggregates, e.g. .Select(g => new { g.Key, Count = g.Count() })"], false);
@@ -1130,9 +1132,14 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 ? member.Name.GetLocation()
                 : invocation.Syntax.GetLocation();
 
-        /// <summary>Whether a GroupBy's groups reach the client as such: materialized or enumerated, through operators that keep them groups.</summary>
-        private static bool GroupsReturned(IOperation groupBy)
+        /// <summary>
+        /// Whether a GroupBy's groups reach the client as such: materialized or enumerated, through operators that keep them
+        /// groups. <paramref name="composed"/>: through one that isn't only a tag or a tracking option (Where, OrderBy, Take, ...),
+        /// or into one that takes a group (First, Single): a query's final GroupBy is grouped on the client, but not then.
+        /// </summary>
+        private static bool GroupsReturned(IOperation groupBy, out bool composed)
         {
+            composed = false;
             var current = groupBy;
             while (true)
             {
@@ -1147,6 +1154,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     case IArgumentOperation { Parent: IInvocationOperation consumer } argument when argument == consumer.Arguments.FirstOrDefault():
                         if (Materializing.Contains(consumer.TargetMethod.Name))
                         {
+                            composed |= consumer.TargetMethod.Name.StartsWith("First", System.StringComparison.Ordinal)
+                                        || consumer.TargetMethod.Name.StartsWith("Single", System.StringComparison.Ordinal);
                             return true;
                         }
 
@@ -1154,6 +1163,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                         {
                             return false;
                         }
+
+                        composed |= consumer.TargetMethod.Name is not ("AsNoTracking" or "AsTracking" or "TagWith");
 
                         current = consumer;
                         continue;
