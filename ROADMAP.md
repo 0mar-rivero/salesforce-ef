@@ -26,6 +26,15 @@ A version tag runs the Release workflow, which publishes to NuGet.org with trust
 - **The analyzer's reach.** It follows queries through locals, but not through helper methods (`Active(context.Accounts).Last()`). Following them would mean reading another member's body, which needs its semantic model (RS1030) and goes stale in the IDE when only the helper is edited. Its one code fix (client evaluation, `AsEnumerable()`) has no async counterpart (`AsAsyncEnumerable()` needs async LINQ operators), and the rewrites the messages suggest (`All` to `!Any`, `Contains` to `Any`, `Reverse` to `OrderByDescending`) aren't offered as fixes.
 - **Lead conversion's default status** uses `LeadStatus.MasterLabel`, as Salesforce's examples do. Verify it in an org where a converted status's label and API name differ.
 
+## Follow-ups from the specification suites
+
+The Select, aggregate operators, GroupBy and miscellaneous suites' remaining failures are mostly what SOQL can't express (joins, subqueries of other objects, arithmetic, paging before aggregates) or the fixture ignoring Northwind's navigations. Translatable ones left:
+
+- **`Contains` over a query of another object in a filter**: `Where(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id))` could be the semi-join `Id IN (SELECT AccountId FROM Contact)`, as `a.Contacts.Any()` is. It fails translation today.
+- **A top-level `All`** (`context.Accounts.All(a => a.Name.StartsWith("A"))`) as `!Any(a => !(...))`: needs SOQL's null semantics for `NOT` checked against an org (whether `NOT Name LIKE 'A%'` matches a null `Name`).
+- **`OrderBy` of a constant or variable** (`OrderBy(c => 3)`, EF Core's `OrderBy_integer`/`OrderBy_parameter`) could be dropped, as it doesn't order; it fails translation.
+- **The in-memory evaluators order text ordinally, ignoring case**, while Salesforce sorts by the org's locale collation (punctuation and accents can sort differently). Neither the specification suites nor the provider tests depend on it yet.
+
 ## Follow-ups from the save/concurrency work
 
 - **Concurrency precision is one second.** `If-Unmodified-Since` can't detect a competing change within the same second as the loaded version. Investigated: Salesforce's strong validation (ETag with `If-Match`) is documented only for Account records on the single-record resource, and SOQL results don't carry ETags, so it would cost an extra GET per record. Not worth it for one object; revisit if Salesforce extends it.

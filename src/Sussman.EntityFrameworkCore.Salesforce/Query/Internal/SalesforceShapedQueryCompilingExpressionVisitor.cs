@@ -45,7 +45,8 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
             Expression.Convert(QueryCompilationContext.QueryContextParameter, typeof(SalesforceQueryContext)),
             Expression.Constant(soql),
             Expression.Constant(shaperLambda.Compile()),
-            Expression.Constant(standAloneStateManager));
+            Expression.Constant(standAloneStateManager),
+            Expression.Constant(Dependencies.CoreSingletonOptions.AreThreadSafetyChecksEnabled));
     }
 
     /// <summary>Builds <c>(QueryContext, ValueBuffer) =&gt; result</c> for a query's (or child subquery's) rows.</summary>
@@ -65,6 +66,9 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
         // Includes are processed after materializers are injected: EF Core rejects constants such as navigations
         // and compiled child shapers in the expression it materializes.
         shaper = new IncludeProcessor(this, valueBuffer).Visit(shaper)!;
+
+        // Query parameters evaluated on the client (Select(a => new { a.Name, flag })) read that execution's values.
+        shaper = new ParameterReader(QueryCompilationContext.QueryContextParameter).Visit(shaper)!;
 
         return Expression.Lambda(shaper, QueryCompilationContext.QueryContextParameter, valueBuffer);
     }
@@ -382,6 +386,18 @@ public class SalesforceShapedQueryCompilingExpressionVisitor(
                     when _contextOffsets.TryGetValue(context, out var offset) => offset,
                 _ => null
             };
+    }
+
+    /// <summary>Replaces query parameters left in a shaper with reads of the executing query's parameter values.</summary>
+    private sealed class ParameterReader(ParameterExpression queryContext) : ExpressionVisitor
+    {
+        protected override Expression VisitExtension(Expression node)
+            => node is QueryParameterExpression parameter
+                ? Expression.Convert(
+                    Expression.Property(
+                        Expression.Property(queryContext, nameof(QueryContext.Parameters)), "Item", Expression.Constant(parameter.Name)),
+                    parameter.Type)
+                : base.VisitExtension(node);
     }
 
     /// <summary>

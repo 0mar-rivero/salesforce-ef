@@ -87,8 +87,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         ["Aggregate"] = "SOQL has no custom aggregates. Use Sum, Count, Min, Max or Average, or aggregate on the client",
         ["All"] = "SOQL can't test every row. Negate the condition with Any: !query.Any(x => !condition)",
         ["AllAsync"] = "SOQL can't test every row. Negate the condition with AnyAsync: !await query.AnyAsync(x => !condition)",
-        ["Contains"] = "SOQL can't test a query's results for a value. Filter by it with Any(x => x == value), or test a list of values with Contains on the list",
-        ["ContainsAsync"] = "SOQL can't test a query's results for a value. Filter by it with AnyAsync(x => x == value)",
+        ["Contains"] = "SOQL can't test a query's results for an entity or a value of another query's rows. Filter by its fields with Any(x => x.Id == value.Id), or test a list of values with Contains on the list",
+        ["ContainsAsync"] = "SOQL can't test a query's results for an entity or a value of another query's rows. Filter by its fields with AnyAsync(x => x.Id == value.Id)",
         ["Cast"] = "SOQL has no casts of rows. Select the fields instead, or use OfType for a record type",
         ["RightJoin"] = "SOQL joins follow relationships from child to parent. Query the child object and reach the parent through its navigation"
     };
@@ -320,6 +320,94 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 return false;
             });
 
+        /// <summary>
+        /// <c>query.Select(a =&gt; a.Name).Contains(name)</c>, as the provider translates it (a count): a top-level query
+        /// (not inside another query's lambda) of a field's values, filtered and ordered but not paged, tested for a value.
+        /// An entity, a computed value, or <c>Take</c>/<c>Skip</c> before it aren't translated.
+        /// </summary>
+        private static bool IsValueContains(IInvocationOperation invocation)
+        {
+            if (invocation.TargetMethod is not { Name: "Contains" or "ContainsAsync", IsGenericMethod: true } contains
+                || invocation.Arguments.Length < 2
+                || !IsScalar(contains.TypeArguments[0])
+                || InQueryLambda(invocation))
+            {
+                return false;
+            }
+
+            // Back to the set: one Select of a field (or a parent's), and only filters and orderings around it.
+            var selected = false;
+            for (var current = Unwrap(invocation.Arguments[0].Value);
+                 current is IInvocationOperation { Arguments.Length: > 0 } call;
+                 current = Unwrap(call.Arguments[0].Value))
+            {
+                switch (call.TargetMethod.Name)
+                {
+                    case "Select" when !selected && call.Arguments.Length == 2 && SelectsField(call.Arguments[1].Value):
+                        selected = true;
+                        break;
+                    case "Where" or "AsNoTracking" or "AsTracking" or "TagWith" or "IgnoreQueryFilters":
+                    case var name when Orderings.Contains(name):
+                        break;
+                    default:
+                        return false;
+                }
+            }
+
+            return selected;
+        }
+
+        /// <summary>Whether the operation is inside a lambda that becomes an expression tree (another query's).</summary>
+        private static bool InQueryLambda(IOperation operation)
+        {
+            for (var parent = operation.Parent; parent != null; parent = parent.Parent)
+            {
+                if (parent is IAnonymousFunctionOperation && parent.Parent is { Type: { Name: "Expression", ContainingNamespace: var ns } }
+                    && ns.ToDisplayString() == "System.Linq.Expressions")
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary><c>a =&gt; a.Name</c> or <c>a =&gt; a.Account.Name</c>: members of the row, nothing computed.</summary>
+        private static bool SelectsField(IOperation selector)
+        {
+            var lambda = Unwrap(selector) as IAnonymousFunctionOperation
+                         ?? selector.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault();
+            if (lambda is not { Body.Operations.Length: 1 } || lambda.Body.Operations[0] is not IReturnOperation { ReturnedValue: { } body })
+            {
+                return false;
+            }
+
+            var value = body;
+            while (value is IConversionOperation conversion)
+            {
+                value = conversion.Operand;
+            }
+
+            while (value is IPropertyReferenceOperation { Instance: { } instance })
+            {
+                value = instance;
+            }
+
+            return value is IParameterReferenceOperation parameter && SymbolEqualityComparer.Default.Equals(parameter.Parameter, lambda.Symbol.Parameters[0])
+                   && body is not IParameterReferenceOperation;
+        }
+
+        private static bool IsScalar(ITypeSymbol type)
+        {
+            if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+            {
+                type = nullable.TypeArguments[0];
+            }
+
+            return type.SpecialType != SpecialType.None || type.TypeKind == TypeKind.Enum
+                   || type.Name is "DateTimeOffset" or "DateOnly" or "TimeOnly" or "TimeSpan" or "Guid";
+        }
+
         /// <summary>The query's problems at <paramref name="invocation"/>, and whether each one's message suggests evaluating it on the client.</summary>
         private IEnumerable<(DiagnosticDescriptor Descriptor, Location Location, object[] Args, bool Client)> Problems(IInvocationOperation invocation)
         {
@@ -327,7 +415,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             var location = OperatorLocation(invocation);
 
             if (Operators.TryGetValue(method.Name, out var reason)
-                && (SymbolEqualityComparer.Default.Equals(method.ContainingType, queryable) || method.Name.EndsWith("Async", System.StringComparison.Ordinal)))
+                && (SymbolEqualityComparer.Default.Equals(method.ContainingType, queryable) || method.Name.EndsWith("Async", System.StringComparison.Ordinal))
+                && !IsValueContains(invocation))
             {
                 yield return (UnsupportedOperator, location, [method.Name, reason], ClientOperators.Contains(method.Name));
                 yield break;

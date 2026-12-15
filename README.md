@@ -416,6 +416,7 @@ Supported LINQ, translated to SOQL:
 | `ElementAt(n)`, `Last` after `OrderBy` | `LIMIT 1 OFFSET n`; `Last` reverses the ordering (nulls stay where they were) |
 | `Accounts.Where(...).SelectMany(a => a.Contacts)` | the children whose parent matches: `FROM Contact WHERE AccountId IN (SELECT Id FROM Account WHERE ...)` (only the children: reach the parent through the child's navigation) |
 | `Count`, `LongCount`, `Any` | `SELECT COUNT()` |
+| `Select(a => a.Name).Contains(name)` | `SELECT COUNT() ... WHERE Name = ...` (a value, not an entity) |
 | `Select(...).Distinct()` | `GROUP BY` on the selected fields (entities are already distinct); `.Count()` counts the distinct values |
 | `GroupBy(...).Count()` | the number of groups (`GROUP BY` without returning rows to the client) |
 | `EF.Functions.ConvertCurrency(o.Amount)` in `Select` | `convertCurrency(Amount)`: the value in the user's currency (multi-currency orgs) |
@@ -423,7 +424,7 @@ Supported LINQ, translated to SOQL:
 | `EF.Functions.Format(a.AnnualRevenue)` in `Select` | `FORMAT(AnnualRevenue)`: the value formatted for the user's locale, as text (`$1,234,568`, `12/13/2026, 6:51 PM`) |
 | `o.Amount > EF.Functions.Currency("USD", 5000)` | `Amount > USD5000`: compared after converting to each record's currency (multi-currency orgs) |
 | `Sum`, `Min`, `Max`, `Average` | `SELECT SUM(Amount) ...` |
-| `GroupBy(...).Select(g => new { g.Key, Count = g.Count(), Total = g.Sum(...) })` | `GROUP BY`; a `Where`/`OrderBy` after the `Select` becomes `HAVING` / `ORDER BY COUNT(Id)` |
+| `GroupBy(...).Select(g => new { g.Key, Count = g.Count(), Total = g.Sum(...) })` | `GROUP BY`; a `Where`/`OrderBy` of the groups, before or after the `Select` (`.Where(g => g.Count() > 1)`, `.OrderBy(g => g.Key)`), becomes `HAVING` / `ORDER BY COUNT(Id)` |
 | `GroupBy(a => EF.Functions.Rollup(new { a.Industry, a.Type }))`, `EF.Functions.Cube(...)` | `GROUP BY ROLLUP(Industry, Type)` / `CUBE(...)`: the groups plus subtotal rows (up to 3 fields), in which the rolled-up fields are null (a non-nullable key, e.g. `a.CreatedDate.Year`, reads as its default there: write `(int?)a.CreatedDate.Year` to see the null); `EF.Functions.Grouping(g.Key.Industry)` in the `Select` (`GROUPING(Industry)`) is true in the rows that subtotal over it, telling them from a group whose value is null |
 | `.Year`, `.Month`, `.Day`, `.DayOfYear`, `.Hour`, `.Date` of date fields | `CALENDAR_YEAR(CreatedDate)`, ..., `DAY_ONLY(CreatedDate)` (UTC) |
 | `EF.Functions.ConvertTimezone(o.CreatedDate).Hour` (any date part) | `HOUR_IN_DAY(convertTimezone(CreatedDate))`: in the user's time zone |
@@ -450,7 +451,7 @@ The provider's package includes an analyzer. It flags LINQ that SOQL can't expre
 
 | ID | Flags | E.g. |
 |----|-------|------|
-| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `All`, `Contains` on a query, `Cast`, `RightJoin`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
+| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `All`, `Contains` on a query other than a top-level one of a field's values, `Cast`, `RightJoin`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
 | SFEF102 | Filters SOQL can't express | two fields compared (also with `Equals`), arithmetic or concatenation, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `??` over fields (`?:` only where a branch is one of these) |
 | SFEF103 | `Last` without an order (or after `Skip`/`Take`), `ElementAt` without an order | `context.Contacts.Last()` |
 
@@ -1423,7 +1424,7 @@ Tests use a mocked Salesforce client or mocked HTTP handlers; no org is needed.
 dotnet test salesforce-ef.slnx
 ```
 
-The EF Core specification tests (`Sussman.EntityFrameworkCore.Salesforce.Query.Northwind*`) answer queries from the Northwind test data through an in-memory SOQL evaluator (`InMemorySoqlExecutor`), so they check results, not just translation. Many use LINQ that SOQL can't express (the fixture also ignores Northwind's navigations, whose int and composite keys don't fit Salesforce relationships), so they're expected to fail. `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/SpecificationTestBaseline.<framework>.txt` lists them, one baseline per EF Core version (the .NET 10 build runs EF Core 10's suite, the .NET 11 build EF Core 11's).
+The EF Core specification tests (`Sussman.EntityFrameworkCore.Salesforce.Query.Northwind*`: the Where, Select, aggregate operators, GroupBy and miscellaneous suites) answer queries from the Northwind test data through an in-memory SOQL evaluator (`InMemorySoqlExecutor`), so they check results, not just translation. Many use LINQ that SOQL can't express (the fixture also ignores Northwind's navigations, whose int and composite keys don't fit Salesforce relationships), so they're expected to fail. `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/SpecificationTestBaseline.<framework>.txt` lists them, one baseline per EF Core version (the .NET 10 build runs EF Core 10's suite, the .NET 11 build EF Core 11's).
 
 CI (`.github/workflows/ci.yml`) runs on every push to `master`/`initial` and on pull requests:
 

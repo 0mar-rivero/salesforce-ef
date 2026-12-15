@@ -27,6 +27,10 @@ public class NorthwindQuerySalesforceFixture<TModelCustomizer> : NorthwindQueryF
         => base.AddOptions(builder)
             .ConfigureWarnings(w => w.Ignore(CoreEventId.MappedNavigationIgnoredWarning));
 
+    // Query events (e.g. QueryCanceled) are logged, as relational providers' fixtures do.
+    protected override bool ShouldLogCategory(string logCategory)
+        => logCategory == DbLoggerCategory.Query.Name;
+
     protected override Task SeedAsync(NorthwindContext context)
     {
         return Task.CompletedTask;
