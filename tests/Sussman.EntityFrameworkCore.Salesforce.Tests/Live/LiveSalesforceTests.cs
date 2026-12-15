@@ -2112,6 +2112,52 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     [LiveFact]
+    public async Task Child_reads_merged_across_filters_and_orders_match_separate_queries()
+    {
+        // Read-only: profiles and their users. Salesforce follows a relationship once per query, so these reads are one
+        // subquery, each filtering its rows again on the client or reading them from the last; each read alone is its own
+        // subquery, filtered and ordered by Salesforce.
+        await using var context = new ProfileContext(new DbContextOptionsBuilder<ProfileContext>()
+            .UseSalesforce(LiveSettings.CreateConfig())
+            .LogTo(output.WriteLine, LogLevel.Information)
+            .Options);
+        var profiles = context.Profiles.OrderBy(p => p.Id);
+        var since = (await context.Users.Where(u => u.LastLoginDate != null).OrderBy(u => u.LastLoginDate).Select(u => u.LastLoginDate).FirstOrDefaultAsync())
+                    ?? DateTime.UtcNow;
+
+        var merged = await profiles.Select(p => new
+        {
+            All = p.Users.Count(),
+            LoggedIn = p.Users.Count(u => u.LastLoginDate != null),
+            Since = p.Users.Count(u => u.LastLoginDate >= since),
+            // NOT (LastLoginDate > x) doesn't hold for a null LastLoginDate in Salesforce: three-valued.
+            NotAfter = p.Users.Count(u => !(u.LastLoginDate > since)),
+            NotZero = p.Users.Count(u => u.NumberOfFailedLogins != 0),
+            Active = p.Users.Where(u => u.IsActive).OrderBy(u => u.LastLoginDate).ThenBy(u => u.Id).Select(u => u.Id).Skip(1).Take(2).ToList(),
+            First = p.Users.OrderBy(u => u.LastLoginDate).ThenBy(u => u.Id).Select(u => u.Id).FirstOrDefault(),
+            Last = p.Users.OrderBy(u => u.LastLoginDate).ThenBy(u => u.Id).Select(u => u.Id).LastOrDefault(),
+            Descending = p.Users.OrderByDescending(u => u.LastLoginDate).ThenByDescending(u => u.Id).Select(u => u.Id).ToList(),
+        }).ToListAsync();
+
+        Assert.Equal(await profiles.Select(p => p.Users.Count()).ToListAsync(), merged.Select(m => m.All));
+        Assert.Equal(await profiles.Select(p => p.Users.Count(u => u.LastLoginDate != null)).ToListAsync(), merged.Select(m => m.LoggedIn));
+        Assert.Equal(await profiles.Select(p => p.Users.Count(u => u.LastLoginDate >= since)).ToListAsync(), merged.Select(m => m.Since));
+        Assert.Equal(await profiles.Select(p => p.Users.Count(u => !(u.LastLoginDate > since))).ToListAsync(), merged.Select(m => m.NotAfter));
+        Assert.Equal(await profiles.Select(p => p.Users.Count(u => u.NumberOfFailedLogins != 0)).ToListAsync(), merged.Select(m => m.NotZero));
+        Assert.Equal(
+            (await profiles.Select(p => p.Users.Where(u => u.IsActive).OrderBy(u => u.LastLoginDate).ThenBy(u => u.Id).Select(u => u.Id).Skip(1).Take(2).ToList()).ToListAsync())
+            .Select(ids => string.Join(",", ids)),
+            merged.Select(m => string.Join(",", m.Active)));
+        Assert.Equal(await profiles.Select(p => p.Users.OrderBy(u => u.LastLoginDate).ThenBy(u => u.Id).Select(u => u.Id).FirstOrDefault()).ToListAsync(), merged.Select(m => m.First));
+        Assert.Equal(await profiles.Select(p => p.Users.OrderBy(u => u.LastLoginDate).ThenBy(u => u.Id).Select(u => u.Id).LastOrDefault()).ToListAsync(), merged.Select(m => m.Last));
+        Assert.Equal(
+            (await profiles.Select(p => p.Users.OrderByDescending(u => u.LastLoginDate).ThenByDescending(u => u.Id).Select(u => u.Id).ToList()).ToListAsync())
+            .Select(ids => string.Join(",", ids)),
+            merged.Select(m => string.Join(",", m.Descending)));
+        Assert.Contains(merged, m => m.All > 0);
+    }
+
+    [LiveFact]
     public async Task Filters_on_the_current_time_patterns_and_case_run_in_the_org()
     {
         await using var context = CreateContext();
@@ -2998,6 +3044,38 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
                 b.Property(v => v.ContentDocumentId).ValueGeneratedOnAddOrUpdate();
             });
         }
+    }
+
+    private class ProfileContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LiveProfile> Profiles => Set<LiveProfile>();
+        public DbSet<LiveProfileUser> Users => Set<LiveProfileUser>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<LiveProfile>().ToSalesforceObject("Profile");
+            modelBuilder.Entity<LiveProfileUser>(b =>
+            {
+                b.ToSalesforceObject("User");
+                b.HasOne<LiveProfile>().WithMany(p => p.Users).HasForeignKey(u => u.ProfileId);
+            });
+        }
+    }
+
+    private class LiveProfile
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public List<LiveProfileUser> Users { get; set; } = [];
+    }
+
+    private class LiveProfileUser
+    {
+        public string Id { get; set; } = null!;
+        public string? ProfileId { get; set; }
+        public bool IsActive { get; set; }
+        public DateTime? LastLoginDate { get; set; }
+        public int? NumberOfFailedLogins { get; set; }
     }
 
     private class NullLookupContext(DbContextOptions options) : DbContext(options)
