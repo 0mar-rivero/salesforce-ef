@@ -235,6 +235,27 @@ public class SalesforceNullRangeNegationTests
 
     [Theory]
     [MemberData(nameof(Evaluators))]
+    public async Task All_of_a_child_relationship_in_a_projection_counts_children_with_a_null_as_not_matching(string evaluator)
+    {
+        await using var context = CreateContext(evaluator);
+        foreach (var (predicate, subqueryWhere) in new (Expression<Func<Contact, bool>>, string)[]
+                 {
+                     (c => c.Rank > 2, "((Rank__c <= 2) OR (Rank__c = null))"),
+                     (c => c.Department != "Sales", "(NOT (Department != 'Sales'))")
+                 })
+        {
+            // !a.Contacts.Any(c => !pred): the children that don't match, read by a child subquery.
+            var compiled = predicate.Compile();
+            var query = context.Accounts.Select(a => new { a.Name, All = a.Contacts.AsQueryable().All(predicate) });
+            Assert.Equal($"SELECT Name, (SELECT Id FROM Contacts WHERE {subqueryWhere}) FROM Account", query.ToQueryString());
+            Assert.Equal(
+                AccountRows.Select(a => new { a.Name, All = a.Contacts.All(compiled) }).OrderBy(a => a.Name),
+                (await query.ToListAsync()).OrderBy(a => a.Name));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Evaluators))]
     public async Task Merged_child_reads_filter_negated_ranges_as_Salesforce_does(string evaluator)
     {
         await using var context = CreateContext(evaluator);

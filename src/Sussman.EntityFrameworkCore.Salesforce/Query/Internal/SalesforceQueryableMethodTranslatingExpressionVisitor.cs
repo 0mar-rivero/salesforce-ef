@@ -594,10 +594,22 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 case MaterializeCollectionNavigationExpression collection:
                     return TranslateCollection(collection.Subquery, collection.Navigation, node.Type, forInclude: false);
 
+                // a.Contacts.GroupBy(c => c.LastName): the groups of a GroupBy left in a projection, in EF Core's own (private)
+                // node (was an ArgumentException, "must be reducible node").
+                case not null when node.GetType().Name == "GroupByNavigationExpansionExpression":
+                    visitor.AddTranslationErrorDetails(GroupedChildren);
+                    Failed = true;
+                    return node;
+
                 default:
                     return base.VisitExtension(node);
             }
         }
+
+        private const string GroupedChildren =
+            "SOQL can't group records in a SELECT: a child relationship subquery has no GROUP BY. Read the children "
+            + "(a.Contacts.ToList()) and group them on the client, or query the child object grouped by its lookup and the key "
+            + "(context.Contacts.GroupBy(c => new { c.AccountId, c.LastName }).Select(g => new { g.Key, Count = g.Count() })).";
 
         private static readonly HashSet<string> ChildElements =
         [
@@ -753,6 +765,18 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                     : Expression.Call(typeof(Enumerable).GetMethod(node.Method.Name)!.MakeGenericMethod(elementType), rows);
             }
 
+            // a.Contacts.All(c => pred): !a.Contacts.Any(c => !pred), the children that don't match read by a child subquery.
+            if (node.Method is { IsGenericMethod: true, Name: nameof(Queryable.All) }
+                && node.Method.DeclaringType == typeof(Queryable)
+                && node.Arguments is [var allSource, UnaryExpression { NodeType: ExpressionType.Quote, Operand: LambdaExpression allPredicate }]
+                && StartsFromChildObject(allSource))
+            {
+                var elementType = node.Method.GetGenericArguments()[0];
+                var failing = Expression.Lambda(Expression.Not(allPredicate.Body), allPredicate.Parameters);
+                return Visit(Expression.Not(Expression.Call(
+                    QueryableMethods.AnyWithPredicate.MakeGenericMethod(elementType), allSource, Expression.Quote(failing))));
+            }
+
             if (!ChildAggregates.Contains(node.Method.Name)
                 || (node.Method.DeclaringType != typeof(Queryable) && node.Method.DeclaringType != typeof(Enumerable))
                 || !node.Method.IsGenericMethod
@@ -838,12 +862,21 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             if (Soql.IsRaw
                 || navigation is not INavigation { IsCollection: true, ForeignKey: var foreignKey }
                 || (translatedSubquery ?? visitor.TranslateSubquery(subquery)) is not { QueryExpression: SoqlExpression child } translated
-                || child is { IsCount: true } or { IsAggregate: true }
+                || child is { IsCount: true } or { IsAggregate: true, GroupBy.Count: 0 }
                 || child.Correlation is not var (outer, inner)
                 || outer.Name.Contains('.')
                 || inner.Property == null
                 || !foreignKey.Properties.Contains(inner.Property))
             {
+                Failed = true;
+                return Expression.Constant(null, type);
+            }
+
+            // a.Contacts.GroupBy(c => c.LastName): a child subquery has no GROUP BY (was an ArgumentException, "must be
+            // reducible node", for the groups themselves).
+            if (translated.ShaperExpression is SoqlGroupingExpression || child.GroupBy.Count > 0)
+            {
+                visitor.AddTranslationErrorDetails(GroupedChildren);
                 Failed = true;
                 return Expression.Constant(null, type);
             }

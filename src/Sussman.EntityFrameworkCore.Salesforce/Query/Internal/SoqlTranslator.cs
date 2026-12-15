@@ -719,6 +719,12 @@ public class SoqlTranslator(
     /// <summary>A condition that reads nothing of the query: evaluated now, or (with parameters) when the query runs.</summary>
     private SoqlNode? TranslateValueCondition(Expression expression)
     {
+        expression = NullPropagator.Instance.Visit(expression)!;
+        if (expression is ConstantExpression { Value: bool known })
+        {
+            return new SoqlBool(known);
+        }
+
         if (ParameterValueExpression.IsComputedValue(expression))
         {
             return new SoqlBoolValue(expression);
@@ -732,6 +738,40 @@ public class SoqlTranslator(
         {
             reportError?.Invoke($"'{expression}' couldn't be evaluated: {e.Message}");
             return null;
+        }
+    }
+
+    /// <summary>
+    /// A method of a null value is null, and a condition over it false, as a condition over a null field is in SOQL
+    /// (<c>Site LIKE 'P%'</c> is false for a null site, and its <c>NOT</c> true, checked in an org): the null branch of
+    /// <c>(a.Name == "x" ? null : a.Site).StartsWith("P")</c>, which LINQ to objects would throw for, also when the
+    /// branch is a variable that's null when the query runs.
+    /// </summary>
+    private sealed class NullPropagator : ExpressionVisitor
+    {
+        public static readonly NullPropagator Instance = new();
+
+        public override Expression? Visit(Expression? node)
+            => node is null or LambdaExpression || node.NodeType == ExpressionType.Extension ? node : base.Visit(node);
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            var visited = (MethodCallExpression)base.VisitMethodCall(node);
+            if (visited.Object is not { } receiver
+                || (receiver.Type.IsValueType && Nullable.GetUnderlyingType(receiver.Type) == null)
+                || (visited.Type != typeof(bool) && visited.Type.IsValueType && Nullable.GetUnderlyingType(visited.Type) == null))
+            {
+                return visited;
+            }
+
+            var whenNull = Expression.Constant(visited.Type == typeof(bool) ? false : null, visited.Type);
+            return StripConvert(receiver) switch
+            {
+                ConstantExpression { Value: null } => whenNull,
+                ConstantExpression => visited,
+                // A variable's value, which may be null when the query runs: checked then.
+                _ => Expression.Condition(Expression.Equal(receiver, Expression.Constant(null, receiver.Type)), whenNull, visited)
+            };
         }
     }
 
@@ -1236,6 +1276,10 @@ public class SoqlTranslator(
                 if (call.Object != null)
                 {
                     ReportCaseConversion(call.Object);
+                    if (field == null && Untranslatable(call.Object) is { } reason)
+                    {
+                        reportError?.Invoke(reason);
+                    }
                 }
 
                 return null;

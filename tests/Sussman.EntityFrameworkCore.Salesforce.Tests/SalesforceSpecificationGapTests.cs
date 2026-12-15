@@ -121,6 +121,54 @@ public class SalesforceSpecificationGapTests
         // An unmapped member in an aggregate says which.
         Assert.Contains("Translation of member 'Unmapped' on entity type 'Account' failed", Assert.Throws<InvalidOperationException>(() =>
             context.Accounts.Sum(a => a.Unmapped)).Message);
+
+        // And in a child relationship's All in a projection (which translates as !Any(!pred) otherwise).
+        Assert.Contains("Translation of member 'Unmapped' on entity type 'Contact' failed", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => a.Contacts.All(c => c.Unmapped == "x")).ToList()).Message);
+
+        // GroupBy of a child relationship in a projection: was an ArgumentException ("must be reducible node").
+        const string Grouped = "SOQL can't group records in a SELECT: a child relationship subquery has no GROUP BY";
+        Assert.Contains(Grouped, Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => a.Contacts.GroupBy(c => c.LastName).ToList()).ToList()).Message);
+        Assert.Contains(Grouped, Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => new { a.Name, Groups = a.Contacts.GroupBy(c => c.LastName) }).ToList()).Message);
+        Assert.Contains(Grouped, Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => a.Contacts.GroupBy(c => c.LastName).Select(g => g.Key).ToList()).ToList()).Message);
+        Assert.Contains(Grouped, Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => a.Contacts.GroupBy(c => c.LastName).Count()).ToList()).Message);
+
+        // A string method of a computed value says why (was no reason given).
+        Assert.Contains("SOQL filters can't compute with fields (arithmetic)", Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.Where(c => (c.LastName + "x").StartsWith("D")).ToList()).Message);
+        Assert.Contains("SOQL filters can't compute with fields (arithmetic)", Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.Where(c => (c == null ? null : c.LastName + "x").StartsWith("D")).ToList()).Message);
+    }
+
+    [Fact]
+    public async Task A_string_method_of_a_conditional_s_null_branch_is_false()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // (test ? null : field).StartsWith(...) is the condition over each branch: null.StartsWith(...) is false, as a null
+        // field's LIKE is (was "'null.StartsWith("D")' couldn't be evaluated: Object reference not set ...").
+        var startsWith = context.Contacts.Where(c => (c.AccountId == "001B" ? null : c.LastName).StartsWith("Z"));
+        Assert.EndsWith("WHERE ((NOT (AccountId = '001B')) AND LastName LIKE 'Z%')", startsWith.ToQueryString());
+        Assert.Empty(await startsWith.ToListAsync());
+
+        var contains = context.Contacts.Where(c => (c.AccountId != null ? c.LastName : null).Contains("e"));
+        Assert.Equal(["Doe", "Roe", "Zed"], (await contains.Select(c => c.LastName).ToListAsync()).Order());
+
+        // A variable's value as the branch: false when it's null as the query runs, compared when it isn't.
+        foreach (var (name, expected) in new[] { ((string?)null, new[] { "Zed" }), ("Zoe", ["Doe", "Roe", "Zed"]) })
+        {
+            var variable = context.Contacts.Where(c => (c.AccountId == "001A" ? name : c.LastName).StartsWith("Z"));
+            Assert.Equal(expected, (await variable.Select(c => c.LastName).ToListAsync()).Order());
+        }
+
+        // Negated, the null branch is true, as NOT of a null text field's LIKE is in Salesforce.
+        var negated = context.Contacts.Where(c => !(c.AccountId == "001A" ? null : c.LastName).EndsWith("e"));
+        Assert.Equal(["Doe", "Roe", "Zed"], (await negated.Select(c => c.LastName).ToListAsync()).Order());
     }
 
     [Fact]
@@ -192,5 +240,6 @@ public class SalesforceSpecificationGapTests
         public string? AccountId { get; set; }
         public Account? Account { get; set; }
         public Code Code { get; set; }
+        [NotMapped] public string? Unmapped { get; set; }
     }
 }
