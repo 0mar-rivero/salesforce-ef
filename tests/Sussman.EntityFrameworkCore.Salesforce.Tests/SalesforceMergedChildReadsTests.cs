@@ -239,6 +239,62 @@ public class SalesforceMergedChildReadsTests
         Assert.Equal([(3, 3), (0, 0), (1, 1)], (await query.ToListAsync()).Select(r => (r.All, r.Named)));
     }
 
+    [Theory]
+    [MemberData(nameof(Evaluators))]
+    public async Task A_null_in_an_IN_list_matches_a_null_field(string evaluator)
+    {
+        await using var context = CreateContext(evaluator);
+
+        // As checked in an org for whole numbers, dates and date/times: NumberOfFailedLogins IN (null, -1) has the users
+        // with no value.
+        var query = context.Accounts.Where(a => a.Name == "Acme").Select(a => new
+        {
+            All = a.Contacts.Count(),
+            Scores = a.Contacts.Count(c => new int?[] { null, 7 }.Contains(c.Score__c)),
+            Others = a.Contacts.Count(c => !new int?[] { null, 7 }.Contains(c.Score__c)),
+        });
+
+        Assert.Equal(new { All = 3, Scores = 2, Others = 1 }, await query.SingleAsync());
+    }
+
+    [Fact]
+    public async Task A_filtered_field_mapped_to_a_non_nullable_type_may_be_null()
+    {
+        var org = new InMemorySalesforceOrg();
+        org.Add("Account", new Dictionary<string, object?> { ["Id"] = "001A", ["Name"] = "Acme" });
+        org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = "001A", ["Rank__c"] = 2 });
+        org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Moe", ["AccountId"] = "001A" });
+        await using var context = new RankContext(new DbContextOptionsBuilder<RankContext>().UseSalesforceInMemory(org).Options);
+
+        // Rank__c is only filtered on, never materialized: it threw "Salesforce returned null for field" for Moe.
+        var query = context.Accounts.Select(a => new { All = a.Contacts.Count(), Ranked = a.Contacts.Count(c => c.Rank > 1) });
+
+        Assert.Equal("SELECT (SELECT Rank__c FROM Contacts) FROM Account", query.ToQueryString());
+        Assert.Equal(new { All = 2, Ranked = 1 }, await query.SingleAsync());
+    }
+
+    [Fact]
+    public void A_refused_merge_names_the_condition_the_client_can_t_evaluate()
+    {
+        using var context = CreateContext("org");
+
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => new
+        {
+            All = a.Contacts.Count(),
+            Unknown = a.Contacts.Count(c => c.Birthdate == null),
+            Does = a.Contacts.Count(c => c.Birthdate == null || c.LastName == "Doe"),
+            Flags = a.Contacts.Count(c => new[] { true }.Contains(c.DoNotCall)),
+        }).ToQueryString());
+
+        Assert.Contains("Here the condition (LastName = 'Doe') isn't.", error.Message);
+
+        // A checkbox is never null, so a null in its IN list couldn't be checked in an org: not merged.
+        var flags = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => new { All = a.Contacts.Count(), Flags = a.Contacts.Count(c => new[] { true }.Contains(c.DoNotCall)) })
+            .ToQueryString());
+        Assert.Contains("Here the condition DoNotCall IN (TRUE) isn't.", flags.Message);
+    }
+
     [Fact]
     public void Range_comparisons_of_null_are_unknown_as_in_Salesforce()
     {
@@ -256,7 +312,7 @@ public class SalesforceMergedChildReadsTests
         bool Keeps(Query.Expressions.SoqlNode condition, Microsoft.EntityFrameworkCore.Storage.ValueBuffer row)
         {
             Assert.True(SoqlClientFilter.CanEvaluate(condition));
-            return new SoqlClientFilter(condition).Filter([row], [field], new Dictionary<string, object?>())!.Count == 1;
+            return new SoqlClientFilter(condition).Bind([field]).Filter([row], new Dictionary<string, object?>())!.Count == 1;
         }
 
         Assert.False(Keeps(Greater(), nullRow));
@@ -297,6 +353,37 @@ public class SalesforceMergedChildReadsTests
         public IQueryable<TEntity> Set<TEntity>()
             where TEntity : class
             => (typeof(TEntity) == typeof(Account) ? Accounts.Cast<TEntity>() : Contacts.Cast<TEntity>()).AsQueryable();
+    }
+
+    private class RankContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<RankAccount> Accounts => Set<RankAccount>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<RankAccount>().ToSalesforceObject("Account");
+            modelBuilder.Entity<RankContact>(b =>
+            {
+                b.ToSalesforceObject("Contact");
+                b.Property(c => c.Rank).HasSalesforceFieldName("Rank__c");
+            });
+        }
+    }
+
+    private class RankAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public List<RankContact> Contacts { get; set; } = [];
+    }
+
+    private class RankContact
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public int Rank { get; set; }
+        public string? AccountId { get; set; }
+        public RankAccount? Account { get; set; }
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

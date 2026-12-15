@@ -70,9 +70,8 @@ public static class SalesforceShaperMethods
 
     /// <summary>The rows of a merged child subquery a read's own filter keeps (see <see cref="SoqlClientFilter"/>).</summary>
     public static IReadOnlyList<ValueBuffer>? FilterRows(
-        IReadOnlyList<ValueBuffer>? rows, SoqlClientFilter filter, IReadOnlyList<Expressions.SoqlField> projection,
-        IReadOnlyDictionary<string, object?> parameters)
-        => filter.Filter(rows, projection, parameters);
+        IReadOnlyList<ValueBuffer>? rows, SoqlClientFilter filter, IReadOnlyDictionary<string, object?> parameters)
+        => filter.Filter(rows, parameters);
 
     /// <summary>The rows of a merged child subquery from the last, for a read in the opposite order.</summary>
     public static IReadOnlyList<ValueBuffer>? ReverseRows(IReadOnlyList<ValueBuffer>? rows)

@@ -12,38 +12,56 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 /// reads from being merged.
 /// </summary>
 /// <remarks>
-/// SOQL's semantics, checked in an org: <c>=</c> and <c>!=</c> are two-valued (<c>Field != x</c> has the records where
-/// the field is null, <c>NOT (Field = x)</c> too), while a range comparison (<c>&lt;</c>, <c>&gt;</c>, ...) of a null is
-/// unknown: neither <c>Field &gt; x</c> nor <c>NOT (Field &gt; x)</c> has the records where the field is null, and
-/// AND/OR/NOT combine unknowns as three-valued logic does. A row is kept when its condition is true.
+/// SOQL's semantics for the fields evaluated here (whole numbers, dates, date/times and checkboxes), checked in an org:
+/// <c>=</c>, <c>!=</c> and <c>IN</c> are two-valued (<c>Field != x</c> has the records where the field is null, and so
+/// do <c>NOT (Field = x)</c> and <c>Field NOT IN (x)</c>; a null in an <c>IN</c> list matches a null field), while a
+/// range comparison (<c>&lt;</c>, <c>&gt;</c>, ...) of a null number, date or date/time is unknown: neither
+/// <c>Field &gt; x</c> nor <c>NOT (Field &gt; x)</c> has the records where the field is null, and AND/OR/NOT combine
+/// unknowns as three-valued logic does. (Text ranges are two-valued, a null sorting first, and picklist ranges aren't
+/// consistent: neither is evaluated here.) A row is kept when its condition is true.
 /// </remarks>
 public sealed class SoqlClientFilter(SoqlNode condition)
 {
+    private readonly Dictionary<SoqlField, int>? _indexes;
+
+    private SoqlClientFilter(SoqlNode condition, Dictionary<SoqlField, int> indexes)
+        : this(condition)
+        => _indexes = indexes;
+
     public SoqlNode Condition { get; } = condition;
 
     /// <summary>
     /// Whether the condition is evaluated on the client as Salesforce evaluates it: null checks of any field;
     /// comparisons of checkboxes (= and !=), whole numbers, dates and date/times with values of the field's own type;
-    /// IN lists of those; AND, OR, NOT and constant conditions. Not text (Salesforce's case-insensitive comparison and
-    /// collation, 15- and 18-character Ids), picklists, fractional numbers (currency fields compare converted amounts
-    /// in multi-currency orgs), parents' fields, functions, LIKE, INCLUDES, date literals or semi-joins.
+    /// IN lists of whole numbers, dates and date/times; AND, OR, NOT and constant conditions. Not text (Salesforce's
+    /// case-insensitive comparison and collation, 15- and 18-character Ids), picklists, fractional numbers (currency
+    /// fields compare converted amounts in multi-currency orgs), parents' fields, functions, LIKE, INCLUDES, date
+    /// literals or semi-joins.
     /// </summary>
-    public static bool CanEvaluate(SoqlNode node)
+    public static bool CanEvaluate(SoqlNode node) => Blocker(node) == null;
+
+    /// <summary>The first part of the condition that can't be evaluated on the client (see <see cref="CanEvaluate"/>), or null.</summary>
+    public static SoqlNode? Blocker(SoqlNode node)
         => node switch
         {
-            SoqlBool or SoqlBoolParameter or SoqlBoolValue => true,
-            SoqlBinary { Operator: "AND" or "OR" } logical => CanEvaluate(logical.Left) && CanEvaluate(logical.Right),
-            SoqlNot not => CanEvaluate(not.Operand),
+            SoqlBool or SoqlBoolParameter or SoqlBoolValue => null,
+            SoqlBinary { Operator: "AND" or "OR" } logical => Blocker(logical.Left) ?? Blocker(logical.Right),
+            SoqlNot not => Blocker(not.Operand),
             SoqlBinary { Operator: "=" or "!=", Left: SoqlField field, Right: SoqlValue { Value: System.Linq.Expressions.ConstantExpression { Value: null }, TargetType: null } }
-                => IsOwnField(field),
+                => IsOwnField(field) ? null : node,
             SoqlBinary { Operator: var op, Left: SoqlField field, Right: SoqlValue value } when IsComparison(op)
-                => IsComparable(field, value) && (op is "=" or "!=" || Kind(field) != ValueKind.Boolean),
-            SoqlIn @in => @in.Values.All(v => IsComparable(@in.Field, v)),
-            SoqlInParameter inParameter => IsComparable(inParameter.Field, null)
-                                            && inParameter.Collection.Property?.GetTypeMapping().Converter == null
-                                            && ElementType(inParameter.Collection.Value.Type) is { } element
-                                            && Kind(element) == Kind(inParameter.Field),
-            _ => false
+                => IsComparable(field, value) && (op is "=" or "!=" || Kind(field) != ValueKind.Boolean) ? null : node,
+            // A null in an IN list matches a null field (checked in an org for whole numbers, dates and date/times; a
+            // checkbox is never null, and wasn't).
+            SoqlIn @in => Kind(@in.Field) != ValueKind.Boolean && @in.Values.All(v => IsComparable(@in.Field, v)) ? null : node,
+            SoqlInParameter inParameter => Kind(inParameter.Field) != ValueKind.Boolean
+                                           && IsComparable(inParameter.Field, null)
+                                           && inParameter.Collection.Property?.GetTypeMapping().Converter == null
+                                           && ElementType(inParameter.Collection.Value.Type) is { } element
+                                           && Kind(element) == Kind(inParameter.Field)
+                ? null
+                : node,
+            _ => node
         };
 
     /// <summary>The fields the condition reads.</summary>
@@ -73,17 +91,26 @@ public sealed class SoqlClientFilter(SoqlNode condition)
         return -1;
     }
 
-    /// <summary>The rows the condition is true for, each field read at its position in <paramref name="projection"/>.</summary>
-    public IReadOnlyList<ValueBuffer>? Filter(
-        IReadOnlyList<ValueBuffer>? rows, IReadOnlyList<SoqlField> projection, IReadOnlyDictionary<string, object?> parameters)
+    /// <summary>The filter reading its fields at their positions in the merged subquery's <paramref name="projection"/>.</summary>
+    public SoqlClientFilter Bind(IReadOnlyList<SoqlField> projection)
+        => new(Condition, Fields(Condition).Distinct().ToDictionary(f => f, f => IndexOf(projection, f) is var i and >= 0
+            ? i
+            : throw new InvalidOperationException($"The merged child subquery doesn't select '{f.Name}', which a read filters on.")));
+
+    /// <summary>The rows the condition is true for (the filter <see cref="Bind"/>s its fields first).</summary>
+    public IReadOnlyList<ValueBuffer>? Filter(IReadOnlyList<ValueBuffer>? rows, IReadOnlyDictionary<string, object?> parameters)
     {
         if (rows == null)
         {
             return null;
         }
 
-        var indexes = Fields(Condition).Distinct().ToDictionary(f => f, f => IndexOf(projection, f));
-        return rows.Where(row => Test(Condition, row, indexes, parameters) == true).ToList();
+        var indexes = _indexes ?? throw new InvalidOperationException("The client filter isn't bound to the subquery's fields.");
+
+        // The values compared, resolved once for the rows (a parameter's, a collection's).
+        var values = new Dictionary<SoqlNode, object?>(ReferenceEqualityComparer.Instance);
+        Resolve(Condition, values, parameters);
+        return rows.Where(row => Test(Condition, row, indexes, values) == true).ToList();
     }
 
     private enum ValueKind
@@ -105,7 +132,10 @@ public sealed class SoqlClientFilter(SoqlNode condition)
         => IsOwnField(field)
            && field.Property?.GetTypeMapping().Converter == null
            && Kind(field) is not ValueKind.None
-           && (value == null || (value.TargetType == null && value.Property?.GetTypeMapping().Converter == null && Kind(value.Value.Type) == Kind(field)));
+           && (value == null
+               || (value.TargetType == null
+                   && value.Property?.GetTypeMapping().Converter == null
+                   && (value.Value is System.Linq.Expressions.ConstantExpression { Value: null } || Kind(value.Value.Type) == Kind(field))));
 
     private static ValueKind Kind(SoqlField field) => Kind(field.ProviderClrType);
 
@@ -126,51 +156,83 @@ public sealed class SoqlClientFilter(SoqlNode condition)
             _ => ValueKind.None
         };
 
+    // The value each comparison compares with (as Salesforce compares it), each IN list's, and each boolean condition's.
+    private static void Resolve(SoqlNode node, Dictionary<SoqlNode, object?> values, IReadOnlyDictionary<string, object?> parameters)
+    {
+        switch (node)
+        {
+            case SoqlBoolParameter p:
+                values[node] = parameters.GetValueOrDefault(p.Parameter.Name) is true;
+                break;
+
+            case SoqlBoolValue v:
+                values[node] = SalesforceQuerySqlGenerator.ResolveValue(new SoqlValue(v.Value, null), parameters) is true;
+                break;
+
+            case SoqlBinary { Operator: "AND" or "OR" } logical:
+                Resolve(logical.Left, values, parameters);
+                Resolve(logical.Right, values, parameters);
+                break;
+
+            case SoqlNot not:
+                Resolve(not.Operand, values, parameters);
+                break;
+
+            case SoqlBinary { Left: SoqlField field, Right: SoqlValue value }:
+                values[node] = Literal(field, SalesforceQuerySqlGenerator.ResolveValue(value, parameters));
+                break;
+
+            case SoqlIn @in:
+                values[node] = @in.Values.Select(v => Literal(@in.Field, SalesforceQuerySqlGenerator.ResolveValue(v, parameters))).ToList();
+                break;
+
+            case SoqlInParameter inParameter:
+                values[node] = SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Select(v => Literal(inParameter.Field, v)).ToList();
+                break;
+        }
+    }
+
     // Three-valued: null is unknown.
-    private static bool? Test(SoqlNode node, ValueBuffer row, Dictionary<SoqlField, int> indexes, IReadOnlyDictionary<string, object?> parameters)
+    private static bool? Test(SoqlNode node, ValueBuffer row, Dictionary<SoqlField, int> indexes, Dictionary<SoqlNode, object?> values)
     {
         switch (node)
         {
             case SoqlBool b:
                 return b.Value;
 
-            case SoqlBoolParameter p:
-                return parameters.GetValueOrDefault(p.Parameter.Name) is true;
-
-            case SoqlBoolValue v:
-                return SalesforceQuerySqlGenerator.ResolveValue(new SoqlValue(v.Value, null), parameters) is true;
+            case SoqlBoolParameter or SoqlBoolValue:
+                return (bool)values[node]!;
 
             case SoqlBinary { Operator: "AND" } and:
             {
-                var left = Test(and.Left, row, indexes, parameters);
-                var right = Test(and.Right, row, indexes, parameters);
+                var left = Test(and.Left, row, indexes, values);
+                var right = Test(and.Right, row, indexes, values);
                 return left == false || right == false ? false : left == null || right == null ? null : true;
             }
 
             case SoqlBinary { Operator: "OR" } or:
             {
-                var left = Test(or.Left, row, indexes, parameters);
-                var right = Test(or.Right, row, indexes, parameters);
+                var left = Test(or.Left, row, indexes, values);
+                var right = Test(or.Right, row, indexes, values);
                 return left == true || right == true ? true : left == null || right == null ? null : false;
             }
 
             case SoqlNot not:
-                return !Test(not.Operand, row, indexes, parameters);
+                return !Test(not.Operand, row, indexes, values);
 
-            case SoqlBinary { Left: SoqlField field, Right: SoqlValue value } comparison:
-                return Compare(comparison.Operator, Read(row, indexes, field), Literal(field, SalesforceQuerySqlGenerator.ResolveValue(value, parameters)));
+            case SoqlBinary { Left: SoqlField field, Right: SoqlValue } comparison:
+                return Compare(comparison.Operator, Read(row, indexes, field), values[node]);
 
             case SoqlIn @in:
             {
                 var stored = Read(row, indexes, @in.Field);
-                return @in.Values.Any(v => AreEqual(stored, Literal(@in.Field, SalesforceQuerySqlGenerator.ResolveValue(v, parameters))));
+                return ((List<object?>)values[node]!).Any(v => AreEqual(stored, v));
             }
 
             case SoqlInParameter inParameter:
             {
                 var stored = Read(row, indexes, inParameter.Field);
-                return SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters)
-                    .Any(v => AreEqual(stored, Literal(inParameter.Field, v)));
+                return ((List<object?>)values[node]!).Any(v => AreEqual(stored, v));
             }
 
             default:

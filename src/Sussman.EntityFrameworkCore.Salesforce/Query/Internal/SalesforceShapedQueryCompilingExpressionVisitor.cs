@@ -207,12 +207,13 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 merged[index] = (column, shift, read);
             }
 
-            // The fields the reads filter on the client, after theirs.
+            // The fields the reads filter on the client, after theirs. Read as optional: they're never materialized, so a
+            // null in a field mapped to a non-nullable type is only a value the filter compares.
             foreach (var field in rows.Reads.Where(r => r.Filter != null).SelectMany(r => SoqlClientFilter.Fields(r.Filter!.Condition)))
             {
                 if (SoqlClientFilter.IndexOf(subquery.Projection, field) < 0)
                 {
-                    subquery = subquery.WithProjection([..subquery.Projection, field with { Alias = null, IsOptional = false }], subquery.Blocks);
+                    subquery = subquery.WithProjection([..subquery.Projection, field with { Alias = null, IsOptional = true }], subquery.Blocks);
                 }
             }
 
@@ -279,9 +280,14 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         var clientFilters = new SoqlClientFilter?[subqueries.Count];
         if (distinctFilters.Count > 1)
         {
-            if (subqueries.Select(q => q.Predicate).FirstOrDefault(p => p != null && !SoqlClientFilter.CanEvaluate(p)) != null)
+            // The read whose filter the client can't evaluate, compared with another filter in the message.
+            var blocked = subqueries.FindIndex(q => q.Predicate != null && !SoqlClientFilter.CanEvaluate(q.Predicate));
+            if (blocked >= 0)
             {
-                throw Refused(distinctFilters[0], distinctFilters[1], filters: true);
+                var blocker = SoqlClientFilter.Blocker(subqueries[blocked].Predicate!)!;
+                var condition = generator.Generate(subqueries[blocked].ReplacePredicate(blocker).WithProjection([], []).WithOrderings([]).WithLimit(null));
+                throw Refused(filters[blocked], distinctFilters.First(f => f != filters[blocked]), filters: true,
+                    condition[(condition.IndexOf(" WHERE ", StringComparison.Ordinal) + " WHERE ".Length)..]);
             }
 
             predicate = subqueries.Any(q => q.Predicate == null)
@@ -341,7 +347,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         return (predicate, ordered.Count > 0 ? ordered[0].Orderings : [], limit,
             subqueries.Select((_, i) => new MergedRead(clientFilters[i], reversed[i])).ToList());
 
-        InvalidOperationException Refused(string one, string other, bool filters)
+        InvalidOperationException Refused(string one, string other, bool filters, string? blocker = null)
         {
             // The text compares query parameters by name: their values are only known when the query runs.
             var sameButParameters = ParameterPlaceholder().Replace(one, ":p") == ParameterPlaceholder().Replace(other, ":p");
@@ -354,7 +360,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 + (filters
                     ? " (Reads with different filters are merged when each filter only checks for null or compares checkboxes, whole "
                       + "numbers, dates or date/times, which are evaluated again on the client as Salesforce does; not text, picklists "
-                      + "or fractional numbers.)"
+                      + $"or fractional numbers. Here the condition {blocker} isn't.)"
                     : " (Reads in opposite orders are merged.)"));
         }
     }
@@ -578,8 +584,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 rows = Expression.Call(
                     SalesforceShaperMethods.FilterRowsMethod,
                     rows,
-                    Expression.Constant(filter),
-                    Expression.Constant(collection.ChildQuery.Projection),
+                    Expression.Constant(filter.Bind(collection.ChildQuery.Projection)),
                     Expression.Property(Microsoft.EntityFrameworkCore.Query.QueryCompilationContext.QueryContextParameter, nameof(QueryContext.Parameters)));
             }
 
