@@ -619,6 +619,24 @@ var counts = await client.GetRecordCountsAsync(["Account", "Contact"]); // appro
 - **Record counts:** they come from `limits/recordCount`. Salesforce refreshes them periodically, so use them for storage and limits planning, not logic.
 - **Testing:** an in-memory org lists records that have a `LastViewedDate`, and counts its records.
 
+### Event Monitoring log files
+
+Event Monitoring writes a CSV file of each event type's events (logins, API calls, report exports, ...) per day, or per hour. `GetEventLogFilesAsync` lists them (the `EventLogFile` object), and `ReadEventLogFileAsync` reads one's events as it downloads:
+
+```csharp
+var logins = await client.GetEventLogFilesAsync("Login", from: DateTimeOffset.UtcNow.AddDays(-7), interval: "Daily");   // latest first
+foreach (var file in logins)
+{
+    await foreach (var row in client.ReadEventLogFileAsync(file))   // streamed: one row per event
+        Console.WriteLine($"{row.Timestamp:u} {row.UserId} {row["LOGIN_STATUS"]} {row["SOURCE_IP"]}");
+}
+```
+
+- **Rows:** each row reads as an `IReadOnlyDictionary<string, string>` of the file's columns (each event type has its own; `file.EventType`'s are documented in Salesforce's EventLogFile reference). `EventType`, `UserId` and `Timestamp` read the common ones. Empty values are empty strings.
+- **Licensing:** most event types need the Event Monitoring add-on (Salesforce Shield). Every org, Developer Edition included, gets a few (e.g. `Login`, `Logout`, `ApiTotalUsage`) as daily logs, kept for a day. The API user needs the View Event Log Files permission. Without access, listing fails with `INVALID_TYPE`, and the exception's message says what to check.
+- **When logs appear:** Salesforce writes a day's log in the hours after it ends (UTC), and only for event types that had events. A new org, or one with no activity, lists none.
+- **Testing:** an in-memory org lists the `EventLogFile` records you add (with the CSV base64-encoded in `LogFile`), and reads them.
+
 ### Several queries in one request
 
 `QueryBatchAsync` runs several queries with one Composite API request (one per 5 queries, Salesforce's limit for queries in a Composite request) instead of one request each, e.g. for a page that loads several unrelated sets:

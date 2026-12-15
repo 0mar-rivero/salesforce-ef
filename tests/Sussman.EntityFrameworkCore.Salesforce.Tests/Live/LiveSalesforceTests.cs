@@ -2343,6 +2343,42 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Contains(result.Problems, p => p.Contains("SussmanNoSuchClass", StringComparison.Ordinal));
     }
 
+    [LiveFact]
+    public async Task Event_log_files_are_listed_and_read()
+    {
+        await using var services = LiveSettings.CreateServices();
+        var client = services.GetRequiredService<ISalesforceClient>();
+
+        // Read only. Logs appear a day after the activity they record, so a new org may have none yet.
+        var files = await client.GetEventLogFilesAsync(from: DateTimeOffset.UtcNow.AddDays(-30));
+        output.WriteLine($"{files.Count} log files: {string.Join(", ", files.GroupBy(f => (f.EventType, f.Interval)).Select(g => $"{g.Key.EventType} ({g.Key.Interval}) x{g.Count()}"))}");
+        Assert.All(files, f => Assert.StartsWith("0AT", f.Id));
+        Assert.Equal(files.OrderByDescending(f => f.LogDate).Select(f => f.LogDate), files.Select(f => f.LogDate));
+
+        var logins = await client.GetEventLogFilesAsync("Login", from: DateTimeOffset.UtcNow.AddDays(-30), interval: "Daily");
+        Assert.Equal(files.Where(f => f is { EventType: "Login", Interval: "Daily" }).Select(f => f.Id), logins.Select(f => f.Id));
+
+        if (files.OrderBy(f => f.LogFileLength).FirstOrDefault() is { } smallest)
+        {
+            var count = 0;
+            await foreach (var row in client.ReadEventLogFileAsync(smallest))
+            {
+                if (count++ == 0)
+                {
+                    output.WriteLine($"{smallest.EventType} {smallest.LogDate:yyyy-MM-dd}, {smallest.LogFileLength} bytes; columns: {string.Join(", ", row.Keys)}");
+                }
+
+                Assert.Equal(smallest.EventType, row.EventType);
+                Assert.NotNull(row.Timestamp);
+            }
+
+            output.WriteLine($"{count} rows");
+        }
+
+        // An Id that's no log file.
+        await Assert.ThrowsAsync<SalesforceApiException>(async () => await client.ReadEventLogFileAsync("0AT000000000000").ToListAsync());
+    }
+
     private class LabelContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LabeledAccount> Accounts => Set<LabeledAccount>();

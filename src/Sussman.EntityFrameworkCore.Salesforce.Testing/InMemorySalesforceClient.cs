@@ -67,6 +67,43 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
             }
         }
 
+        // Event Monitoring log files (GetEventLogFilesAsync): seeded EventLogFile records, latest first.
+        if (EventLogFilesQuery().Match(soql) is { Success: true } logs)
+        {
+            lock (Org.Lock)
+            {
+                var filters = logs.Groups["filters"].Success
+                    ? logs.Groups["filters"].Value.Split(" AND ").Select(f => EventLogFilter().Match(f)).ToList()
+                    : [];
+                var records = Org.RecordsOf("EventLogFile", includeDeleted: false)
+                    .Select(r => (Record: r, LogDate: InMemorySalesforceOrg.ReadTimestamp(r["LogDate"])))
+                    .Where(l => l.LogDate != null && filters.All(f => f.Groups["field"].Value switch
+                    {
+                        "LogDate" => f.Groups["op"].Value == ">="
+                            ? l.LogDate >= InMemorySalesforceOrg.ReadTimestamp(JsonValue.Create(f.Groups["value"].Value))
+                            : l.LogDate < InMemorySalesforceOrg.ReadTimestamp(JsonValue.Create(f.Groups["value"].Value)),
+                        var field => string.Equals(l.Record[field]?.ToString() ?? (field == "Interval" ? "Daily" : null), f.Groups["value"].Value.Trim('\''), StringComparison.OrdinalIgnoreCase)
+                    }))
+                    .OrderByDescending(l => l.LogDate)
+                    .ThenBy(l => l.Record["EventType"]?.ToString(), StringComparer.Ordinal)
+                    .ThenBy(l => l.Record["Sequence"] is JsonValue sequence && sequence.TryGetValue<int>(out var n) ? n : 1)
+                    .Select(l => Serialize(new JsonObject
+                    {
+                        ["attributes"] = new JsonObject { ["type"] = "EventLogFile" },
+                        ["Id"] = l.Record.Id,
+                        ["EventType"] = l.Record["EventType"]?.DeepClone(),
+                        ["LogDate"] = l.LogDate!.Value.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'+0000'", System.Globalization.CultureInfo.InvariantCulture),
+                        ["Interval"] = l.Record["Interval"]?.DeepClone() ?? "Daily",
+                        // The file's size, unless seeded.
+                        ["LogFileLength"] = l.Record["LogFileLength"]?.DeepClone()
+                                            ?? LogFileLength(l.Record["LogFile"]),
+                        ["Sequence"] = l.Record["Sequence"]?.DeepClone() ?? 1
+                    }))
+                    .ToList();
+                return Task.FromResult(new SalesforceQueryResult(records.Count, true, null, records));
+            }
+        }
+
         // A record's files (GetFilesAsync).
         if (FilesQuery().Match(soql) is { Success: true } files)
         {
@@ -127,6 +164,18 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
 
     public Task<IReadOnlyList<SalesforceObjectSummary>> DescribeGlobalAsync(CancellationToken cancellationToken = default)
         => Unsupported<IReadOnlyList<SalesforceObjectSummary>>("Describe");
+
+    // A seeded log file's size: 0 for content that isn't base64 text, so one bad seed doesn't break the listing.
+    private static int LogFileLength(JsonNode? content)
+    {
+        if (content is not JsonValue value || !value.TryGetValue<string>(out var base64))
+        {
+            return 0;
+        }
+
+        var bytes = new byte[base64.Length];
+        return Convert.TryFromBase64String(base64, bytes, out var length) ? length : 0;
+    }
 
     private static DateTime? ViewedAt(InMemorySalesforceOrg.Record record)
     {
@@ -623,6 +672,12 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
 
     [GeneratedRegex(@"^SELECT ContentDocumentId, ContentDocument\.Title, .* FROM ContentDocumentLink WHERE LinkedEntityId = '(?<id>\w+)'")]
     private static partial Regex FilesQuery();
+
+    [GeneratedRegex(@"^SELECT Id, EventType, LogDate, Interval, LogFileLength, Sequence FROM EventLogFile( WHERE (?<filters>.+))? ORDER BY LogDate DESC, EventType, Sequence$")]
+    private static partial Regex EventLogFilesQuery();
+
+    [GeneratedRegex(@"^(?<field>EventType|Interval|LogDate) (?<op>=|>=|<) (?<value>\S+)$")]
+    private static partial Regex EventLogFilter();
 
     [GeneratedRegex(@"^SELECT Id, Name, Type, LastViewedDate FROM RecentlyViewed WHERE LastViewedDate != null( AND Type = '(?<type>\w+)')? ORDER BY LastViewedDate DESC LIMIT (?<limit>\d+)$")]
     private static partial Regex RecentlyViewedQuery();

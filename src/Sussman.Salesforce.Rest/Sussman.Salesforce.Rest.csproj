@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <PackageId>Sussman.Salesforce.Rest</PackageId>
     <IsAotCompatible>true</IsAotCompatible>
-    <Description>A Salesforce REST API client: SOQL and SOSL queries with paging, sObject, Composite and Collections APIs, describe, limits, files, and a health check.</Description>
+    <Description>A Salesforce REST API client: SOQL and SOSL queries with paging, sObject, Composite and Collections APIs, describe, limits, files, Event Monitoring log files, and a health check.</Description>
   </PropertyGroup>
 
   <ItemGroup>
