@@ -16,6 +16,7 @@ public class SalesforceQueryAnalyzerTests
     private const string Model = """
         using System;
         using System.Collections.Generic;
+        using System.ComponentModel.DataAnnotations.Schema;
         using System.Linq;
         using System.Threading.Tasks;
         using Microsoft.EntityFrameworkCore;
@@ -29,6 +30,14 @@ public class SalesforceQueryAnalyzerTests
             public decimal? AnnualRevenue { get; set; }
             public bool IsPartner { get; set; }
             public List<Contact> Contacts { get; set; } = new();
+            [NotMapped] public List<Contact> Recent { get; set; } = new();
+            public List<Phone> Phones { get; set; } = new();
+        }
+
+        [ComplexType]
+        public class Phone
+        {
+            public string? Number { get; set; }
         }
 
         public class Contact
@@ -37,6 +46,14 @@ public class SalesforceQueryAnalyzerTests
             public string? LastName { get; set; }
             public string? AccountId { get; set; }
             public Account? Account { get; set; }
+            public List<Case> Cases { get; set; } = new();
+        }
+
+        public class Case
+        {
+            public string Id { get; set; } = null!;
+            public string? Subject { get; set; }
+            public string? ContactId { get; set; }
         }
 
         public class CrmContext : DbContext
@@ -178,6 +195,7 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Take(5).ToList().Count();")]
     [InlineData("context.Accounts.Where(a => a.Contacts.All(c => c.LastName != null)).ToList();")]
     [InlineData("context.Accounts.Select(a => a.Id).Contains(\"001\");")]
+    [InlineData("EF.CompileQuery((CrmContext ctx) => ctx.Accounts.Select(a => a.Id).Contains(\"001\"));")]
     [InlineData("context.Accounts.Select(a => a.NumberOfEmployees).Contains(ids.Count);")]
     [InlineData("context.Accounts.Select(a => a.Name).Contains(ids.First(n => n.Length > 3));")]
     [InlineData("context.Contacts.Where(c => c.LastName != null).OrderBy(c => c.LastName).Select(c => c.Account!.Name).Contains(\"x\");")]
@@ -305,6 +323,89 @@ public class SalesforceQueryAnalyzerTests
         Assert.Empty(diagnostics);
     }
 
+    [Theory]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Last()).ToList();", "SFEF103", "Last needs an order: SOQL has no last child")]
+    [InlineData("context.Accounts.Select(a => new { a.Name, Last = a.Contacts.Where(c => c.LastName != null).LastOrDefault() }).ToList();", "SFEF103", "LastOrDefault needs an order")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.LastOrDefault(c => c.LastName == \"x\")).ToList();", "SFEF103", "LastOrDefault needs an order")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Select(c => c.LastName).LastOrDefault()).ToList();", "SFEF103", "LastOrDefault needs an order")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => 3).LastOrDefault()).ToList();", "SFEF103", "LastOrDefault needs an order")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).OrderBy(c => ids.Count).LastOrDefault()).ToList();", "SFEF103", "LastOrDefault needs an order")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).Take(2).LastOrDefault()).ToList();", "SFEF103", "after Skip or Take")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).Skip(1).Last()).ToList();", "SFEF103", "after Skip or Take")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.ElementAt(1)).ToList();", "SFEF103", "ElementAt needs an order")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Skip(1).ElementAtOrDefault(ids.Count)).ToList();", "SFEF103", "ElementAtOrDefault needs an order")]
+    [InlineData("context.Accounts.Where(a => a.Site != null).OrderBy(a => a.Name).Select(a => new { a.Id, Contact = a.Contacts.ElementAtOrDefault(2) }).ToList();", "SFEF103", "ElementAtOrDefault needs an order")]
+    // Grandchildren, a projection held in a local, a set of the context's.
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).Select(c => c.Cases.LastOrDefault()).ToList()).ToList();", "SFEF103", "LastOrDefault needs an order")]
+    [InlineData("var q = context.Accounts.Where(a => a.Site != null); q.Select(a => a.Contacts.LastOrDefault()).ToList();", "SFEF103", "LastOrDefault needs an order")]
+    [InlineData("await context.Set<Account>().Select(a => a.Contacts.Last()).ToListAsync();", "SFEF103", "Last needs an order")]
+    // What the provider refuses on the children as on the query.
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).Reverse().ToList()).ToList();", "SFEF101", "Reverse can't be translated")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Concat(a.Contacts).ToList()).ToList();", "SFEF101", "SOQL has no UNION ALL. Select the children of each (...ToList()) and combine them after the query")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).TakeLast(1).ToList()).ToList();", "SFEF101", "TakeLast can't be translated")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).SkipWhile(c => c.LastName != \"x\").ToList()).ToList();", "SFEF101", "SkipWhile can't be translated")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Where(c => c.LastName == c.Id).ToList()).ToList();", "SFEF102", "not with another field")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Count(c => c.LastName!.Length > 2)).ToList();", "SFEF102", "string length")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.FirstOrDefault(c => c.LastName!.ToLower() == \"x\")).ToList();", "SFEF102", "case-insensitively already")]
+    [InlineData("context.Accounts.Where(a => a.Contacts.Any(c => c.LastName == c.Id)).ToList();", "SFEF102", "not with another field")]
+    // In any lambda of the query's operators, and in a compiled query.
+    [InlineData("context.Accounts.SelectMany(a => a.Contacts, (a, c) => a.Contacts.Count(x => x.LastName == x.Id)).ToList();", "SFEF102", "not with another field")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site, a => a.Contacts.Count(c => c.LastName == c.Id)).Select(g => new { g.Key, Total = g.Sum() }).ToList();", "SFEF102", "not with another field")]
+    [InlineData("EF.CompileQuery((CrmContext ctx) => ctx.Accounts.Select(a => a.Contacts.Last()));", "SFEF103", "Last needs an order")]
+    // A paged count in a projection that isn't a query of the child object matched to the row, or not in a top-level query's.
+    [InlineData("context.Accounts.Select(a => context.Contacts.Skip(1).Count()).ToList();", "SFEF101", "Count can't follow them")]
+    [InlineData("context.Accounts.Where(a => context.Contacts.Select(c => context.Accounts.Where(x => x.Id == c.AccountId).Skip(1).Count()).Any()).ToList();", "SFEF101", "Count can't follow them")]
+    public async Task Untranslatable_LINQ_on_a_child_relationship_is_flagged(string query, string id, string message)
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync(Query(query)));
+
+        Assert.Equal(id, diagnostic.Id);
+        Assert.Contains(message, diagnostic.GetMessage());
+        Assert.False(diagnostic.Properties.ContainsKey("ClientEvaluation"));
+    }
+
+    [Theory]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).Last()).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderByDescending(c => c.LastName).LastOrDefault(c => c.LastName != null)).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => 3).ThenBy(c => c.LastName).LastOrDefault()).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).ThenBy(c => 1).LastOrDefault()).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Select(c => c.LastName).OrderDescending().LastOrDefault()).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).Skip(1).Take(5).ElementAtOrDefault(1)).ToList();")]
+    [InlineData("context.Accounts.Select(a => new { First = a.Contacts.FirstOrDefault(), One = a.Contacts.SingleOrDefault(c => c.LastName == \"x\") }).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).Select(c => c.Cases.OrderBy(x => x.Subject).LastOrDefault()).ToList()).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Where(c => (c.LastName == \"a\") == (c.Id == \"b\")).ToList()).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Skip(1).Count()).ToList();")]
+    // A query of the child object matched to the row is the child relationship's subquery, counted on the client.
+    [InlineData("context.Accounts.Select(a => context.Contacts.Where(c => c.AccountId == a.Id).Skip(1).Count()).ToList();")]
+    [InlineData("context.Accounts.Select(a => new { a.Name, Any = context.Contacts.Where(c => c.AccountId == a.Id).Take(1).Any() }).ToList();")]
+    // On the client, or not a child relationship (values, a string's characters, a parent's children, an enclosing row's).
+    [InlineData("context.Accounts.ToList().Select(a => a.Contacts.Last()).ToList();")]
+    [InlineData("context.Accounts.AsEnumerable().Select(a => a.Contacts.Reverse<Contact>().ToList()).ToList();")]
+    [InlineData("context.Accounts.Select(a => ids.Last()).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Name!.Last()).ToList();")]
+    [InlineData("context.Contacts.Select(c => c.Account!.Contacts.Last()).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Select(c => a.Contacts.Last()).ToList()).ToList();")]
+    [InlineData("var cached = new List<Account>(); context.Accounts.Select(a => cached.Select(x => x.Contacts.Last()).ToList()).ToList();")]
+    // Not entities: a [NotMapped] property, complex types.
+    [InlineData("context.Accounts.Select(a => a.Recent.Last()).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Phones.Last()).ToList();")]
+    // Not one child in a projection (refused otherwise, ordered or not), nor ElementAt(Index) (not translated at all).
+    [InlineData("context.Accounts.Where(a => a.Contacts.Last().LastName == \"x\").ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.ElementAtOrDefault(new Index(1, true))).ToList();")]
+    public async Task Translatable_and_client_LINQ_on_a_child_relationship_is_left_alone(string query)
+        => Assert.Empty(await AnalyzeAsync(Query(query)));
+
+    [Fact]
+    public async Task Child_relationships_of_contexts_not_over_Salesforce_are_not_checked()
+    {
+        Assert.Empty(await AnalyzeAsync(Query("other.Accounts.Select(a => a.Contacts.Last()).ToList();"), otherProvider: true));
+
+        // The outermost query's context decides, as for the query's own operators.
+        var outer = await AnalyzeAsync(Query("context.Accounts.Select(a => other.Accounts.Select(x => x.Contacts.Count(c => c.LastName == c.Id)).Sum()).ToList();"), otherProvider: true);
+        Assert.Equal(["SFEF102"], outer.Select(d => d.Id));
+        Assert.Empty(await AnalyzeAsync(Query("other.Accounts.Select(a => context.Accounts.Select(x => x.Contacts.Count(c => c.LastName == c.Id)).Sum()).ToList();"), otherProvider: true));
+    }
+
     /// <summary>The code with the client evaluation fix applied to its one diagnostic, or null when it isn't offered.</summary>
     private static Task<string?> FixAsync(string code)
         => FixAsync(code, new SalesforceClientEvaluationCodeFix(), "Evaluate on the client (AsEnumerable())");
@@ -429,6 +530,8 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("foreach (var a in context.Accounts.OrderBy(a => a.Name).Reverse()) { }", "foreach (var a in context.Accounts.OrderByDescending(a => a.Name)) { }")]
     [InlineData("context.Contacts.Where(c => context.Accounts.OrderBy(a => a.Name).Reverse().Any(a => a.Site != null)).ToList();",
         "context.Contacts.Where(c => context.Accounts.OrderByDescending(a => a.Name).Any(a => a.Site != null)).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).ThenBy(c => c.Id).Reverse().ToList()).ToList();",
+        "context.Accounts.Select(a => a.Contacts.OrderByDescending(c => c.LastName).ThenByDescending(c => c.Id).ToList()).ToList();")]
     public async Task Reverse_after_an_ordering_orders_the_other_way(string query, string expected)
         => Assert.Equal(Query(expected), await ReorderAsync(Query(query)));
 

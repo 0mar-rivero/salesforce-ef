@@ -8,6 +8,16 @@ The provider's package includes an analyzer. It flags LINQ that SOQL can't expre
 | SFEF102 | Filters SOQL can't express | two fields compared (also with `Equals`), arithmetic or concatenation, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `??` over fields (`?:` only where a branch is one of these) |
 | SFEF103 | `Last` without an order (or after `Skip`/`Take`), `ElementAt` without an order (ordering by a constant isn't one) | `context.Contacts.Last()` |
 
+On a child relationship in a query (`a.Contacts....`, `Enumerable`'s operators, which EF Core makes the child subquery's), what the provider refuses there is flagged too:
+
+- SFEF101: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast` of the children, with what to do on children (select them with `ToList()` and combine after the query, order them the other way...).
+- SFEF102: the children's filters (`Where`, and the predicates of `Count`, `Any`, `First`...), as a query's, in any lambda of the query's operators (`Select`, `Where`, `GroupBy`'s and `SelectMany`'s selectors...).
+- SFEF103: `Last` or `ElementAt` of the children in a top-level query's projection (`context.Accounts.Select(a => a.Contacts.Last())`, also of grandchildren, and in `EF.CompileQuery`), as at the top level: without an order, or `Last` after `Skip`/`Take`.
+- Not `Count`/`Any` after `Skip`/`Take` of a query of the child object matched to the row (a filter comparing one of its fields with one of the row's: `context.Contacts.Where(c => c.AccountId == a.Id).Take(1).Any()`) in a top-level query's projection, which is counted as its rows are read. Other paged counts in a projection still are.
+- A child relationship is a navigation read on the lambda's own parameter, where that parameter is a row of a query over a context's set (or a child of one: `a.Contacts.Select(c => c.Cases....)`), not of a captured list (`cached.Select(x => x.Contacts.Last())`), nor a parent's children (`c.Account.Contacts`). Its elements must be an entity type of the context as far as its types tell: its sets' types and the classes their properties reach, not `[NotMapped]` properties nor `[Owned]`/`[ComplexType]` types. The outermost query's context decides whether it's over Salesforce.
+- One child is checked only in a projection (`Last` in a filter or an ordering is refused ordered or not). `ElementAt(Index)` of the children isn't flagged: EF Core doesn't translate it, ordered or not.
+- The client evaluation fix isn't offered for these (the children are read by the query either way). The *Order the other way* fix is.
+
 ```csharp
 context.Accounts.Where(a => a.Name == a.Site)      // SFEF102: SOQL compares a field with a value, not with another field
 ```
@@ -25,7 +35,7 @@ context.Accounts.Where(a => a.Name == a.Site)      // SFEF102: SOQL compares a f
     - It reads no navigation or complex property. Those aren't loaded on the client.
     - It calls no member of a nullable field. `a.Site.Trim()` throws where SOQL reads null.
     - It compares or passes on none of the record's text: `==`, `Equals`, `StartsWith`, `ids.Contains(a.Id)`... SOQL compares text case-insensitively, .NET case-sensitively. So the fix isn't offered for, e.g., `a.Name == a.Site`.
-- **Code fix:** *Order the other way instead of Reverse()* rewrites `Reverse()` right after an ordering as the ordering reversed: `OrderBy(a => a.Name).ThenByDescending(a => a.Site).Reverse()` becomes `OrderByDescending(a => a.Name).ThenBy(a => a.Site)`, the same rows in the same order (SOQL sorts nulls first ascending and last descending). It's offered only when `Reverse()` directly follows `OrderBy`/`ThenBy` (not after `Take`, `Where` or `Select`) and the code keeps its type (not `var q = ...Reverse()`, which would become an `IOrderedQueryable`).
+- **Code fix:** *Order the other way instead of Reverse()* rewrites `Reverse()` right after an ordering as the ordering reversed: `OrderBy(a => a.Name).ThenByDescending(a => a.Site).Reverse()` becomes `OrderByDescending(a => a.Name).ThenBy(a => a.Site)`, the same rows in the same order (SOQL sorts nulls first ascending and last descending). It's offered on a child relationship too (`a.Contacts.OrderBy(c => c.LastName).Reverse()`), and only when `Reverse()` directly follows `OrderBy`/`ThenBy` (not after `Take`, `Where` or `Select`) and the code keeps its type (not `var q = ...Reverse()`, which would become an `IOrderedQueryable`).
 - **Which contexts:** in a project that references no other EF Core provider, every context. A provider is any assembly with a `Use*` extension of `DbContextOptionsBuilder`. Otherwise, only contexts configured with `UseSalesforce` in the project:
   - In their `OnConfiguring`: reported as you type.
   - Where they're registered (`AddDbContext<T>(o => o.UseSalesforce(...))` and the like): reported on builds.
