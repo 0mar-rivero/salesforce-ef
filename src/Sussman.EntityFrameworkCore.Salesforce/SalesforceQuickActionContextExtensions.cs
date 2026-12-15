@@ -23,8 +23,20 @@ public static class SalesforceQuickActionContextExtensions
         IReadOnlyDictionary<string, object?>? record = null,
         CancellationToken cancellationToken = default)
     {
-        var recordId = SalesforceEntityIds.RecordId(context, entity, "no quick action can run on it");
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(entity);
         ArgumentException.ThrowIfNullOrWhiteSpace(actionName);
+        if (actionName.IndexOf('.', StringComparison.Ordinal) is > 0 and var dot
+            && context.Model.FindEntityType(entity.GetType()) is { } entityType
+            && entityType.GetSalesforceObjectName() is var objectName
+            && !string.Equals(actionName[..dot], objectName, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"'{actionName}' is an action of the {actionName[..dot]} object, but '{entityType.DisplayName()}' is a {objectName}: "
+                + $"run one of {objectName}'s actions ('{objectName}.Name') or a global one (e.g. 'LogACall').", nameof(actionName));
+        }
+
+        var recordId = SalesforceEntityIds.RecordId(context, entity, "no quick action can run on it");
         return context.Database.GetSalesforceClient().InvokeQuickActionAsync(
             actionName, recordId, record ?? new Dictionary<string, object?>(), cancellationToken);
     }

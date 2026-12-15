@@ -105,8 +105,9 @@ public partial class SalesforceClient
         using var request = new HttpRequestMessage(HttpMethod.Get, $"sobjects/{EscapeSegment(objectName)}/quickActions");
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         var actions = await ReadJsonAsync<List<QuickActionDto>>(response, sync: false, cancellationToken).ConfigureAwait(false) ?? [];
+        // The Chatter publisher's actions (FeedItem.TextPost, ...) are listed without resources: none of their paths exists.
         return actions
-            .Where(a => !string.IsNullOrEmpty(a.Name))
+            .Where(a => !string.IsNullOrEmpty(a.Name) && a.Urls is { Count: > 0 })
             .Select(a => new SalesforceQuickAction(a.Name!, a.Label ?? a.Name!, a.Type ?? ""))
             .ToList();
     }
@@ -153,6 +154,13 @@ public partial class SalesforceClient
         {
             RequireId(contextId, nameof(contextId));
         }
+        else if (actionName.Contains('.', StringComparison.Ordinal))
+        {
+            // Its defaults can be read without one (verified against an org); it can only run on a record.
+            throw new ArgumentException(
+                $"'{actionName}' is an action of the {actionName[..actionName.IndexOf('.', StringComparison.Ordinal)]} object: pass the record to run it on (contextId).",
+                nameof(contextId));
+        }
 
         // A POST: never retried (a lost response may have run the action already).
         using var request = new HttpRequestMessage(HttpMethod.Post, path)
@@ -175,7 +183,8 @@ public partial class SalesforceClient
     /// <summary>
     /// A quick action's resource: a global action's is <c>quickActions/{name}</c>, an object-specific one's
     /// (<c>Account.Update_Rating</c>) <c>sobjects/Account/quickActions/Update_Rating</c>. Verified against an org: neither
-    /// is found under the other's path.
+    /// is found under the other's path. The Chatter publisher's global actions (<c>FeedItem.TextPost</c>, ...) have no
+    /// resource at all (<c>quickActions/FeedItem.TextPost</c>, <c>sobjects/FeedItem/quickActions/TextPost</c>: 404).
     /// </summary>
     private static string QuickActionPath(string actionName)
     {
@@ -186,6 +195,13 @@ public partial class SalesforceClient
             throw new ArgumentException(
                 $"'{actionName}' isn't a quick action's name: name a global action (e.g. 'LogACall') or an object's, prefixed by its object "
                 + "(e.g. 'Account.Update_Rating'), as GetQuickActionsAsync lists them.", nameof(actionName));
+        }
+
+        if (parts.Length == 2 && string.Equals(parts[0], "FeedItem", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new NotSupportedException(
+                $"'{actionName}' is a Chatter publisher action, which the REST API's quick action resources don't offer: post to the "
+                + "record's feed with the 'standard/chatterPost' invocable action (InvokeActionAsync) or the Connect API (chatter/feed-elements).");
         }
 
         return parts.Length == 2 ? $"sobjects/{parts[0]}/quickActions/{parts[1]}" : $"quickActions/{parts[0]}";
@@ -257,7 +273,8 @@ public partial class SalesforceClient
     private sealed record QuickActionDto(
         [property: JsonPropertyName("name")] string? Name,
         [property: JsonPropertyName("label")] string? Label,
-        [property: JsonPropertyName("type")] string? Type);
+        [property: JsonPropertyName("type")] string? Type,
+        [property: JsonPropertyName("urls")] Dictionary<string, string>? Urls);
 
     private sealed record QuickActionDescriptionDto(
         [property: JsonPropertyName("name")] string? Name,

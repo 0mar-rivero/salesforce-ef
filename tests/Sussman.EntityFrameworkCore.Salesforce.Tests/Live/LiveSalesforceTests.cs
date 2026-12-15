@@ -2434,24 +2434,46 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
 
         var account = new LiveAccount { Id = created.Id, Name = created.Name };
         context.Attach(account);
-        string? taskId = null;
+        var taskIds = new List<string>();
         try
         {
             var result = await context.InvokeQuickActionAsync(account, "LogACall", new Dictionary<string, object?> { ["Subject"] = $"{_runName}-call" });
-            taskId = result.Id;
+            if (result.Id != null)
+            {
+                taskIds.Add(result.Id);
+            }
+
             output.WriteLine($"ran: {result.Id} {result.SuccessMessage} created={result.Created} feed={string.Join(",", result.FeedItemIds)}");
             Assert.True(result.IsSuccess && result.Created);
             var task = Assert.Single((await client.ExecuteSoqlAsync($"SELECT Id, WhatId, Subject, TaskSubtype FROM Task WHERE Id = '{result.Id}'")).Records);
             Assert.Equal((created.Id, "Call"), (task.GetProperty("WhatId").GetString(), task.GetProperty("TaskSubtype").GetString()));
 
             // A refused action fails the call with Salesforce's error (here, an owner that doesn't exist); nothing is created.
-            var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => client.InvokeQuickActionAsync(
-                "NewTask", created.Id, new Dictionary<string, object?> { ["Subject"] = $"{_runName}-x", ["OwnerId"] = "005000000000000AAA" }));
+            SalesforceApiException? refused = null;
+            try
+            {
+                var unexpected = await client.InvokeQuickActionAsync(
+                    "NewTask", created.Id, new Dictionary<string, object?> { ["Subject"] = $"{_runName}-x", ["OwnerId"] = "005000000000000AAA" });
+                if (unexpected.Id != null)
+                {
+                    taskIds.Add(unexpected.Id); // deleted below
+                }
+            }
+            catch (SalesforceApiException e)
+            {
+                refused = e;
+            }
+
+            Assert.NotNull(refused);
             output.WriteLine($"refused: {refused.ErrorCode} {refused.Message}");
+
+            // The Chatter publisher's actions have no REST resource: they aren't listed, and naming one fails clearly.
+            Assert.DoesNotContain(actions, a => a.Name.StartsWith("FeedItem.", StringComparison.Ordinal));
+            await Assert.ThrowsAsync<NotSupportedException>(() => client.DescribeQuickActionAsync("FeedItem.TextPost"));
         }
         finally
         {
-            if (taskId != null)
+            foreach (var taskId in taskIds)
             {
                 await client.DeleteAsync("Task", taskId);
             }

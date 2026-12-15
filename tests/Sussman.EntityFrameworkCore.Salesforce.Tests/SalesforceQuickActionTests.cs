@@ -45,6 +45,27 @@ public class SalesforceQuickActionTests
         Assert.Empty(_client.ReceivedCalls());
     }
 
+    [Fact]
+    public async Task The_action_name_is_checked_first_and_an_other_objects_action_is_refused()
+    {
+        _client.InvokeQuickActionAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, object?>>(), Arg.Any<CancellationToken>())
+            .Returns(new SalesforceQuickActionResult("001000000000001AAA", true, false, "Account edited.", [], []));
+        await using var context = CreateContext();
+        var unsaved = context.Add(new Account { Name = "New" }).Entity;
+        var saved = new Account { Id = AccountId };
+        context.Attach(saved);
+
+        // A blank name is reported before the entity's missing Id.
+        Assert.Equal("actionName", (await Assert.ThrowsAsync<ArgumentException>(() => context.InvokeQuickActionAsync(unsaved, ""))).ParamName);
+        var other = await Assert.ThrowsAsync<ArgumentException>(() => context.InvokeQuickActionAsync(unsaved, "Contact._LightningRelatedContact"));
+        Assert.Contains("'Contact._LightningRelatedContact' is an action of the Contact object, but 'Account' is a Account", other.Message);
+        Assert.Empty(_client.ReceivedCalls());
+
+        // The entity's own object's actions run, whatever their prefix's case.
+        await context.InvokeQuickActionAsync(saved, "account.Update_Rating");
+        await _client.Received(1).InvokeQuickActionAsync("account.Update_Rating", AccountId, Arg.Any<IReadOnlyDictionary<string, object?>>(), Arg.Any<CancellationToken>());
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();

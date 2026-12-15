@@ -99,10 +99,10 @@ public class LayoutAndQuickActionTests
         var actions = await CreateClient().GetQuickActionsAsync("Account");
 
         Assert.Equal("/services/data/v67.0/sobjects/Account/quickActions", _requests.Single().Url);
+        // The Chatter publisher's actions, listed without resources, have none (verified against an org): left out.
         Assert.Equal(
         [
             new SalesforceQuickAction("LogACall", "Log a Call", "LogACall"),
-            new SalesforceQuickAction("FeedItem.TextPost", "Post", "Post"),
             new SalesforceQuickAction("Account.runtime_appointmentbooking__Flow", "Schedule Appointment", "Flow")
         ], actions);
     }
@@ -198,6 +198,35 @@ public class LayoutAndQuickActionTests
         await Assert.ThrowsAsync<ArgumentException>(() => client.DescribeLayoutAsync("Account", "012"));
         await Assert.ThrowsAsync<ArgumentException>(() => client.GetQuickActionsAsync(" "));
         Assert.Empty(_requests);
+    }
+
+    [Fact]
+    public async Task Chatter_publisher_actions_fail_clearly_as_the_REST_API_has_no_resource_for_them()
+    {
+        var client = CreateClient();
+
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() => client.DescribeQuickActionAsync("FeedItem.TextPost"));
+        Assert.Contains("standard/chatterPost", error.Message);
+        await Assert.ThrowsAsync<NotSupportedException>(() => client.GetQuickActionDefaultsAsync("FeedItem.PollPost", AccountId));
+        await Assert.ThrowsAsync<NotSupportedException>(() => client.InvokeQuickActionAsync("FeedItem.LinkPost", AccountId, new Dictionary<string, object?>()));
+        Assert.Empty(_requests);
+    }
+
+    [Fact]
+    public async Task An_objects_action_runs_only_on_a_record_but_its_defaults_are_read_without_one()
+    {
+        _respond = _ => Json("""{"attributes":{"type":"Contact"},"LastName":null,"Id":null}""");
+        var client = CreateClient();
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => client.InvokeQuickActionAsync(
+            "Contact._LightningRelatedContact", null, new Dictionary<string, object?> { ["Title"] = "CEO" }));
+        Assert.Equal("contextId", error.ParamName);
+        Assert.Empty(_requests);
+
+        // As an org answers without a record (verified).
+        var defaults = await client.GetQuickActionDefaultsAsync("Contact._LightningRelatedContact");
+        Assert.Equal("/services/data/v67.0/sobjects/Contact/quickActions/_LightningRelatedContact/defaultValues", _requests.Single().Url);
+        Assert.Equal(["LastName", "Id"], defaults.Keys);
     }
 
     // Records holding lists compare them by reference.

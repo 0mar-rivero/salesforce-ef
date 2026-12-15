@@ -946,7 +946,7 @@ foreach (var section in layout.EditSections)
 }
 ```
 
-- **Action names:** as `GetQuickActionsAsync` lists them: a global action by its name, an object's prefixed by the object (`Account.runtime_appointmentbooking__Flow`). The client finds each one's resource (`quickActions/{name}` or `sobjects/{object}/quickActions/{name}`).
+- **Action names:** as `GetQuickActionsAsync` lists them: a global action by its name, an object's prefixed by the object (`Account.runtime_appointmentbooking__Flow`). The client finds each one's resource (`quickActions/{name}` or `sobjects/{object}/quickActions/{name}`). An object's action runs only on a record of that object. The Chatter publisher's actions (`FeedItem.TextPost`, ...) have no REST resource, so they aren't listed. To post to a feed, use the `standard/chatterPost` action (`InvokeActionAsync`).
 - **Defaults:** running an action doesn't fill in its default values. Pass the fields you want, e.g. from `GetQuickActionDefaultsAsync`.
 - **Errors:** an action Salesforce refuses fails with its error (a `SalesforceApiException`, e.g. `INVALID_CROSS_REFERENCE_KEY`). An entity that isn't saved yet fails before any request.
 - **After running:** an action that updates the entity's record changes it in Salesforce only. Reload the entity to see the change.

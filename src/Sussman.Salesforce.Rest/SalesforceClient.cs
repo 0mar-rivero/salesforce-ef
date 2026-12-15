@@ -103,7 +103,8 @@ public interface ISalesforceClient
 
     /// <summary>
     /// The quick actions on an object's records the API user can see (<c>sobjects/{object}/quickActions</c>): its own and
-    /// the global ones on its layout, e.g. <c>LogACall</c>, <c>NewTask</c>.
+    /// the global ones on its layout, e.g. <c>LogACall</c>, <c>NewTask</c>. Actions the REST API doesn't offer (the Chatter
+    /// publisher's <c>FeedItem.TextPost</c>, <c>FeedItem.PollPost</c>, ..., listed without resources) are left out.
     /// </summary>
     Task<IReadOnlyList<SalesforceQuickAction>> GetQuickActionsAsync(string objectName, CancellationToken cancellationToken = default);
 
@@ -123,7 +124,7 @@ public interface ISalesforceClient
 
     /// <summary>
     /// Runs a quick action (<c>POST .../quickActions/{name}</c>) on the context record <paramref name="contextId"/> (required
-    /// by an object's actions; optional for a global one), with the fields of <paramref name="record"/>, e.g. <c>Subject</c>
+    /// by an object's actions, e.g. <c>Account.Update_Rating</c>; optional for a global one), with the fields of <paramref name="record"/>, e.g. <c>Subject</c>
     /// for <c>LogACall</c>. Defaults aren't filled in: pass the ones wanted (see <see cref="GetQuickActionDefaultsAsync"/>).
     /// Returns the created or updated record's Id; an action Salesforce refuses fails the call with its error.
     /// </summary>
