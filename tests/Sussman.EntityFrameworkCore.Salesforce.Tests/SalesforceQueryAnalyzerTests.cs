@@ -57,7 +57,7 @@ public class SalesforceQueryAnalyzerTests
                            && (name.StartsWith("System.", StringComparison.Ordinal) || name is "mscorlib.dll" or "netstandard.dll"
                                || name.StartsWith("Microsoft.EntityFrameworkCore", StringComparison.Ordinal)
                                && (otherProvider || !name.StartsWith("Microsoft.EntityFrameworkCore.InMemory", StringComparison.Ordinal))
-                               || name.StartsWith("Sussman.", StringComparison.Ordinal)
+                               || name.StartsWith("Sussman.", StringComparison.Ordinal) || name == "Microsoft.CSharp.dll"
                                || name.StartsWith("Microsoft.Extensions.", StringComparison.Ordinal)))
             .Select(path => MetadataReference.CreateFromFile(path))
             .Append(MetadataReference.CreateFromFile(typeof(DbContext).Assembly.Location))
@@ -239,6 +239,8 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("IQueryable<Account> q = context.Accounts; Replace(ref q); q.Reverse().ToList(); static void Replace(ref IQueryable<Account> query) { }")]
     [InlineData("IQueryable<Account> q = context.Accounts; ref var alias = ref q; alias = ids.Select(i => new Account { Id = i }).AsQueryable(); q.Reverse().ToList();")]
     [InlineData("IQueryable<Account>? q = null; q ??= context.Accounts; q.Reverse().ToList();")]
+    [InlineData("IQueryable<Account> q = context.Accounts; IQueryable<Account> o = context.Accounts; ref var alias = ref (ids.Count > 0 ? ref q : ref o); alias = ids.Select(i => new Account { Id = i }).AsQueryable(); q.Reverse().ToList();")]
+    [InlineData("IQueryable<Account> q = context.Accounts; dynamic replacer = new object(); replacer.Replace(ref q); q.Reverse().ToList();")]
     [InlineData("IQueryable<Account> q = context.Accounts, other2 = context.Accounts; (q, other2) = (other2, q); q.Reverse().ToList();")]
     [InlineData("IQueryable<Account> q = ids.Select(i => new Account { Id = i }).AsQueryable(); q.Reverse().ToList();")]
     [InlineData("foreach (var q in new[] { context.Accounts }) { q.Reverse().ToList(); }")]
@@ -289,10 +291,11 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Union(context.Accounts).ToList();", "context.Accounts.AsEnumerable().Union(context.Accounts).ToList();")]
     [InlineData("context.Contacts.Concat(context.Contacts).ToList();", "context.Contacts.AsEnumerable().Concat(context.Contacts).ToList();")]
     [InlineData("context.Accounts.OrderBy(a => a.Name).SkipWhile(a => a.Name != \"x\").ToList();", "context.Accounts.OrderBy(a => a.Name).AsEnumerable().SkipWhile(a => a.Name != \"x\").ToList();")]
-    [InlineData("context.Accounts.Where(a => a.Name == a.Site).ToList();", "context.Accounts.AsEnumerable().Where(a => a.Name == a.Site).ToList();")]
-    [InlineData("context.Accounts.Where(a => a.Site != null).Count(a => a.Name!.Length > 3);", "context.Accounts.Where(a => a.Site != null).AsEnumerable().Count(a => a.Name!.Length > 3);")]
-    [InlineData("var q = context.Accounts.Where(a => a.Site != null); q.Where(a => a.Name!.Trim() == \"x\").Select(a => a.Name).ToList();", "var q = context.Accounts.Where(a => a.Site != null); q.AsEnumerable().Where(a => a.Name!.Trim() == \"x\").Select(a => a.Name).ToList();")]
-    [InlineData("foreach (var account in context.Accounts.Where(a => a.Name == a.Site)) { }", "foreach (var account in context.Accounts.AsEnumerable().Where(a => a.Name == a.Site)) { }")]
+    [InlineData("context.Accounts.Where(a => a.AnnualRevenue > a.NumberOfEmployees).ToList();", "context.Accounts.AsEnumerable().Where(a => a.AnnualRevenue > a.NumberOfEmployees).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.Site != null).Count(a => a.Id.Length > 3);", "context.Accounts.Where(a => a.Site != null).AsEnumerable().Count(a => a.Id.Length > 3);")]
+    [InlineData("context.Accounts.Where(a => Math.Abs(a.NumberOfEmployees) > 3).Select(a => a.Name).ToList();", "context.Accounts.AsEnumerable().Where(a => Math.Abs(a.NumberOfEmployees) > 3).Select(a => a.Name).ToList();")]
+    [InlineData("var q = context.Accounts.Where(a => a.Site != null); q.Where(a => a.NumberOfEmployees * 2 > 10).Select(a => a.Name).ToList();", "var q = context.Accounts.Where(a => a.Site != null); q.AsEnumerable().Where(a => a.NumberOfEmployees * 2 > 10).Select(a => a.Name).ToList();")]
+    [InlineData("foreach (var account in context.Accounts.Where(a => a.AnnualRevenue > a.NumberOfEmployees)) { }", "foreach (var account in context.Accounts.AsEnumerable().Where(a => a.AnnualRevenue > a.NumberOfEmployees)) { }")]
     public async Task Client_evaluation_is_offered_where_it_keeps_the_meaning(string query, string expected)
         => Assert.Equal(Query(expected), await FixAsync(Query(query)));
 
@@ -301,7 +304,7 @@ public class SalesforceQueryAnalyzerTests
     {
         var query = Query("""
             context.Accounts
-                        .Where(a => a.Name == a.Site)
+                        .Where(a => a.NumberOfEmployees * 2 > 10)
                         .ToList();
             """);
 
@@ -315,15 +318,51 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Last();")]
     [InlineData("context.Accounts.GroupBy(a => a.Site).ToList();")]
     // Async: no AsEnumerable equivalent.
-    [InlineData("await context.Accounts.Where(a => a.Name == a.Site).ToListAsync();")]
+    [InlineData("await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ToListAsync();")]
     [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);")]
     // It would change the type a query is held as, or doesn't compile as IEnumerable.
-    [InlineData("var q = context.Accounts.Where(a => a.Name == a.Site); q.ToList();")]
+    [InlineData("var q = context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10); q.ToList();")]
+    // A query again after it: AsQueryable() over the client's objects (EnumerableQuery, which ToListAsync, Include, ... refuse).
+    [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).AsQueryable().ToList();")]
+    [InlineData("context.Accounts.Union(context.Accounts).AsQueryable().Where(a => a.NumberOfEmployees > 1).ToList();")]
+    // Messages that suggest a rewrite, not the client (without ToLower(), with && and ||, with || and == null).
+    [InlineData("context.Accounts.Where(a => a.Id.ToLower() == \"acme\").ToList();")]
+    [InlineData("context.Accounts.Where(a => (a.NumberOfEmployees > 3 ? a.AnnualRevenue : 0) > 10).ToList();")]
+    // Null fields: a.Site.Trim() throws on the client where SOQL reads null.
+    [InlineData("context.Accounts.Where(a => a.Site!.Trim().Length > 2).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).Select(a => a.Site!.Length).ToList();")]
+    // Text compared or passed on: case-insensitive in SOQL, case-sensitive in .NET.
+    [InlineData("context.Accounts.Where(a => a.Name == a.Site).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10 && a.Name == \"Acme\").ToList();")]
+    [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10 && ids.Contains(a.Id)).ToList();")]
+    [InlineData("context.Accounts.Union(context.Accounts).Where(a => a.Name!.StartsWith(\"A\")).ToList();")]
+    // An expression held elsewhere, whose reads can't be checked.
+    [InlineData("System.Linq.Expressions.Expression<Func<Account, bool>> big = a => a.NumberOfEmployees > 10; context.Accounts.Union(context.Accounts).Where(big).ToList();")]
     [InlineData("IQueryable<Account> q = context.Accounts.Concat(context.Accounts);")]
     // Navigations (not loaded on the client), and queries inside another query's lambda.
-    [InlineData("context.Accounts.Where(a => a.Name == a.Site).Select(a => a.Contacts.Count).ToList();")]
-    [InlineData("context.Accounts.Where(a => a.Name == a.Site && a.Contacts.Count > 0).ToList();")]
-    [InlineData("context.Contacts.Where(c => context.Accounts.Where(a => a.Name == a.Site).Any()).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).Select(a => a.Contacts.Count).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10 && a.Contacts.Count > 0).ToList();")]
+    [InlineData("context.Accounts.Union(context.Accounts).Select(a => new { a.Id, a.Contacts }).ToList();")]
+    [InlineData("context.Contacts.Where(c => context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).Any()).ToList();")]
     public async Task Client_evaluation_is_not_offered_where_it_would_change_the_meaning(string query)
         => Assert.Null(await FixAsync(Query(query)));
+
+    [Theory]
+    [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ToList();", true)]
+    [InlineData("context.Accounts.Where(a => a.Name == a.Site).ToList();", true)]
+    [InlineData("context.Accounts.Where(a => a.Name!.Trim() == \"x\").ToList();", true)]
+    [InlineData("context.Accounts.Union(context.Accounts).ToList();", true)]
+    [InlineData("context.Accounts.Where(a => a.Name!.ToLower() == \"acme\").ToList();", false)]
+    [InlineData("context.Accounts.Where(a => (a.Site == null ? a.Name : a.Site) == \"x\").ToList();", false)]
+    [InlineData("context.Accounts.Where(a => (a.Name ?? a.Site) == \"x\").ToList();", false)]
+    [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);", false)]
+    [InlineData("context.Accounts.Reverse().ToList();", false)]
+    [InlineData("context.Accounts.Last();", false)]
+    public async Task Only_messages_that_suggest_the_client_offer_client_evaluation(string query, bool offered)
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync(Query(query)));
+
+        // The key the code fix reads (shared with it as SalesforceDiagnosticProperties.ClientEvaluation).
+        Assert.Equal(offered, diagnostic.Properties.ContainsKey("ClientEvaluation"));
+    }
 }

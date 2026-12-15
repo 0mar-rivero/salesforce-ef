@@ -6,7 +6,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 
 - `SalesforceApprovalProcess.Name` was documented as the process's developer name. It's its label (as `process/approvals` returns it), which `SalesforceApprovalRequest.ProcessDefinitionNameOrId` and `SubmitForApprovalAsync(process: ...)` don't accept: pass the developer name or the process's `Id`.
 - The analyzer for untranslatable LINQ (SFEF101–SFEF103) follows queries held in locals: `var q = context.Accounts.Where(...); q.Last();`, chains of locals, and updates such as `q = q.Where(...)`. It follows a local only when every write to it is known, and it doesn't flag `Last`/`ElementAt` where an update may add the order.
-- A code fix for SFEF101 (`Union`, `UnionBy`, `Concat`, `SkipWhile`, `TakeWhile`, `Append`, `Prepend`, `Zip`, `Aggregate`) and SFEF102 (filters): *Evaluate on the client (AsEnumerable())*. It's offered only where the code keeps compiling and meaning the same. It ships in the provider's package next to the analyzer (`analyzers/dotnet/cs/Sussman.EntityFrameworkCore.Salesforce.CodeFixes.dll`).
+- A code fix for SFEF101 (`Union`, `UnionBy`, `Concat`, `SkipWhile`, `TakeWhile`, `Append`, `Prepend`, `Zip`, `Aggregate`) and SFEF102 (filters whose message suggests the client): *Evaluate on the client (AsEnumerable())*. It's offered only where the code keeps compiling and meaning the same. It isn't offered where a lambda moved to the client reads navigations, calls members of nullable fields, or compares the record's text, since SOQL compares text case-insensitively. It ships in the provider's package next to the analyzer (`analyzers/dotnet/cs/Sussman.EntityFrameworkCore.Salesforce.CodeFixes.dll`).
 
 ## 0.1.0-preview.2
 

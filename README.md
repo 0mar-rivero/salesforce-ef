@@ -461,11 +461,14 @@ context.Accounts.Where(a => a.Name == a.Site)      // SFEF102: SOQL compares a f
   - A local is followed only when every write to it is known: one assignment of a query (in its declaration or later), plus updates of itself. A local that may hold something else (assigned twice, passed by `ref`/`out`, aliased by a ref local, `??=`, a `foreach` or pattern variable) isn't checked.
   - `Last`/`ElementAt` on a local an update may order (`if (...) q = q.OrderBy(...)`) aren't flagged.
   - Queries passed through helper methods (`Active(context.Accounts).Last()`) aren't followed.
-- **Code fix:** for `Union`, `UnionBy`, `Concat`, `SkipWhile`, `TakeWhile`, `Append`, `Prepend`, `Zip` and `Aggregate` (SFEF101), and for filters (SFEF102), *Evaluate on the client (AsEnumerable())* inserts `.AsEnumerable()` before the operator. The query up to there still runs in Salesforce. It's offered only where the code keeps compiling and meaning the same:
-  - The operator must then bind to LINQ to objects.
+- **Code fix:** *Evaluate on the client (AsEnumerable())* inserts `.AsEnumerable()` before the operator, and the query up to there still runs in Salesforce. It's offered for `Union`, `UnionBy`, `Concat`, `SkipWhile`, `TakeWhile`, `Append`, `Prepend`, `Zip` and `Aggregate` (SFEF101). It's also offered for filters whose message suggests filtering on the client (SFEF102): arithmetic, two fields compared, `Length`, `Trim()`/`Substring()`... Case conversions, `?:` and `??` get a rewrite in their message instead. The fix is offered only where the code keeps compiling and meaning the same:
+  - The operator must then bind to LINQ to objects, and nothing after it may be a query again (`AsQueryable()`).
   - The expression must keep its type, so not `var q = ...Where(...)`, nor an async operator such as `ToListAsync()` after it.
   - It must not be inside another query's lambda.
-  - No lambda from there on may read a navigation or complex property, since those aren't loaded on the client.
+  - Every lambda that moves to the client (the filter, and operators after it that would have been translated) must meet these conditions. The fix doesn't check the lambdas of the SFEF101 operator itself, since SOQL has no meaning for them.
+    - It reads no navigation or complex property. Those aren't loaded on the client.
+    - It calls no member of a nullable field. `a.Site.Trim()` throws where SOQL reads null.
+    - It compares or passes on none of the record's text: `==`, `Equals`, `StartsWith`, `ids.Contains(a.Id)`... SOQL compares text case-insensitively, .NET case-sensitively. So the fix isn't offered for, e.g., `a.Name == a.Site`.
 - **Which contexts:** in a project that references no other EF Core provider, every context. A provider is any assembly with a `Use*` extension of `DbContextOptionsBuilder`. Otherwise, only contexts configured with `UseSalesforce` in the project:
   - In their `OnConfiguring`: reported as you type.
   - Where they're registered (`AddDbContext<T>(o => o.UseSalesforce(...))` and the like): reported on builds.

@@ -18,6 +18,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The analyzer's diagnostics' property keys, shared rather than repeated. -->
+    <Compile Include="..\Sussman.EntityFrameworkCore.Salesforce.Generators\DiagnosticProperties.cs" Link="DiagnosticProperties.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="Sussman.EntityFrameworkCore.Salesforce.Tests" />
   </ItemGroup>
 

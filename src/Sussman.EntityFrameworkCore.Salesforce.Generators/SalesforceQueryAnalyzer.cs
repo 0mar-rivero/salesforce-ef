@@ -57,17 +57,11 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         => new(live.Id, live.Title, live.MessageFormat, live.Category, live.DefaultSeverity, live.IsEnabledByDefault,
             customTags: WellKnownDiagnosticTags.CompilationEnd);
 
-    /// <summary>
-    /// A diagnostic's property: set where evaluating the operator on the client (<c>AsEnumerable()</c> before it) is what
-    /// the message suggests. The code fix checks the rest (the code still compiles, nothing after it changes meaning).
-    /// </summary>
-    internal const string ClientEvaluationProperty = "ClientEvaluation";
-
     // Operators whose message suggests evaluating them on the client.
     private static readonly HashSet<string> ClientOperators = ["Union", "UnionBy", "Concat", "SkipWhile", "TakeWhile", "Append", "Prepend", "Zip", "Aggregate"];
 
     private static readonly ImmutableDictionary<string, string?> ClientEvaluation =
-        ImmutableDictionary<string, string?>.Empty.Add(ClientEvaluationProperty, "true");
+        ImmutableDictionary<string, string?>.Empty.Add(SalesforceDiagnosticProperties.ClientEvaluation, "true");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(
         UnsupportedOperator, UntranslatableFilter, NeedsOrder, UnsupportedOperatorOnBuild, UntranslatableFilterOnBuild, NeedsOrderOnBuild);
@@ -240,14 +234,11 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
             // Over Salesforce now (a project without other providers, or configured in OnConfiguring), or maybe (registered: the end of the build tells).
             var live = !mixed || IsConfigured(root);
-            foreach (var (descriptor, location, args) in Problems(invocation))
+            foreach (var (descriptor, location, args, client) in Problems(invocation))
             {
-                // The operator's name (SFEF102 is reported on the filter's part), and whether to offer evaluating it on the client.
+                // The operator's name (SFEF102 is reported on the filter's part), and whether the message suggests the client.
                 var name = OperatorLocation(invocation);
-                var properties = descriptor != NeedsOrder && !invocation.TargetMethod.Name.EndsWith("Async", System.StringComparison.Ordinal)
-                                 && (descriptor == UntranslatableFilter || ClientOperators.Contains(invocation.TargetMethod.Name))
-                    ? ClientEvaluation
-                    : null;
+                var properties = client && !invocation.TargetMethod.Name.EndsWith("Async", System.StringComparison.Ordinal) ? ClientEvaluation : null;
                 if (live)
                 {
                     context.ReportDiagnostic(Diagnostic.Create(descriptor, location, [name], properties, args));
@@ -329,7 +320,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 return false;
             });
 
-        private IEnumerable<(DiagnosticDescriptor Descriptor, Location Location, object[] Args)> Problems(IInvocationOperation invocation)
+        /// <summary>The query's problems at <paramref name="invocation"/>, and whether each one's message suggests evaluating it on the client.</summary>
+        private IEnumerable<(DiagnosticDescriptor Descriptor, Location Location, object[] Args, bool Client)> Problems(IInvocationOperation invocation)
         {
             var method = invocation.TargetMethod;
             var location = OperatorLocation(invocation);
@@ -337,7 +329,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             if (Operators.TryGetValue(method.Name, out var reason)
                 && (SymbolEqualityComparer.Default.Equals(method.ContainingType, queryable) || method.Name.EndsWith("Async", System.StringComparison.Ordinal)))
             {
-                yield return (UnsupportedOperator, location, [method.Name, reason]);
+                yield return (UnsupportedOperator, location, [method.Name, reason], ClientOperators.Contains(method.Name));
                 yield break;
             }
 
@@ -345,19 +337,19 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             {
                 yield return (NeedsOrder, location, [method.Name, order.Ordered
                     ? "after Skip or Take, SOQL has no last row of the page. Use First with the order reversed, before Skip or Take"
-                    : "SOQL has no last row otherwise. Add OrderBy(...) before it, or use First with the order reversed"]);
+                    : "SOQL has no last row otherwise. Add OrderBy(...) before it, or use First with the order reversed"], false);
             }
 
             if (ElementAtMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is { Ordered: false })
             {
-                yield return (NeedsOrder, location, [method.Name, "SOQL has no row positions otherwise. Add OrderBy(...) before it"]);
+                yield return (NeedsOrder, location, [method.Name, "SOQL has no row positions otherwise. Add OrderBy(...) before it"], false);
             }
 
             if (method.Name == "GroupBy" && method.ReturnType is INamedTypeSymbol { TypeArguments.Length: 1 } groups
                 && groups.TypeArguments[0] is INamedTypeSymbol { Name: "IGrouping" } && GroupsReturned(invocation))
             {
                 yield return (UnsupportedOperator, location, ["GroupBy",
-                    "SOQL can't return groups of records. Follow GroupBy with a Select of the key and aggregates, e.g. .Select(g => new { g.Key, Count = g.Count() })"]);
+                    "SOQL can't return groups of records. Follow GroupBy with a Select of the key and aggregates, e.g. .Select(g => new { g.Key, Count = g.Count() })"], false);
             }
 
             if (PredicateMethods.Contains(method.Name) && invocation.Arguments.Length > 1
@@ -365,7 +357,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             {
                 foreach (var (problemLocation, problem) in Filters(predicate, predicate.Symbol.Parameters[0]).Take(1))
                 {
-                    yield return (UntranslatableFilter, problemLocation, [problem]);
+                    // Only reasons that suggest filtering on the client (not a rewrite: without ToLower(), with && and ||, ...).
+                    yield return (UntranslatableFilter, problemLocation, [problem], problem.Contains(OnTheClient));
                 }
             }
         }
@@ -415,7 +408,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         /// Whether the query before <paramref name="invocation"/> is ordered, and limited (Skip, Take) after its ordering; null
         /// when that depends on which of a local's assignments ran (<c>if (...) q = q.OrderBy(...)</c>).
         /// </summary>
-        private static (bool Ordered, bool Limited)? OrderBeforeLimit(IInvocationOperation invocation)
+        private (bool Ordered, bool Limited)? OrderBeforeLimit(IInvocationOperation invocation)
         {
             var limited = false;
             var maybeLimited = false;
@@ -464,17 +457,16 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         /// <summary>
         /// What a local holding a query was assigned: its one definition (in its declaration, or one assignment), and its
         /// updates (assignments from queries over itself: <c>q = q.Where(...)</c>), all in the member's code. False, so the
-        /// query isn't followed, when any other write is possible: a second definition, a compound assignment, a <c>ref</c>
-        /// or <c>out</c> argument, a ref local, a deconstruction, or a local declared other than by a declaration statement
-        /// (<c>foreach</c>, <c>out var</c>, patterns).
+        /// query isn't followed, when any other write is possible: a second definition, a use that isn't a known read
+        /// (<c>ref</c>/<c>out</c> and dynamic arguments, ref locals and ref conditionals, compound assignments,
+        /// deconstructions, ...), or a local declared other than by a declaration statement (<c>foreach</c>, <c>out var</c>, patterns).
         /// </summary>
-        private static bool TryFollow(ILocalReferenceOperation reference, out IOperation definition, out List<IOperation> updates)
+        private bool TryFollow(ILocalReferenceOperation reference, out IOperation definition, out IReadOnlyList<IOperation> updates)
         {
             definition = null!;
             updates = [];
-            var found = new List<IOperation>();
             var local = reference.Local;
-            if (local.IsRef || local.DeclaringSyntaxReferences.Length != 1
+            if (local.IsRef || local.Type.IsValueType || local.DeclaringSyntaxReferences.Length != 1
                 || local.DeclaringSyntaxReferences[0].GetSyntax() is not VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Parent: LocalDeclarationStatementSyntax } } declaration)
             {
                 return false;
@@ -487,80 +479,104 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 member = member.Parent;
             }
 
-            if (member.Syntax.SyntaxTree != declaration.SyntaxTree || !member.Syntax.Span.Contains(declaration.Span))
+            if (member.Syntax.SyntaxTree != declaration.SyntaxTree || !member.Syntax.Span.Contains(declaration.Span)
+                || !_writes.GetValue(member, Writes).TryGetValue(local, out var writes) || !writes.Known || writes.Definition == null)
             {
                 return false;
             }
 
-            IOperation? single = null;
-            var declared = false;
-            var known = true;
-            foreach (var operation in member.DescendantsAndSelf())
-            {
-                switch (operation)
-                {
-                    case IVariableDeclaratorOperation declarator when SymbolEqualityComparer.Default.Equals(declarator.Symbol, local):
-                        declared = true;
-                        if (declarator.GetVariableInitializer() is { } initializer)
-                        {
-                            Add(initializer.Value);
-                        }
-
-                        break;
-                    case ILocalReferenceOperation use when SymbolEqualityComparer.Default.Equals(use.Local, local):
-                        switch (use.Parent)
-                        {
-                            case ISimpleAssignmentOperation { IsRef: false } assignment when assignment.Target == use:
-                                Add(assignment.Value);
-                                break;
-                            case ISimpleAssignmentOperation { IsRef: true }:   // either side: r = ref q
-                            case IAssignmentOperation compound when compound.Target == use:   // +=, ??=
-                            case IIncrementOrDecrementOperation:
-                            case IAddressOfOperation:
-                            case ITupleOperation:   // deconstruction targets
-                            case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out }:
-                            case IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol.IsRef: true } }:
-                                known = false;
-                                break;
-                        }
-
-                        break;
-                }
-
-                if (!known)
-                {
-                    return false;
-                }
-            }
-
-            if (!declared || single == null)
-            {
-                return false;
-            }
-
-            definition = single;
-            updates = found;
+            definition = writes.Definition;
+            updates = writes.Updates;
             return true;
+        }
 
-            void Add(IOperation value)
+        // Each member's locals' writes, collected once for all its queries (the operation tree is shared by an analysis's actions).
+        private readonly ConditionalWeakTable<IOperation, Dictionary<ILocalSymbol, LocalWrites>> _writes = new();
+
+        private sealed class LocalWrites
+        {
+            public IOperation? Definition;
+            public readonly List<IOperation> Updates = [];
+            public bool Known = true;
+
+            public void Add(IOperation value, ILocalSymbol local)
             {
-                if (Updates(value, local))
+                if (IsUpdate(value, local))
                 {
-                    found.Add(value);
+                    Updates.Add(value);
                 }
-                else if (single == null)
+                else if (Definition == null)
                 {
-                    single = value;
+                    Definition = value;
                 }
                 else
                 {
-                    known = false;
+                    Known = false;
                 }
             }
         }
 
+        private static Dictionary<ILocalSymbol, LocalWrites> Writes(IOperation member)
+        {
+            var locals = new Dictionary<ILocalSymbol, LocalWrites>(SymbolEqualityComparer.Default);
+            foreach (var operation in member.DescendantsAndSelf())
+            {
+                switch (operation)
+                {
+                    case IVariableDeclaratorOperation declarator:
+                        if (declarator.GetVariableInitializer() is { } initializer)
+                        {
+                            For(declarator.Symbol).Add(initializer.Value, declarator.Symbol);
+                        }
+
+                        break;
+                    case ILocalReferenceOperation use:
+                        if (use.Parent is ISimpleAssignmentOperation { IsRef: false } assignment && assignment.Target == use)
+                        {
+                            For(use.Local).Add(assignment.Value, use.Local);
+                        }
+                        else if (!IsRead(use))
+                        {
+                            For(use.Local).Known = false;
+                        }
+
+                        break;
+                }
+            }
+
+            return locals;
+
+            LocalWrites For(ILocalSymbol local)
+            {
+                if (!locals.TryGetValue(local, out var writes))
+                {
+                    locals[local] = writes = new LocalWrites();
+                }
+
+                return writes;
+            }
+        }
+
+        /// <summary>
+        /// Whether a use of a local only reads its value. Anything not known to (a ref or dynamic argument, a ref conditional,
+        /// a tuple that may be a deconstruction's target, ...) counts as a possible write.
+        /// </summary>
+        private static bool IsRead(ILocalReferenceOperation use) => use.Parent switch
+        {
+            IArgumentOperation { Parameter.RefKind: RefKind.None or RefKind.In } => true,
+            IInvocationOperation call => call.Instance == use,   // q.Method(): a reference type's (checked), so q can't change
+            IPropertyReferenceOperation or IFieldReferenceOperation or IMethodReferenceOperation or IEventReferenceOperation => true,
+            IConversionOperation => true,
+            IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol.IsRef: false } } => true,
+            ISimpleAssignmentOperation { IsRef: false } assignment => assignment.Value == use,
+            IConditionalOperation { IsRef: false } conditional => conditional.Condition != use,
+            IReturnOperation or IConditionalAccessOperation or ICoalesceOperation or IBinaryOperation or IIsPatternOperation or IIsTypeOperation
+                or IForEachLoopOperation or IExpressionStatementOperation => true,
+            _ => false
+        };
+
         // Whether a value is the local itself with query operators applied (q = q.Where(...)).
-        private static bool Updates(IOperation value, ILocalSymbol local)
+        private static bool IsUpdate(IOperation value, ILocalSymbol local)
         {
             var current = Unwrap(value);
             while (current is IInvocationOperation { TargetMethod: var method } call && IsQueryOperator(method) && call.Arguments.Length > 0)
@@ -622,11 +638,14 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             return operation;
         }
 
+        // How filters' messages suggest the client (the code fix is offered for those).
+        private const string OnTheClient = "filter on the client";
+
         /// <summary>The parts of a predicate SOQL can't express (the first, which the provider would report).</summary>
         private static IEnumerable<(Location Location, string Reason)> Filters(IAnonymousFunctionOperation predicate, IParameterSymbol parameter)
         {
-            const string Instead = "add a formula field that computes it and filter by that, or filter on the client";
-            const string TwoFields = "SOQL compares a field with a value, not with another field: add a formula field that compares them (a checkbox) and filter by it, or filter on the client";
+            const string Instead = "add a formula field that computes it and filter by that, or " + OnTheClient;
+            const string TwoFields = "SOQL compares a field with a value, not with another field: add a formula field that compares them (a checkbox) and filter by it, or " + OnTheClient;
             foreach (var operation in Own(predicate.Body))
             {
                 switch (operation)
