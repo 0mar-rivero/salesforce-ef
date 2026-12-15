@@ -19,7 +19,8 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Generators;
 /// <remarks>
 /// Only queries over a context's <c>DbSet</c> (or <c>Set&lt;T&gt;()</c>) are checked: written on it, or through locals assigned
 /// from it (<c>var q = context.Accounts.Where(...); q.Last()</c>) when every assignment to them is known.
-/// Queries passed through helper methods aren't followed. They're checked only for contexts
+/// Child relationships in their lambdas (<c>a.Contacts.Last()</c>, <c>Enumerable</c>'s operators) are checked as the
+/// provider translates them. Queries passed through helper methods aren't followed. They're checked only for contexts
 /// over Salesforce: every context, in a project that references no other EF Core database provider; otherwise those
 /// configured with <c>UseSalesforce</c> in the project, in their <c>OnConfiguring</c> (reported as code is edited) or
 /// where they're registered (<c>AddDbContext&lt;T&gt;(o =&gt; o.UseSalesforce())</c> and the like, reported on builds).
@@ -91,6 +92,10 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         ["Cast"] = "SOQL has no casts of rows. Select the fields instead, or use OfType for a record type",
         ["RightJoin"] = "SOQL joins follow relationships from child to parent. Query the child object and reach the parent through its navigation"
     };
+
+    // Of those, the ones the provider refuses on a child relationship too (a.Contacts.OrderBy(...).Reverse()).
+    private static readonly HashSet<string> ChildOperators =
+        ["Union", "UnionBy", "Concat", "Intersect", "IntersectBy", "Except", "ExceptBy", "Reverse", "SkipWhile", "TakeWhile", "TakeLast", "SkipLast"];
 
     // Methods taking a predicate, whose lambda becomes the query's WHERE.
     private static readonly HashSet<string> PredicateMethods =
@@ -229,14 +234,32 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         public void Analyze(OperationAnalysisContext context)
         {
             var invocation = (IInvocationOperation)context.Operation;
-            if (!IsQueryOperator(invocation.TargetMethod) || Root(invocation) is not { } root)
+            INamedTypeSymbol? root;
+            IEnumerable<(DiagnosticDescriptor Descriptor, Location Location, object[] Args, bool Client)> problems;
+            if (IsQueryOperator(invocation.TargetMethod))
+            {
+                root = Root(invocation);
+                problems = Problems(invocation);
+            }
+            else if (ChildRelationship(invocation) is { } enclosing)
+            {
+                // a.Contacts.Where(...).Last() in a query's lambda: Enumerable's operators, which EF Core makes a child subquery's.
+                root = Root(enclosing);
+                problems = ChildProblems(invocation);
+            }
+            else
+            {
+                return;
+            }
+
+            if (root == null)
             {
                 return;
             }
 
             // Over Salesforce now (a project without other providers, or configured in OnConfiguring), or maybe (registered: the end of the build tells).
             var live = !mixed || IsConfigured(root);
-            foreach (var (descriptor, location, args, client) in Problems(invocation))
+            foreach (var (descriptor, location, args, client) in problems)
             {
                 // The operator's name (SFEF102 is reported on the filter's part), and whether the message suggests the client.
                 var name = OperatorLocation(invocation);
@@ -464,8 +487,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         {
             for (var parent = operation.Parent; parent != null; parent = parent.Parent)
             {
-                if (parent is IAnonymousFunctionOperation && parent.Parent is { Type: { Name: "Expression", ContainingNamespace: var ns } }
-                    && ns.ToDisplayString() == "System.Linq.Expressions")
+                if (parent is IAnonymousFunctionOperation lambda && IsExpressionTree(lambda))
                 {
                     return true;
                 }
@@ -520,8 +542,10 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             var method = invocation.TargetMethod;
             var location = OperatorLocation(invocation);
 
-            // Count and Any are a COUNT() (All is !Any(x => !condition)), which SOQL can't page.
-            if (Counts.Contains(method.Name) && Paged(invocation))
+            // Count and Any are a COUNT() (All is !Any(x => !condition)), which SOQL can't page. Not in a projection, where a
+            // query of a child object matched to the row (context.Contacts.Where(c => c.AccountId == a.Id).Skip(1).Count())
+            // is the child relationship's subquery, counted on the client.
+            if (Counts.Contains(method.Name) && Paged(invocation) && ProjectionOwner(invocation) == null)
             {
                 yield return (UnsupportedOperator, location, [method.Name,
                     $"SOQL's COUNT() counts every matching row whatever the Skip and Take, so {method.Name} can't follow them. Filter instead of paging, or count the page on the client"], false);
@@ -564,6 +588,170 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 }
             }
         }
+
+        /// <summary>
+        /// The problems of an operator of <c>Enumerable</c> on a child relationship in a query's lambda
+        /// (<c>a.Contacts.Where(...).Last()</c>), which EF Core makes the child subquery's: those the provider refuses there
+        /// as it does in a query (operators SOQL has nothing for, filters it can't express), and <c>Last</c> and
+        /// <c>ElementAt</c> without an order in a projection (where one child is translated).
+        /// </summary>
+        private IEnumerable<(DiagnosticDescriptor Descriptor, Location Location, object[] Args, bool Client)> ChildProblems(IInvocationOperation invocation)
+        {
+            var method = invocation.TargetMethod;
+            var location = OperatorLocation(invocation);
+
+            // Not the client evaluation fix: the children are read by the query, AsEnumerable() or not.
+            if (ChildOperators.Contains(method.Name))
+            {
+                yield return (UnsupportedOperator, location, [method.Name, Operators[method.Name]], false);
+                yield break;
+            }
+
+            // In a projection of the query's rows (also of their children's, a.Contacts.Select(c => c.Cases.Last())): elsewhere
+            // (a filter, an ordering) one child isn't translated, ordered or not.
+            if ((LastMethods.Contains(method.Name) || ElementAtMethods.Contains(method.Name)) && ProjectionOwner(invocation) is { } owner && !InQueryLambda(owner))
+            {
+                if (LastMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is { } order && (!order.Ordered || order.Limited))
+                {
+                    yield return (NeedsOrder, location, [method.Name, order.Ordered
+                        ? "after Skip or Take, SOQL has no last child of the page. Select the page (...Take(n).ToList()) and take its last child after the query"
+                        : "SOQL has no last child otherwise. Add OrderBy(...) before it, or use First with the order reversed"], false);
+                }
+
+                // ElementAt(Index) isn't translated (EF Core doesn't bring it to the provider), ordered or not.
+                if (ElementAtMethods.Contains(method.Name) && invocation.Arguments.Length == 2 && invocation.Arguments[1].Value.Type?.SpecialType == SpecialType.System_Int32
+                    && OrderBeforeLimit(invocation) is { Ordered: false })
+                {
+                    yield return (NeedsOrder, location, [method.Name, "SOQL returns children in no particular order otherwise. Add OrderBy(...) before it"], false);
+                }
+            }
+
+            // The children's filter: Where, or the predicate of Count, Any, First, ...
+            if (PredicateMethods.Contains(method.Name) && invocation.Arguments.Length > 1
+                && invocation.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is { Symbol.Parameters.Length: 1 } predicate)
+            {
+                foreach (var (problemLocation, problem) in Filters(predicate, predicate.Symbol.Parameters[0]).Take(1))
+                {
+                    yield return (UntranslatableFilter, problemLocation, [problem], false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The query whose lambda an operator of <c>Enumerable</c> on a child relationship is in (<c>a.Contacts....</c>,
+        /// <c>a</c> the parameter of the lambda the navigation is read in), or null for other operators of <c>Enumerable</c>
+        /// (on a list of values, a multi-select picklist's values, ...).
+        /// </summary>
+        private static IInvocationOperation? ChildRelationship(IInvocationOperation invocation)
+        {
+            if (invocation.TargetMethod is not { IsExtensionMethod: true, ContainingType: { Name: "Enumerable", ContainingNamespace: { Name: "Linq", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } }
+                || invocation.Arguments.Length == 0)
+            {
+                return null;
+            }
+
+            // Back through the children's operators to the navigation.
+            var current = Unwrap(invocation.Arguments[0].Value);
+            while (current is IInvocationOperation { TargetMethod: { ContainingType: var type }, Arguments.Length: > 0 } call
+                   && SymbolEqualityComparer.Default.Equals(type, invocation.TargetMethod.ContainingType))
+            {
+                current = Unwrap(call.Arguments[0].Value);
+            }
+
+            if (current is not IPropertyReferenceOperation { Instance: { } instance, Type: { } collection } navigation
+                || Unwrap(instance) is not IParameterReferenceOperation { Parameter: var parameter }
+                || !IsEntityCollection(collection))
+            {
+                return null;
+            }
+
+            // The parameter of the lambda the navigation is in (not an enclosing lambda's: a.Contacts.Select(c => a.Contacts.Last())).
+            IOperation? lambda = navigation.Parent;
+            while (lambda != null && lambda is not IAnonymousFunctionOperation)
+            {
+                lambda = lambda.Parent;
+            }
+
+            if (lambda is not IAnonymousFunctionOperation { Symbol.Parameters: var parameters } || !parameters.Contains(parameter, SymbolEqualityComparer.Default))
+            {
+                return null;
+            }
+
+            // The query whose expression tree it's in.
+            for (var parent = lambda; parent != null; parent = parent.Parent)
+            {
+                if (parent is IAnonymousFunctionOperation function && IsExpressionTree(function))
+                {
+                    return Owner(function) is { } owner && IsQueryOperator(owner.TargetMethod) ? owner : null;
+                }
+            }
+
+            return null;
+
+            // List<Contact>, ICollection<Contact>, Contact[]: of a class of the model's (not strings, nor values).
+            static bool IsEntityCollection(ITypeSymbol type)
+            {
+                ITypeSymbol? element = null;
+                if (type is IArrayTypeSymbol array)
+                {
+                    element = array.ElementType;
+                }
+                else if (type is INamedTypeSymbol named)
+                {
+                    element = (named.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T ? named : null)
+                              ?? named.AllInterfaces.FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T);
+                    element = (element as INamedTypeSymbol)?.TypeArguments[0];
+                }
+
+                var ns = element?.ContainingNamespace?.ToDisplayString() ?? "";
+                return element is { TypeKind: TypeKind.Class, SpecialType: SpecialType.None }
+                       && ns != "System" && !ns.StartsWith("System.", System.StringComparison.Ordinal);
+            }
+        }
+
+        /// <summary>
+        /// The query a projection is of: the operation is in a <c>Select</c>'s selector (in lambdas of <c>Select</c>s only,
+        /// <c>a =&gt; a.Contacts.Select(c =&gt; ...)</c>, up to the query's), or null.
+        /// </summary>
+        private static IInvocationOperation? ProjectionOwner(IOperation operation)
+        {
+            for (var parent = operation.Parent; parent != null; parent = parent.Parent)
+            {
+                if (parent is not IAnonymousFunctionOperation lambda)
+                {
+                    continue;
+                }
+
+                if (Owner(lambda) is not { TargetMethod.Name: "Select", Arguments.Length: 2 } owner || lambda.Symbol.Parameters.Length != 1)
+                {
+                    return null;
+                }
+
+                if (IsExpressionTree(lambda))
+                {
+                    return IsQueryOperator(owner.TargetMethod) ? owner : null;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>The call a lambda is the second argument of (<c>Select(a =&gt; ...)</c>), or null.</summary>
+        private static IInvocationOperation? Owner(IAnonymousFunctionOperation lambda)
+        {
+            var argument = lambda.Parent;
+            while (argument is IConversionOperation or IDelegateCreationOperation)
+            {
+                argument = argument.Parent;
+            }
+
+            return argument is IArgumentOperation { Parent: IInvocationOperation owner } selector && owner.Arguments.Length > 1 && owner.Arguments[1] == selector
+                ? owner
+                : null;
+        }
+
+        private static bool IsExpressionTree(IAnonymousFunctionOperation lambda)
+            => lambda.Parent is { Type: { Name: "Expression", ContainingNamespace: var ns } } && ns.ToDisplayString() == "System.Linq.Expressions";
 
         // Extension methods of IQueryable<T> (Queryable's, EF Core's, the provider's): the query's operators.
         private static bool IsQueryOperator(IMethodSymbol method)

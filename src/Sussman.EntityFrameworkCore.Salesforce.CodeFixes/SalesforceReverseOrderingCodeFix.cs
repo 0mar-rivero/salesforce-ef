@@ -21,7 +21,8 @@ namespace Sussman.EntityFrameworkCore.Salesforce.CodeFixes;
 /// That's the same rows in the same order: SOQL sorts nulls first ascending and last descending, so reversing each
 /// direction moves them as reversing the rows does, and the order of rows with equal keys isn't defined either way (a query
 /// has no order besides its ORDER BY). Offered only when <c>Reverse()</c> directly follows <c>OrderBy</c>/<c>ThenBy</c> (or
-/// <c>Order</c>) calls of <c>Queryable</c>, with nothing between them, and where the code keeps compiling with the type it
+/// <c>Order</c>) calls of <c>Queryable</c> (or of <c>Enumerable</c>, on a child relationship in a query:
+/// <c>a.Contacts.OrderBy(...).Reverse()</c>), with nothing between them, and where the code keeps compiling with the type it
 /// had: <c>var q = query.OrderBy(...).Reverse()</c> would become an <c>IOrderedQueryable</c>.
 /// </remarks>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(SalesforceReverseOrderingCodeFix)), Shared]
@@ -67,7 +68,7 @@ public sealed class SalesforceReverseOrderingCodeFix : CodeFixProvider
         if (root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true) is not SimpleNameSyntax { Identifier.Text: "Reverse" } name
             || name.Parent is not MemberAccessExpressionSyntax { RawKind: (int)SyntaxKind.SimpleMemberAccessExpression, Parent: InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0 } reverse } access
             || access.Name != name
-            || !IsQueryable(model.GetSymbolInfo(reverse, cancellationToken).Symbol))
+            || Linq(model.GetSymbolInfo(reverse, cancellationToken).Symbol) is not { } linq)
         {
             return null;
         }
@@ -78,7 +79,7 @@ public sealed class SalesforceReverseOrderingCodeFix : CodeFixProvider
             if (current is not InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { RawKind: (int)SyntaxKind.SimpleMemberAccessExpression } member } call
                 || !Opposites.ContainsKey(member.Name.Identifier.Text)
                 || member.Name is not IdentifierNameSyntax and not GenericNameSyntax
-                || !IsQueryable(model.GetSymbolInfo(call, cancellationToken).Symbol))
+                || Linq(model.GetSymbolInfo(call, cancellationToken).Symbol) != linq)
             {
                 return null;
             }
@@ -129,14 +130,17 @@ public sealed class SalesforceReverseOrderingCodeFix : CodeFixProvider
         var newOuter = (ExpressionSyntax)fixedRoot.GetAnnotatedNodes(outerAnnotation).Single();
         var newScope = fixedRoot.GetAnnotatedNodes(scopeAnnotation).Single();
         var newOrdering = fixedRoot.GetAnnotatedNodes(reverseAnnotation).Single();
-        return IsQueryable(newModel.GetSymbolInfo(newOrdering, cancellationToken).Symbol)
+        return Linq(newModel.GetSymbolInfo(newOrdering, cancellationToken).Symbol) == linq
                && (oldType == null || newModel.GetTypeInfo(newOuter, cancellationToken).ConvertedType?.ToDisplayString() == oldType)
                && newModel.GetDiagnostics(newScope.Span, cancellationToken).Count(d => d.Severity == DiagnosticSeverity.Error) <= oldErrors
             ? newDocument
             : null;
     }
 
-    // System.Linq.Queryable's.
-    private static bool IsQueryable(ISymbol? symbol)
-        => symbol is IMethodSymbol { ContainingType: { Name: "Queryable", ContainingNamespace: { Name: "Linq", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } };
+    // System.Linq.Queryable's, or Enumerable's (the analyzer reports those only on a child relationship in a query, which
+    // the provider translates as a subquery).
+    private static string? Linq(ISymbol? symbol)
+        => symbol is IMethodSymbol { ContainingType: { Name: "Queryable" or "Enumerable", ContainingNamespace: { Name: "Linq", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } type }
+            ? type.Name
+            : null;
 }
