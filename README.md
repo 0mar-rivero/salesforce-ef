@@ -925,6 +925,34 @@ await context.RejectAsync(opportunity, "Too much");
 - **After acting:** submitting may lock the record or run field updates. Reload the entity to see them.
 - **On the client:** `GetApprovalProcessesAsync()` lists the active processes by object. `ProcessApprovalsAsync(requests)` sends several requests at once (`SalesforceApprovalRequest`: Submit, Approve, Reject).
 
+### Quick actions and page layouts
+
+Run a quick action on a record, as a user would from its page, and read what its page layout shows:
+
+```csharp
+// A global action (LogACall, NewTask) or one of the object's (Account.Update_Rating), on the entity's record.
+var call = await context.InvokeQuickActionAsync(account, "LogACall", new Dictionary<string, object?> { ["Subject"] = "Intro call" });
+// call.Id: the new Task's Id, call.SuccessMessage: "Call logged."
+
+var client = context.Database.GetSalesforceClient();
+var actions = await client.GetQuickActionsAsync("Account");                 // name, label, type (Create, LogACall, Flow, ...)
+var logACall = await client.DescribeQuickActionAsync("LogACall");            // its target object (Task) and form fields
+var defaults = await client.GetQuickActionDefaultsAsync("LogACall", account.Id); // e.g. WhatId = the account
+
+var layout = await client.DescribeLayoutAsync("Account");                    // or for a record type: ("Account", recordTypeId)
+foreach (var section in layout.EditSections)
+{
+    Console.WriteLine($"{section.Heading}: {string.Join(", ", section.Items.Select(i => i.Required ? i.Label + "*" : i.Label))}");
+}
+```
+
+- **Action names:** as `GetQuickActionsAsync` lists them: a global action by its name, an object's prefixed by the object (`Account.runtime_appointmentbooking__Flow`). The client finds each one's resource (`quickActions/{name}` or `sobjects/{object}/quickActions/{name}`). An object's action runs only on a record of that object. The Chatter publisher's actions (`FeedItem.TextPost`, ...) have no REST resource, so they aren't listed. To post to a feed, use the `standard/chatterPost` action (`InvokeActionAsync`).
+- **Defaults:** running an action doesn't fill in its default values. Pass the fields you want, e.g. from `GetQuickActionDefaultsAsync`.
+- **Errors:** an action Salesforce refuses fails with its error (a `SalesforceApiException`, e.g. `INVALID_CROSS_REFERENCE_KEY`). An entity that isn't saved yet fails before any request.
+- **After running:** an action that updates the entity's record changes it in Salesforce only. Reload the entity to see the change.
+- **Layouts:** each item has its label, its fields' API names (an address is its compound field, e.g. `BillingAddress`), and whether it's required or read-only. Without a record type, you get the layout of the API user's default record type. Blank spaces and custom links are left out.
+- **In-memory org:** layouts and quick actions aren't emulated. They throw `NotSupportedException`.
+
 ### Lead conversion, merges, restores and duplicate rules
 
 The REST API can't convert leads, merge records, restore them from the Recycle Bin or run duplicate rules on demand. The SOAP API can, with the same sign-in and nothing deployed to the org. `UseSalesforce(config)` and the Aspire methods include its client (`Sussman.Salesforce.Soap`):

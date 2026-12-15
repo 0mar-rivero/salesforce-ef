@@ -94,6 +94,43 @@ public interface ISalesforceClient
     /// </summary>
     Task<SalesforceListViewDescription> DescribeListViewAsync(string objectName, string listViewId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// An object's record page layout, as the API user sees it (<c>sobjects/{object}/describe/layouts/{recordType}</c>): its
+    /// sections and their fields, with which are required or read-only, when viewing and when editing a record. For
+    /// <paramref name="recordTypeId"/>, or the API user's default record type.
+    /// </summary>
+    Task<SalesforceLayout> DescribeLayoutAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The quick actions on an object's records the API user can see (<c>sobjects/{object}/quickActions</c>): its own and
+    /// the global ones on its layout, e.g. <c>LogACall</c>, <c>NewTask</c>. Actions the REST API doesn't offer (the Chatter
+    /// publisher's <c>FeedItem.TextPost</c>, <c>FeedItem.PollPost</c>, ..., listed without resources) are left out.
+    /// </summary>
+    Task<IReadOnlyList<SalesforceQuickAction>> GetQuickActionsAsync(string objectName, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// A quick action's definition (<c>.../quickActions/{name}/describe</c>): the object it creates or updates and its form's
+    /// fields. <paramref name="actionName"/> is as <see cref="GetQuickActionsAsync"/> lists it: <c>NewTask</c> (global) or
+    /// <c>Account.Update_Rating</c> (an object's).
+    /// </summary>
+    Task<SalesforceQuickActionDescription> DescribeQuickActionAsync(string actionName, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The values a quick action's form starts with (<c>.../quickActions/{name}/defaultValues/{contextId}</c>), by field: for
+    /// the context record <paramref name="contextId"/> (e.g. <c>WhatId</c> set to an Account's Id for <c>LogACall</c>), or
+    /// without one.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, JsonElement>> GetQuickActionDefaultsAsync(string actionName, string? contextId = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs a quick action (<c>POST .../quickActions/{name}</c>) on the context record <paramref name="contextId"/> (required
+    /// by an object's actions, e.g. <c>Account.Update_Rating</c>; optional for a global one), with the fields of <paramref name="record"/>, e.g. <c>Subject</c>
+    /// for <c>LogACall</c>. Defaults aren't filled in: pass the ones wanted (see <see cref="GetQuickActionDefaultsAsync"/>).
+    /// Returns the created or updated record's Id; an action Salesforce refuses fails the call with its error.
+    /// </summary>
+    Task<SalesforceQuickActionResult> InvokeQuickActionAsync(
+        string actionName, string? contextId, IReadOnlyDictionary<string, object?> record, CancellationToken cancellationToken = default);
+
     /// <summary>The org's active approval processes the API user can see (<c>process/approvals</c>), by object.</summary>
     Task<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>> GetApprovalProcessesAsync(CancellationToken cancellationToken = default);
 
@@ -1318,6 +1355,13 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
     [JsonSerializable(typeof(ApprovalRequestsDto))]
     [JsonSerializable(typeof(List<ApprovalResultDto>))]
     [JsonSerializable(typeof(GlobalDescribe))]
+    [JsonSerializable(typeof(LayoutsDto))]
+    [JsonSerializable(typeof(LayoutDto))]
+    [JsonSerializable(typeof(List<QuickActionDto>))]
+    [JsonSerializable(typeof(QuickActionDescriptionDto))]
+    [JsonSerializable(typeof(QuickActionRequestDto))]
+    [JsonSerializable(typeof(QuickActionResultDto))]
+    [JsonSerializable(typeof(Dictionary<string, JsonElement>))]
     [JsonSerializable(typeof(GraphRequestDto))]
     [JsonSerializable(typeof(GraphResponseDto))]
     [JsonSerializable(typeof(CompositeRequest))]
