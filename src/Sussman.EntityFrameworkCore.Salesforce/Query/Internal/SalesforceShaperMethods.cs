@@ -18,6 +18,22 @@ public static class SalesforceShaperMethods
     public static readonly MethodInfo MaterializeCollectionMethod = GetMethod(nameof(MaterializeCollection));
     public static readonly MethodInfo DateOnlyToDateTimeMethod = GetMethod(nameof(DateOnlyToDateTime));
     public static readonly MethodInfo SetPolymorphicMethod = GetMethod(nameof(SetPolymorphic));
+    public static readonly MethodInfo WindowMethod = GetMethod(nameof(Window));
+
+    /// <summary>
+    /// The rows of a child subquery that a read of it uses (<c>c.Orders.OrderBy(...).Skip(1).Take(2)</c>, or the element
+    /// <c>ElementAt(n)</c> reads): the subquery has no <c>OFFSET</c>, and may return more rows when it serves other
+    /// reads of the same relationship too.
+    /// </summary>
+    public static IReadOnlyList<ValueBuffer>? Window(IReadOnlyList<ValueBuffer>? rows, int offset, int limit)
+    {
+        if (rows == null || (offset <= 0 && limit >= rows.Count))
+        {
+            return rows;
+        }
+
+        return rows.Skip(Math.Max(offset, 0)).Take(Math.Max(limit, 0)).ToList();
+    }
 
     /// <summary>
     /// Fills a polymorphic lookup property (e.g. <c>Task.What</c>) with the parent that matched the record's parent type

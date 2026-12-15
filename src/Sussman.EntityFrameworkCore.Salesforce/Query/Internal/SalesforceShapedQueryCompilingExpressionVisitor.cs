@@ -92,8 +92,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         {
             var (child, childShaper) = Prune(collection.ChildQuery, collection.ChildShaper);
             projection[collection.ColumnIndex] = projection[collection.ColumnIndex] with { Subquery = child };
-            return new SoqlCollectionShaperExpression(
-                collection.ColumnIndex, childShaper, child, collection.Navigation, collection.ElementType, collection.Type);
+            return collection.Update(collection.ColumnIndex, childShaper, child);
         }).Visit(shaper)!;
         soql = soql.WithProjection(projection, soql.Blocks);
 
@@ -165,13 +164,8 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             for (var i = 0; i < collections.Count; i++)
             {
                 var collection = collections[i];
-                replacements[collection] = new SoqlCollectionShaperExpression(
-                    column,
-                    collections.Count == 1 ? merged : ((BlockExpression)merged).Expressions[i],
-                    child,
-                    collection.Navigation,
-                    collection.ElementType,
-                    collection.Type);
+                replacements[collection] = collection.Update(
+                    column, collections.Count == 1 ? merged : ((BlockExpression)merged).Expressions[i], child);
             }
         }
 
@@ -200,31 +194,18 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         {
             var (first, column) = group.First();
             var subquery = first.Subquery!;
-            var rows = generator.Generate(subquery.WithProjection([], []));
+            var rows = MergedRows(generator, soql, first.Name, group.Select(g => g.Field.Subquery!).ToList());
             merged[column] = (column, 0);
             foreach (var (other, index) in group.Skip(1))
             {
-                var otherRows = generator.Generate(other.Subquery!.WithProjection([], []));
-                if (otherRows != rows)
-                {
-                    // The text compares query parameters by name: their values are only known when the query runs.
-                    var sameButParameters = ParameterPlaceholder().Replace(otherRows, ":p") == ParameterPlaceholder().Replace(rows, ":p");
-                    throw new InvalidOperationException(
-                        $"SOQL can follow the child relationship '{first.Name}' of {soql.ObjectName} only once in a query, and "
-                        + "this one reads it twice with different filters, orderings or limits. "
-                        + (sameButParameters
-                            ? "They differ only in the variables they use, which are compared by name, not value: use one variable for both."
-                            : "Select the children once (e.g. into a list) and compute the other values from them on the client."));
-                }
-
                 var shift = subquery.Projection.Count;
                 subquery = subquery.WithProjection(
-                    [..subquery.Projection, ..other.Subquery.Projection],
+                    [..subquery.Projection, ..other.Subquery!.Projection],
                     [..subquery.Blocks, ..other.Subquery.Blocks.Select(b => b with { Offset = b.Offset + shift })]);
                 merged[index] = (column, shift);
             }
 
-            projection[column] = first with { Subquery = subquery };
+            projection[column] = first with { Subquery = subquery.WithOrderings(rows.Orderings).WithLimit(rows.Limit) };
         }
 
         shaper = new ChildCollectionVisitor(collection =>
@@ -239,8 +220,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 ? collection.ChildShaper
                 : new UsageRemapper(child, Enumerable.Range(0, collection.ChildQuery.Projection.Count).ToDictionary(i => i, i => i + target.Shift))
                     .Visit(collection.ChildShaper)!;
-            return new SoqlCollectionShaperExpression(
-                target.Column, childShaper, child, collection.Navigation, collection.ElementType, collection.Type);
+            return collection.Update(target.Column, childShaper, child);
         }).Visit(shaper)!;
 
         // The other columns of each relationship are dropped, and the shaper's references renumbered.
@@ -251,6 +231,60 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             soql.Blocks.Select(b => b with { Offset = map[b.Offset] }).ToList());
         return (result, new UsageRemapper(result, map).Visit(shaper)!);
     }
+
+    /// <summary>
+    /// The rows that serve every read of a relationship: the same filter, and the order of those that order the
+    /// children (one order: the others take the children in any). The most rows any of them reads (LIMIT), or all when
+    /// one reads all; each read applies its own Skip/Take on the client (see <see cref="SoqlCollectionShaperExpression"/>),
+    /// so <c>c.Orders.OrderBy(o =&gt; o.OrderDate).FirstOrDefault()</c> and <c>c.Orders.Count()</c> are one subquery
+    /// ordered by OrderDate. Reads that filter or order differently are refused.
+    /// </summary>
+    private static (IReadOnlyList<SoqlOrdering> Orderings, Expression? Limit) MergedRows(
+        SalesforceQuerySqlGenerator generator, SoqlExpression soql, string relationship, List<SoqlExpression> subqueries)
+    {
+        string Filter(SoqlExpression subquery) => generator.Generate(subquery.WithProjection([], []).WithOrderings([]).WithLimit(null));
+        string Order(SoqlExpression subquery) => generator.Generate(subquery.WithProjection([], []).WithLimit(null));
+
+        var ordered = subqueries.Where(q => q.Orderings.Count > 0).ToList();
+        var (one, other) = subqueries.Select(Filter).Distinct().Take(2).ToList() is [var a, var b]
+            ? (a, b)
+            : ordered.Select(Order).Distinct().Take(2).ToList() is [var c, var d]
+                ? (c, d)
+                : (null, null);
+        if (one != null)
+        {
+            // The text compares query parameters by name: their values are only known when the query runs.
+            var sameButParameters = ParameterPlaceholder().Replace(one, ":p") == ParameterPlaceholder().Replace(other!, ":p");
+            throw new InvalidOperationException(
+                $"SOQL can follow the child relationship '{relationship}' of {soql.ObjectName} only once in a query, and "
+                + "this one reads it twice with different filters or orderings. "
+                + (sameButParameters
+                    ? "They differ only in the variables they use, which are compared by name, not value: use one variable for both."
+                    : "Select the children once (e.g. into a list) and compute the other values from them on the client."));
+        }
+
+        Expression? limit = null;
+        if (subqueries.All(q => q.Limit != null))
+        {
+            limit = subqueries[0].Limit;
+            foreach (var next in subqueries.Skip(1).Select(q => q.Limit!))
+            {
+                limit = (limit, next) switch
+                {
+                    (ConstantExpression { Value: int x }, ConstantExpression { Value: int y }) => Expression.Constant(Math.Max(x, y)),
+                    var (x, y) when ExpressionEqualityComparer.Instance.Equals(x, y) => x,
+                    var (x, y) => Expression.Call(MathMax, AsInt(x!), AsInt(y))
+                };
+            }
+        }
+
+        return (ordered.Count > 0 ? ordered[0].Orderings : [], limit);
+    }
+
+    private static readonly System.Reflection.MethodInfo MathMax = typeof(Math).GetMethod(nameof(Math.Max), [typeof(int), typeof(int)])!;
+
+    private static Expression AsInt(Expression expression)
+        => expression.Type == typeof(int) ? expression : Expression.Convert(expression, typeof(int));
 
     [System.Text.RegularExpressions.GeneratedRegex(@":[A-Za-z_]\w*")]
     private static partial System.Text.RegularExpressions.Regex ParameterPlaceholder();
@@ -454,10 +488,21 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         }
 
         private Expression ReadRows(SoqlCollectionShaperExpression collection)
-            => Expression.Call(
+        {
+            Expression rows = Expression.Call(
                 SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(typeof(IReadOnlyList<ValueBuffer>)),
                 valueBuffer,
                 Expression.Constant(collection.ColumnIndex));
+
+            // Skip/Take of the children (or the element ElementAt reads), applied to the rows before they're materialized.
+            return collection.ClientOffset == null && collection.ClientLimit == null
+                ? rows
+                : Expression.Call(
+                    SalesforceShaperMethods.WindowMethod,
+                    rows,
+                    collection.ClientOffset is { } offset ? Expression.Convert(offset, typeof(int)) : Expression.Constant(0),
+                    collection.ClientLimit is { } limit ? Expression.Convert(limit, typeof(int)) : Expression.Constant(int.MaxValue));
+        }
 
         private ConstantExpression CompileChild(SoqlCollectionShaperExpression collection)
             => Expression.Constant(compiler.CompileShaper(collection.ChildQuery, collection.ChildShaper).Compile());
