@@ -32,8 +32,8 @@ public static class LiveSettings
     public const string OrgSetupVariable = "SALESFORCE_LIVE_ORG_SETUP";
 
     /// <summary>
-    /// Whether tests may change the org's setup (create a field and a permission set, deploy Apex, toggle Change Data
-    /// Capture): yes unless <c>SALESFORCE_LIVE_ORG_SETUP=0</c>.
+    /// Whether tests may change the org's setup (create a field and a permission set, deploy Apex and an approval
+    /// process, toggle Change Data Capture): yes unless <c>SALESFORCE_LIVE_ORG_SETUP=0</c>.
     /// </summary>
     public static bool OrgSetupEnabled => Enabled && Environment.GetEnvironmentVariable(OrgSetupVariable) != "0";
 
@@ -2166,24 +2166,135 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts.FromListViewAsync("NoSuchView"));
     }
 
-    [LiveFact]
-    public async Task Approvals_fail_clearly_where_no_process_applies()
-    {
-        // The developer org has no approval process: the listing works, and submitting or approving fails as Salesforce says.
-        var created = await CreateAccountAsync("approval");
-        await using var context = CreateContext();
-        var account = await context.Accounts.SingleAsync(a => a.Id == created.Id);
+    /// <summary>The approval process the approval test submits to: on Account, for records named <c>efcore-live-...-approvable...</c>.</summary>
+    private const string LiveApprovalProcess = "EfLive_Approval";
 
-        var processes = await context.Database.GetSalesforceClient().GetApprovalProcessesAsync();
-        output.WriteLine($"approval processes: {string.Join(", ", processes.SelectMany(p => p.Value.Select(v => $"{p.Key}.{v.Name}")))}");
-        if (processes.ContainsKey("Account"))
+    private const string LiveApprovalPackage = $"""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Package xmlns="http://soap.sforce.com/2006/04/metadata">
+            <types><members>Account.{LiveApprovalProcess}</members><name>ApprovalProcess</name></types>
+            <version>62.0</version>
+        </Package>
+        """;
+
+    /// <summary>
+    /// Deploys <see cref="LiveApprovalProcess"/>, active or not. Its entry criteria match only records the approval test
+    /// names for it, and the submitter names the approver (so it doesn't depend on the API user's name).
+    /// </summary>
+    private async Task DeployLiveApprovalProcessAsync(ISalesforceToolingClient tooling, bool active)
+    {
+        var deployment = await tooling.DeployMetadataAsync(new Dictionary<string, string>
         {
-            return;   // an org with Account approvals: not this test's
+            ["package.xml"] = LiveApprovalPackage,
+            [$"approvalProcesses/Account.{LiveApprovalProcess}.approvalProcess"] = $"""
+                <?xml version="1.0" encoding="UTF-8"?>
+                <ApprovalProcess xmlns="http://soap.sforce.com/2006/04/metadata">
+                    <active>{(active ? "true" : "false")}</active>
+                    <allowRecall>true</allowRecall>
+                    <allowedSubmitters><type>owner</type></allowedSubmitters>
+                    <approvalPageFields><field>Name</field><field>Owner</field></approvalPageFields>
+                    <approvalStep>
+                        <allowDelegate>false</allowDelegate>
+                        <assignedApprover><approver><type>adhoc</type></approver><whenMultipleApprovers>FirstResponse</whenMultipleApprovers></assignedApprover>
+                        <label>Live test approval</label>
+                        <name>Live_Test_Approval</name>
+                    </approvalStep>
+                    <description>Used by the Salesforce EF Core provider's live tests.</description>
+                    <enableMobileDeviceAccess>false</enableMobileDeviceAccess>
+                    <entryCriteria>
+                        <criteriaItems><field>Account.Name</field><operation>startsWith</operation><value>{LiveSettings.RecordPrefix}</value></criteriaItems>
+                        <criteriaItems><field>Account.Name</field><operation>contains</operation><value>-approvable</value></criteriaItems>
+                    </entryCriteria>
+                    <finalApprovalRecordLock>false</finalApprovalRecordLock>
+                    <finalRejectionRecordLock>false</finalRejectionRecordLock>
+                    <label>EF Live Approval</label>
+                    <recordEditability>AdminOnly</recordEditability>
+                    <showApprovalHistory>false</showApprovalHistory>
+                </ApprovalProcess>
+                """
+        });
+        Assert.True(deployment.Success, string.Join("; ", deployment.Failures.Select(f => $"{f.FullName}: {f.Problem}")));
+    }
+
+    [LiveOrgSetupFact]
+    public async Task Records_are_submitted_approved_and_rejected()
+    {
+        // Deployed (activated) for this test and deactivated after. It stays in the org: Salesforce doesn't delete an
+        // approval process once records have been submitted to it, even after they were approved or rejected ("You can't
+        // delete this approval process because records were submitted for approval and haven't completed the process").
+        // Deploying it again reactivates it, so reruns start the same way.
+        await using var setup = LiveSettings.CreateServices();
+        var tooling = setup.GetRequiredService<ISalesforceToolingClient>();
+        output.WriteLine($"Deploying the {LiveApprovalProcess} approval process on Account.");
+        await DeployLiveApprovalProcessAsync(tooling, active: true);
+        try
+        {
+            await SubmitApproveAndRejectAsync(await tooling.GetUserIdAsync());
+        }
+        finally
+        {
+            await DeployLiveApprovalProcessAsync(tooling, active: false);
         }
 
-        var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => context.SubmitForApprovalAsync(account, "live test"));
+        var left = await setup.GetRequiredService<ISalesforceClient>().GetApprovalProcessesAsync();
+        Assert.DoesNotContain(left.GetValueOrDefault("Account") ?? [], p => p.Name == "EF Live Approval");
+    }
+
+    private async Task SubmitApproveAndRejectAsync(string me)
+    {
+        await using var context = CreateContext();
+        var client = context.Database.GetSalesforceClient();
+
+        var processes = await client.GetApprovalProcessesAsync();
+        output.WriteLine($"approval processes: {string.Join(", ", processes.SelectMany(p => p.Value.Select(v => $"{p.Key}.{v.Name}")))}");
+        // The listing names a process by its label; submissions take its developer name or Id (not its label).
+        var definitionId = (await client.ExecuteSoqlAsync($"SELECT Id FROM ProcessDefinition WHERE DeveloperName = '{LiveApprovalProcess}'"))
+            .Records.Single().GetProperty("Id").GetString()!;
+        var listed = Assert.Single(processes["Account"], p => definitionId.StartsWith(p.Id, StringComparison.Ordinal));
+        Assert.Equal("EF Live Approval", listed.Name);
+
+        // A record outside every process's criteria: Salesforce refuses it, and there's nothing to approve.
+        var outsideId = (await CreateAccountAsync("approval")).Id;
+        var outside = await context.Accounts.SingleAsync(a => a.Id == outsideId);
+        var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => context.SubmitForApprovalAsync(outside, "live test"));
         Assert.Equal("NO_APPLICABLE_PROCESS", refused.ErrorCode);
-        Assert.Contains("no pending approval", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.ApproveAsync(account))).Message);
+        Assert.Contains("no pending approval", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.ApproveAsync(outside))).Message);
+
+        // Submitted (the submitter names the approver: the API user), then approved.
+        var approvedId = (await CreateAccountAsync("approvable-1")).Id;
+        var approved = await context.Accounts.SingleAsync(a => a.Id == approvedId);
+        var submitted = await context.SubmitForApprovalAsync(approved, "live test", process: LiveApprovalProcess, nextApproverIds: [me]);
+        output.WriteLine($"submitted: {submitted.InstanceStatus} {submitted.InstanceId} -> {string.Join(", ", submitted.ActorIds)}");
+        Assert.Equal("Pending", submitted.InstanceStatus);
+        Assert.Equal(me[..15], Assert.Single(submitted.ActorIds)[..15]);
+        var pending = Assert.Single(await context.GetPendingApprovalsAsync(approved));
+        Assert.Equal(Assert.Single(submitted.NewWorkitemIds), pending.Id);
+
+        var approval = await context.ApproveAsync(approved, "approved by the live test");
+        Assert.Equal("Approved", approval.InstanceStatus);
+        Assert.Empty(await context.GetPendingApprovalsAsync(approved));
+        Assert.Equal("Approved", await InstanceStatusAsync(approved.Id));
+
+        // Another, submitted by the Id the listing gives, and rejected.
+        var rejectedId = (await CreateAccountAsync("approvable-2")).Id;
+        var rejected = await context.Accounts.SingleAsync(a => a.Id == rejectedId);
+        Assert.Equal("Pending", (await context.SubmitForApprovalAsync(rejected, process: listed.Id, nextApproverIds: [me])).InstanceStatus);
+        var rejection = await context.RejectAsync(rejected, "rejected by the live test");
+        Assert.Equal("Rejected", rejection.InstanceStatus);
+        Assert.Equal("Rejected", await InstanceStatusAsync(rejected.Id));
+        Assert.Contains("no pending approval", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.RejectAsync(rejected))).Message);
+
+        // A third, without a named process (the first whose criteria it meets), rejected by its work item.
+        var thirdId = (await CreateAccountAsync("approvable-3")).Id;
+        var third = await context.Accounts.SingleAsync(a => a.Id == thirdId);
+        Assert.Equal("Pending", (await context.SubmitForApprovalAsync(third, nextApproverIds: [me])).InstanceStatus);
+        var workitem = Assert.Single(await context.GetPendingApprovalsAsync(third));
+        Assert.Equal(me[..15], workitem.ActorId?[..15]);
+        Assert.Equal("Rejected", (await context.RejectAsync(third, workitemId: workitem.Id)).InstanceStatus);
+
+        async Task<string?> InstanceStatusAsync(string recordId)
+            => (await client.ExecuteSoqlAsync($"SELECT Status FROM ProcessInstance WHERE TargetObjectId = '{recordId}' ORDER BY CreatedDate DESC LIMIT 1"))
+                .Records.Select(r => r.GetProperty("Status").GetString()).SingleOrDefault();
     }
 
     [LiveFact]

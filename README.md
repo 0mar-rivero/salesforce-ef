@@ -923,7 +923,7 @@ await context.RejectAsync(opportunity, "Too much");
 - **Several approvers:** when a step has several approvers, each has a work item. Pass the one to act on (`workitemId`), from `GetPendingApprovalsAsync(entity)`.
 - **Errors:** a request Salesforce refuses fails with its error (a `SalesforceApiException`, e.g. `NO_APPLICABLE_PROCESS`). A record with nothing pending fails before any request.
 - **After acting:** submitting may lock the record or run field updates. Reload the entity to see them.
-- **On the client:** `GetApprovalProcessesAsync()` lists the active processes by object. `ProcessApprovalsAsync(requests)` sends several requests at once (`SalesforceApprovalRequest`: Submit, Approve, Reject).
+- **On the client:** `GetApprovalProcessesAsync()` lists the active processes by object. Each one's `Name` is its label, which submissions don't accept: pass its developer name or its `Id`. `ProcessApprovalsAsync(requests)` sends several requests at once (`SalesforceApprovalRequest`: Submit, Approve, Reject).
 
 ### Quick actions and page layouts
 
@@ -1437,7 +1437,7 @@ Tests in `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/Live` run against a
 | `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` | Optional: the Account External ID field for the upsert test (default `EfLiveExternalId__c`) |
 | `SALESFORCE_LIVE_ORG_SETUP` | Optional: `0` skips the tests that change the org's setup |
 
-The Run As user needs create/edit/delete permission on Account and Contact, can create files (ContentVersion), and needs the permissions to change setup (Customize Application, Author Apex): the tests set up what they need through the Tooling API. They create the Account field `EfLiveExternalId__c` (External ID) and the permission set `EfCore_Live_Tests` that grants access to it, enable Change Data Capture for Account, turn it on and back off for Contact, deploy and remove an Apex REST class (`EfCoreLiveEcho`), deploy the Platform Event `EfLive_Event__e`, and create the managed subscriptions `EfLive_Managed_10` and `EfLive_Managed_11` on it. The field, the permission set, the Platform Event and Account's Change Data Capture stay, and are reused by later runs; `SALESFORCE_LIVE_ORG_SETUP=0` skips the tests that change setup (the Change Data Capture test then needs it enabled already).
+The Run As user needs create/edit/delete permission on Account and Contact, can create files (ContentVersion), and needs the permissions to change setup (Customize Application, Author Apex): the tests set up what they need through the Tooling API. They create the Account field `EfLiveExternalId__c` (External ID) and the permission set `EfCore_Live_Tests` that grants access to it, enable Change Data Capture for Account, turn it on and back off for Contact, deploy and remove an Apex REST class (`EfCoreLiveEcho`), deploy the Platform Event `EfLive_Event__e`, deploy the Account approval process `EfLive_Approval` (activated for its test and deactivated after; Salesforce can't delete an approval process that records were submitted to, so it stays, inactive), and create the managed subscriptions `EfLive_Managed_10` and `EfLive_Managed_11` on it. The field, the permission set, the Platform Event and Account's Change Data Capture stay, and are reused by later runs; `SALESFORCE_LIVE_ORG_SETUP=0` skips the tests that change setup (the Change Data Capture test then needs it enabled already).
 
 ```powershell
 $env:SALESFORCE_LIVE_TESTS = "1"   # plus the connection variables
