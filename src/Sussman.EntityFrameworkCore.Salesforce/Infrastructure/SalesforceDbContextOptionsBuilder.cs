@@ -60,6 +60,12 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     /// never share entries), by org, API version, user, object and record type. Concurrent reads of the same values make one
     /// request. Picklists change when an admin edits them: clear the cache (<c>SalesforcePicklistCache.Clear()</c>) or
     /// rely on the lifetime. Clients that don't cache (an in-memory org) read the values each time.
+    /// <para>
+    /// The user in the key is the client's <c>UserContext</c> (<c>ISalesforceUserContext</c>: its own token, else its
+    /// username), or the configured user without one. A client passed to <c>UseSalesforce(client)</c> whose
+    /// <c>HttpClient</c> authenticates per user some other way (its own handler) must not cache, or must have a cache per
+    /// user (<c>SalesforceClient.PicklistCache</c>); one built by hand with neither a user context nor a cache set reads each time.
+    /// </para>
     /// </remarks>
     public virtual SalesforceDbContextOptionsBuilder CachePicklists(TimeSpan lifetime)
     {

@@ -108,7 +108,6 @@ public class PicklistCacheTests
         services.GetRequiredService<SalesforcePicklistCache>().Clear();
         await client.GetPicklistValuesAsync("Account", null, TenMinutes);
         Assert.Equal(4, _requests.Count);
-        Assert.Throws<ArgumentOutOfRangeException>(() => client.GetPicklistValuesAsync("Account", null, TimeSpan.Zero).GetAwaiter().GetResult());
     }
 
     [Fact]
@@ -278,16 +277,161 @@ public class PicklistCacheTests
     }
 
     [Fact]
-    public async Task A_client_built_by_hand_has_a_cache_of_its_own()
+    public async Task A_client_built_by_hand_caches_only_with_a_user_context_or_a_cache()
     {
+        // Its own handler may authenticate per user: without a user context, who the requests act as isn't known.
         var handler = new StubHandler(r => Task.FromResult(Respond(r)));
-        var client = new SalesforceClient(new HttpClient(handler) { BaseAddress = new Uri("https://acme.my.salesforce.com/services/data/v67.0/") });
-
+        var uri = new Uri("https://acme.my.salesforce.com/services/data/v67.0/");
+        var client = new SalesforceClient(new HttpClient(handler) { BaseAddress = uri });
         await client.GetPicklistValuesAsync("Account", null, TenMinutes);
         await client.GetPicklistValuesAsync("Account", null, TenMinutes);
+        Assert.Equal(2, _requests.Count);
 
-        Assert.Single(_requests);
-        Assert.Same(client.PicklistCache, client.PicklistCache);
+        // A cache set on it: its requests act as one user.
+        var cache = new SalesforcePicklistCache();
+        var cached = new SalesforceClient(new HttpClient(handler) { BaseAddress = uri }) { PicklistCache = cache };
+        await cached.GetPicklistValuesAsync("Account", null, TenMinutes);
+        await cached.GetPicklistValuesAsync("Account", null, TenMinutes);
+        Assert.Equal(3, _requests.Count);
+        Assert.Same(cache, cached.PicklistCache);
+
+        // A user context: by its user.
+        var withUser = new SalesforceClient(new HttpClient(handler) { BaseAddress = uri }) { UserContext = new SwitchableUser { Username = "ana@example.com" } };
+        await withUser.GetPicklistValuesAsync("Account", null, TenMinutes);
+        await withUser.GetPicklistValuesAsync("Account", null, TenMinutes);
+        Assert.Equal(4, _requests.Count);
+    }
+
+    [Fact]
+    public async Task The_shared_read_acts_as_its_user_on_every_attempt()
+    {
+        // The user's own token; the request's scope ends during the read (the user context then has no user), and the
+        // read is retried.
+        var user = new SwitchableUser { Token = new SalesforceToken("user-token", Id: "https://login.salesforce.com/id/00D/005A") };
+        var authorizations = new List<string?>();
+        var services = new ServiceCollection();
+        services.AddSingleton<ISalesforceUserContext>(user);
+        services.AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://acme.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" };
+                c.Resilience.RetryDelay = TimeSpan.FromMilliseconds(1);
+            })
+            .Services.ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new StubHandler(request =>
+            {
+                if (request.RequestUri!.AbsolutePath == "/services/oauth2/token")
+                {
+                    return Task.FromResult(Respond(request));
+                }
+
+                authorizations.Add(request.Headers.Authorization?.Parameter);
+                if (authorizations.Count == 1)
+                {
+                    user.Token = null;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+                }
+
+                return Task.FromResult(Respond(request));
+            })));
+        await using var provider = services.BuildServiceProvider();
+
+        await provider.GetRequiredService<ISalesforceClient>().GetPicklistValuesAsync("Account", null, TenMinutes);
+
+        Assert.Equal(["user-token", "user-token"], authorizations);
+    }
+
+    [Fact]
+    public async Task Expired_entries_are_swept_at_most_once_an_interval_and_the_cache_is_bounded()
+    {
+        var cache = new SalesforcePicklistCache(_time) { SweepThreshold = 2, MaxEntries = 3, SweepInterval = TimeSpan.FromMinutes(1) };
+        var client = new SalesforceClient(new HttpClient(new StubHandler(r => Task.FromResult(Respond(r))))
+        {
+            BaseAddress = new Uri("https://acme.my.salesforce.com/services/data/v67.0/")
+        }) { PicklistCache = cache };
+
+        await client.GetPicklistValuesAsync("A", null, TimeSpan.FromSeconds(30));
+        await client.GetPicklistValuesAsync("B", null, TimeSpan.FromSeconds(30));
+        await client.GetPicklistValuesAsync("C", null, TenMinutes);
+        Assert.Equal(3, cache.Count);
+
+        // Full: read, not kept.
+        await client.GetPicklistValuesAsync("D", null, TenMinutes);
+        await client.GetPicklistValuesAsync("D", null, TenMinutes);
+        Assert.Equal((3, 5), (cache.Count, _requests.Count));
+
+        // A and B expired, but the last sweep was too recent (the cache's creation).
+        _time.Advance(TimeSpan.FromSeconds(45));
+        await client.GetPicklistValuesAsync("D", null, TenMinutes);
+        Assert.Equal(3, cache.Count);
+
+        // Swept: room for D.
+        _time.Advance(TimeSpan.FromSeconds(30));
+        await client.GetPicklistValuesAsync("D", null, TenMinutes);
+        await client.GetPicklistValuesAsync("D", null, TenMinutes);
+        Assert.Equal((2, 7), (cache.Count, _requests.Count));
+    }
+
+    [Fact]
+    public async Task A_failed_read_nobody_waits_for_is_observed()
+    {
+        var unobserved = new List<Exception>();
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            if (e.Exception.InnerExceptions.Any(x => x is SalesforceApiException))
+            {
+                lock (unobserved)
+                {
+                    unobserved.Add(e.Exception);
+                }
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var client = new SalesforceClient(new HttpClient(new StubHandler(async _ =>
+            {
+                await release.Task;
+                return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("""[{"errorCode":"NOT_FOUND","message":"No"}]""", Encoding.UTF8, "application/json") };
+            }))
+            {
+                BaseAddress = new Uri("https://acme.my.salesforce.com/services/data/v67.0/")
+            }) { PicklistCache = new SalesforcePicklistCache() };
+
+            using var canceled = new CancellationTokenSource();
+            var read = client.GetPicklistValuesAsync("Account", null, TenMinutes, canceled.Token);
+            await canceled.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+            release.SetResult();
+            await Task.Delay(100);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Assert.Empty(unobserved);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+    }
+
+    [Fact]
+    public async Task Invalid_arguments_fault_the_task()
+    {
+        await using var services = BuildServices();
+        var client = services.GetRequiredService<ISalesforceClient>();
+
+        // Not thrown when called: the returned task fails.
+        var blank = client.GetPicklistValuesAsync(" ");
+        var blankCached = client.GetPicklistValuesAsync(" ", null, TenMinutes);
+        var noAge = client.GetPicklistValuesAsync("Account", null, TimeSpan.Zero);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => blank);
+        await Assert.ThrowsAsync<ArgumentException>(() => blankCached);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => noAge);
+        Assert.Empty(_requests);
     }
 
     private sealed class SwitchableUser : ISalesforceUserContext

@@ -10,19 +10,33 @@ namespace Sussman.Salesforce.Rest;
 /// </summary>
 /// <remarks>
 /// Concurrent reads of the same values share one request. A failed read isn't kept. The values are read-only, so they
-/// can be shared between callers.
+/// can be shared between callers. Expired entries are swept at most once a minute; past 10,000 entries, values are read
+/// without being kept until some expire.
 /// </remarks>
 public sealed class SalesforcePicklistCache
 {
-    // Expired entries are swept on a miss once there are more than this many (they're also replaced when read).
-    private const int SweepThreshold = 256;
-
     private readonly ConcurrentDictionary<Key, Entry> _entries = new();
     private readonly TimeProvider _time;
+    private long _lastSweepTicks;
 
     /// <summary>A cache that tells entries' ages with <paramref name="timeProvider"/> (the system clock by default).</summary>
     public SalesforcePicklistCache(TimeProvider? timeProvider = null)
-        => _time = timeProvider ?? TimeProvider.System;
+    {
+        _time = timeProvider ?? TimeProvider.System;
+        _lastSweepTicks = _time.GetUtcNow().UtcTicks;
+    }
+
+    /// <summary>
+    /// The most entries kept (10,000). Past it, new values are read without being kept until expired entries are swept
+    /// (each object and record type is an entry per user, so this bounds memory with many users).
+    /// </summary>
+    internal int MaxEntries { get; init; } = 10_000;
+
+    /// <summary>Expired entries are swept on a miss once there are this many (256), at most once per <see cref="SweepInterval"/>.</summary>
+    internal int SweepThreshold { get; init; } = 256;
+
+    /// <summary>How often expired entries are swept at most (a minute).</summary>
+    internal TimeSpan SweepInterval { get; init; } = TimeSpan.FromMinutes(1);
 
     /// <summary>Forgets every entry: the next reads go to Salesforce (e.g. after an admin edited a picklist).</summary>
     public void Clear() => _entries.Clear();
@@ -50,45 +64,71 @@ public sealed class SalesforcePicklistCache
                 var replacement = new Entry(now, maxAge);
                 if (_entries.TryUpdate(key, replacement, existing))
                 {
-                    return await ReadAsync(key, replacement, read).WaitAsync(cancellationToken).ConfigureAwait(false);
+                    return await StartRead(key, replacement, read).WaitAsync(cancellationToken).ConfigureAwait(false);
                 }
 
                 continue;
             }
 
+            if (_entries.Count >= SweepThreshold)
+            {
+                Sweep(now);
+            }
+
+            // Full of entries that haven't expired: read, without keeping the values.
+            if (_entries.Count >= MaxEntries)
+            {
+                var uncached = read();
+                Observe(uncached);
+                return await uncached.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             var entry = new Entry(now, maxAge);
             if (_entries.TryAdd(key, entry))
             {
-                if (_entries.Count > SweepThreshold)
-                {
-                    Sweep(now);
-                }
-
-                return await ReadAsync(key, entry, read).WaitAsync(cancellationToken).ConfigureAwait(false);
+                return await StartRead(key, entry, read).WaitAsync(cancellationToken).ConfigureAwait(false);
             }
         }
     }
 
-    private async Task<IReadOnlyDictionary<string, SalesforcePicklistField>> ReadAsync(
+    /// <summary>Starts the shared read, which completes the entry (and never faults itself: its callers may be gone).</summary>
+    private Task<IReadOnlyDictionary<string, SalesforcePicklistField>> StartRead(
         Key key, Entry entry, Func<Task<IReadOnlyDictionary<string, SalesforcePicklistField>>> read)
     {
-        try
-        {
-            var values = await read().ConfigureAwait(false);
-            entry.Values.TrySetResult(values);
-        }
-        catch (Exception exception)
-        {
-            // Not kept: the next read asks Salesforce again.
-            _entries.TryRemove(new KeyValuePair<Key, Entry>(key, entry));
-            entry.Values.TrySetException(exception);
-        }
+        _ = ReadAsync();
+        return entry.Values.Task;
 
-        return await entry.Values.Task.ConfigureAwait(false);
+        async Task ReadAsync()
+        {
+            try
+            {
+                entry.Values.TrySetResult(await read().ConfigureAwait(false));
+            }
+            catch (Exception exception)
+            {
+                // Not kept: the next read asks Salesforce again.
+                _entries.TryRemove(new KeyValuePair<Key, Entry>(key, entry));
+                entry.Values.TrySetException(exception);
+                Observe(entry.Values.Task);
+            }
+        }
     }
 
+    /// <summary>Observes a read's failure, so that it isn't an unobserved task exception if every caller gave up waiting.</summary>
+    private static void Observe(Task task)
+        => task.ContinueWith(
+            static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+    /// <summary>Removes expired entries, at most once per <see cref="SweepInterval"/> (a sweep reads every entry).</summary>
     private void Sweep(DateTimeOffset now)
     {
+        var last = Interlocked.Read(ref _lastSweepTicks);
+        if (now.UtcTicks - last < SweepInterval.Ticks || Interlocked.CompareExchange(ref _lastSweepTicks, now.UtcTicks, last) != last)
+        {
+            return;
+        }
+
         foreach (var (key, entry) in _entries)
         {
             if (entry.Values.Task.IsCompleted && now - entry.ReadAt >= entry.Lifetime)
