@@ -1,0 +1,54 @@
+# Development
+
+## Building the Solution
+
+```powershell
+dotnet build salesforce-ef.slnx
+```
+
+## Benchmarks
+
+`benchmarks/Sussman.Salesforce.Benchmarks` (BenchmarkDotNet) measures the provider's and clients' own work with responses served from memory:
+- LINQ queries materialized as tracked entities, untracked entities and projections
+- reading Bulk API query results
+- decoding and encoding Pub/Sub events
+
+```powershell
+dotnet run -c Release --project benchmarks/Sussman.Salesforce.Benchmarks -- --filter '*'
+```
+
+## Running Tests
+
+Tests use a mocked Salesforce client or mocked HTTP handlers; no org is needed.
+
+```powershell
+dotnet test salesforce-ef.slnx
+```
+
+The EF Core specification tests (`Sussman.EntityFrameworkCore.Salesforce.Query.Northwind*`: the Where, Select, aggregate operators, GroupBy and miscellaneous suites) answer queries from the Northwind test data through an in-memory SOQL evaluator (`InMemorySoqlExecutor`), so they check results, not just translation. Many use LINQ that SOQL can't express (the fixture also ignores Northwind's navigations, whose int and composite keys don't fit Salesforce relationships), so they're expected to fail. `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/SpecificationTestBaseline.<framework>.txt` lists them, one baseline per EF Core version (the .NET 10 build runs EF Core 10's suite, the .NET 11 build EF Core 11's).
+
+CI (`.github/workflows/ci.yml`) runs on every push to `master`/`initial` and on pull requests:
+
+- the unit tests, which must all pass:
+
+  ```powershell
+  dotnet test salesforce-ef.slnx --filter "FullyQualifiedName!~Sussman.EntityFrameworkCore.Salesforce.Query."
+  ```
+
+- the specification tests, compared with the baseline by `eng/check-spec-baseline.py`. It fails on a test that newly fails (a regression) and on a baseline test that now passes (so the baseline keeps up with improvements). After a change that makes tests pass, regenerate the baseline with the commands at the top of the baseline file.
+
+## Releasing
+
+The **Release** workflow publishes the packages:
+
+1. Add the version's section to `CHANGELOG.md` (`## 0.1.0-preview.2`), and set `<Version>` in `Directory.Build.props` to it, on `master`.
+2. Push a tag with the version, e.g. `git tag v0.1.0-preview.2 && git push origin v0.1.0-preview.2`. The tag's version (without the `v`) is the packages' version; a version with a suffix (`-preview.2`) is a prerelease.
+3. The workflow builds, runs the unit and specification tests, packs the packages with that version, and pushes them to NuGet.org. Then it creates a GitHub release with the packages and the changelog's section as its notes (or generated notes, without one). Only tags on commits that are on `master` are published.
+
+It publishes with NuGet.org's [trusted publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so there's no API key to store or rotate. GitHub's OIDC token for the run is exchanged for a NuGet.org key valid for an hour. Set it up once:
+
+1. **On NuGet.org** (signed in as the account that will own the packages), open *Trusted Publishing*. Add a policy for GitHub Actions: owner `0mar-rivero`, repository `salesforce-ef`, workflow file `release.yml`, environment `nuget`. The first push creates the `Sussman.*` packages under that account. Reserving the `Sussman` ID prefix is optional (it's requested from NuGet.org); with it, only that account can publish `Sussman.*` IDs.
+2. **On GitHub**, in *Settings → Secrets and variables → Actions → Variables*, add `NUGET_USER`: the NuGet.org profile name. Then in *Settings → Environments*, create `nuget`. Add yourself as a required reviewer, so every publish waits for your approval, and limit it to tags matching `v*`.
+3. **Also on GitHub**, in *Settings → Code security*, enable *Private vulnerability reporting*. `SECURITY.md`, the code of conduct and the issue chooser send private reports there.
+
+Run it by hand (Actions → Release → Run workflow) with a version to build and pack without publishing, e.g. to check a release before tagging it. To publish by hand (e.g. after a failed push), run it on the release's tag with "Publish" ticked. Re-runs skip packages already on NuGet.org and update the existing GitHub release.

@@ -19,7 +19,7 @@ Large saves use sObject Collections (200 records per request), or Bulk API jobs 
 ### Pub/Sub follow-ups
 
 ### Publishing
-A version tag runs the Release workflow, which publishes to NuGet.org with trusted publishing after an approval in the `nuget` environment, and creates the GitHub release (README, Releasing); 0.1.0-preview.1, 0.1.0-preview.2 and 0.1.0-preview.3 went out this way. The live-tests workflow runs weekly, but skips the tests until the `SALESFORCE_DOMAIN_URL`, `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` repository secrets are set (they aren't yet). Possible later: package signing.
+A version tag runs the Release workflow, which publishes to NuGet.org with trusted publishing after an approval in the `nuget` environment, and creates the GitHub release ([Releasing](docs/development.md#releasing)); 0.1.0-preview.1, 0.1.0-preview.2 and 0.1.0-preview.3 went out this way. The live-tests workflow runs weekly, but skips the tests until the `SALESFORCE_DOMAIN_URL`, `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` repository secrets are set (they aren't yet). Possible later: package signing.
 
 ## Follow-ups from the 0.1.0-preview.2 features
 

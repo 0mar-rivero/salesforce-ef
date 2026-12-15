@@ -1,0 +1,32 @@
+# Analyzer: untranslatable LINQ
+
+The provider's package includes an analyzer. It flags LINQ that SOQL can't express where it's written, rather than when the query runs:
+
+| ID | Flags | E.g. |
+|----|-------|------|
+| SFEF101 | Operators SOQL has nothing for: set operations, `Reverse`, `SkipWhile`/`TakeWhile`, `TakeLast`/`SkipLast`, `Append`/`Prepend`, `Zip`, `Aggregate`, `Count`/`Any`/`All` after `Skip`/`Take`, `Contains` on a query other than a top-level one of a field's values or, in a top-level query's filter, one of another object's own field tested for a field of the row, `Cast`, `RightJoin`, `GroupBy` returning groups | `context.Accounts.Union(...)` |
+| SFEF102 | Filters SOQL can't express | two fields compared (also with `Equals`), arithmetic or concatenation, `Length`, `Trim()`/`Substring()`..., `ToLower()`, `Math`, `??` over fields (`?:` only where a branch is one of these) |
+| SFEF103 | `Last` without an order (or after `Skip`/`Take`), `ElementAt` without an order (ordering by a constant isn't one) | `context.Contacts.Last()` |
+
+```csharp
+context.Accounts.Where(a => a.Name == a.Site)      // SFEF102: SOQL compares a field with a value, not with another field
+```
+
+- **What's checked:** queries on a context's `DbSet` (or `Set<T>()`), written on it or held in locals:
+  - `var q = context.Accounts.Where(...); q.Last();`, chains of locals, and updates such as `if (...) q = q.Where(...);` are followed.
+  - A local is followed only when every write to it is known: one assignment of a query (in its declaration or later), plus updates of itself. A local that may hold something else (assigned twice, passed by `ref`/`out`, aliased by a ref local, `??=`, a `foreach` or pattern variable) isn't checked.
+  - `Last`/`ElementAt` on a local an update may order (`if (...) q = q.OrderBy(...)`) aren't flagged.
+  - Queries passed through helper methods (`Active(context.Accounts).Last()`) aren't followed.
+- **Code fix:** *Evaluate on the client (AsEnumerable())* inserts `.AsEnumerable()` before the operator, and the query up to there still runs in Salesforce. It's offered for `Union`, `UnionBy`, `Concat`, `SkipWhile`, `TakeWhile`, `Append`, `Prepend`, `Zip` and `Aggregate` (SFEF101). It's also offered for filters whose message suggests filtering on the client (SFEF102): arithmetic, two fields compared, `Length`, `Trim()`/`Substring()`... Case conversions and `??` get a rewrite in their message instead. The fix is offered only where the code keeps compiling and meaning the same:
+  - The operator must then bind to LINQ to objects, and nothing after it may be a query again (`AsQueryable()`).
+  - The expression must keep its type, so not `var q = ...Where(...)`, nor an async operator such as `ToListAsync()` after it.
+  - It must not be inside another query's lambda.
+  - Every lambda that moves to the client (the filter, and operators after it that would have been translated) must meet these conditions. The fix doesn't check the lambdas of the SFEF101 operator itself, since SOQL has no meaning for them.
+    - It reads no navigation or complex property. Those aren't loaded on the client.
+    - It calls no member of a nullable field. `a.Site.Trim()` throws where SOQL reads null.
+    - It compares or passes on none of the record's text: `==`, `Equals`, `StartsWith`, `ids.Contains(a.Id)`... SOQL compares text case-insensitively, .NET case-sensitively. So the fix isn't offered for, e.g., `a.Name == a.Site`.
+- **Code fix:** *Order the other way instead of Reverse()* rewrites `Reverse()` right after an ordering as the ordering reversed: `OrderBy(a => a.Name).ThenByDescending(a => a.Site).Reverse()` becomes `OrderByDescending(a => a.Name).ThenBy(a => a.Site)`, the same rows in the same order (SOQL sorts nulls first ascending and last descending). It's offered only when `Reverse()` directly follows `OrderBy`/`ThenBy` (not after `Take`, `Where` or `Select`) and the code keeps its type (not `var q = ...Reverse()`, which would become an `IOrderedQueryable`).
+- **Which contexts:** in a project that references no other EF Core provider, every context. A provider is any assembly with a `Use*` extension of `DbContextOptionsBuilder`. Otherwise, only contexts configured with `UseSalesforce` in the project:
+  - In their `OnConfiguring`: reported as you type.
+  - Where they're registered (`AddDbContext<T>(o => o.UseSalesforce(...))` and the like): reported on builds.
+- **Turning it off:** the warnings are ordinary ones: suppress them with `<NoWarn>` or `.editorconfig` where a query is meant to fail.

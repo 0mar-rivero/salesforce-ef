@@ -13,7 +13,7 @@ dotnet test salesforce-ef.slnx --filter "FullyQualifiedName!~Sussman.EntityFrame
 
 The tests need no org. They use mocked HTTP handlers and the in-memory org (`Sussman.EntityFrameworkCore.Salesforce.Testing`). The filter leaves out EF Core's specification tests, which are checked separately (below): many of them use LINQ that SOQL can't express, so they fail by design.
 
-- **Live tests:** tests against a real org are opt-in. See [Live tests](README.md#live-tests) for the environment variables. Use a developer org or a sandbox: the tests create and delete their own records.
+- **Live tests:** tests against a real org are opt-in. See [Live tests](docs/testing.md#live-tests) for the environment variables. Use a developer org or a sandbox: the tests create and delete their own records.
 - **Specification tests:** these run against baselines, `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/SpecificationTestBaseline.<framework>.txt`, one per framework. Each baseline lists the tests expected to fail. CI fails when another test fails (a regression), or when a listed one passes (the baseline must keep the improvement). For each framework:
 
   ```powershell
@@ -34,5 +34,5 @@ Names follow the packages (`Sussman.*`). Extension methods on EF Core, DI and ho
 ## Pull requests
 
 - Describe what changes and why, and how you tested it.
-- Update `README.md` and `CHANGELOG.md` for anything users see.
+- Update the documentation (`README.md`'s quick start, the pages in [`docs/`](docs/README.md)) and `CHANGELOG.md` for anything users see.
 - Never commit credentials, tokens or data from a real org.
