@@ -144,6 +144,23 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 + (SuggestedTypes(field.Type) is { } suggestion ? $"; use {suggestion}." : "; it isn't supported by the provider.")));
         }
 
+        // Text ranges on picklists are evaluated inconsistently (see IsSalesforcePicklist): a string picklist should be marked
+        // so that the provider refuses them. The scaffolder marks the ones it maps to strings.
+        var isPicklist = field.Type == "picklist";
+        if (isPicklist && clrType == typeof(string) && !property.IsSalesforcePicklist())
+        {
+            issues.Add(Warning(entityType, property.Name,
+                $"The field '{field.Name}' is a picklist mapped to a string. Salesforce evaluates text ranges on picklists inconsistently "
+                + "(nulls, negations), so a range comparison such as string.Compare(x, \"M\") < 0 can return the wrong records. Mark the "
+                + "property with IsSalesforcePicklist(), which refuses them (equality and Contains work as usual), or map it to an enum."));
+        }
+        else if (!isPicklist && property.IsSalesforcePicklist())
+        {
+            issues.Add(Warning(entityType, property.Name,
+                $"The property is marked with IsSalesforcePicklist(), but the field '{field.Name}' is of Salesforce type '{field.Type}', "
+                + "not a picklist, so its range comparisons are refused needlessly. Remove the marker."));
+        }
+
         // A blank multi-select picklist reads as a [Flags] enum's 0.
         if (field.Nillable && !property.IsPrimaryKey() && property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) == null
             && !SalesforceMultiSelect.IsFlagsEnum(property.ClrType))

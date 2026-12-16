@@ -438,6 +438,12 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 yield return ".IsSalesforceExternalId()";
             }
 
+            // A picklist as a string: its text ranges, which Salesforce evaluates inconsistently, are refused (an enum's are anyway).
+            if (field.Type == "picklist" && property.Type == "string?")
+            {
+                yield return ".IsSalesforcePicklist()";
+            }
+
             // Changed later, but never set when creating (e.g. Lead.EmailBouncedDate): not sent on inserts.
             if (!field.Createable && field.Updateable)
             {
@@ -955,6 +961,12 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 if (field.Name != (compound.Prefix ?? "\0") + member)
                 {
                     configuration.Add($".HasSalesforceFieldName({CSharpNames.StringLiteral(field.Name)})");
+                }
+
+                // State and country picklists (StateCode, CountryCode): their text ranges are refused.
+                if (field.Type == "picklist")
+                {
+                    configuration.Add(".IsSalesforcePicklist()");
                 }
 
                 if (!field.Createable && !field.Updateable)

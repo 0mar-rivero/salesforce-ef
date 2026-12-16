@@ -21,7 +21,11 @@ public class CrmContext(DbContextOptions<CrmContext> options) : DbContext(option
 
             // Saves fail with DbUpdateConcurrencyException if someone else changed the record meanwhile.
             b.Property(a => a.LastModifiedDate).IsConcurrencyToken();
+
+            // A picklist as a string: its text ranges (string.Compare), which Salesforce evaluates inconsistently, are refused.
+            b.Property(a => a.Industry).IsSalesforcePicklist();
         });
+        modelBuilder.Entity<Opportunity>().Property(o => o.StageName).IsSalesforcePicklist();
     }
 }
 

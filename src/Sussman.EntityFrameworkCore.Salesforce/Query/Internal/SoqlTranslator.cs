@@ -1141,6 +1141,18 @@ public class SoqlTranslator(
             return null;
         }
 
+        // The same for a string marked as a picklist (IsSalesforcePicklist(), which the scaffolder sets): checked in an org,
+        // StartDay < 'M' counts the null rows but StartDay = null AND StartDay < 'M' none, and NOT (CountryCode > 'M')
+        // counts rows that are > 'M'.
+        if (op is "<" or "<=" or ">" or ">=" && new[] { left?.Field, right?.Field }.FirstOrDefault(f => f?.Property?.IsSalesforcePicklist() == true) is { } text)
+        {
+            reportError?.Invoke(
+                $"Salesforce evaluates text ranges (string.Compare, CompareTo) on the picklist '{text.Name}' inconsistently: nulls and negated "
+                + $"ranges don't give the rows a text comparison would. Compare it for equality, or list the values instead, e.g. "
+                + $"new[] {{ \"A\", \"B\" }}.Contains(x.{text.Property!.Name}).");
+            return null;
+        }
+
         if (left?.Field is { Function: "FORMAT" } || right?.Field is { Function: "FORMAT" })
         {
             reportError?.Invoke("EF.Functions.Format (FORMAT) can only be selected: SOQL doesn't filter by formatted values. Compare the field itself.");

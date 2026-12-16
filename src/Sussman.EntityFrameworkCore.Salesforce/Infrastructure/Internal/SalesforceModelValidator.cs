@@ -189,6 +189,17 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
 
         ValidateConcurrencyTokens(entityType);
         ValidateExternalId(entityType);
+
+        // IsSalesforcePicklist() refuses text ranges: it means nothing on a number or a date.
+        if (entityType.GetFlattenedProperties().FirstOrDefault(p => p.IsSalesforcePicklist()
+                && (p.GetTypeMapping().Converter?.ProviderClrType ?? p.ClrType) is var stored
+                && (Nullable.GetUnderlyingType(stored) ?? stored) is var type && type != typeof(string) && !type.IsEnum) is { } picklist)
+        {
+            throw new InvalidOperationException(
+                $"The property '{picklist.DeclaringType.DisplayName()}.{picklist.Name}' is marked with IsSalesforcePicklist(), but it isn't "
+                + "stored as text. Only a string property mapped to a picklist field needs the marker (an enum picklist's ranges are "
+                + "refused anyway): remove it.");
+        }
     }
 
     protected virtual void ValidateExternalId(IEntityType entityType)

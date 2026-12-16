@@ -2,6 +2,13 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
+## Unreleased
+
+- Text range comparisons of picklists mapped to `string` (`string.Compare(a.Industry, "M") < 0`, `CompareTo`) fail translation when the property is marked with the new `IsSalesforcePicklist()` (on `PropertyBuilder` and `ComplexTypePropertyBuilder`), saying to compare for equality or list the values: they were sent as text ranges, which Salesforce evaluates inconsistently for picklists (checked in an org: `StartDay < 'M'` counts the records without a value but `StartDay = null AND StartDay < 'M'` none, and `NOT (CountryCode > 'M')` counts records that are `> 'M'`). Equality, `Contains` of a list and ordering are unchanged. The model can't otherwise tell a `string` is a picklist, so:
+  - the scaffolder (`salesforce-ef`, `dotnet ef dbcontext scaffold`) marks the picklists it maps to strings, an address's picklist members (`StateCode`, `CountryCode`, `GeocodeAccuracy`) included; enums need no marker;
+  - `ValidateSalesforceModelAsync` warns about a `string` property mapped to a picklist without the marker (mark it, or map it to an enum), and about the marker on a field that isn't a picklist. A model that validated without issues may now have these warnings (they don't make `ThrowIfInvalid` throw);
+  - the marker on a property not stored as text (a number, a date) fails model validation.
+
 ## 0.1.0-preview.4
 
 - Three things SOQL can't compute translate, computed from the rows on the client (82 more EF Core specification tests pass on each of net10.0 and net11.0):

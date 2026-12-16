@@ -15,6 +15,7 @@ public static class SalesforceAnnotationNames
     public const string FieldName = Prefix + "FieldName";
     public const string RelationshipName = Prefix + "RelationshipName";
     public const string ExternalId = Prefix + "ExternalId";
+    public const string Picklist = Prefix + "Picklist";
     public const string FieldPrefix = Prefix + "FieldPrefix";
     public const string CompoundField = Prefix + "CompoundField";
     public const string RecordType = Prefix + "RecordType";
