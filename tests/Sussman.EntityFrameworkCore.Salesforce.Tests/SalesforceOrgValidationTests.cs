@@ -40,6 +40,17 @@ public class SalesforceOrgValidationTests
             new SalesforceFieldDescription("Sku__c", "string", ExternalId: true)
         ]));
 
+        Describe(new SalesforceObjectDescription("Lead",
+        [
+            new SalesforceFieldDescription("Id", "id", Nillable: false, Createable: false, Updateable: false),
+            new SalesforceFieldDescription("Company", "string", Nillable: false),
+            new SalesforceFieldDescription("Status", "picklist", Nillable: false),
+            new SalesforceFieldDescription("Rating", "picklist"),
+            new SalesforceFieldDescription("LeadSource", "picklist"),
+            new SalesforceFieldDescription("Industry", "picklist"),
+            new SalesforceFieldDescription("Interests__c", "multipicklist")
+        ]));
+
         _client.DescribeAsync("Nope__c", Arg.Any<CancellationToken>())
             .ThrowsAsync(new SalesforceApiException(HttpStatusCode.NotFound,
                 [new SalesforceError("NOT_FOUND", "The requested resource does not exist")], null));
@@ -93,6 +104,52 @@ public class SalesforceOrgValidationTests
 
         await _client.Received(1).DescribeAsync("Account", Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task Unmarked_string_picklists_and_markers_on_other_fields_are_warnings()
+    {
+        await using var context = new PicklistContext(new DbContextOptionsBuilder<PicklistContext>().UseSalesforce(_client).Options);
+
+        var result = await context.Database.ValidateSalesforceModelAsync();
+        var issues = result.Issues.Select(i => i.ToString()).ToList();
+
+        // Status is a picklist mapped to an unmarked string; Rating is marked, LeadSource is an enum and Industry an enum
+        // stored as text (its ranges are refused already), so they're fine; and the marker on a multi-select picklist mapped
+        // to a string isn't reported (its ranges aren't verified in an org).
+        Assert.False(result.HasErrors);
+        Assert.Equal(2, issues.Count);
+        Assert.Contains(issues, i => i.StartsWith("Warning: Lead.Status:") && i.Contains("picklist mapped to a string")
+                                     && i.Contains("IsSalesforcePicklist()") && i.Contains("enum"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Lead.Company:") && i.Contains("type 'string', not a picklist")
+                                     && i.Contains("Remove the marker"));
+    }
+
+    private class PicklistContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Lead> Leads => Set<Lead>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Lead>(b =>
+            {
+                b.Property(l => l.Company).IsSalesforcePicklist();
+                b.Property(l => l.Rating).IsSalesforcePicklist();
+                b.Property(l => l.Industry).HasConversion<string>();
+                b.Property(l => l.Interests).HasSalesforceFieldName("Interests__c").IsSalesforcePicklist();
+            });
+    }
+
+    private class Lead
+    {
+        public string Id { get; set; } = null!;
+        public string? Company { get; set; }
+        public string? Status { get; set; }
+        public string? Rating { get; set; }
+        public LeadSource? LeadSource { get; set; }
+        public LeadSource? Industry { get; set; }
+        public string? Interests { get; set; }
+    }
+
+    private enum LeadSource { Web, Phone }
 
     private class GoodContext(DbContextOptions options) : DbContext(options)
     {

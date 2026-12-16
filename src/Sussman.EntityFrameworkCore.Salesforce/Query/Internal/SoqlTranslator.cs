@@ -605,6 +605,18 @@ public class SoqlTranslator(
            && Unwrap(property.GetTypeMapping().Converter?.ProviderClrType ?? property.ClrType) is var stored
            && (stored == typeof(string) || stored.IsEnum);
 
+    /// <summary>A property's path from its entity: <c>BillingAddress.CountryCode</c> for a complex type's member.</summary>
+    private static string MemberPath(IReadOnlyProperty property)
+    {
+        var path = property.Name;
+        for (var type = property.DeclaringType; type is IReadOnlyComplexType complex; type = complex.ComplexProperty.DeclaringType)
+        {
+            path = complex.ComplexProperty.Name + "." + path;
+        }
+
+        return path;
+    }
+
     /// <summary>Whether a compared value can be null: a null constant, or a parameter or computed value of a nullable type.</summary>
     private static bool MayBeNullValue(Expression value)
         => value is ConstantExpression constant
@@ -1138,6 +1150,18 @@ public class SoqlTranslator(
             reportError?.Invoke(
                 $"SOQL compares the picklist '{picklist.Name}' as text ('High' < 'Low'), not in the enum's order, and not consistently for nulls: "
                 + $"list the values instead, e.g. new[] {{ {Unwrap(picklist.Property!.ClrType).Name}.A, {Unwrap(picklist.Property.ClrType).Name}.B }}.Contains(x.{picklist.Property.Name}).");
+            return null;
+        }
+
+        // The same for a string marked as a picklist (IsSalesforcePicklist(), which the scaffolder sets): checked in an org,
+        // StartDay < 'M' counts the null rows but StartDay = null AND StartDay < 'M' none, and NOT (CountryCode > 'M')
+        // counts rows that are > 'M'.
+        if (op is "<" or "<=" or ">" or ">=" && new[] { left?.Field, right?.Field }.FirstOrDefault(f => f?.Property?.IsSalesforcePicklist() == true) is { } text)
+        {
+            reportError?.Invoke(
+                $"Salesforce evaluates text ranges (string.Compare, CompareTo) on the picklist '{text.Name}' inconsistently: nulls and negated "
+                + $"ranges don't give the rows a text comparison would. Compare it for equality, or list the values instead, e.g. "
+                + $"new[] {{ \"A\", \"B\" }}.Contains(x.{MemberPath(text.Property!)}).");
             return null;
         }
 

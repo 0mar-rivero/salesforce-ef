@@ -81,6 +81,41 @@ public static class SalesforceModelExtensions
         => (ComplexTypePropertyBuilder<TProperty>)HasSalesforceFieldName((ComplexTypePropertyBuilder)builder, fieldName);
 
     /// <summary>
+    /// Marks a <c>string</c> property as mapped to a picklist field, e.g. <c>Industry</c>.
+    /// Range comparisons on it (<c>string.Compare(a.Industry, "M") &lt; 0</c>) are then refused: Salesforce evaluates
+    /// text ranges on picklists inconsistently (nulls, negations). Equality and <c>Contains</c> on a list of values
+    /// translate as usual. The scaffolder marks the picklists it maps to strings, and
+    /// <c>ValidateSalesforceModelAsync</c> warns about unmarked ones. An enum property needs no marker.
+    /// </summary>
+    public static PropertyBuilder IsSalesforcePicklist(this PropertyBuilder builder)
+    {
+        builder.HasAnnotation(SalesforceAnnotationNames.Picklist, true);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforcePicklist(PropertyBuilder)" />
+    public static PropertyBuilder<TProperty> IsSalesforcePicklist<TProperty>(this PropertyBuilder<TProperty> builder)
+        => (PropertyBuilder<TProperty>)IsSalesforcePicklist((PropertyBuilder)builder);
+
+    /// <summary>
+    /// Marks a complex type's <c>string</c> member as mapped to a picklist field, e.g. an address's <c>CountryCode</c>
+    /// when the org has state and country picklists. See <see cref="IsSalesforcePicklist(PropertyBuilder)"/>.
+    /// </summary>
+    public static ComplexTypePropertyBuilder IsSalesforcePicklist(this ComplexTypePropertyBuilder builder)
+    {
+        builder.HasAnnotation(SalesforceAnnotationNames.Picklist, true);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforcePicklist(ComplexTypePropertyBuilder)" />
+    public static ComplexTypePropertyBuilder<TProperty> IsSalesforcePicklist<TProperty>(this ComplexTypePropertyBuilder<TProperty> builder)
+        => (ComplexTypePropertyBuilder<TProperty>)IsSalesforcePicklist((ComplexTypePropertyBuilder)builder);
+
+    /// <summary>Whether the property is marked with <c>IsSalesforcePicklist()</c>.</summary>
+    public static bool IsSalesforcePicklist(this IReadOnlyProperty property)
+        => property.FindAnnotation(SalesforceAnnotationNames.Picklist)?.Value is true;
+
+    /// <summary>
     /// Marks the property as the Salesforce external Id field used by <c>DbSet.Upsert(...)</c> to match existing
     /// records, e.g. <c>Account_Number__c</c>. The field must be an External ID field in Salesforce.
     /// </summary>

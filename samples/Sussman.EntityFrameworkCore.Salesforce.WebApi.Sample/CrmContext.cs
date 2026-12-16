@@ -9,8 +9,16 @@ public class CrmContext(DbContextOptions<CrmContext> options) : DbContext(option
     public DbSet<Contact> Contacts => Set<Contact>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
-        // Saves fail with DbUpdateConcurrencyException if someone changed the record since it was read (see PUT /accounts).
-        => modelBuilder.Entity<Account>().Property(a => a.LastModifiedDate).IsConcurrencyToken();
+    {
+        modelBuilder.Entity<Account>(b =>
+        {
+            // Saves fail with DbUpdateConcurrencyException if someone changed the record since it was read (see PUT /accounts).
+            b.Property(a => a.LastModifiedDate).IsConcurrencyToken();
+
+            // A picklist as a string: its text ranges (string.Compare), which Salesforce evaluates inconsistently, are refused.
+            b.Property(a => a.Industry).IsSalesforcePicklist();
+        });
+    }
 }
 
 public class Account

@@ -294,7 +294,8 @@ public class SalesforceScaffolderTests
                             c.Ignore("GeocodeAccuracy");
                         });
             """.ReplaceLineEndings(), context);
-        Assert.Contains("c.Property(a => a.GeocodeAccuracy).ValueGeneratedOnAddOrUpdate();", context);
+        // A picklist: its text ranges are refused.
+        Assert.Contains("c.Property(a => a.GeocodeAccuracy).IsSalesforcePicklist().ValueGeneratedOnAddOrUpdate();", context);
         Assert.Contains("c.Property(a => a.Street).HasSalesforceFieldName(\"Home_Address__Street__s\");", context);
         Assert.Contains("c.Property(a => a.City).HasSalesforceFieldName(\"Home_Address__City__s\");", context);
 
@@ -681,6 +682,10 @@ public class SalesforceScaffolderTests
         Assert.Contains("b.Property(e => e.ExternalKey).HasSalesforceFieldName(\"External_Key__c\").IsSalesforceExternalId();", context);
         Assert.Contains("b.Property(e => e.Score).HasSalesforceFieldName(\"Score__c\").ValueGeneratedOnAddOrUpdate();", context);
         Assert.Contains("b.Property(e => e.IsDeleted).ValueGeneratedOnAddOrUpdate();", context);
+
+        // Picklists as strings are marked, so that their text ranges (which Salesforce evaluates inconsistently) are refused.
+        Assert.Contains("b.Property(e => e.Type).IsSalesforcePicklist();", context);
+        Assert.Contains("b.Property(e => e.Status).IsSalesforcePicklist();", context);
         Assert.Contains("b.Property(e => e.LegacyCode).HasSalesforceFieldName(\"Legacy_Code__c\").Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);", context);
         Assert.Contains("b.HasOne(e => e.Parent).WithMany(p => p.Children).HasForeignKey(e => e.ParentId);", context);
         Assert.Contains("b.Navigation(e => e.Children).HasSalesforceRelationshipName(\"Children__r\");", context);
@@ -731,6 +736,10 @@ public class SalesforceScaffolderTests
                             NotStarted,
                         """.ReplaceLineEndings(), task);
         Assert.Contains("    Completed,", task);
+
+        // An enum's ranges are refused anyway: no marker.
+        var context = (await ScaffoldAsync(enums: true)).Single(f => f.FileName == "CrmContext.cs").Content;
+        Assert.DoesNotContain("b.Property(e => e.Status).IsSalesforcePicklist()", context);
     }
 
     [Fact]

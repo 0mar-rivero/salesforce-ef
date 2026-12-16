@@ -601,6 +601,58 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         public SalesforceGeolocation EfLiveLocation { get; set; } = new();
     }
 
+    [LiveFact]
+    public async Task Validation_finds_standard_picklists_mapped_to_unmarked_strings()
+    {
+        await using var context = new PicklistContext(new DbContextOptionsBuilder<PicklistContext>()
+            .UseSalesforce(LiveSettings.CreateConfig()).LogTo(output.WriteLine, LogLevel.Information).Options);
+
+        var result = await context.Database.ValidateSalesforceModelAsync();
+        output.WriteLine(result.ToString());
+
+        // Industry and Lead.Status are picklists mapped to unmarked strings; Rating is marked; Name isn't a picklist.
+        Assert.False(result.HasErrors, result.ToString());
+        Assert.Contains(result.Issues, i => i is { Severity: SalesforceModelIssueSeverity.Warning, EntityType: "LivePicklistAccount", Member: "Industry" }
+                                            && i.Message.Contains("picklist mapped to a string"));
+        Assert.Contains(result.Issues, i => i is { Severity: SalesforceModelIssueSeverity.Warning, EntityType: "LivePicklistLead", Member: "Status" }
+                                            && i.Message.Contains("IsSalesforcePicklist()"));
+        Assert.DoesNotContain(result.Issues, i => i.Member is "Rating" or "Name");
+
+        // The marked one's text ranges are refused; equality is sent as usual.
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(a => string.Compare(a.Rating, "M") < 0).ToQueryString());
+        _ = await context.Accounts.Where(a => a.Rating == "Hot").Take(1).ToListAsync();
+    }
+
+    private class PicklistContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<LivePicklistAccount> Accounts => Set<LivePicklistAccount>();
+        public DbSet<LivePicklistLead> Leads => Set<LivePicklistLead>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<LivePicklistAccount>(b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.Property(a => a.Rating).IsSalesforcePicklist();
+            });
+            modelBuilder.Entity<LivePicklistLead>().ToSalesforceObject("Lead");
+        }
+    }
+
+    private class LivePicklistAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public string? Industry { get; set; }
+        public string? Rating { get; set; }
+    }
+
+    private class LivePicklistLead
+    {
+        public string Id { get; set; } = null!;
+        public string? Status { get; set; }
+    }
+
     private class UpsertContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<LiveUpsertAccount> Accounts => Set<LiveUpsertAccount>();

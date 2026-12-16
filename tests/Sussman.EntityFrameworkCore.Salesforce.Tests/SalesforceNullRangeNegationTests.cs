@@ -350,6 +350,90 @@ public class SalesforceNullRangeNegationTests
     }
 
     [Fact]
+    public void Text_ranges_of_string_picklists_fail_saying_to_compare_for_equality()
+    {
+        // Checked in an org: StartDay < 'M' counts the null rows but StartDay = null AND StartDay < 'M' none, and
+        // NOT (CountryCode > 'M') counts rows that are > 'M'.
+        using var context = CreateContext();
+        var error = Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(c => string.Compare(c.LeadSource, "M") < 0).ToList());
+        Assert.Contains("picklist 'LeadSource'", error.Message);
+        Assert.Contains("equality", error.Message);
+        Assert.Contains(".Contains(x.LeadSource)", error.Message);
+        Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(c => c.LeadSource!.CompareTo("M") >= 0).ToList());
+        Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(c => 0 > string.Compare(c.LeadSource, "M")).ToList());
+
+        // Equality, IN and ordering are unaffected, as are unmarked strings.
+        Assert.EndsWith("WHERE (LeadSource = 'Web')", context.Contacts.Where(c => c.LeadSource == "Web").ToQueryString());
+        Assert.EndsWith("WHERE LeadSource IN ('Web', 'Phone')",
+            context.Contacts.Where(c => new[] { "Web", "Phone" }.Contains(c.LeadSource)).ToQueryString());
+        Assert.EndsWith("ORDER BY LeadSource ASC", context.Contacts.OrderBy(c => c.LeadSource).ToQueryString());
+        Assert.EndsWith("WHERE (Department < 'M')", context.Contacts.Where(c => string.Compare(c.Department, "M") < 0).ToQueryString());
+    }
+
+    [Fact]
+    public void The_picklist_marker_on_a_property_not_stored_as_text_fails()
+    {
+        using var context = new MarkedNumberContext(new DbContextOptionsBuilder<MarkedNumberContext>().UseSalesforceInMemory(_org).Options);
+        var error = Assert.Throws<InvalidOperationException>(() => context.Model);
+        Assert.Contains("'Contact.Rank'", error.Message);
+        Assert.Contains("IsSalesforcePicklist()", error.Message);
+    }
+
+    [Fact]
+    public void A_marked_complex_member_s_range_names_its_path_and_a_marked_enum_is_allowed()
+    {
+        using var context = new MarkedAddressContext(new DbContextOptionsBuilder<MarkedAddressContext>().UseSalesforceInMemory(_org).Options);
+        var error = Assert.Throws<InvalidOperationException>(
+            () => context.Places.Where(p => string.Compare(p.BillingAddress.CountryCode, "M") > 0).ToList());
+        Assert.Contains("picklist 'BillingCountryCode'", error.Message);
+        Assert.Contains(".Contains(x.BillingAddress.CountryCode)", error.Message);
+
+        // The marker on an enum is redundant (its ranges are refused anyway), not an error.
+        Assert.EndsWith("WHERE (Level = 'High')", context.Places.Where(p => p.Level == Level.High).ToQueryString());
+    }
+
+    private class MarkedAddressContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Place> Places => Set<Place>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Place>(b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.Property(p => p.Level).IsSalesforcePicklist();
+                b.ComplexProperty(p => p.BillingAddress, c =>
+                {
+                    c.HasSalesforceFieldPrefix("Billing");
+                    c.Property(a => a.CountryCode).IsSalesforcePicklist();
+                });
+            });
+    }
+
+    private class Place
+    {
+        public string Id { get; set; } = null!;
+        public Level? Level { get; set; }
+        public PlaceAddress BillingAddress { get; set; } = new();
+    }
+
+    private class PlaceAddress
+    {
+        public string? City { get; set; }
+        public string? CountryCode { get; set; }
+    }
+
+    private class MarkedNumberContext(DbContextOptions options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Contact>(b =>
+            {
+                b.ToSalesforceObject("Contact");
+                b.Property(c => c.Rank).IsSalesforcePicklist();
+                b.Ignore(c => c.Account);
+            });
+    }
+
+    [Fact]
     public async Task Ranges_with_a_variable_that_is_null_are_false_and_their_negation_true()
     {
         foreach (var min in new int?[] { null, 5 })
@@ -451,6 +535,7 @@ public class SalesforceNullRangeNegationTests
                 b.Property(c => c.Score).HasSalesforceFieldName("Score__c");
                 b.Property(c => c.LastActivity).HasSalesforceFieldName("LastActivity__c");
                 b.Property(c => c.Tier).HasSalesforceFieldName("Tier__c").HasConversion<int?>();
+                b.Property(c => c.LeadSource).IsSalesforcePicklist();
                 b.HasOne(c => c.Account).WithMany(a => a.Contacts).HasForeignKey(c => c.AccountId);
             });
             modelBuilder.Entity<Store>(b =>
@@ -484,6 +569,7 @@ public class SalesforceNullRangeNegationTests
         public bool DoNotCall { get; set; }
         public Level? Level { get; set; }
         public Level? Tier { get; set; }
+        public string? LeadSource { get; set; }
     }
 
     private class Store
