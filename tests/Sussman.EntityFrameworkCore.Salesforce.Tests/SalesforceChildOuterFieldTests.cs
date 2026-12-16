@@ -331,6 +331,15 @@ public class SalesforceChildOuterFieldTests
         var error = Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(a => a.Contacts.Any(c => c.MasterAccountId == a.Id)).ToList());
 
         Assert.Contains("The subquery of Contact is Account's children by AccountId (its relationship), and also compares MasterAccountId with the enclosing Account row's Id", error.Message);
+
+        // What the message suggests: the other lookup in a condition of its own, a second semi-join.
+        var soql = context.Accounts
+            .Where(a => a.Contacts.Any(c => c.LastName == "Smith") && context.Contacts.Any(c => c.MasterAccountId == a.Id))
+            .Select(a => a.Id)
+            .ToQueryString();
+        Assert.Equal(
+            "SELECT Id FROM Account WHERE Id IN (SELECT AccountId FROM Contact WHERE (LastName = 'Smith')) AND Id IN (SELECT MasterAccountId FROM Contact)",
+            soql);
     }
 
     [Fact]
@@ -346,6 +355,7 @@ public class SalesforceChildOuterFieldTests
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
+        public DbSet<Contact> Contacts => Set<Contact>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
