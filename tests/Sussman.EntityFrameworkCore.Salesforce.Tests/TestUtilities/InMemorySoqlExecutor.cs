@@ -148,6 +148,7 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
                 SoqlIn @in => In(Value(@in.Field, row, group), @in.Values.Select(v => SalesforceQuerySqlGenerator.ResolveValue(v, parameters))),
                 SoqlInParameter inParameter => In(Value(inParameter.Field, row, group), SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters)),
                 SoqlSemiJoin semiJoin => SemiJoin(semiJoin, row) != semiJoin.Negated,
+                SoqlSumComparison sum => Test(SalesforceQuerySqlGenerator.ExpandSum(sum, parameters), row, group),
                 _ => throw new NotSupportedException($"In-memory evaluation of '{node.GetType().Name}' is not supported.")
             };
 

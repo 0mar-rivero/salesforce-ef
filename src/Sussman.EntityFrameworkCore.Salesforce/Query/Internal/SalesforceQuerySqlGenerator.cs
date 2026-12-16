@@ -656,6 +656,7 @@ public class SalesforceQuerySqlGenerator
             SoqlInLiterals literals => GenerateIn(literals.Field, literals.Literals),
             SoqlIncludes includes => GenerateIncludes(includes, parameterValues),
             SoqlPolymorphicComparison polymorphic => GeneratePredicate(ExpandPolymorphic(polymorphic, parameterValues), parameterValues),
+            SoqlSumComparison sum => GeneratePredicate(ExpandSum(sum, parameterValues), parameterValues),
             SoqlSemiJoin semiJoin =>
                 $"{semiJoin.Field.Expression} {(semiJoin.Negated ? "NOT IN" : "IN")} ({Generate(semiJoin.Subquery, parameterValues)})",
             _ => throw new NotSupportedException($"SOQL generation for '{node.GetType().Name}' is not supported.")
@@ -682,6 +683,63 @@ public class SalesforceQuerySqlGenerator
             _ => new SoqlBool(false)
         };
     }
+
+    /// <summary>
+    /// <c>SUM(field) op value</c> with a group whose values are all null (a null SUM, checked in an org) read as 0, as
+    /// LINQ's <c>Sum</c>: when the comparison holds for 0, <c>op value OR SUM(field) = null</c> (Salesforce's <c>!=</c> has
+    /// the null groups already); otherwise <c>!= 0</c> leaves them out, and <c>=</c> and ranges don't match them. Compared
+    /// with null, as LINQ's lifted comparisons: <c>!=</c> always holds, the others never, written over the SUM itself (a
+    /// HAVING can only test aggregates and grouped fields). Without parameter values (<c>ToQueryString</c>), a parameter
+    /// is assumed to be neither null nor 0, and the comparison is written as is.
+    /// </summary>
+    public static SoqlNode ExpandSum(SoqlSumComparison node, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        var comparison = node.Negated ? node.Comparison with { Operator = Opposite(node.Comparison.Operator) } : node.Comparison;
+        var sum = (SoqlField)comparison.Left;
+        var value = (SoqlValue)comparison.Right;
+        if (parameterValues == null && value.Value is not ConstantExpression)
+        {
+            return comparison;
+        }
+
+        var isNull = new SoqlBinary("=", sum, new SoqlValue(System.Linq.Expressions.Expression.Constant(null), null));
+        var isNotNull = isNull with { Operator = "!=" };
+        if (ResolveValue(value, parameterValues) is not { } resolved)
+        {
+            // Sum != null holds, and so does the negation of the others.
+            var holds = (node.Comparison.Operator == "!=") != node.Negated;
+            return new SoqlBinary(holds ? "OR" : "AND", isNull, isNotNull);
+        }
+
+        var number = Convert.ToDouble(resolved, CultureInfo.InvariantCulture);
+        var holdsForZero = comparison.Operator switch
+        {
+            "=" => 0 == number,
+            "!=" => 0 != number,
+            "<" => 0 < number,
+            "<=" => 0 <= number,
+            ">" => 0 > number,
+            ">=" => 0 >= number,
+            _ => throw new NotSupportedException(comparison.Operator)
+        };
+
+        return comparison.Operator == "!="
+            ? holdsForZero ? comparison : new SoqlBinary("AND", comparison, isNotNull)
+            : holdsForZero ? new SoqlBinary("OR", comparison, isNull) : comparison;
+    }
+
+    /// <summary>The comparison that holds exactly when <paramref name="op"/> doesn't, for values that aren't null.</summary>
+    private static string Opposite(string op)
+        => op switch
+        {
+            "=" => "!=",
+            "!=" => "=",
+            "<" => ">=",
+            "<=" => ">",
+            ">" => "<=",
+            ">=" => "<",
+            _ => throw new ArgumentOutOfRangeException(nameof(op), op, null)
+        };
 
     /// <summary>
     /// <c>Type = T AND field op value</c>, or <c>Type != T OR field op value</c> when a null field satisfies the comparison

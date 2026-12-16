@@ -191,6 +191,115 @@ public class SalesforceNullRangeNegationTests
             (await query.ToListAsync()).Order());
     }
 
+    /// <summary>
+    /// The groups' keys a HAVING over <c>SUM(Rank__c)</c> keeps: the groups of 001B and 001C have only null ranks, whose
+    /// Sum is 0 in LINQ and null in Salesforce.
+    /// </summary>
+    private async Task AssertGroups(string evaluator, Expression<Func<IGrouping<string?, Contact>, bool>> predicate, string having)
+    {
+        await using var context = CreateContext(evaluator);
+        var query = context.Contacts.GroupBy(c => c.AccountId).Where(predicate).Select(g => g.Key);
+        var soql = query.ToQueryString();
+        Assert.True(soql.Contains($"HAVING {having}"), soql);
+        Assert.Equal(
+            ContactRows.GroupBy(c => c.AccountId).Where(predicate.Compile()).Select(g => g.Key).Order(),
+            (await query.ToListAsync()).Order());
+    }
+
+    [Theory]
+    [MemberData(nameof(Evaluators))]
+    public async Task Sums_of_groups_of_nulls_are_compared_as_0(string evaluator)
+    {
+        await AssertGroups(evaluator, g => g.Sum(c => c.Rank) < 5, "((SUM(Rank__c) < 5) OR (SUM(Rank__c) = null))");
+        await AssertGroups(evaluator, g => g.Sum(c => c.Rank) > 5, "(SUM(Rank__c) > 5)");
+        await AssertGroups(evaluator, g => 5 > g.Sum(c => c.Rank), "((SUM(Rank__c) < 5) OR (SUM(Rank__c) = null))");
+        await AssertGroups(evaluator, g => g.Sum(c => c.Rank) >= -1, "((SUM(Rank__c) >= -1) OR (SUM(Rank__c) = null))");
+        await AssertGroups(evaluator, g => g.Sum(c => c.Rank) == 0, "((SUM(Rank__c) = 0) OR (SUM(Rank__c) = null))");
+        await AssertGroups(evaluator, g => g.Sum(c => c.Rank) == 3, "(SUM(Rank__c) = 3)");
+        // Salesforce's != has the null groups (checked in an org): left out for 0, which their Sum is.
+        await AssertGroups(evaluator, g => g.Sum(c => c.Rank) != 0, "((SUM(Rank__c) != 0) AND (SUM(Rank__c) != null))");
+        await AssertGroups(evaluator, g => g.Sum(c => c.Rank) != 3, "(SUM(Rank__c) != 3)");
+        // LINQ's Sum is never null.
+        await AssertGroups(evaluator, g => g.Sum(c => c.Rank) == null, "((SUM(Rank__c) = null) AND (SUM(Rank__c) != null))");
+        await AssertGroups(evaluator, g => g.Sum(c => c.Rank) != null, "((SUM(Rank__c) = null) OR (SUM(Rank__c) != null))");
+    }
+
+    [Theory]
+    [MemberData(nameof(Evaluators))]
+    public async Task Negated_comparisons_of_sums_turn_the_comparison_around(string evaluator)
+    {
+        await AssertGroups(evaluator, g => !(g.Sum(c => c.Rank) < 5), "(SUM(Rank__c) >= 5)");
+        await AssertGroups(evaluator, g => !(g.Sum(c => c.Rank) > 5), "((SUM(Rank__c) <= 5) OR (SUM(Rank__c) = null))");
+        await AssertGroups(evaluator, g => !(g.Sum(c => c.Rank) == 0), "((SUM(Rank__c) != 0) AND (SUM(Rank__c) != null))");
+        await AssertGroups(evaluator, g => !(g.Sum(c => c.Rank) > 5 && g.Count() > 1),
+            "(((SUM(Rank__c) <= 5) OR (SUM(Rank__c) = null)) OR (NOT (COUNT(Id) > 1)))");
+        await AssertGroups(evaluator, g => g.Count() > 1 ? g.Sum(c => c.Rank) > 5 : g.Sum(c => c.Rank) < 1,
+            "(((COUNT(Id) > 1) AND (SUM(Rank__c) > 5)) OR ((NOT (COUNT(Id) > 1)) AND ((SUM(Rank__c) < 1) OR (SUM(Rank__c) = null))))");
+    }
+
+    [Theory]
+    [MemberData(nameof(Evaluators))]
+    public async Task Sums_compared_with_variables_match_the_groups_of_nulls_when_0_does(string evaluator)
+    {
+        foreach (var max in new int?[] { 5, 0, -1, null })
+        {
+            await using var context = CreateContext(evaluator);
+            Assert.Equal(
+                ContactRows.GroupBy(c => c.AccountId).Where(g => g.Sum(c => c.Rank) < max).Select(g => g.Key).Order(),
+                (await context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Sum(c => c.Rank) < max).Select(g => g.Key).ToListAsync()).Order());
+            Assert.Equal(
+                ContactRows.GroupBy(c => c.AccountId).Where(g => !(g.Sum(c => c.Rank) <= max)).Select(g => g.Key).Order(),
+                (await context.Contacts.GroupBy(c => c.AccountId).Where(g => !(g.Sum(c => c.Rank) <= max)).Select(g => g.Key).ToListAsync()).Order());
+            Assert.Equal(
+                ContactRows.GroupBy(c => c.AccountId).Where(g => g.Sum(c => c.Rank) != max).Select(g => g.Key).Order(),
+                (await context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Sum(c => c.Rank) != max).Select(g => g.Key).ToListAsync()).Order());
+        }
+    }
+
+    [Fact]
+    public async Task Sums_compared_with_variables_are_sent_with_the_null_groups_when_0_matches()
+    {
+        var executed = new List<string>();
+        var client = Substitute.For<ISalesforceClient>();
+        client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            executed.Add(call.Arg<string>());
+            return new SalesforceQueryResult(0, true, null, []);
+        });
+        await using var context = new NullContext(new DbContextOptionsBuilder<NullContext>().UseSalesforce(client).Options);
+        foreach (var max in new int?[] { 5, -1, null })
+        {
+            await context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Sum(c => c.Rank) < max).Select(g => g.Key).ToListAsync();
+        }
+
+        foreach (var max in new int?[] { 5, 0, null })
+        {
+            await context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Sum(c => c.Rank) != max).Select(g => g.Key).ToListAsync();
+        }
+
+        Assert.Equal(
+        [
+            "SELECT AccountId g0, SUM(Rank__c) a1 FROM Contact GROUP BY AccountId HAVING ((SUM(Rank__c) < 5) OR (SUM(Rank__c) = null))",
+            "SELECT AccountId g0, SUM(Rank__c) a1 FROM Contact GROUP BY AccountId HAVING (SUM(Rank__c) < -1)",
+            "SELECT AccountId g0, SUM(Rank__c) a1 FROM Contact GROUP BY AccountId HAVING ((SUM(Rank__c) = null) AND (SUM(Rank__c) != null))",
+            "SELECT AccountId g0, SUM(Rank__c) a1 FROM Contact GROUP BY AccountId HAVING (SUM(Rank__c) != 5)",
+            "SELECT AccountId g0, SUM(Rank__c) a1 FROM Contact GROUP BY AccountId HAVING ((SUM(Rank__c) != 0) AND (SUM(Rank__c) != null))",
+            "SELECT AccountId g0, SUM(Rank__c) a1 FROM Contact GROUP BY AccountId HAVING ((SUM(Rank__c) = null) OR (SUM(Rank__c) != null))"
+        ], executed);
+    }
+
+    [Theory]
+    [MemberData(nameof(Evaluators))]
+    public async Task Projected_sums_of_groups_of_nulls_are_0(string evaluator)
+    {
+        await using var context = CreateContext(evaluator);
+        var sums = await context.Contacts.GroupBy(c => c.AccountId).Select(g => new { g.Key, Sum = g.Sum(c => c.Rank), Max = g.Max(c => c.Rank) }).ToListAsync();
+        Assert.Equal(
+            ContactRows.GroupBy(c => c.AccountId).Select(g => (g.Key, g.Sum(c => c.Rank), g.Max(c => c.Rank))).OrderBy(g => g.Key),
+            sums.Select(g => (g.Key, g.Sum, g.Max)).OrderBy(g => g.Key));
+        Assert.Equal(0, sums.Single(g => g.Key == "001B").Sum);
+    }
+
     [Fact]
     public async Task Boolean_conditionals_over_nullable_ranges_keep_the_nulls_in_the_else_branch()
     {

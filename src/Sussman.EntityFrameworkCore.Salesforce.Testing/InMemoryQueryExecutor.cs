@@ -211,6 +211,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 SoqlIncludes includes => Includes(includes, Value(includes.Field, soql, row, group) as string),
                 SoqlSemiJoin semiJoin => SemiJoin(semiJoin, soql, row) != semiJoin.Negated,
                 SoqlPolymorphicComparison polymorphic => Polymorphic(polymorphic, soql, row, group),
+                SoqlSumComparison sum => Test(SalesforceQuerySqlGenerator.ExpandSum(sum, parameters), soql, row, group),
                 _ => throw new NotSupportedException($"The in-memory org can't evaluate the condition '{node.GetType().Name}'.")
             };
 
