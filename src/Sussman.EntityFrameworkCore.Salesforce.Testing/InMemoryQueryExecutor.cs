@@ -211,9 +211,18 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 SoqlIncludes includes => Includes(includes, Value(includes.Field, soql, row, group) as string),
                 SoqlSemiJoin semiJoin => SemiJoin(semiJoin, soql, row) != semiJoin.Negated,
                 SoqlPolymorphicComparison polymorphic => Polymorphic(polymorphic, soql, row, group),
-                SoqlSumComparison sum => Test(SalesforceQuerySqlGenerator.ExpandSum(sum, parameters), soql, row, group),
+                SoqlSumComparison sum => SumComparison(sum, Value((SoqlField)sum.Comparison.Left, soql, row, group)),
                 _ => throw new NotSupportedException($"The in-memory org can't evaluate the condition '{node.GetType().Name}'.")
             };
+
+        // LINQ's Sum, as the provider writes the comparison (checked in an org): a group of nulls (a null SUM) is 0, and a
+        // comparison with null is false (true for !=); Negated is the opposite.
+        private bool SumComparison(SoqlSumComparison node, object? sum)
+        {
+            var value = Operand(node.Comparison.Right);
+            var holds = value == null ? node.Comparison.Operator == "!=" : Compare(node.Comparison.Operator, sum ?? 0m, value, false) == true;
+            return holds != node.Negated;
+        }
 
         private object? Operand(SoqlNode node)
             => node switch

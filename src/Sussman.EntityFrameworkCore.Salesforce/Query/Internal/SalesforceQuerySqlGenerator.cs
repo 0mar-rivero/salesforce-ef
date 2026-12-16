@@ -70,15 +70,26 @@ public class SalesforceQuerySqlGenerator
             builder.Append(" GROUP BY ").Append(soql.GroupByModifier == null ? fields : $"{soql.GroupByModifier}({fields})");
         }
 
-        if (soql.Having != null)
+        // A HAVING that always holds is left out; one that never does counts the group's records below 0 (checked in an
+        // org: no group).
+        switch (soql.Having == null ? null : DecideHaving(soql.Having, parameterValues))
         {
-            builder.Append(" HAVING ").Append(GeneratePredicate(soql.Having, parameterValues));
+            case null or SoqlBool { Value: true }:
+                break;
+            case SoqlBool:
+                builder.Append(" HAVING COUNT(")
+                    .Append(soql.EntityType.FindPrimaryKey()?.Properties[0].GetSalesforceFieldName() ?? "Id")
+                    .Append(") < 0");
+                break;
+            case var having:
+                builder.Append(" HAVING ").Append(GeneratePredicate(having, parameterValues));
+                break;
         }
 
         if (soql.Orderings.Count > 0)
         {
             builder.Append(" ORDER BY ")
-                .AppendJoin(", ", soql.Orderings.Select(o => $"{FieldText(o.Field, parameterValues)} {(o.IsAscending ? "ASC" : "DESC")}"));
+                .AppendJoin(", ", soql.Orderings.Select(o => $"{FieldText(o.Field, parameterValues)} {(o.IsAscending ? "ASC" : "DESC")}{SumNulls(o)}"));
         }
 
         if (soql.Limit != null)
@@ -93,6 +104,13 @@ public class SalesforceQuerySqlGenerator
 
         return builder.ToString();
     }
+
+    /// <summary>
+    /// Salesforce sorts a null SUM (of a group whose values are all null) first both ways (checked in an org), where LINQ's
+    /// Sum is 0: it's put first ascending and last descending, where 0 is unless a sum is negative.
+    /// </summary>
+    internal static string SumNulls(SoqlOrdering ordering)
+        => ordering.Field is { IsAggregate: true, Function: "SUM" } ? ordering.IsAscending ? " NULLS FIRST" : " NULLS LAST" : "";
 
     /// <summary>
     /// A SOSL search: <c>FIND {terms} IN ALL FIELDS RETURNING Object(fields WHERE ... ORDER BY ... LIMIT n OFFSET m)</c>.
@@ -687,28 +705,33 @@ public class SalesforceQuerySqlGenerator
     /// <summary>
     /// <c>SUM(field) op value</c> with a group whose values are all null (a null SUM, checked in an org) read as 0, as
     /// LINQ's <c>Sum</c>: when the comparison holds for 0, <c>op value OR SUM(field) = null</c> (Salesforce's <c>!=</c> has
-    /// the null groups already); otherwise <c>!= 0</c> leaves them out, and <c>=</c> and ranges don't match them. Compared
-    /// with null, as LINQ's lifted comparisons: <c>!=</c> always holds, the others never, written over the SUM itself (a
-    /// HAVING can only test aggregates and grouped fields). Without parameter values (<c>ToQueryString</c>), a parameter
-    /// is assumed to be neither null nor 0, and the comparison is written as is.
+    /// the null groups already); otherwise <c>!= 0</c> leaves them out, and <c>=</c> and ranges don't match them. A
+    /// currency literal holds for 0 as its amount does. Compared with null, as LINQ's lifted comparisons: <c>!=</c> always
+    /// holds, the others never (a constant condition). Without parameter values (<c>ToQueryString</c>), a parameter is
+    /// assumed to be neither null nor 0, and the comparison is written as is.
     /// </summary>
-    public static SoqlNode ExpandSum(SoqlSumComparison node, IReadOnlyDictionary<string, object?>? parameterValues)
+    internal static SoqlNode ExpandSum(SoqlSumComparison node, IReadOnlyDictionary<string, object?>? parameterValues)
     {
         var comparison = node.Negated ? node.Comparison with { Operator = Opposite(node.Comparison.Operator) } : node.Comparison;
         var sum = (SoqlField)comparison.Left;
-        var value = (SoqlValue)comparison.Right;
-        if (parameterValues == null && value.Value is not ConstantExpression)
+        var compared = comparison.Right switch
+        {
+            SoqlValue value => value.Value,
+            SoqlCurrencyLiteral currency => currency.Amount,
+            var other => throw new NotSupportedException($"SOQL generation for a SUM compared with '{other.GetType().Name}' is not supported.")
+        };
+        if (parameterValues == null && compared is not ConstantExpression)
         {
             return comparison;
         }
 
-        var isNull = new SoqlBinary("=", sum, new SoqlValue(System.Linq.Expressions.Expression.Constant(null), null));
-        var isNotNull = isNull with { Operator = "!=" };
-        if (ResolveValue(value, parameterValues) is not { } resolved)
+        var resolved = comparison.Right is SoqlValue soqlValue ? ResolveValue(soqlValue, parameterValues) : ResolveRawValue(compared, parameterValues);
+        if (resolved == null)
         {
-            // Sum != null holds, and so does the negation of the others.
-            var holds = (node.Comparison.Operator == "!=") != node.Negated;
-            return new SoqlBinary(holds ? "OR" : "AND", isNull, isNotNull);
+            // A currency literal of no amount is refused as it's written.
+            return comparison.Right is SoqlCurrencyLiteral
+                ? comparison
+                : new SoqlBool((node.Comparison.Operator == "!=") != node.Negated);
         }
 
         var number = Convert.ToDouble(resolved, CultureInfo.InvariantCulture);
@@ -723,10 +746,37 @@ public class SalesforceQuerySqlGenerator
             _ => throw new NotSupportedException(comparison.Operator)
         };
 
+        var isNull = new SoqlBinary("=", sum, new SoqlValue(System.Linq.Expressions.Expression.Constant(null), null));
         return comparison.Operator == "!="
-            ? holdsForZero ? comparison : new SoqlBinary("AND", comparison, isNotNull)
+            ? holdsForZero ? comparison : new SoqlBinary("AND", comparison, isNull with { Operator = "!=" })
             : holdsForZero ? new SoqlBinary("OR", comparison, isNull) : comparison;
     }
+
+    /// <summary>
+    /// A HAVING condition with what's known when the query runs decided (conditions of parameters, a SUM's comparison,
+    /// ranges with a null value), and constant parts folded away, so a constant condition is only ever the whole of it:
+    /// HAVING can't hold the <c>Id</c> test a constant is written as elsewhere (checked in an org: "HAVING expression must
+    /// be grouped or aggregated"). Folding keeps Salesforce's three-valued logic (unknown AND false is false, unknown OR
+    /// true true).
+    /// </summary>
+    private static SoqlNode DecideHaving(SoqlNode node, IReadOnlyDictionary<string, object?>? parameterValues)
+        => node switch
+        {
+            SoqlBoolParameter p when parameterValues != null => new SoqlBool(ResolveRawValue(p.Parameter, parameterValues) is true),
+            SoqlBoolValue v when parameterValues != null => new SoqlBool(ResolveRawValue(v.Value, parameterValues) is true),
+            SoqlSumComparison sum => ExpandSum(sum, parameterValues),
+            SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field, Right: SoqlValue value } range
+                when (parameterValues != null || value.Value is ConstantExpression) && ResolveValue(value, parameterValues) == null
+                => NullRange(range.Operator, field),
+            SoqlBinary { Operator: "AND" or "OR" } logical => (DecideHaving(logical.Left, parameterValues), DecideHaving(logical.Right, parameterValues)) switch
+            {
+                (SoqlBool l, var r) => l.Value == (logical.Operator == "AND") ? r : l,
+                (var l, SoqlBool r) => r.Value == (logical.Operator == "AND") ? l : r,
+                var (l, r) => logical with { Left = l, Right = r }
+            },
+            SoqlNot not => DecideHaving(not.Operand, parameterValues) is var operand && operand is SoqlBool b ? new SoqlBool(!b.Value) : new SoqlNot(operand),
+            _ => node
+        };
 
     /// <summary>The comparison that holds exactly when <paramref name="op"/> doesn't, for values that aren't null.</summary>
     private static string Opposite(string op)

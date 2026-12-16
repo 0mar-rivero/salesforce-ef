@@ -1618,7 +1618,7 @@ public class SoqlTranslator(
     private SoqlNode? PolymorphicComparison(SoqlField field, SoqlBinary comparison, SoqlNode value)
     {
         // g.Sum(o => o.Amount) < 5: a group of nulls sums to 0 in LINQ, and to null in Salesforce.
-        if (field is { IsAggregate: true, Function: "SUM" } && value is SoqlValue)
+        if (field is { IsAggregate: true, Function: "SUM" } && value is SoqlValue or SoqlCurrencyLiteral)
         {
             return new SoqlSumComparison(comparison);
         }

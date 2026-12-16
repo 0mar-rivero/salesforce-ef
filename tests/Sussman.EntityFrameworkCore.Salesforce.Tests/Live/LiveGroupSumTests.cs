@@ -69,6 +69,19 @@ public class LiveGroupSumTests(ITestOutputHelper output)
             Assert.Equal(["nulls", "neg", "zero", "three", "ten"], (await Read("ORDER BY SUM(Amount)")).Select(r => r.Group));
             Assert.Equal(["nulls", "ten", "three", "zero", "neg"], (await Read("ORDER BY SUM(Amount) DESC")).Select(r => r.Group));
 
+            // A constant HAVING: Id can't be tested there, a count can; a range with null is refused.
+            Assert.Equal("", await Groups("COUNT(Id) < 0"));
+            Assert.Equal("neg,nulls,ten,three,zero", await Groups("COUNT(Id) > 0"));
+            foreach (var (having, error) in new[] { ("(Id = null)", "MALFORMED_QUERY"), ("MAX(Amount) > null", "INVALID_QUERY_FILTER_OPERATOR") })
+            {
+                var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => Read("HAVING " + having));
+                Assert.Equal(error, exception.ErrorCode);
+            }
+
+            // NULLS FIRST / LAST place them in a grouped query.
+            Assert.Equal(["nulls", "neg", "zero", "three", "ten"], (await Read("ORDER BY SUM(Amount) ASC NULLS FIRST")).Select(r => r.Group));
+            Assert.Equal(["ten", "three", "zero", "neg", "nulls"], (await Read("ORDER BY SUM(Amount) DESC NULLS LAST")).Select(r => r.Group));
+
             await using var context = new OpportunityContext(new DbContextOptionsBuilder<OpportunityContext>()
                 .UseSalesforce(LiveSettings.CreateConfig())
                 .LogTo(output.WriteLine, LogLevel.Information)
@@ -94,6 +107,19 @@ public class LiveGroupSumTests(ITestOutputHelper output)
             await Check(g => g.Sum(o => o.Amount) != zero);
             await Check(g => g.Sum(o => o.Amount) < none);
             await Check(g => !(g.Sum(o => o.Amount) <= none));
+
+            await Check(g => (g.Sum(o => o.Amount) ?? 0) == null);
+            await Check(g => g.Max(o => o.Amount) > none);
+            await Check(g => !(g.Max(o => o.Amount) > none));
+
+            // Without negative sums or a sum of 0 (which a null group's 0 would tie with), ordered as in LINQ.
+            var positive = rows.Where(o => !o.Name.EndsWith("-neg") && !o.Name.EndsWith("-zero")).ToList();
+            var (neg, zeroName) = (prefix + "neg", prefix + "zero");
+            var query = context.Opportunities.Where(o => o.Name.StartsWith(prefix) && o.Name != neg && o.Name != zeroName).GroupBy(o => o.Name);
+            Assert.Equal(positive.GroupBy(o => o.Name).OrderBy(g => g.Sum(o => o.Amount)).Select(g => g.Key),
+                await query.OrderBy(g => g.Sum(o => o.Amount)).Select(g => g.Key).ToListAsync());
+            Assert.Equal(positive.GroupBy(o => o.Name).OrderByDescending(g => g.Sum(o => o.Amount)).Select(g => g.Key),
+                await query.OrderByDescending(g => g.Sum(o => o.Amount)).Select(g => g.Key).ToListAsync());
 
             var sums = await context.Opportunities.Where(o => o.Name.StartsWith(prefix)).GroupBy(o => o.Name)
                 .Select(g => new { g.Key, Total = g.Sum(o => o.Amount) }).ToListAsync();
