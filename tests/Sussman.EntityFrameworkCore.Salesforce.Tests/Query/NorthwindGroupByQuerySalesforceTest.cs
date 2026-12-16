@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.TestModels.Northwind;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 using Xunit;
 #if !NET11_0_OR_GREATER
@@ -16,4 +17,26 @@ public class NorthwindGroupByQuerySalesforceTest : NorthwindGroupByQueryTestBase
     {
         Fixture.TestSqlLoggerFactory.SetTestOutputHelper(testOutputHelper);
     }
+
+    // EF Core's relational providers can't return groups after Where or OrderBy of them; this provider groups the rows on
+    // the client (as for a final GroupBy) and filters and orders the groups there.
+    public override Task GroupBy_Where_with_grouping_result(bool async)
+        => AssertQuery(
+            async,
+            ss => from c in ss.Set<Customer>()
+                  group c by c.City into e
+                  where e.Key.StartsWith("S")
+                  select e,
+            elementSorter: e => e.Key,
+            elementAsserter: (e, a) => AssertGrouping(e, a));
+
+    public override Task GroupBy_OrderBy_with_grouping_result(bool async)
+        => AssertQuery(
+            async,
+            ss => from c in ss.Set<Customer>()
+                  group c by c.City into e
+                  orderby e.Key
+                  select e,
+            elementAsserter: (e, a) => AssertGrouping(e, a),
+            assertOrder: true);
 }

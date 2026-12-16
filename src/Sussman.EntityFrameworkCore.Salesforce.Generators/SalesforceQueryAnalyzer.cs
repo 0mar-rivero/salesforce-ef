@@ -511,6 +511,13 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             }
 
             var before = chain.Take(start).ToList();
+
+            // A page of groups (GroupBy without a Select): taken from the groups made on the client, and anything after it too.
+            if (before.LastIndexOf("GroupBy") > before.LastIndexOf("Select"))
+            {
+                return true;
+            }
+
             var projected = before.Contains("Select");
             var values = before.Contains("GroupBy") || before.Select((n, i) => n == "Distinct" && before.Take(i).Contains("Select")).Any(d => d);
             var index = start + 1;
@@ -540,7 +547,61 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            return !(condition && values);
+            // A page of distinct values or groups has no Ids: its condition is evaluated on the client, for whole numbers,
+            // dates, date/times, checkboxes and null checks.
+            return !(condition && values) || ClientEvaluable(count);
+        }
+
+        /// <summary>
+        /// Whether a condition over a page of distinct values or groups is one the provider evaluates on the client: only
+        /// comparisons of whole numbers, dates, date/times and checkboxes (with values of their type) and null checks,
+        /// combined with &amp;&amp;, || and !, as SoqlClientFilter evaluates them. Not text, picklists (enums), fractional numbers
+        /// or calls.
+        /// </summary>
+        private static bool ClientEvaluable(IInvocationOperation count)
+        {
+            if (count.TargetMethod.Name is "Contains" or "ContainsAsync")
+            {
+                return count.TargetMethod is { IsGenericMethod: true } contains && IsClientComparable(contains.TypeArguments[0]);
+            }
+
+            if (count.Arguments.Length < 2
+                || count.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is not { } condition)
+            {
+                return false;
+            }
+
+            var body = condition.Body.Operations.OfType<IReturnOperation>().FirstOrDefault()?.ReturnedValue;
+            if (body == null || body.DescendantsAndSelf().Any(o => o is IInvocationOperation))
+            {
+                return false;
+            }
+
+            return body.DescendantsAndSelf().All(o => o switch
+            {
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr or BinaryOperatorKind.And or BinaryOperatorKind.Or } => true,
+                IBinaryOperation binary => IsNull(binary.LeftOperand) || IsNull(binary.RightOperand)
+                    || (IsClientComparable(Unwrap(binary.LeftOperand).Type) && IsClientComparable(Unwrap(binary.RightOperand).Type)),
+                // A checkbox tested as it is (w => w).
+                IParameterReferenceOperation or IPropertyReferenceOperation when o.Parent is IReturnOperation or IUnaryOperation or IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr }
+                    => o.Type?.SpecialType == SpecialType.System_Boolean,
+                _ => true
+            });
+
+            static bool IsNull(IOperation operand) => Unwrap(operand) is ILiteralOperation { ConstantValue: { HasValue: true, Value: null } };
+        }
+
+        private static bool IsClientComparable(ITypeSymbol? type)
+        {
+            if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+            {
+                type = nullable.TypeArguments[0];
+            }
+
+            return type?.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Int16
+                       or SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_UInt16 or SpecialType.System_UInt32
+                       or SpecialType.System_DateTime
+                   || type?.ToDisplayString() is "System.DateOnly" or "System.DateTimeOffset";
         }
 
         /// <summary>Whether a count takes a condition (<c>Count(a =&gt; ...)</c>, <c>All</c>), not only a cancellation token.</summary>
@@ -1402,8 +1463,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
         /// <summary>
         /// Whether a GroupBy's groups reach the client as such: materialized or enumerated, through operators that keep them
-        /// groups. <paramref name="composed"/>: through one that isn't only a tag or a tracking option (Where, OrderBy, Take, ...),
-        /// or into one that takes a group (First, Single): a query's final GroupBy is grouped on the client, but not then.
+        /// groups. <paramref name="composed"/>: through Distinct, which the client doesn't apply to groups: a query's final
+        /// GroupBy is grouped on the client, and Where, OrderBy, Skip, Take, First and Single applied there.
         /// </summary>
         private static bool GroupsReturned(IOperation groupBy, out bool composed)
         {
@@ -1422,8 +1483,6 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     case IArgumentOperation { Parent: IInvocationOperation consumer } argument when argument == consumer.Arguments.FirstOrDefault():
                         if (Materializing.Contains(consumer.TargetMethod.Name))
                         {
-                            composed |= consumer.TargetMethod.Name.StartsWith("First", System.StringComparison.Ordinal)
-                                        || consumer.TargetMethod.Name.StartsWith("Single", System.StringComparison.Ordinal);
                             return true;
                         }
 
@@ -1432,7 +1491,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                             return false;
                         }
 
-                        composed |= consumer.TargetMethod.Name is not ("AsNoTracking" or "AsTracking" or "TagWith");
+                        composed |= consumer.TargetMethod.Name == "Distinct";
 
                         current = consumer;
                         continue;

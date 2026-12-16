@@ -27,7 +27,64 @@ public class SalesforceQueryTranslationPreprocessor(
     /// tag before EF Core's navigation expansion would reject it. The provider then selects the parent with TYPEOF.
     /// </summary>
     public override Expression Process(Expression query)
-        => base.Process(new CountOrderingRemover().Visit(new PolymorphicIncludeRewriter().Visit(query)));
+    {
+        query = new CountOrderingRemover().Visit(new PolymorphicIncludeRewriter().Visit(query));
+
+        // GroupBy(...).Where(g => ...).Take(5): EF Core's navigation expansion rejects operators returning groups after a
+        // GroupBy, so the GroupBy is processed as a final one and they're added back, evaluated over its groups on the
+        // client (see SalesforceClientGroups).
+        if (SplitGroupsTail(query) is var (groupBy, tail))
+        {
+            var processed = base.Process(groupBy);
+            if (groupBy.Type.IsAssignableFrom(processed.Type))
+            {
+                return tail.Aggregate(processed, (source, call) => call.Update(call.Object, [source, ..call.Arguments.Skip(1)]));
+            }
+        }
+
+        return base.Process(query);
+    }
+
+    private static readonly HashSet<string> GroupsOperators =
+    [
+        nameof(Queryable.Where), nameof(Queryable.OrderBy), nameof(Queryable.OrderByDescending), nameof(Queryable.ThenBy),
+        nameof(Queryable.ThenByDescending), nameof(Queryable.Skip), nameof(Queryable.Take)
+    ];
+
+    private static readonly HashSet<string> GroupOperators =
+    [
+        nameof(Queryable.First), nameof(Queryable.FirstOrDefault), nameof(Queryable.Single), nameof(Queryable.SingleOrDefault)
+    ];
+
+    /// <summary>
+    /// A query ending with operators of a GroupBy's groups that return groups (<c>Where</c>, <c>OrderBy</c>, <c>Skip</c>,
+    /// <c>Take</c>, and last <c>First</c> or <c>Single</c>): the GroupBy (of a key and optionally an element selector),
+    /// and the operators, innermost first. Null for anything else.
+    /// </summary>
+    private static (Expression GroupBy, List<MethodCallExpression> Tail)? SplitGroupsTail(Expression query)
+    {
+        var tail = new List<MethodCallExpression>();
+        var current = query;
+        while (current is MethodCallExpression { Method.DeclaringType: var declaringType, Method.Name: var name, Arguments.Count: > 0 } call
+               && declaringType == typeof(Queryable)
+               && (GroupsOperators.Contains(name) || (GroupOperators.Contains(name) && current == query)))
+        {
+            tail.Insert(0, call);
+            current = call.Arguments[0];
+        }
+
+        return tail.Count > 0
+               && current is MethodCallExpression
+               {
+                   Method: { Name: nameof(Queryable.GroupBy), IsGenericMethod: true } groupBy,
+                   Arguments: [_, UnaryExpression { Operand: LambdaExpression }, ..] arguments
+               }
+               && groupBy.DeclaringType == typeof(Queryable)
+               // The key selector and an element selector: not a result selector (2 parameters) or a comparer.
+               && arguments.Skip(2).All(a => a is UnaryExpression { Operand: LambdaExpression { Parameters.Count: 1 } })
+            ? (current, tail)
+            : null;
+    }
 
     /// <summary>
     /// <c>Take(5).OrderBy(o =&gt; o.Date).Count()</c>: an ordering doesn't change how many rows there are (nor whether any

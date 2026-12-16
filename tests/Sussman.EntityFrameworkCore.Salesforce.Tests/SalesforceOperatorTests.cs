@@ -127,8 +127,8 @@ public class SalesforceOperatorTests
 
         // The rows, grouped as they're read (see SalesforceClientOperationTests).
         Assert.DoesNotContain("GROUP BY", context.Opportunities.GroupBy(o => o.StageName).ToQueryString());
-        // Groups filtered before a Select of them that isn't of aggregates: neither SOQL's nor the client's.
-        Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.StageName).Where(g => g.Count() > 1).ToList());
+        // Groups filtered without a Select of aggregates: the rows, grouped and filtered on the client.
+        Assert.DoesNotContain("GROUP BY", context.Opportunities.GroupBy(o => o.StageName).Where(g => g.Count() > 1).ToQueryString());
     }
 
     #endregion

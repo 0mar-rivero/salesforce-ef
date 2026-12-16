@@ -589,6 +589,36 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
 
     /// <summary>For <c>DefaultIfEmpty</c>: the row when there are none (the default, or a constant selected after it).</summary>
     public Expression? DefaultRow { get; init; }
+
+    /// <summary>
+    /// For <c>Count</c>/<c>Any</c>/<c>All</c> with a condition, after <c>Skip</c>/<c>Take</c> of distinct values or groups
+    /// (which have no Ids): the condition, evaluated on the client over the page's rows as Salesforce evaluates it.
+    /// </summary>
+    public Internal.SoqlClientFilter? ClientFilter { get; init; }
+
+    /// <summary>
+    /// For <c>Groups</c>: what's computed from the groups on the client (<c>groups =&gt; groups.Where(...).Take(5)</c>), a
+    /// sequence (of one value for <c>Count</c>, <c>Any</c> or <c>All</c>), or null for the groups themselves.
+    /// </summary>
+    public LambdaExpression? GroupsResult { get; init; }
+}
+
+/// <summary>
+/// Shaper placeholder for the groups of a final <c>GroupBy</c> with operators composed onto them on the client
+/// (<c>GroupBy(a =&gt; a.Industry).Where(g =&gt; g.Count() &gt; 1).Take(5)</c>): the query grouped and its grouping, and
+/// <see cref="Result"/>, LINQ to Objects over the groups (a sequence of this expression's type). Nothing but more of
+/// those operators can be composed onto it.
+/// </summary>
+public sealed class SoqlClientGroupsExpression(ShapedQueryExpression rows, SoqlGroupingExpression grouping, LambdaExpression result) : Expression
+{
+    public ShapedQueryExpression Rows { get; } = rows;
+    public SoqlGroupingExpression Grouping { get; } = grouping;
+    public LambdaExpression Result { get; } = result;
+
+    public override ExpressionType NodeType => ExpressionType.Extension;
+    public override Type Type { get; } = Internal.SalesforceClientGroups.ElementType(result.ReturnType);
+
+    protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
 }
 
 /// <summary>
