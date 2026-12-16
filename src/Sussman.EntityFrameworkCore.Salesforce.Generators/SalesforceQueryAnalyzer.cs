@@ -491,14 +491,15 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         /// </summary>
         private static bool PageTranslates(IInvocationOperation count, bool condition)
         {
-            var chain = new List<string>();
+            var calls = new List<IInvocationOperation>();
             IOperation? current = count.Arguments.Length > 0 ? Unwrap(count.Arguments[0].Value) : null;
             for (; current is IInvocationOperation { Arguments.Length: > 0 } call; current = Unwrap(call.Arguments[0].Value))
             {
-                chain.Add(call.TargetMethod.Name);
+                calls.Add(call);
             }
 
-            chain.Reverse();
+            calls.Reverse();
+            var chain = calls.Select(c => c.TargetMethod.Name).ToList();
             if (chain.Count > 0 && chain[0] is "FromSoql" or "FromSoqlRaw")
             {
                 return false;
@@ -512,10 +513,12 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
             var before = chain.Take(start).ToList();
 
-            // A page of groups (GroupBy without a Select): taken from the groups made on the client, and anything after it too.
-            if (before.LastIndexOf("GroupBy") > before.LastIndexOf("Select"))
+            // A page of groups (GroupBy without a result selector, nor a Select after it): taken from the groups made on the
+            // client, and the condition evaluated there, unless it reads what the rows don't have.
+            var groupBy = before.LastIndexOf("GroupBy");
+            if (groupBy > before.LastIndexOf("Select") && !HasResultSelector(calls[groupBy]))
             {
-                return true;
+                return !condition || GroupsConditionEvaluable(count);
             }
 
             var projected = before.Contains("Select");
@@ -552,11 +555,44 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             return !(condition && values) || ClientEvaluable(count);
         }
 
+        /// <summary>GroupBy(key, (key, rows) => ...): it returns the result selector's values, not groups.</summary>
+        private static bool HasResultSelector(IInvocationOperation groupBy)
+            => groupBy.Arguments.Skip(1).Any(a => a.Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is { Symbol.Parameters.Length: 2 });
+
+        /// <summary>
+        /// Whether a condition over groups can be evaluated over the rows read, as the provider does on the client: it doesn't
+        /// read another query, a function only translated to SOQL (EF.Functions, the provider's), or a navigation of the
+        /// elements (an entity or collection reached from one, not loaded with the rows).
+        /// </summary>
+        private static bool GroupsConditionEvaluable(IInvocationOperation count)
+        {
+            if (count.Arguments.Length < 2
+                || count.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is not { } condition)
+            {
+                return true;
+            }
+
+            return !condition.Body.DescendantsAndSelf().Any(o => o switch
+            {
+                IInvocationOperation invocation => IsQueryOperator(invocation.TargetMethod)
+                                                   || invocation.TargetMethod.ContainingNamespace?.ToDisplayString() is { } ns
+                                                   && (ns.StartsWith("Microsoft.EntityFrameworkCore", System.StringComparison.Ordinal)
+                                                       || ns.StartsWith("Sussman.", System.StringComparison.Ordinal)),
+                IPropertyReferenceOperation property => property.Instance?.Type is not INamedTypeSymbol { Name: "IGrouping" }
+                                                        && property.Instance is not null
+                                                        && !IsScalar(property.Type)
+                                                        && property.Type.TypeKind == TypeKind.Class
+                                                        && property.Instance.Type?.IsAnonymousType != true,
+                _ => false
+            });
+        }
+
         /// <summary>
         /// Whether a condition over a page of distinct values or groups is one the provider evaluates on the client: only
-        /// comparisons of whole numbers, dates, date/times and checkboxes (with values of their type) and null checks,
-        /// combined with &amp;&amp;, || and !, as SoqlClientFilter evaluates them. Not text, picklists (enums), fractional numbers
-        /// or calls.
+        /// comparisons (==, !=, &lt;, &lt;=, &gt;, &gt;=) of whole numbers, dates, date/times and checkboxes with values of their
+        /// type, and null checks, combined with &amp;&amp;, || and !, as SoqlClientFilter evaluates them, of the page's fields:
+        /// the selected values or the groups' keys, not aggregates (<c>Select(g =&gt; new { g.Key, Count = g.Count() })</c>)
+        /// or computed values. Not text, picklists (enums), fractional numbers, ?:, ?? or arithmetic.
         /// </summary>
         private static bool ClientEvaluable(IInvocationOperation count)
         {
@@ -566,29 +602,98 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             }
 
             if (count.Arguments.Length < 2
-                || count.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is not { } condition)
+                || count.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is not { Symbol.Parameters.Length: 1 } condition
+                || condition.Body.Operations.OfType<IReturnOperation>().FirstOrDefault()?.ReturnedValue is not { } body)
             {
                 return false;
             }
 
-            var body = condition.Body.Operations.OfType<IReturnOperation>().FirstOrDefault()?.ReturnedValue;
-            if (body == null || body.DescendantsAndSelf().Any(o => o is IInvocationOperation))
+            var parameter = condition.Symbol.Parameters[0];
+            var fields = PageFields(count);
+            return Condition(body);
+
+            bool Condition(IOperation operation)
+                => Unwrap(operation) switch
+                {
+                    IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr or BinaryOperatorKind.And or BinaryOperatorKind.Or } logical
+                        => logical.Type?.SpecialType == SpecialType.System_Boolean && Condition(logical.LeftOperand) && Condition(logical.RightOperand),
+                    IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } not => Condition(not.Operand),
+                    IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan
+                        or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual } comparison
+                        => (IsField(comparison.LeftOperand) && (IsNull(comparison.RightOperand) || IsValue(comparison.RightOperand))
+                               || IsField(comparison.RightOperand) && (IsNull(comparison.LeftOperand) || IsValue(comparison.LeftOperand)))
+                           && (IsNull(comparison.LeftOperand) || IsNull(comparison.RightOperand)
+                               || IsClientComparable(Unwrap(comparison.LeftOperand).Type) && IsClientComparable(Unwrap(comparison.RightOperand).Type)),
+                    ILiteralOperation { Type.SpecialType: SpecialType.System_Boolean } => true,
+                    // A checkbox tested as it is (w => w).
+                    var other => other.Type?.SpecialType == SpecialType.System_Boolean && IsField(other)
+                };
+
+            // The page's own value, or a member of it that's a field (not an aggregate or computed in the Select).
+            bool IsField(IOperation operation)
             {
-                return false;
+                var path = new List<string>();
+                var current = Unwrap(operation);
+                while (current is IPropertyReferenceOperation { Instance: { } instance } property)
+                {
+                    path.Insert(0, property.Property.Name);
+                    current = Unwrap(instance);
+                }
+
+                return current is IParameterReferenceOperation reference
+                       && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter)
+                       && (fields == null || (path.Count > 0 && fields.Contains(path[0])));
             }
 
-            return body.DescendantsAndSelf().All(o => o switch
-            {
-                IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr or BinaryOperatorKind.And or BinaryOperatorKind.Or } => true,
-                IBinaryOperation binary => IsNull(binary.LeftOperand) || IsNull(binary.RightOperand)
-                    || (IsClientComparable(Unwrap(binary.LeftOperand).Type) && IsClientComparable(Unwrap(binary.RightOperand).Type)),
-                // A checkbox tested as it is (w => w).
-                IParameterReferenceOperation or IPropertyReferenceOperation when o.Parent is IReturnOperation or IUnaryOperation or IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr }
-                    => o.Type?.SpecialType == SpecialType.System_Boolean,
-                _ => true
-            });
+            // A value of the query, not of the row: a literal, a variable, a member of one.
+            bool IsValue(IOperation operation)
+                => !operation.DescendantsAndSelf().Any(o => o is IParameterReferenceOperation or IInvocationOperation or IConditionalOperation or ICoalesceOperation
+                       or IBinaryOperation or IAnonymousFunctionOperation);
 
             static bool IsNull(IOperation operand) => Unwrap(operand) is ILiteralOperation { ConstantValue: { HasValue: true, Value: null } };
+        }
+
+        /// <summary>
+        /// The members of the page's rows that are fields, when its last Select makes an object
+        /// (<c>new { g.Key, Count = g.Count() }</c>: <c>Key</c>); empty when it selects a computed value; null when it selects
+        /// a field (or the key) itself, or there's no Select (the row and its members are fields).
+        /// </summary>
+        private static HashSet<string>? PageFields(IInvocationOperation count)
+        {
+            for (var current = count.Arguments.Length > 0 ? Unwrap(count.Arguments[0].Value) : null;
+                 current is IInvocationOperation { Arguments.Length: > 0 } call;
+                 current = Unwrap(call.Arguments[0].Value))
+            {
+                if (call.TargetMethod.Name != "Select" || call.Arguments.Length < 2
+                    || call.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is not { } selector
+                    || selector.Body.Operations.OfType<IReturnOperation>().FirstOrDefault()?.ReturnedValue is not { } selected)
+                {
+                    continue;
+                }
+
+                if (Unwrap(selected) is IAnonymousObjectCreationOperation created)
+                {
+                    return new HashSet<string>(created.Initializers.OfType<ISimpleAssignmentOperation>()
+                        .Where(a => a.Target is IPropertyReferenceOperation && IsPath(a.Value))
+                        .Select(a => ((IPropertyReferenceOperation)a.Target).Property.Name));
+                }
+
+                return IsPath(selected) ? null : [];
+            }
+
+            return null;
+
+            // A field (or the key) read as it is: members of the row, not a call (g.Count()) or a computation.
+            static bool IsPath(IOperation value)
+            {
+                var current = Unwrap(value);
+                while (current is IPropertyReferenceOperation { Instance: { } instance })
+                {
+                    current = Unwrap(instance);
+                }
+
+                return current is IParameterReferenceOperation;
+            }
         }
 
         private static bool IsClientComparable(ITypeSymbol? type)

@@ -286,8 +286,33 @@ public class SalesforceClientOperationTests
         Assert.Equal(["Acme", "Beta", "Epsilon"], Assert.Single(tech).OrderBy(n => n));
         Assert.Equal(1, context.Accounts.GroupBy(a => a.Industry).Count(g => g.Any(a => a.Name == "EPSILON")));
 
+        // Query options after or among the operators (EF Core's navigation expansion rejected them there).
+        await using (var options = CreateContext())
+        {
+            Assert.Equal("Tech", Assert.Single(await options.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() > 1).AsNoTracking().ToListAsync()).Key);
+            Assert.Empty(options.ChangeTracker.Entries());
+            Assert.Equal(["Tech"], options.Accounts.GroupBy(a => a.Industry).TagWith("groups").Where(g => g.Count() > 1).AsTracking().IgnoreQueryFilters()
+                .AsEnumerable().Select(g => g.Key));
+            Assert.Equal("Retail", options.Accounts.GroupBy(a => a.Industry).AsNoTracking().OrderBy(g => g.Key).Skip(1).First().Key);
+        }
+
+        // StartsWith, EndsWith and Contains of text: ignoring case, and false for the null key's group (as LIKE).
+        Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key!.StartsWith("te")).AsEnumerable().Select(g => g.Key));
+        Assert.Equal(1, context.Accounts.GroupBy(a => a.Industry).Take(10).Count(g => g.Key!.Contains("ETA")));
+        Assert.Equal(2, context.Accounts.GroupBy(a => a.Industry).Take(10).Count(g => !g.Key!.EndsWith("H")));
+
+        // The reason an operator of the groups can't be applied on the client, rather than that SOQL can't return groups.
+        Assert.Contains("isn't loaded with the rows",
+            Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Any(c => c.Account!.Name == "Acme")).ToList()).Message);
+
         // The query text is the rows'.
         Assert.Equal("SELECT Industry FROM Account", context.Accounts.GroupBy(a => a.Industry).Take(1).Select(g => g.Key).ToQueryString());
+
+        // Text keys ordered ordinally ignoring case, as they're grouped (not by the current culture, which puts '_' first).
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Zeta", ["Industry"] = "_Other" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Eta", ["Industry"] = "agri" });
+        Assert.Equal([null, "agri", "Retail", "Tech", "_Other"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Select(g => g.Key).ToList());
+        Assert.Equal(["_Other", "Tech"], context.Accounts.GroupBy(a => a.Industry).OrderByDescending(g => g.Count() > 0).ThenByDescending(g => g.Key).Take(2).Select(g => g.Key).ToList());
 
         // What the client can't evaluate over the rows read.
         Assert.Contains("isn't loaded with the rows",

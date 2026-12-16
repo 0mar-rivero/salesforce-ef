@@ -172,6 +172,11 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Take(5).Skip(1).Count();", "SFEF101", "Count can't follow them")]
     [InlineData("context.Accounts.Take(5).Select(a => new { a.Name }).Distinct().Count();", "SFEF101", "Count can't follow them")]
     [InlineData("context.Accounts.Select(a => a.Site).Distinct().Take(5).Any(s => s == \"x\");", "SFEF101", "Any can't follow them")]
+    // An aggregate of the groups, ?:, a navigation of the elements, a GroupBy with a result selector (values).
+    [InlineData("context.Accounts.GroupBy(a => a.NumberOfEmployees).Select(g => new { g.Key, Count = g.Count() }).Take(3).Any(g => g.Count > 1);", "SFEF101", "Any can't follow them")]
+    [InlineData("context.Accounts.Select(a => a.NumberOfEmployees).Distinct().Take(5).Any(n => (n > 3 ? 1 : 2) == 1);", "SFEF101", "Any can't follow them")]
+    [InlineData("context.Contacts.GroupBy(c => c.AccountId).Take(2).Any(g => g.Any(c => c.Account!.Name == \"x\"));", "SFEF101", "Any can't follow them")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site, (k, rows) => k).Take(2).Any(k => k == \"x\");", "SFEF101", "Any can't follow them")]
     [InlineData("context.Accounts.Take(5).Where(a => a.Site != null).Select(a => a.Name).Contains(\"x\");", "SFEF101", "Contains can't be translated")]
     [InlineData("context.Accounts.Take(5).GroupBy(a => a.Site).ToList();", "SFEF101", "can't return groups")]
     [InlineData("context.Accounts.Select(a => a.Site).Distinct().GroupBy(s => s).ToList();", "SFEF101", "can't return groups")]
@@ -215,6 +220,9 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Select(a => a.NumberOfEmployees).Distinct().Take(5).Any(n => n > 10 || n < 2);")]
     [InlineData("context.Accounts.Select(a => a.IsPartner).Distinct().Take(5).Count(p => p);")]
     [InlineData("context.Accounts.GroupBy(a => a.Site).Take(2).Count(g => g.Count() > 1);")]
+    [InlineData("context.Accounts.GroupBy(a => a.NumberOfEmployees).Select(g => new { g.Key, Count = g.Count() }).Take(3).Any(g => g.Key > 1);")]
+    [InlineData("context.Accounts.GroupBy(a => new { a.IsPartner, a.NumberOfEmployees }).Select(g => g.Key).Take(3).Any(k => k.IsPartner && k.NumberOfEmployees == 3);")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Where(g => g.Count() > 1).AsNoTracking().ToList();")]
     // A final GroupBy: the rows, grouped on the client.
     [InlineData("context.Accounts.GroupBy(a => a.Site).ToList();")]
     [InlineData("context.Accounts.GroupBy(a => a.Site, a => a.Name).AsNoTracking().ToList();")]

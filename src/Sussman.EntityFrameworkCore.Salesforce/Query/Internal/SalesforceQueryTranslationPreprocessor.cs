@@ -33,9 +33,11 @@ public class SalesforceQueryTranslationPreprocessor(
         // GroupBy(...).Where(g => ...).Take(5): EF Core's navigation expansion rejects operators returning groups after a
         // GroupBy, so the GroupBy is processed as a final one and they're added back, evaluated over its groups on the
         // client (see SalesforceClientGroups).
-        if (SplitGroupsTail(query) is var (groupBy, tail))
+        if (SplitGroupsTail(query) is var (groupBy, tail, options))
         {
-            var processed = base.Process(groupBy);
+            // The query's options (AsNoTracking, TagWith, ...) apply to the whole query wherever they're written: they're
+            // processed with the GroupBy.
+            var processed = base.Process(options.Aggregate(groupBy, (source, call) => call.Update(call.Object, [source, ..call.Arguments.Skip(1)])));
             if (groupBy.Type.IsAssignableFrom(processed.Type))
             {
                 return tail.Aggregate(processed, (source, call) => call.Update(call.Object, [source, ..call.Arguments.Skip(1)]));
@@ -59,17 +61,30 @@ public class SalesforceQueryTranslationPreprocessor(
     /// <summary>
     /// A query ending with operators of a GroupBy's groups that return groups (<c>Where</c>, <c>OrderBy</c>, <c>Skip</c>,
     /// <c>Take</c>, and last <c>First</c> or <c>Single</c>): the GroupBy (of a key and optionally an element selector),
-    /// and the operators, innermost first. Null for anything else.
+    /// the operators, innermost first, and the query options among them (<c>AsNoTracking</c>, <c>TagWith</c>, ...),
+    /// innermost first. Null for anything else.
     /// </summary>
-    private static (Expression GroupBy, List<MethodCallExpression> Tail)? SplitGroupsTail(Expression query)
+    private static (Expression GroupBy, List<MethodCallExpression> Tail, List<MethodCallExpression> Options)? SplitGroupsTail(Expression query)
     {
         var tail = new List<MethodCallExpression>();
+        var options = new List<MethodCallExpression>();
         var current = query;
-        while (current is MethodCallExpression { Method.DeclaringType: var declaringType, Method.Name: var name, Arguments.Count: > 0 } call
-               && declaringType == typeof(Queryable)
-               && (GroupsOperators.Contains(name) || (GroupOperators.Contains(name) && current == query)))
+        while (current is MethodCallExpression { Method: var method, Arguments.Count: > 0 } call)
         {
-            tail.Insert(0, call);
+            if (IsQueryOption(call))
+            {
+                options.Insert(0, call);
+            }
+            else if (method.DeclaringType == typeof(Queryable)
+                     && (GroupsOperators.Contains(method.Name) || (GroupOperators.Contains(method.Name) && tail.Count == 0 && options.Count == 0)))
+            {
+                tail.Insert(0, call);
+            }
+            else
+            {
+                break;
+            }
+
             current = call.Arguments[0];
         }
 
@@ -82,9 +97,21 @@ public class SalesforceQueryTranslationPreprocessor(
                && groupBy.DeclaringType == typeof(Queryable)
                // The key selector and an element selector: not a result selector (2 parameters) or a comparer.
                && arguments.Skip(2).All(a => a is UnaryExpression { Operand: LambdaExpression { Parameters.Count: 1 } })
-            ? (current, tail)
+            ? (current, tail, options)
             : null;
     }
+
+    /// <summary>An option of the whole query, of the sequence it's written on (<c>AsNoTracking()</c>, <c>TagWith("x")</c>).</summary>
+    private static bool IsQueryOption(MethodCallExpression call)
+        => call.Method.DeclaringType == typeof(EntityFrameworkQueryableExtensions)
+           && call.Method is { IsGenericMethod: true, Name: nameof(EntityFrameworkQueryableExtensions.AsNoTracking)
+               or nameof(EntityFrameworkQueryableExtensions.AsNoTrackingWithIdentityResolution)
+               or nameof(EntityFrameworkQueryableExtensions.AsTracking)
+               or nameof(EntityFrameworkQueryableExtensions.TagWith)
+               or nameof(EntityFrameworkQueryableExtensions.TagWithCallSite)
+               or nameof(EntityFrameworkQueryableExtensions.IgnoreQueryFilters)
+               or nameof(EntityFrameworkQueryableExtensions.IgnoreAutoIncludes) }
+           && call.Type == call.Arguments[0].Type;
 
     /// <summary>
     /// <c>Take(5).OrderBy(o =&gt; o.Date).Count()</c>: an ordering doesn't change how many rows there are (nor whether any

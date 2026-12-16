@@ -30,6 +30,7 @@ public class NorthwindGroupByQuerySalesforceTest : NorthwindGroupByQueryTestBase
             elementSorter: e => e.Key,
             elementAsserter: (e, a) => AssertGrouping(e, a));
 
+    // Text keys are ordered ordinally ignoring case on the client (as they're grouped), not by the current culture.
     public override Task GroupBy_OrderBy_with_grouping_result(bool async)
         => AssertQuery(
             async,
@@ -37,6 +38,7 @@ public class NorthwindGroupByQuerySalesforceTest : NorthwindGroupByQueryTestBase
                   group c by c.City into e
                   orderby e.Key
                   select e,
+            ss => ss.Set<Customer>().GroupBy(c => c.City).OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase),
             elementAsserter: (e, a) => AssertGrouping(e, a),
             assertOrder: true);
 }

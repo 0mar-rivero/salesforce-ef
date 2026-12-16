@@ -46,15 +46,14 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
                 return null;
             }
 
-            result = SalesforceClientGroups.Call(
-                operation.Method switch
-                {
-                    nameof(Queryable.Where) => nameof(Enumerable.Where),
-                    nameof(Queryable.OrderBy) => operation.Ascending ? nameof(Enumerable.OrderBy) : nameof(Enumerable.OrderByDescending),
-                    _ => operation.Ascending ? nameof(Enumerable.ThenBy) : nameof(Enumerable.ThenByDescending)
-                },
-                result,
-                lambda);
+            result = operation.Method switch
+            {
+                nameof(Queryable.Where) => SalesforceClientGroups.Call(nameof(Enumerable.Where), result, lambda),
+                nameof(Queryable.OrderBy) => SalesforceClientGroups.Ordering(
+                    operation.Ascending ? nameof(Enumerable.OrderBy) : nameof(Enumerable.OrderByDescending), result, lambda),
+                _ => SalesforceClientGroups.Ordering(
+                    operation.Ascending ? nameof(Enumerable.ThenBy) : nameof(Enumerable.ThenByDescending), result, lambda)
+            };
         }
 
         var plain = new SoqlGroupingExpression(grouping.KeySelector, grouping.ElementSelector, grouping.Type, rows: rows, isClientOnly: grouping.IsClientOnly);
@@ -90,7 +89,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     /// <summary><c>Where</c>, <c>OrderBy</c>, <c>Select</c>, ... of the client groups: <c>Enumerable.<paramref name="method"/></c>.</summary>
     private ShapedQueryExpression? ComposeOnGroups(ShapedQueryExpression source, string method, LambdaExpression lambda)
         => PrepareGroupsLambda(method, lambda) is { } prepared
-            ? ComposeOnGroups(source, result => SalesforceClientGroups.Call(method, result, prepared))
+            ? ComposeOnGroups(source, result => method.StartsWith("OrderBy", StringComparison.Ordinal) || method.StartsWith("ThenBy", StringComparison.Ordinal)
+                ? SalesforceClientGroups.Ordering(method, result, prepared)
+                : SalesforceClientGroups.Call(method, result, prepared))
             : null;
 
     /// <summary><c>Count</c>, <c>LongCount</c>, <c>Any</c> or <c>All</c> of the client groups: one value.</summary>

@@ -57,7 +57,21 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return groups;
         }
 
-        return TranslateClientGroups(shaped) ?? translated;
+        if (TranslateClientGroups(shaped) is { } computed)
+        {
+            return computed;
+        }
+
+        // Groups returned after an operator of them that couldn't be applied on the client (its lambda reads a navigation,
+        // ...): why, rather than that SOQL can't return groups.
+        if (shaped.ShaperExpression is SoqlGroupingExpression { Operations.Count: > 0 } or SoqlClientGroupsExpression
+            && TranslationErrorDetails != null)
+        {
+            throw new InvalidOperationException(
+                Microsoft.EntityFrameworkCore.Diagnostics.CoreStrings.TranslationFailedWithDetails(expression.Print(), TranslationErrorDetails));
+        }
+
+        return translated;
     }
 
     protected override ShapedQueryExpression CreateShapedQueryExpression(IEntityType entityType)

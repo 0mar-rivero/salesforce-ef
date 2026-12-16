@@ -28,8 +28,10 @@ public static class SalesforceClientGroups
             && parameters.Length == arguments.Length + 1
             && parameters.Skip(1).Zip(arguments).All(p => p.First.ParameterType == typeof(int)
                 ? p.Second.Type == typeof(int)
-                : p.First.ParameterType.IsGenericType && p.First.ParameterType.GetGenericTypeDefinition() == typeof(Func<,>)
-                  && p.Second is LambdaExpression { Parameters.Count: 1 }));
+                : p.First.ParameterType.IsGenericType && p.First.ParameterType.GetGenericTypeDefinition() == typeof(IComparer<>)
+                    ? typeof(IComparer<string>).IsAssignableFrom(p.Second.Type)
+                    : p.First.ParameterType.IsGenericType && p.First.ParameterType.GetGenericTypeDefinition() == typeof(Func<,>)
+                      && p.Second is LambdaExpression { Parameters.Count: 1 }));
         var typeArguments = method.GetGenericArguments().Length == 1
             ? new[] { element }
             : new[] { element, ((LambdaExpression)arguments[0]).ReturnType };
@@ -38,13 +40,24 @@ public static class SalesforceClientGroups
         return Expression.Call(method.MakeGenericMethod(typeArguments), [source, ..arguments]);
     }
 
+    /// <summary>
+    /// <c>OrderBy</c>, <c>ThenBy</c> (or descending) of the groups by <paramref name="key"/>: text ordinally ignoring case,
+    /// as the keys are grouped and as the in-memory evaluators order it (Salesforce orders by the org's collation, which may
+    /// differ for punctuation and accents), and the same on every machine (not by the current culture).
+    /// </summary>
+    public static Expression Ordering(string method, Expression source, LambdaExpression key)
+        => key.ReturnType == typeof(string)
+            ? Call(method, source, key, Expression.Constant(StringComparer.OrdinalIgnoreCase, typeof(IComparer<string>)))
+            : Call(method, source, key);
+
     /// <summary>A single value as a sequence of it, the result of <c>Count</c>, <c>Any</c> or <c>All</c> of the groups.</summary>
     public static Expression Single(Expression value) => Expression.NewArrayInit(value.Type, value);
 
     /// <summary>
     /// The lambda of an operator over the groups, for LINQ to Objects: text compared with <c>==</c>, <c>!=</c> or
     /// <c>Equals</c> ignoring case, as Salesforce compares it and as the groups' keys were (so <c>g.Key == "Acme"</c>
-    /// matches the group of <c>ACME</c>). Null, with the reason, for what LINQ to Objects can't evaluate over the
+    /// matches the group of <c>ACME</c>), and <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c> of text ignoring case
+    /// and false for a null (as SOQL's LIKE, in a group filter), ordinally (not by the org's collation). Null, with the reason, for what LINQ to Objects can't evaluate over the
     /// materialized rows: a query, a function only translated to SOQL, a navigation (not loaded with the rows).
     /// </summary>
     public static LambdaExpression? Prepare(LambdaExpression lambda, IModel model, out string? problem)
@@ -126,6 +139,21 @@ public static class SalesforceClientGroups
                 {
                     return IgnoringCase(Visit(first), Visit(second));
                 }
+            }
+
+            // a.Name.StartsWith("x"): null-safe and ignoring case, as LIKE 'x%' (false for a null, as for the null key's group).
+            if (node.Method.DeclaringType == typeof(string)
+                && node.Method.Name is nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
+                && node is { Object: { } text, Arguments: [{ Type: var patternType } pattern] } && patternType == typeof(string))
+            {
+                var value = Visit(text);
+                var argument = Visit(pattern);
+                var ignoringCase = typeof(string).GetMethod(node.Method.Name, [typeof(string), typeof(StringComparison)])!;
+                return Expression.AndAlso(
+                    Expression.AndAlso(
+                        Expression.NotEqual(value, Expression.Constant(null, typeof(string))),
+                        Expression.NotEqual(argument, Expression.Constant(null, typeof(string)))),
+                    Expression.Call(value, ignoringCase, argument, Expression.Constant(StringComparison.OrdinalIgnoreCase)));
             }
 
             var declaringType = node.Method.DeclaringType;
