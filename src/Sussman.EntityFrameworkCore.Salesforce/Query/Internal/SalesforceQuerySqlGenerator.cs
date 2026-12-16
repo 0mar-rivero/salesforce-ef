@@ -89,7 +89,7 @@ public class SalesforceQuerySqlGenerator
         if (soql.Orderings.Count > 0)
         {
             builder.Append(" ORDER BY ")
-                .AppendJoin(", ", soql.Orderings.Select(o => $"{FieldText(o.Field, parameterValues)} {(o.IsAscending ? "ASC" : "DESC")}{SumNulls(o)}"));
+                .AppendJoin(", ", soql.Orderings.Select(o => OrderingText(o, soql, parameterValues)));
         }
 
         if (soql.Limit != null)
@@ -106,11 +106,14 @@ public class SalesforceQuerySqlGenerator
     }
 
     /// <summary>
-    /// Salesforce sorts a null SUM (of a group whose values are all null) first both ways (checked in an org), where LINQ's
-    /// Sum is 0: it's put first ascending and last descending, where 0 is unless a sum is negative.
+    /// An ordering as LINQ sorts nulls, lowest: first ascending and last descending. Salesforce sorts nulls first both
+    /// ways by default (checked in an org for text, numbers, dates, parents' fields, date functions, aggregates and child
+    /// subqueries; only Id and lookup fields put them last descending), so a descending ordering of a value that can be
+    /// null (<see cref="SoqlTranslator.MayBeNull"/>) is sent with <c>NULLS LAST</c>. A SUM of a group whose values are all null is null too (0 in LINQ), so that
+    /// puts it where 0 is unless a sum is negative.
     /// </summary>
-    internal static string SumNulls(SoqlOrdering ordering)
-        => ordering.Field is { IsAggregate: true, Function: "SUM" } ? ordering.IsAscending ? " NULLS FIRST" : " NULLS LAST" : "";
+    private static string OrderingText(SoqlOrdering ordering, SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
+        => $"{FieldText(ordering.Field, parameterValues)} {(ordering.IsAscending ? "ASC" : SoqlTranslator.MayBeNull(ordering.Field, soql) ? "DESC NULLS LAST" : "DESC")}";
 
     /// <summary>
     /// A SOSL search: <c>FIND {terms} IN ALL FIELDS RETURNING Object(fields WHERE ... ORDER BY ... LIMIT n OFFSET m)</c>.
@@ -168,7 +171,7 @@ public class SalesforceQuerySqlGenerator
         if (soql.Orderings.Count > 0)
         {
             builder.Append(" ORDER BY ")
-                .AppendJoin(", ", soql.Orderings.Select(o => $"{FieldText(o.Field, parameterValues)} {(o.IsAscending ? "ASC" : "DESC")}"));
+                .AppendJoin(", ", soql.Orderings.Select(o => OrderingText(o, soql, parameterValues)));
         }
 
         if (soql.Limit != null)
@@ -310,7 +313,7 @@ public class SalesforceQuerySqlGenerator
         {
             clauses = clauses with
             {
-                OrderBy = string.Join(", ", soql.Orderings.Select(o => $"{FieldText(o.Field, parameterValues)} {(o.IsAscending ? "ASC" : "DESC")}"))
+                OrderBy = string.Join(", ", soql.Orderings.Select(o => OrderingText(o, soql, parameterValues)))
             };
         }
 

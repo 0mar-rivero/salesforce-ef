@@ -17,7 +17,7 @@ namespace Sussman.EntityFrameworkCore.Salesforce.TestUtilities;
 
 /// <summary>
 /// Evaluates translated SOQL queries against in-memory data with SOQL semantics (case-insensitive strings,
-/// SOQL null rules, nulls first when ascending), and returns records in the REST API's JSON format. Lets the EF Core
+/// SOQL null rules, nulls first ascending and last descending, as orderings are sent), and returns records in the REST API's JSON format. Lets the EF Core
 /// specification tests check query results without a Salesforce org.
 /// </summary>
 public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
@@ -303,7 +303,8 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
             IOrderedEnumerable<T>? ordered = null;
             foreach (var ordering in orderings)
             {
-                // SOQL defaults: NULLS FIRST ascending, NULLS LAST descending.
+                // As the provider sends orderings: nulls first ascending (Salesforce's default), and last descending (sent
+                // with NULLS LAST for values that can be null; Salesforce's default puts them first, checked in an org).
                 var comparer = Comparer<object?>.Create((a, b) =>
                     a == null ? b == null ? 0 : -1 : b == null ? 1 : CompareValues(a, b));
                 Func<T, object?> key = r => Value(ordering.Field, row(r), group(r));

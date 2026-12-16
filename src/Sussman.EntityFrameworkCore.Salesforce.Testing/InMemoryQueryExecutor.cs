@@ -14,7 +14,7 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Testing;
 
 /// <summary>
 /// Runs the provider's translated queries against the in-memory org's records, with SOQL's semantics: case-insensitive
-/// text, null rules (range comparisons with null are false), nulls first when ascending, parent paths and child
+/// text, null rules (range comparisons with null are false), nulls first ascending and last descending, as orderings are sent, parent paths and child
 /// relationship subqueries through the model's relationships.
 /// </summary>
 internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesforceQueryExecutor
@@ -173,7 +173,8 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
             IOrderedEnumerable<(Record? Row, List<Record>? Group)>? ordered = null;
             foreach (var ordering in soql.Orderings)
             {
-                // SOQL's defaults: nulls first ascending, last descending.
+                // As the provider sends orderings: nulls first ascending (Salesforce's default), and last descending (sent
+                // with NULLS LAST for values that can be null; Salesforce's default puts them first, checked in an org).
                 var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : -1 : b == null ? 1 : CompareValues(a, b));
                 object? Key((Record? Row, List<Record>? Group) r) => Value(ordering.Field, soql, r.Row, r.Group);
                 ordered = ordered == null

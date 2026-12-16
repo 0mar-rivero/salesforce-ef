@@ -160,7 +160,7 @@ public class SalesforceLinqGapsTests
         Assert.Equal("SELECT Id, AccountId, LastName FROM Contact", context.Contacts.OrderBy(c => 3).ToQueryString());
         Assert.Equal("SELECT Id, AccountId, LastName FROM Contact", context.Contacts.OrderBy(c => c.LastName).OrderByDescending(c => key).ToQueryString());
         Assert.Equal("SELECT Id, AccountId, LastName FROM Contact ORDER BY LastName ASC", context.Contacts.OrderBy(c => key).ThenBy(c => c.LastName).ToQueryString());
-        Assert.Equal("SELECT Id, AccountId, LastName FROM Contact ORDER BY LastName DESC", context.Contacts.OrderByDescending(c => c.LastName).ThenBy(c => 1).ToQueryString());
+        Assert.Equal("SELECT Id, AccountId, LastName FROM Contact ORDER BY LastName DESC NULLS LAST", context.Contacts.OrderByDescending(c => c.LastName).ThenBy(c => 1).ToQueryString());
         Assert.Equal(4, (await context.Contacts.OrderBy(c => 3).ToListAsync()).Count);
         Assert.Equal(["Zed", "Roe", "Doe", null], (await context.Contacts.OrderBy(c => key).ThenByDescending(c => c.LastName).ToListAsync()).Select(c => c.LastName));
 

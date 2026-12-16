@@ -1209,8 +1209,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         }
 
         /// <summary>
-        /// <c>Last</c> (or <c>ElementAt(^n)</c>): the first rows of the reversed order. SOQL sorts nulls first ascending and
-        /// last descending, so the reversed order keeps them where they were. Returns why it can't, or null.
+        /// <c>Last</c> (or <c>ElementAt(^n)</c>): the first rows of the reversed order. Nulls sort first ascending (Salesforce's
+        /// default) and last descending (sent with NULLS LAST), so the reversed order keeps them where they were. Returns why it can't, or null.
         /// </summary>
         private static string? ReverseForLast(ref SoqlExpression child, string method, string relationship)
         {
@@ -2614,8 +2614,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         => NoSetOperations("Intersect");
 
     /// <summary>
-    /// <c>OrderBy(...).Last()</c>: the first row of the reversed ordering. SOQL sorts nulls first ascending and last
-    /// descending, so reversing each ordering keeps them where they were.
+    /// <c>OrderBy(...).Last()</c>: the first row of the reversed ordering. Nulls sort first ascending (Salesforce's
+    /// default) and last descending (sent with NULLS LAST), so reversing each ordering keeps them where they were.
     /// </summary>
     protected override ShapedQueryExpression? TranslateLastOrDefault(ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty)
     {
