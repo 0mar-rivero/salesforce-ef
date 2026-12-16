@@ -1310,14 +1310,15 @@ public class SoqlTranslator(
     private SoqlNode? TranslateCorrelation(
         SoqlFieldReference? left, SoqlFieldReference? right, Expression leftExpression, Expression rightExpression, string op)
     {
-        if (_nonConjunctiveDepth > 0)
-        {
-            return null;
-        }
-
         var (outer, other, otherExpression) = left is { IsOuter: true }
             ? (left.Value, right, rightExpression)
             : (right!.Value, left, leftExpression);
+
+        if (_nonConjunctiveDepth > 0)
+        {
+            ReportEnclosingField(outer, other, op);
+            return null;
+        }
 
         // outer.Id != null: record Ids are never null.
         if (other == null && StripConvert(otherExpression) is ConstantExpression { Value: null } && outer.Field.Property?.IsPrimaryKey() == true)
@@ -1337,7 +1338,50 @@ public class SoqlTranslator(
             return new SoqlBool(true);
         }
 
+        ReportEnclosingField(outer, other, op);
         return null;
+    }
+
+    /// <summary>
+    /// A subquery's condition comparing with the enclosing row's field (<c>a.Contacts.Any(c =&gt; c.OwnerId == a.OwnerId)</c>):
+    /// SOQL compares a field only with a value, also in a subquery (checked in an org: <c>Id IN (SELECT AccountId FROM
+    /// Contact WHERE OwnerId = Account.OwnerId)</c> and <c>(SELECT Id FROM Contacts WHERE OwnerId = Account.OwnerId)</c>
+    /// are MALFORMED_QUERY). Comparisons of the enclosing row's key are its correlation, reported otherwise.
+    /// </summary>
+    /// <summary>A second correlation of a subquery with the enclosing row (<c>c.LastName == a.Name</c>): a comparison with its field.</summary>
+    public void ReportEnclosingComparison((SoqlField Outer, SoqlField Inner) correlation)
+        => ReportEnclosingField(new SoqlFieldReference(correlation.Outer, -1, true), new SoqlFieldReference(correlation.Inner, -1, false), "=");
+
+    private void ReportEnclosingField(SoqlFieldReference outer, SoqlFieldReference? other, string op)
+    {
+        if (reportError == null || outer.Field.Property is not { } outerProperty || outerProperty.IsPrimaryKey()
+            || outerProperty.DeclaringType is not IEntityType outerType)
+        {
+            return;
+        }
+
+        var child = soql.EntityType.GetSalesforceObjectName();
+        var parent = outerType.GetSalesforceObjectName();
+        var relationship = parent;
+        if (soql.EntityType.GetForeignKeys().FirstOrDefault(fk => fk.PrincipalEntityType.IsAssignableFrom(outerType)) is { } foreignKey)
+        {
+            try
+            {
+                relationship = foreignKey.GetSalesforceParentRelationshipName();
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        var compared = other is { IsOuter: false } inner ? inner.Field.Name : "a value";
+        var formula = other is { IsOuter: false } formulaField ? $"{formulaField.Field.Name} {op} {relationship}.{outer.Field.Name}" : $"{relationship}.{outer.Field.Name}";
+        reportError(
+            $"The subquery of {child} compares {compared} with the enclosing {parent} row's field {outer.Field.Name}, which SOQL can't do: "
+            + "it compares a field only with a value, also in a subquery (Salesforce rejects a field on the right of a comparison as a "
+            + $"MALFORMED_QUERY). Add a formula field on {child} that computes the comparison (a checkbox: {formula}) and filter by it, "
+            + "compare with a variable instead, or load the children and filter on the client. (In a Select, a child relationship's "
+            + "filter that compares Ids, checkboxes, whole numbers, dates or date/times with the enclosing row's fields is applied on the client.)");
     }
 
     private T NonConjunctive<T>(Func<T> translate)
@@ -1692,6 +1736,19 @@ public class SoqlTranslator(
         protected override Expression VisitExtension(Expression node) => node;
     }
 
+    /// <summary>
+    /// The errors a semi-join's condition reports: only its comparisons with the enclosing row's fields (the condition
+    /// is otherwise translated without reporting, as an alternative translation may follow).
+    /// </summary>
+    private static Action<string>? EnclosingFieldReports(Action<string>? reportError)
+        => reportError == null ? null : message =>
+        {
+            if (message.StartsWith("The subquery of ", StringComparison.Ordinal))
+            {
+                reportError(message);
+            }
+        };
+
     private SoqlNode? TranslateSemiJoin(Expression source, Expression? predicate)
     {
         if (translateSubquery?.Invoke(source) is not { QueryExpression: SoqlExpression child } subquery
@@ -1709,13 +1766,15 @@ public class SoqlTranslator(
         {
             var lambda = (LambdaExpression)StripQuote(predicate);
             var body = ReplacingExpressionVisitor.Replace(lambda.Parameters[0], subquery.ShaperExpression, lambda.Body);
-            var predicateTranslator = new SoqlTranslator(child, translateSubquery);
+            var predicateTranslator = new SoqlTranslator(child, translateSubquery, EnclosingFieldReports(reportError));
             var translated = predicateTranslator.TranslatePredicate(body);
 
             if (predicateTranslator.Correlation is { } predicateCorrelation)
             {
                 if (correlation != null && correlation != predicateCorrelation)
                 {
+                    // c.LastName == a.Name, taken for a correlation: a comparison with the enclosing row's field.
+                    predicateTranslator.ReportEnclosingComparison(predicateCorrelation);
                     return null;
                 }
 

@@ -101,30 +101,33 @@ public class SalesforceChildRelationshipMergeTests
     }
 
     [Fact]
-    public void Children_projecting_their_parent_fail_translation()
+    public async Task Children_projecting_their_parent_read_it_from_the_parent_row()
     {
-        using var context = CreateContext();
+        await using var context = CreateContext();
 
         // Was SELECT (SELECT Id, AccountId, LastName FROM Contacts) FROM Account, the accounts materialized from the
-        // contacts' fields.
-        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
-            .Select(a => new { Accounts = a.Contacts.Select(c => a).ToList() })
-            .ToQueryString());
+        // contacts' fields; refused after that. Now the projection is applied to the children on the client, the account
+        // read from its own row (see SalesforceChildOuterFieldTests).
+        var query = context.Accounts.OrderBy(a => a.Name).Select(a => new { Accounts = a.Contacts.Select(c => a).ToList() });
 
-        Assert.Contains("selects only the children's fields, so its rows can't project an enclosing query's records or fields", error.Message);
+        var rows = await query.ToListAsync();
+        Assert.Equal(["001A", "001A"], rows[0].Accounts.Select(x => x.Id));
+        Assert.Empty(rows[1].Accounts);
     }
 
     [Fact]
-    public void Children_projecting_a_parent_field_fail_translation()
+    public async Task Children_projecting_a_parent_field_read_it_from_the_parent_row()
     {
-        using var context = CreateContext();
+        await using var context = CreateContext();
 
-        // Read the contacts' Ids as the account's Name ("001A") before.
-        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
-            .Select(a => new { Contacts = a.Contacts.Select(c => new { c.LastName, a.Name }).ToList() })
-            .ToQueryString());
+        // Read the contacts' Ids as the account's Name ("001A") before; refused after that.
+        var query = context.Accounts.OrderBy(a => a.Name)
+            .Select(a => new { Contacts = a.Contacts.Select(c => new { c.LastName, a.Name }).ToList() });
 
-        Assert.Contains("selects only the children's fields, so its rows can't project an enclosing query's records or fields", error.Message);
+        Assert.Equal("SELECT Name, (SELECT LastName FROM Contacts) FROM Account ORDER BY Name ASC", query.ToQueryString());
+        var rows = await query.ToListAsync();
+        Assert.Equal(["Doe Acme", "Roe Acme"], rows[0].Contacts.Select(c => $"{c.LastName} {c.Name}").Order());
+        Assert.Empty(rows[1].Contacts);
     }
 
     [Fact]

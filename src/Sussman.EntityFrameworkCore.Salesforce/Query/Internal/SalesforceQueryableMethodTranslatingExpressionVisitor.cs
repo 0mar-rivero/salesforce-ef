@@ -223,6 +223,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             // Correlation to an enclosing query only exists in subqueries (child relationships, semi-joins).
             if (!_isSubquery || soql.Correlation != null)
             {
+                // c.LastName == a.Name after the relationship's correlation: a comparison with the enclosing row's field.
+                if (soql.Correlation != null && soql.Correlation != translator.Correlation)
+                {
+                    translator.ReportEnclosingComparison((outer, inner));
+                }
+
                 return null;
             }
 
@@ -730,6 +736,13 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             }
 
             var sequenceType = typeof(IEnumerable<>).MakeGenericType(elementType);
+            if (targetType.IsAssignableFrom(sequenceType)
+                && TranslateCorrelatedChildren(Expression.Call(
+                    typeof(Enumerable).GetMethod(nameof(Enumerable.AsEnumerable))!.MakeGenericMethod(elementType), call)) is { } correlated)
+            {
+                return correlated;
+            }
+
             if (!targetType.IsAssignableFrom(sequenceType) || !StartsFromChildObject(call) || FindChildNavigation(call) is not var (navigation, translated))
             {
                 return null;
@@ -804,6 +817,13 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         /// </summary>
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
+            // a.Contacts.Count(c => c.CreatedDate > a.CreatedDate): the parts that read the enclosing row are applied to the
+            // children on the client (see SoqlCorrelatedChildren).
+            if (TranslateCorrelatedChildren(node) is { } correlated)
+            {
+                return correlated;
+            }
+
             // c.Orders.OrderBy(o => o.OrderDate).FirstOrDefault(): one child, from a child relationship subquery.
             if (ChildElements.Contains(node.Method.Name)
                 && node.Method is { IsGenericMethod: true }
@@ -896,6 +916,24 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
             var result = Expression.Call(aggregate, values);
             return ServerValue(result.Type == node.Type ? result : Expression.Convert(result, node.Type));
+        }
+
+        private Expression? TranslateCorrelatedChildren(MethodCallExpression node)
+        {
+            if (SoqlCorrelatedChildren.Rewrite(node, Soql.EntityType, StartsFromChildObject) is not { } correlated)
+            {
+                return null;
+            }
+
+            if (correlated.Error != null)
+            {
+                visitor.AddTranslationErrorDetails(correlated.Error);
+                Failed = true;
+                return node;
+            }
+
+            var translated = Visit(correlated.Rewritten)!;
+            return Failed ? node : translated;
         }
 
         private static System.Reflection.MethodInfo EnumerableMethod(string name, Type valueType, bool generic)
