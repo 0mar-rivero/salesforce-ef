@@ -165,19 +165,22 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.OrderBy(a => a.Name).OrderBy(a => true).ElementAt(1);", "SFEF103", "ElementAt needs an order")]
     [InlineData("context.Accounts.OrderBy(a => a.Name).Take(10).Last();", "SFEF103", "after Skip or Take")]
     [InlineData("context.Accounts.ElementAt(5);", "SFEF103", "ElementAt needs an order")]
-    [InlineData("context.Accounts.GroupBy(a => a.Site).Where(g => g.Count() > 1).ToList();", "SFEF101", "can't return groups")]
-    [InlineData("context.Accounts.GroupBy(a => a.Site).Take(2).ToList();", "SFEF101", "can't return groups")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Distinct().ToList();", "SFEF101", "can't return groups")]
     // Pages the provider still can't count or group: a filter after the page, Skip after Take, a condition over distinct
     // values; groups of a page, of distinct values, of subtotals.
     [InlineData("await context.Accounts.Skip(5).Where(a => a.Site != null).LongCountAsync();", "SFEF101", "LongCountAsync can't follow them")]
     [InlineData("context.Accounts.Take(5).Skip(1).Count();", "SFEF101", "Count can't follow them")]
     [InlineData("context.Accounts.Take(5).Select(a => new { a.Name }).Distinct().Count();", "SFEF101", "Count can't follow them")]
     [InlineData("context.Accounts.Select(a => a.Site).Distinct().Take(5).Any(s => s == \"x\");", "SFEF101", "Any can't follow them")]
+    // An aggregate of the groups, ?:, a navigation of the elements, a GroupBy with a result selector (values).
+    [InlineData("context.Accounts.GroupBy(a => a.NumberOfEmployees).Select(g => new { g.Key, Count = g.Count() }).Take(3).Any(g => g.Count > 1);", "SFEF101", "Any can't follow them")]
+    [InlineData("context.Accounts.Select(a => a.NumberOfEmployees).Distinct().Take(5).Any(n => (n > 3 ? 1 : 2) == 1);", "SFEF101", "Any can't follow them")]
+    [InlineData("context.Contacts.GroupBy(c => c.AccountId).Take(2).Any(g => g.Any(c => c.Account!.Name == \"x\"));", "SFEF101", "Any can't follow them")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site, (k, rows) => k).Take(2).Any(k => k == \"x\");", "SFEF101", "Any can't follow them")]
     [InlineData("context.Accounts.Take(5).Where(a => a.Site != null).Select(a => a.Name).Contains(\"x\");", "SFEF101", "Contains can't be translated")]
     [InlineData("context.Accounts.Take(5).GroupBy(a => a.Site).ToList();", "SFEF101", "can't return groups")]
     [InlineData("context.Accounts.Select(a => a.Site).Distinct().GroupBy(s => s).ToList();", "SFEF101", "can't return groups")]
     [InlineData("context.Accounts.GroupBy(a => EF.Functions.Rollup(new { a.Site })).ToList();", "SFEF101", "can't return groups")]
-    [InlineData("context.Accounts.GroupBy(a => a.Site).First();", "SFEF101", "can't return groups")]
     [InlineData("context.Accounts.Select(a => context.Contacts.GroupBy(c => c.LastName).ToList()).ToList();", "SFEF101", "can't return groups")]
     public async Task Untranslatable_LINQ_is_flagged(string query, string id, string message)
     {
@@ -213,10 +216,21 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.OrderBy(a => a.Name).Skip(1).Take(5).Distinct().Select(a => new { a.Name }).Count();")]
     [InlineData("context.Accounts.Take(5).OrderBy(a => a.Name).Count(a => a.Site != null);")]
     [InlineData("context.Accounts.Select(a => a.Site).Distinct().Take(5).Count();")]
+    // A condition over a page of distinct values or groups that the client evaluates as Salesforce does, and a page of groups.
+    [InlineData("context.Accounts.Select(a => a.NumberOfEmployees).Distinct().Take(5).Any(n => n > 10 || n < 2);")]
+    [InlineData("context.Accounts.Select(a => a.IsPartner).Distinct().Take(5).Count(p => p);")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Take(2).Count(g => g.Count() > 1);")]
+    [InlineData("context.Accounts.GroupBy(a => a.NumberOfEmployees).Select(g => new { g.Key, Count = g.Count() }).Take(3).Any(g => g.Key > 1);")]
+    [InlineData("context.Accounts.GroupBy(a => new { a.IsPartner, a.NumberOfEmployees }).Select(g => g.Key).Take(3).Any(k => k.IsPartner && k.NumberOfEmployees == 3);")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Where(g => g.Count() > 1).AsNoTracking().ToList();")]
     // A final GroupBy: the rows, grouped on the client.
     [InlineData("context.Accounts.GroupBy(a => a.Site).ToList();")]
     [InlineData("context.Accounts.GroupBy(a => a.Site, a => a.Name).AsNoTracking().ToList();")]
     [InlineData("foreach (var g in context.Accounts.GroupBy(a => a.Site)) { }")]
+    // Filtered, ordered and paged on the client.
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Where(g => g.Count() > 1).ToList();")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).OrderBy(g => g.Key).Take(2).ToList();")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).First();")]
     [InlineData("context.Accounts.Where(a => a.Contacts.All(c => c.LastName != null)).ToList();")]
     [InlineData("context.Accounts.Select(a => a.Id).Contains(\"001\");")]
     [InlineData("EF.CompileQuery((CrmContext ctx) => ctx.Accounts.Select(a => a.Id).Contains(\"001\"));")]
@@ -306,7 +320,7 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("IQueryable<Account> q = context.Accounts; if (ids.Count > 0) q = q.Where(a => ids.Contains(a.Id)); q.Last();", "SFEF103", "Last needs an order")]
     [InlineData("IQueryable<Account> q = context.Accounts; q = q.Where(a => a.Site != null).Take(5); q.ElementAt(2);", "SFEF103", "ElementAt needs an order")]
     [InlineData("var q = context.Accounts.OrderBy(a => a.Name).Take(10); q.Last();", "SFEF103", "after Skip or Take")]
-    [InlineData("var q = context.Accounts; foreach (var g in q.GroupBy(a => a.Site).Where(g => g.Key != null)) { }", "SFEF101", "can't return groups")]
+    [InlineData("var q = context.Accounts; foreach (var g in q.GroupBy(a => a.Site).Distinct()) { }", "SFEF101", "can't return groups")]
     public async Task Queries_held_in_locals_are_followed(string query, string id, string message)
     {
         var diagnostic = Assert.Single(await AnalyzeAsync(Query(query)));
@@ -511,7 +525,7 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Reverse().ToList();")]
     [InlineData("context.Accounts.Select(a => context.Contacts.Skip(1).Count()).ToList();")]
     [InlineData("context.Accounts.Last();")]
-    [InlineData("context.Accounts.GroupBy(a => a.Site).Where(g => g.Count() > 1).ToList();")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Distinct().ToList();")]
     // Async: no AsEnumerable equivalent.
     [InlineData("await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ToListAsync();")]
     [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);")]

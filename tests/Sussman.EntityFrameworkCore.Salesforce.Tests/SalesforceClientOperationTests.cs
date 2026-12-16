@@ -128,8 +128,8 @@ public class SalesforceClientOperationTests
         Assert.True(context.Accounts.OrderBy(a => a.Name).Take(2).Select(a => a.Name).Contains("Acme"));
         Assert.False(context.Accounts.OrderBy(a => a.Name).Skip(1).Select(a => a.Name).Contains("Acme"));
 
-        // A page of distinct values has no Ids.
-        Assert.Contains("needs the page's records' Ids",
+        // A page of distinct values has no Ids: a condition on text isn't evaluated on the client.
+        Assert.Contains("Not text",
             Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Industry).Distinct().Take(2).Any(i => i == "Tech")).Message);
     }
 
@@ -199,7 +199,7 @@ public class SalesforceClientOperationTests
         Assert.Equal(3, cased.Count);
         Assert.Equal(3, context.Accounts.GroupBy(a => a.Industry).Select(g => new { g.Key, Count = g.Count() }).ToList().Single(g => g.Key == "Tech" || g.Key == "TECH").Count);
 
-        // Anything after the GroupBy other than Select of aggregates still fails.
+        // A Select of the groups of a parent (which SOQL can't group by) still fails.
         Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.Account).Select(g => g.Count()).ToList());
     }
 
@@ -226,6 +226,154 @@ public class SalesforceClientOperationTests
         Assert.Throws<InvalidOperationException>(() => context.Accounts.DefaultIfEmpty(new Account()).ToList());
     }
 
+    [Fact]
+    public async Task Operators_of_a_final_GroupBy_s_groups_run_on_the_client()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // Where and OrderBy of the groups, without a Select of aggregates: the rows, grouped and filtered on the client.
+        var large = await context.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() > 1).ToListAsync();
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Equal("Tech", Assert.Single(large).Key);
+        Assert.Equal(["Acme", "Beta"], large[0].Select(a => a.Name).OrderBy(n => n));
+
+        // A page of groups, in LINQ's order (null first).
+        Assert.Equal([null, "Retail"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(2).Select(g => g.Key).ToList());
+        Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Skip(2).Take(5).AsEnumerable().Select(g => g.Key));
+        var two = 2;
+        Assert.Equal(["Tech", "Retail"], context.Accounts.GroupBy(a => a.Industry)
+            .OrderByDescending(g => g.Count()).ThenByDescending(g => g.Key).Take(two).Select(g => g.Key).ToList());
+
+        // Only the key is read when the result doesn't read the elements.
+        Assert.Equal(2, context.Accounts.GroupBy(a => a.Industry).Take(two).Count());
+        Assert.Equal("SELECT Industry FROM Account", Queries()[^1]);
+        Assert.Equal(
+            [new { Key = (string?)"Retail", Count = 1 }, new { Key = (string?)"Tech", Count = 2 }],
+            await context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key != null).OrderBy(g => g.Key).Skip(0)
+                .Select(g => new { g.Key, Count = g.Count() }).ToListAsync());
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+
+        // First, Single and their defaults.
+        Assert.Equal("Tech", (await context.Accounts.GroupBy(a => a.Industry).OrderByDescending(g => g.Count()).FirstAsync()).Key);
+        Assert.Equal("Retail", context.Accounts.GroupBy(a => a.Industry).Single(g => g.Key == "Retail").Key);
+        Assert.Null(context.Accounts.GroupBy(a => a.Industry).FirstOrDefault(g => g.Key == "None"));
+        Assert.Null(await context.Accounts.GroupBy(a => a.Industry, a => a.Name).Where(g => g.Count() > 5).SingleOrDefaultAsync());
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() > 5).First());
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Single());
+
+        // By a parent (which SOQL can't group by): every operator on the client.
+        Assert.Equal(2, context.Contacts.GroupBy(c => c.Account).Count(g => g.Key != null));
+        Assert.True(await context.Contacts.GroupBy(c => c.Account).AnyAsync(g => g.Key == null));
+        Assert.True(context.Contacts.GroupBy(c => c.Account).All(g => g.Any()));
+        Assert.Equal(2L, context.Contacts.GroupBy(c => c.Account).LongCount(g => g.Count() < 2));
+        Assert.Equal(["Acme"], context.Contacts.GroupBy(c => c.Account).Where(g => g.Count() == 2).AsEnumerable().Select(g => g.Key!.Name));
+        Assert.Equal(["Doe", "Roe"], context.Contacts.GroupBy(c => c.Account, c => c.LastName).OrderByDescending(g => g.Count()).First().OrderBy(n => n));
+
+        // Count, Any and All that SOQL computes (the grouped query's rows, HAVING) still do.
+        Assert.Equal(3, context.Accounts.GroupBy(a => a.Industry).Count());
+        Assert.Equal("SELECT Industry g0 FROM Account GROUP BY Industry", Queries()[^1]);
+        Assert.True(context.Accounts.GroupBy(a => a.Industry).Any(g => g.Count() > 1));
+        Assert.Contains("HAVING", Queries()[^1]);
+        Assert.Equal(
+            "SELECT Industry g0, COUNT(Id) a1 FROM Account GROUP BY Industry HAVING (COUNT(Id) > 1) ORDER BY Industry ASC",
+            Assert.Single(context.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() > 1).OrderBy(g => g.Key)
+                .Select(g => new { g.Key, Count = g.Count() }).ToQueryString().Split(Environment.NewLine)));
+
+        // Text compared ignoring case, as Salesforce compares it and as the groups' keys are.
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Epsilon", ["Industry"] = "TECH" });
+        var tech = context.Accounts.GroupBy(a => a.Industry, a => a.Name).Where(g => g.Key == "tech").ToList();
+        Assert.Equal(["Acme", "Beta", "Epsilon"], Assert.Single(tech).OrderBy(n => n));
+        Assert.Equal(1, context.Accounts.GroupBy(a => a.Industry).Count(g => g.Any(a => a.Name == "EPSILON")));
+
+        // Query options after or among the operators (EF Core's navigation expansion rejected them there).
+        await using (var options = CreateContext())
+        {
+            Assert.Equal("Tech", Assert.Single(await options.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() > 1).AsNoTracking().ToListAsync()).Key);
+            Assert.Empty(options.ChangeTracker.Entries());
+            Assert.Equal(["Tech"], options.Accounts.GroupBy(a => a.Industry).TagWith("groups").Where(g => g.Count() > 1).AsTracking().IgnoreQueryFilters()
+                .AsEnumerable().Select(g => g.Key));
+            Assert.Equal("Retail", options.Accounts.GroupBy(a => a.Industry).AsNoTracking().OrderBy(g => g.Key).Skip(1).First().Key);
+        }
+
+        // StartsWith, EndsWith and Contains of text: ignoring case, and false for the null key's group (as LIKE).
+        Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key!.StartsWith("te")).AsEnumerable().Select(g => g.Key));
+        Assert.Equal(1, context.Accounts.GroupBy(a => a.Industry).Take(10).Count(g => g.Key!.Contains("ETA")));
+        Assert.Equal(2, context.Accounts.GroupBy(a => a.Industry).Take(10).Count(g => !g.Key!.EndsWith("H")));
+
+        // The reason an operator of the groups can't be applied on the client, rather than that SOQL can't return groups.
+        Assert.Contains("isn't loaded with the rows",
+            Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Any(c => c.Account!.Name == "Acme")).ToList()).Message);
+
+        // The query text is the rows'.
+        Assert.Equal("SELECT Industry FROM Account", context.Accounts.GroupBy(a => a.Industry).Take(1).Select(g => g.Key).ToQueryString());
+
+        // Text keys ordered ordinally ignoring case, as they're grouped (not by the current culture, which puts '_' first).
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Zeta", ["Industry"] = "_Other" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Eta", ["Industry"] = "agri" });
+        Assert.Equal([null, "agri", "Retail", "Tech", "_Other"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Select(g => g.Key).ToList());
+        Assert.Equal(["_Other", "Tech"], context.Accounts.GroupBy(a => a.Industry).OrderByDescending(g => g.Count() > 0).ThenByDescending(g => g.Key).Take(2).Select(g => g.Key).ToList());
+
+        // What the client can't evaluate over the rows read.
+        Assert.Contains("isn't loaded with the rows",
+            Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.AccountId).Take(1).Where(g => g.Any(c => c.Account!.Name == "Acme")).ToList()).Message);
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Take(1).Distinct().ToList());
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Take(1).Max(g => g.Count()));
+        Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.Account).Select(g => g.Count()).ToList());
+    }
+
+    [Fact]
+    public async Task A_condition_over_a_page_of_distinct_values_or_groups_is_evaluated_on_the_client()
+    {
+        await using (var seed = CreateContext())
+        {
+            seed.Opportunities.AddRange(
+                new Opportunity { Name = "A", Probability = 10, IsWon = false, CloseDate = new DateOnly(2026, 1, 1), Amount = 1.5m },
+                new Opportunity { Name = "B", Probability = 50, IsWon = true, CloseDate = new DateOnly(2026, 6, 1), Amount = 2.5m },
+                new Opportunity { Name = "C", Probability = 90, IsWon = true, CloseDate = null, Amount = null },
+                new Opportunity { Name = "D", Probability = null, IsWon = false, CloseDate = new DateOnly(2026, 6, 1) },
+                new Opportunity { Name = "E", Probability = 90, IsWon = true, CloseDate = new DateOnly(2027, 1, 1) });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var context = CreateContext();
+        var probabilities = context.Opportunities.Select(o => o.Probability).Distinct().OrderBy(p => p).Take(3);
+
+        // null, 10, 50 (Salesforce sorts nulls first).
+        Assert.True(await probabilities.AnyAsync(p => p == 50));
+        Assert.Equal("SELECT Probability g0 FROM Opportunity GROUP BY Probability ORDER BY Probability ASC LIMIT ?", Queries()[^1]);
+        Assert.False(probabilities.Any(p => p > 50));
+        Assert.Equal(1, probabilities.Count(p => p == null));
+        Assert.Equal(2L, await probabilities.LongCountAsync(p => p != null));
+        // Any(p => p == 50) is Contains((int?)50) to EF Core; not paged, a count.
+        Assert.True(context.Opportunities.Select(o => o.Probability).Contains(90));
+        Assert.Equal("SELECT COUNT() FROM Opportunity WHERE (Probability = ?)", Queries()[^1]);
+        var minimum = 10;
+        Assert.Equal(1, probabilities.Count(p => p > minimum));
+
+        // All with C#'s null semantics, as in a filter (null >= 10 is false).
+        Assert.False(probabilities.All(p => p >= 10));
+        Assert.True(context.Opportunities.Select(o => o.Probability).Distinct().OrderByDescending(p => p).Take(2).All(p => p >= 50));
+
+        // Checkboxes, dates; a condition-less count is the page's rows.
+        Assert.Equal(1, context.Opportunities.Select(o => o.IsWon).Distinct().Take(5).Count(w => w));
+        // null, 2026-01-01 and 2026-06-01.
+        Assert.Equal(1, context.Opportunities.Select(o => o.CloseDate).Distinct().OrderBy(d => d).Take(3).Count(d => d >= new DateOnly(2026, 2, 1)));
+        Assert.Equal(2, context.Opportunities.Select(o => o.CloseDate).Distinct().OrderBy(d => d).Take(3).Count(d => d < new DateOnly(2026, 2, 1) || d == null));
+        Assert.True(context.Opportunities.Select(o => o.CloseDate).Distinct().Take(5).Any());
+
+        // A page of groups: by their keys' fields.
+        Assert.Equal(1, context.Opportunities.GroupBy(o => o.Probability).Select(g => new { g.Key, Count = g.Count() }).OrderBy(g => g.Key).Take(3).Count(g => g.Key > 10));
+        Assert.True(context.Opportunities.GroupBy(o => new { o.IsWon, o.Probability }).Select(g => g.Key).Take(10).Any(k => k.IsWon && k.Probability == 90));
+
+        // Not text, picklists, fractional numbers or aggregates, which the client can't compare as Salesforce does.
+        var refused = Assert.Throws<InvalidOperationException>(() => context.Opportunities.Select(o => o.Name).Distinct().Take(2).Any(n => n == "A"));
+        Assert.Contains("evaluated on the client, over the page's values", refused.Message);
+        Assert.Contains("Not text (Salesforce compares it ignoring case", refused.Message);
+        Assert.Throws<InvalidOperationException>(() => context.Opportunities.Select(o => o.Amount).Distinct().Take(2).Any(a => a > 2));
+        Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.Probability).Select(g => new { g.Key, Count = g.Count() }).Take(3).Any(g => g.Count > 1));
+    }
+
     private sealed class IndustryKey
     {
         public string? Industry { get; init; }
@@ -235,6 +383,7 @@ public class SalesforceClientOperationTests
     {
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<Contact> Contacts => Set<Contact>();
+        public DbSet<Opportunity> Opportunities => Set<Opportunity>();
     }
 
     private class Account
@@ -243,6 +392,16 @@ public class SalesforceClientOperationTests
         public string? Name { get; set; }
         public string? Industry { get; set; }
         public List<Contact> Contacts { get; set; } = [];
+    }
+
+    private class Opportunity
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public int? Probability { get; set; }
+        public bool IsWon { get; set; }
+        public DateOnly? CloseDate { get; set; }
+        public decimal? Amount { get; set; }
     }
 
     private class Contact

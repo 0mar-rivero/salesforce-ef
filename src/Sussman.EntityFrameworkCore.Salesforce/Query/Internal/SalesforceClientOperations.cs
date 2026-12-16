@@ -10,7 +10,9 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 /// <c>Count</c>, <c>LongCount</c>, <c>Any</c> or <c>All</c> after <c>Skip</c>/<c>Take</c>: SOQL's <c>COUNT()</c> counts
 /// every matching row whatever the <c>LIMIT</c> and <c>OFFSET</c>, so the page's rows are read (their Ids) and counted
 /// here. With a condition, it's counted by Salesforce over the page's Ids
-/// (<c>SELECT COUNT() ... WHERE condition AND Id IN (...)</c>), so that it has SOQL's semantics, as in any filter.
+/// (<c>SELECT COUNT() ... WHERE condition AND Id IN (...)</c>), so that it has SOQL's semantics, as in any filter. A page
+/// of distinct values or groups has no Ids: its rows are tested on the client, by a condition evaluated as Salesforce
+/// does (<see cref="SoqlClientOperation.ClientFilter"/>).
 /// </summary>
 public sealed class SalesforcePageCountEnumerable<TRow, TResult>(
     SalesforceQueryContext queryContext,
@@ -41,6 +43,7 @@ public sealed class SalesforcePageCountEnumerable<TRow, TResult>(
     private async ValueTask<TResult> CountAsync(bool async, CancellationToken cancellationToken)
     {
         var ids = operation.CountQuery == null ? null : new List<string>();
+        var values = operation.ClientFilter == null ? null : new List<ValueBuffer>();
         var count = 0;
         var enumerator = async ? rows.GetAsyncEnumerator(cancellationToken) : null;
         using var syncEnumerator = async ? null : rows.GetEnumerator();
@@ -52,6 +55,10 @@ public sealed class SalesforcePageCountEnumerable<TRow, TResult>(
                 if (ids != null)
                 {
                     ids.Add((string)(object)(async ? enumerator!.Current : syncEnumerator!.Current)!);
+                }
+                else if (values != null)
+                {
+                    values.Add((ValueBuffer)(object)(async ? enumerator!.Current : syncEnumerator!.Current)!);
                 }
                 else if (operation.Kind == SoqlClientOperationKind.Any)
                 {
@@ -68,7 +75,12 @@ public sealed class SalesforcePageCountEnumerable<TRow, TResult>(
             }
         }
 
-        if (ids is { Count: > 0 })
+        if (values != null)
+        {
+            // A page of distinct values or groups, which has no Ids: its rows that match, as Salesforce evaluates the condition.
+            count = operation.ClientFilter!.Filter(values, queryContext.Parameters)!.Count;
+        }
+        else if (ids is { Count: > 0 })
         {
             var idField = operation.IdField!;
             var counted = operation.CountQuery!.WithPredicate(
@@ -178,6 +190,37 @@ public sealed class SalesforceGroupingEnumerable<TKey, TElement>(SalesforceQuery
             return hash.ToHashCode();
         }
     }
+}
+
+/// <summary>
+/// Operators of a final <c>GroupBy</c>'s groups (<c>Where</c>, <c>OrderBy</c>, <c>Take</c>, <c>Count</c>, ...): computed
+/// with LINQ to Objects from the groups made on the client (see <see cref="SalesforceGroupingEnumerable{TKey, TElement}"/>).
+/// </summary>
+public sealed class SalesforceClientGroupsEnumerable<TKey, TElement, TResult>(
+    SalesforceQueryContext queryContext,
+    SalesforceGroupingEnumerable<TKey, TElement> groups,
+    Func<QueryContext, IEnumerable<IGrouping<TKey, TElement>>, IEnumerable<TResult>> compute)
+    : IEnumerable<TResult>, IAsyncEnumerable<TResult>, IQueryingEnumerable
+{
+    public IEnumerator<TResult> GetEnumerator() => compute(queryContext, groups.ToList()).GetEnumerator();
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public async IAsyncEnumerator<TResult> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+    {
+        var read = new List<IGrouping<TKey, TElement>>();
+        await foreach (var group in groups.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            read.Add(group);
+        }
+
+        foreach (var result in compute(queryContext, read))
+        {
+            yield return result;
+        }
+    }
+
+    public string ToQueryString() => groups.ToQueryString();
 }
 
 /// <summary>A row of a final <c>GroupBy</c>: the values its key is compared by, the key, and the element.</summary>

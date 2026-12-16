@@ -54,10 +54,26 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         // Computed from the rows on the client (see SoqlExpression.ClientOperation).
         switch (soql.ClientOperation)
         {
-            case { Kind: SoqlClientOperationKind.Groups }:
-                return Expression.New(
-                    typeof(SalesforceGroupingEnumerable<,>).MakeGenericType(shaperLambda.ReturnType.GetGenericArguments()).GetConstructors()[0],
+            case { Kind: SoqlClientOperationKind.Groups } groupsOperation:
+                var keyAndElement = shaperLambda.ReturnType.GetGenericArguments();
+                var groups = Expression.New(
+                    typeof(SalesforceGroupingEnumerable<,>).MakeGenericType(keyAndElement).GetConstructors()[0],
                     rows);
+                if (groupsOperation.GroupsResult is not { } result)
+                {
+                    return groups;
+                }
+
+                // What's computed from the groups: (queryContext, groups) => result, reading the execution's parameters.
+                var resultElement = SalesforceClientGroups.ElementType(result.ReturnType);
+                var compute = Expression.Lambda(
+                    typeof(Func<,,>).MakeGenericType(typeof(QueryContext), result.Parameters[0].Type, typeof(IEnumerable<>).MakeGenericType(resultElement)),
+                    new ParameterReader(QueryCompilationContext.QueryContextParameter).Visit(result.Body)!,
+                    QueryCompilationContext.QueryContextParameter,
+                    result.Parameters[0]);
+                return Expression.New(
+                    typeof(SalesforceClientGroupsEnumerable<,,>).MakeGenericType([..keyAndElement, resultElement]).GetConstructors()[0],
+                    queryContext, groups, Expression.Constant(compute.Compile()));
 
             case { Kind: SoqlClientOperationKind.DefaultIfEmpty, DefaultRow: { } defaultRow }:
                 var defaultLambda = CompileShaper(

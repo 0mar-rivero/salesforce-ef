@@ -18,7 +18,7 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 /// child relationship subquery columns. Scalar projections read from it by index; unused items are removed when the
 /// query is compiled.
 /// </remarks>
-public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMethodTranslatingExpressionVisitor
+public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMethodTranslatingExpressionVisitor
 {
     private readonly bool _isSubquery;
 
@@ -39,15 +39,39 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     protected override QueryableMethodTranslatingExpressionVisitor CreateSubqueryVisitor()
         => new SalesforceQueryableMethodTranslatingExpressionVisitor(this);
 
-    /// <summary>A query ending with <c>GroupBy</c> returns the groups: its rows, grouped on the client.</summary>
+    /// <summary>
+    /// A query ending with <c>GroupBy</c> returns the groups: its rows, grouped on the client; one ending with operators of
+    /// the groups (other than a Select of the key and aggregates) computes them from there.
+    /// </summary>
     public override Expression Translate(Expression expression)
     {
         var translated = base.Translate(expression);
-        return !_isSubquery
-               && translated is ShapedQueryExpression { ShaperExpression: SoqlGroupingExpression { Operations.Count: 0, Rows: { } rows } grouping }
-               && TranslateFinalGroupBy(rows, grouping) is { } groups
-            ? groups
-            : translated;
+        if (_isSubquery || translated is not ShapedQueryExpression shaped)
+        {
+            return translated;
+        }
+
+        if (shaped.ShaperExpression is SoqlGroupingExpression { Operations.Count: 0, Rows: { } rows } grouping
+            && TranslateFinalGroupBy(rows, grouping) is { } groups)
+        {
+            return groups;
+        }
+
+        if (TranslateClientGroups(shaped) is { } computed)
+        {
+            return computed;
+        }
+
+        // Groups returned after an operator of them that couldn't be applied on the client (its lambda reads a navigation,
+        // ...): why, rather than that SOQL can't return groups.
+        if (shaped.ShaperExpression is SoqlGroupingExpression { Operations.Count: > 0 } or SoqlClientGroupsExpression
+            && TranslationErrorDetails != null)
+        {
+            throw new InvalidOperationException(
+                Microsoft.EntityFrameworkCore.Diagnostics.CoreStrings.TranslationFailedWithDetails(expression.Print(), TranslationErrorDetails));
+        }
+
+        return translated;
     }
 
     protected override ShapedQueryExpression CreateShapedQueryExpression(IEntityType entityType)
@@ -174,6 +198,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     protected override ShapedQueryExpression? TranslateWhere(ShapedQueryExpression source, LambdaExpression predicate)
     {
+        // Of the groups after another operator of them (Take(5).Where(...)), or of an entity's (GroupBy(c => c.Account)).
+        if (ClientGroups(source, convert: source.ShaperExpression is SoqlGroupingExpression { IsClientOnly: true }) is { } groups)
+        {
+            return ComposeOnGroups(groups, nameof(Enumerable.Where), predicate);
+        }
+
         // GroupBy(...).Where(g => g.Count() > 1): HAVING, translated with the Select of the groups.
         if (DeferGroupOperation(source, new SoqlGroupOperation(nameof(Queryable.Where), predicate)) is { } deferred)
         {
@@ -252,6 +282,16 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     private ShapedQueryExpression? TranslateOrdering(ShapedQueryExpression source, LambdaExpression keySelector, bool ascending, bool thenBy)
     {
+        if (ClientGroups(source, convert: source.ShaperExpression is SoqlGroupingExpression { IsClientOnly: true }) is { } groups)
+        {
+            return ComposeOnGroups(
+                groups,
+                thenBy
+                    ? ascending ? nameof(Enumerable.ThenBy) : nameof(Enumerable.ThenByDescending)
+                    : ascending ? nameof(Enumerable.OrderBy) : nameof(Enumerable.OrderByDescending),
+                keySelector);
+        }
+
         // GroupBy(...).OrderBy(g => g.Key): ordered with the Select of the groups.
         if (DeferGroupOperation(source, new SoqlGroupOperation(thenBy ? nameof(Queryable.ThenBy) : nameof(Queryable.OrderBy), keySelector, ascending)) is { } deferred)
         {
@@ -320,6 +360,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     protected override ShapedQueryExpression? TranslateTake(ShapedQueryExpression source, Expression count)
     {
+        // Of groups: a group spans rows, so the page of them is taken on the client.
+        if (ClientGroups(source, convert: true) is { } groups)
+        {
+            return IsValue(count) ? ComposeOnGroups(groups, result => SalesforceClientGroups.Call(nameof(Enumerable.Take), result, count)) : null;
+        }
+
         // Take after Take would need min(a, b); not worth emulating.
         if (!IsValue(count)
             || (TryGetComposable(source, out var soql)
@@ -334,6 +380,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     protected override ShapedQueryExpression? TranslateSkip(ShapedQueryExpression source, Expression count)
     {
+        if (ClientGroups(source, convert: true) is { } groups)
+        {
+            return IsValue(count) ? ComposeOnGroups(groups, result => SalesforceClientGroups.Call(nameof(Enumerable.Skip), result, count)) : null;
+        }
+
         // SOQL applies OFFSET before LIMIT, so Take(n).Skip(m) can't be expressed.
         if (!IsValue(count)
             || (TryGetComposable(source, out var soql)
@@ -353,6 +404,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
 
     protected override ShapedQueryExpression TranslateSelect(ShapedQueryExpression source, LambdaExpression selector)
     {
+        // Of the groups after another operator of them (Take(5).Select(g => new { g.Key, Count = g.Count() })).
+        if (ClientGroups(source, convert: false) is { } groups)
+        {
+            return ComposeOnGroups(groups, nameof(Enumerable.Select), selector)!;
+        }
+
         // EF Core reports a translation failure for a null result.
         if (source.QueryExpression is not SoqlExpression { IsCount: false } soql)
         {
@@ -2208,6 +2265,11 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     private ShapedQueryExpression? TranslateSingleResult(
         ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty, int limit)
     {
+        if (ClientGroups(source, convert: true) is { } groups)
+        {
+            return ComposeSingleOnGroups(groups, predicate, returnDefaultOnEmpty, limit);
+        }
+
         // FromSoql with its own LIMIT or OFFSET, which another LIMIT can't be combined with: stop reading after the
         // first row (First) or the second (Single, so that EF Core can detect more than one).
         if (source.QueryExpression is SoqlExpression { IsRaw: true } rawSoql && predicate == null
@@ -2247,12 +2309,18 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     }
 
     protected override ShapedQueryExpression? TranslateCount(ShapedQueryExpression source, LambdaExpression? predicate)
-        => TranslateCountCore(source, predicate, typeof(int));
+        => OnGroups(source, () => TranslateCountCore(source, predicate, typeof(int)),
+            groups => ComposeScalarOnGroups(groups, nameof(Enumerable.Count), predicate));
 
     protected override ShapedQueryExpression? TranslateLongCount(ShapedQueryExpression source, LambdaExpression? predicate)
-        => TranslateCountCore(source, predicate, typeof(long));
+        => OnGroups(source, () => TranslateCountCore(source, predicate, typeof(long)),
+            groups => ComposeScalarOnGroups(groups, nameof(Enumerable.LongCount), predicate));
 
     protected override ShapedQueryExpression? TranslateAny(ShapedQueryExpression source, LambdaExpression? predicate)
+        => OnGroups(source, () => TranslateAnyOnServer(source, predicate),
+            groups => ComposeScalarOnGroups(groups, nameof(Enumerable.Any), predicate));
+
+    private ShapedQueryExpression? TranslateAnyOnServer(ShapedQueryExpression source, LambdaExpression? predicate)
     {
         if (IsPage(source))
         {
@@ -2287,7 +2355,12 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         {
             var idIndex = soql.Projection.ToList().FindIndex(f => f is { IsPlainField: true, Alias: null, PolymorphicType: null }
                                                                   && string.Equals(f.Name, "Id", StringComparison.OrdinalIgnoreCase));
-            if (soql.IsAggregate || idIndex < 0)
+            if (soql.IsAggregate)
+            {
+                return TranslatePageCountOnClient(source, predicate, kind);
+            }
+
+            if (idIndex < 0)
             {
                 AddTranslationErrorDetails(
                     $"{kind} with a condition after Skip or Take needs the page's records' Ids, which a page of distinct values or groups doesn't have: "
@@ -2319,6 +2392,45 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
         }
 
         return new ShapedQueryExpression(soql.WithClientOperation(operation), shaper).UpdateResultCardinality(ResultCardinality.Single);
+    }
+
+    /// <summary>
+    /// A condition over a page of distinct values or groups (<c>Select(a =&gt; a.Employees).Distinct().Take(5).Any(n =&gt; n &gt; 100)</c>),
+    /// whose rows have no Ids to count it over in SOQL: evaluated on the client over the page's rows, which is done only
+    /// for conditions evaluated there exactly as Salesforce does (see <see cref="SoqlClientFilter"/>).
+    /// </summary>
+    private ShapedQueryExpression? TranslatePageCountOnClient(ShapedQueryExpression source, LambdaExpression predicate, SoqlClientOperationKind kind)
+    {
+        var soql = (SoqlExpression)source.QueryExpression;
+        var translator = Translator(soql);
+        var body = Body(predicate, source.ShaperExpression);
+        var condition = translator.TranslatePredicate(body);
+        if (condition == null)
+        {
+            translator.ReportUnmappedMembers(body);
+            return null;
+        }
+
+        // The fields are read at their positions in the grouped query's projection (aliased there).
+        var projection = soql.Projection.Select(f => f with { Alias = null }).ToList();
+        if (SoqlClientFilter.Blocker(condition) != null
+            || SoqlClientFilter.Fields(condition).Any(f => SoqlClientFilter.IndexOf(projection, f) < 0))
+        {
+            var operation = kind == SoqlClientOperationKind.LongCount ? "LongCount" : kind.ToString();
+            AddTranslationErrorDetails(
+                $"{operation} with a condition after Skip or Take of distinct values or groups is evaluated on the client, over the page's values "
+                + "(they have no Ids to count it over in SOQL), which is done only for conditions the provider evaluates exactly as Salesforce "
+                + "does: null checks, and checkboxes, whole numbers, dates and date/times compared with values of their type. Not text "
+                + "(Salesforce compares it ignoring case, by the org's collation), picklists, fractional numbers (a currency field compares "
+                + "converted amounts in multi-currency orgs), aggregates or functions. Filter before Distinct or GroupBy, or test the page "
+                + "on the client (AsEnumerable()).");
+            return null;
+        }
+
+        return new ShapedQueryExpression(
+                soql.WithClientOperation(new SoqlClientOperation(kind) { ClientFilter = new SoqlClientFilter(condition).Bind(projection) }),
+                Binding(soql, 0))
+            .UpdateResultCardinality(ResultCardinality.Single);
     }
 
     private static readonly System.Reflection.MethodInfo ClampMethod = typeof(Math).GetMethod(nameof(Math.Clamp), [typeof(int), typeof(int), typeof(int)])!;
@@ -2411,13 +2523,19 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
             return null;
         }
 
+        return OnGroups(source, () => TranslateAllOnServer(source, predicate),
+            groups => ComposeScalarOnGroups(groups, nameof(Enumerable.All), predicate));
+    }
+
+    private ShapedQueryExpression? TranslateAllOnServer(ShapedQueryExpression source, LambdaExpression predicate)
+    {
         var negated = Expression.Lambda(Expression.Not(predicate.Body), predicate.Parameters);
         if (IsPage(source))
         {
             return TranslatePageCount(source, negated, SoqlClientOperationKind.All);
         }
 
-        var any = TranslateAny(source, negated);
+        var any = TranslateAnyOnServer(source, negated);
         return any?.UpdateShaperExpression(Expression.Not(any.ShaperExpression));
     }
     protected override ShapedQueryExpression? TranslateCast(ShapedQueryExpression source, Type castType) => null;
@@ -2430,7 +2548,8 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
     protected override ShapedQueryExpression? TranslateContains(ShapedQueryExpression source, Expression item)
     {
         // Contains over a subquery in a filter is a semi-join, translated with the filter.
-        if (_isSubquery || !IsValue(item) || source.ShaperExpression is StructuralTypeShaperExpression or SoqlGroupingExpression)
+        if (_isSubquery || !IsValue(item is UnaryExpression { NodeType: ExpressionType.Convert, Operand: var operand } ? operand : item)
+            || source.ShaperExpression is StructuralTypeShaperExpression or SoqlGroupingExpression or SoqlClientGroupsExpression)
         {
             return null;
         }
