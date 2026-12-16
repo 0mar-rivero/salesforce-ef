@@ -605,6 +605,18 @@ public class SoqlTranslator(
            && Unwrap(property.GetTypeMapping().Converter?.ProviderClrType ?? property.ClrType) is var stored
            && (stored == typeof(string) || stored.IsEnum);
 
+    /// <summary>A property's path from its entity: <c>BillingAddress.CountryCode</c> for a complex type's member.</summary>
+    private static string MemberPath(IReadOnlyProperty property)
+    {
+        var path = property.Name;
+        for (var type = property.DeclaringType; type is IReadOnlyComplexType complex; type = complex.ComplexProperty.DeclaringType)
+        {
+            path = complex.ComplexProperty.Name + "." + path;
+        }
+
+        return path;
+    }
+
     /// <summary>Whether a compared value can be null: a null constant, or a parameter or computed value of a nullable type.</summary>
     private static bool MayBeNullValue(Expression value)
         => value is ConstantExpression constant
@@ -1149,7 +1161,7 @@ public class SoqlTranslator(
             reportError?.Invoke(
                 $"Salesforce evaluates text ranges (string.Compare, CompareTo) on the picklist '{text.Name}' inconsistently: nulls and negated "
                 + $"ranges don't give the rows a text comparison would. Compare it for equality, or list the values instead, e.g. "
-                + $"new[] {{ \"A\", \"B\" }}.Contains(x.{text.Property!.Name}).");
+                + $"new[] {{ \"A\", \"B\" }}.Contains(x.{MemberPath(text.Property!)}).");
             return null;
         }
 

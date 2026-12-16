@@ -146,15 +146,17 @@ public static partial class SalesforceDatabaseFacadeExtensions
 
         // Text ranges on picklists are evaluated inconsistently (see IsSalesforcePicklist): a string picklist should be marked
         // so that the provider refuses them. The scaffolder marks the ones it maps to strings.
+        // The model's type: an enum (also one stored as text, HasConversion<string>()) has its ranges refused already.
         var isPicklist = field.Type == "picklist";
-        if (isPicklist && clrType == typeof(string) && !property.IsSalesforcePicklist())
+        if (isPicklist && (Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType) == typeof(string) && !property.IsSalesforcePicklist())
         {
             issues.Add(Warning(entityType, property.Name,
                 $"The field '{field.Name}' is a picklist mapped to a string. Salesforce evaluates text ranges on picklists inconsistently "
                 + "(nulls, negations), so a range comparison such as string.Compare(x, \"M\") < 0 can return the wrong records. Mark the "
                 + "property with IsSalesforcePicklist(), which refuses them (equality and Contains work as usual), or map it to an enum."));
         }
-        else if (!isPicklist && property.IsSalesforcePicklist())
+        // A multi-select picklist's text ranges aren't verified in an org: the marker is left alone there.
+        else if (!isPicklist && field.Type != "multipicklist" && property.IsSalesforcePicklist())
         {
             issues.Add(Warning(entityType, property.Name,
                 $"The property is marked with IsSalesforcePicklist(), but the field '{field.Name}' is of Salesforce type '{field.Type}', "

@@ -46,7 +46,9 @@ public class SalesforceOrgValidationTests
             new SalesforceFieldDescription("Company", "string", Nillable: false),
             new SalesforceFieldDescription("Status", "picklist", Nillable: false),
             new SalesforceFieldDescription("Rating", "picklist"),
-            new SalesforceFieldDescription("LeadSource", "picklist")
+            new SalesforceFieldDescription("LeadSource", "picklist"),
+            new SalesforceFieldDescription("Industry", "picklist"),
+            new SalesforceFieldDescription("Interests__c", "multipicklist")
         ]));
 
         _client.DescribeAsync("Nope__c", Arg.Any<CancellationToken>())
@@ -111,7 +113,9 @@ public class SalesforceOrgValidationTests
         var result = await context.Database.ValidateSalesforceModelAsync();
         var issues = result.Issues.Select(i => i.ToString()).ToList();
 
-        // Status is a picklist mapped to an unmarked string; Rating is marked and LeadSource is an enum, so they're fine.
+        // Status is a picklist mapped to an unmarked string; Rating is marked, LeadSource is an enum and Industry an enum
+        // stored as text (its ranges are refused already), so they're fine; and the marker on a multi-select picklist mapped
+        // to a string isn't reported (its ranges aren't verified in an org).
         Assert.False(result.HasErrors);
         Assert.Equal(2, issues.Count);
         Assert.Contains(issues, i => i.StartsWith("Warning: Lead.Status:") && i.Contains("picklist mapped to a string")
@@ -129,6 +133,8 @@ public class SalesforceOrgValidationTests
             {
                 b.Property(l => l.Company).IsSalesforcePicklist();
                 b.Property(l => l.Rating).IsSalesforcePicklist();
+                b.Property(l => l.Industry).HasConversion<string>();
+                b.Property(l => l.Interests).HasSalesforceFieldName("Interests__c").IsSalesforcePicklist();
             });
     }
 
@@ -139,6 +145,8 @@ public class SalesforceOrgValidationTests
         public string? Status { get; set; }
         public string? Rating { get; set; }
         public LeadSource? LeadSource { get; set; }
+        public LeadSource? Industry { get; set; }
+        public string? Interests { get; set; }
     }
 
     private enum LeadSource { Web, Phone }

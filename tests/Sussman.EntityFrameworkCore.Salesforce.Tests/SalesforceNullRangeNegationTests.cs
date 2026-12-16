@@ -379,6 +379,49 @@ public class SalesforceNullRangeNegationTests
         Assert.Contains("IsSalesforcePicklist()", error.Message);
     }
 
+    [Fact]
+    public void A_marked_complex_member_s_range_names_its_path_and_a_marked_enum_is_allowed()
+    {
+        using var context = new MarkedAddressContext(new DbContextOptionsBuilder<MarkedAddressContext>().UseSalesforceInMemory(_org).Options);
+        var error = Assert.Throws<InvalidOperationException>(
+            () => context.Places.Where(p => string.Compare(p.BillingAddress.CountryCode, "M") > 0).ToList());
+        Assert.Contains("picklist 'BillingCountryCode'", error.Message);
+        Assert.Contains(".Contains(x.BillingAddress.CountryCode)", error.Message);
+
+        // The marker on an enum is redundant (its ranges are refused anyway), not an error.
+        Assert.EndsWith("WHERE (Level = 'High')", context.Places.Where(p => p.Level == Level.High).ToQueryString());
+    }
+
+    private class MarkedAddressContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Place> Places => Set<Place>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Place>(b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.Property(p => p.Level).IsSalesforcePicklist();
+                b.ComplexProperty(p => p.BillingAddress, c =>
+                {
+                    c.HasSalesforceFieldPrefix("Billing");
+                    c.Property(a => a.CountryCode).IsSalesforcePicklist();
+                });
+            });
+    }
+
+    private class Place
+    {
+        public string Id { get; set; } = null!;
+        public Level? Level { get; set; }
+        public PlaceAddress BillingAddress { get; set; } = new();
+    }
+
+    private class PlaceAddress
+    {
+        public string? City { get; set; }
+        public string? CountryCode { get; set; }
+    }
+
     private class MarkedNumberContext(DbContextOptions options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
