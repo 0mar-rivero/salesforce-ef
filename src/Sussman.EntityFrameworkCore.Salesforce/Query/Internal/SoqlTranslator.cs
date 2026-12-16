@@ -656,15 +656,15 @@ public class SoqlTranslator(
     /// property, a parent's field, a function of one), or <c>=</c> with a date literal (<c>= THIS_MONTH</c>). Other equality
     /// (<c>=</c>, <c>!=</c>, <c>IN</c>) and text ranges are never unknown in Salesforce (checked in an org).
     /// </summary>
-    private static bool MayBeUnknown(SoqlNode node)
+    private bool MayBeUnknown(SoqlNode node)
         => node switch
         {
             SoqlBinary { Operator: "AND" or "OR" } logical => MayBeUnknown(logical.Left) || MayBeUnknown(logical.Right),
             SoqlNot not => MayBeUnknown(not.Operand),
             // SUM(Amount) > 5 is unknown for a group of nulls; negated, the comparison is turned around instead.
             SoqlSumComparison => true,
-            SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field } => HasUnknownRanges(field) && MayBeNull(field),
-            SoqlBinary { Operator: "=", Left: SoqlField field, Right: SoqlDateLiteral } => MayBeNull(field),
+            SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field } => HasUnknownRanges(field) && MayBeNull(field, soql),
+            SoqlBinary { Operator: "=", Left: SoqlField field, Right: SoqlDateLiteral } => MayBeNull(field, soql),
             _ => false
         };
 
@@ -678,15 +678,22 @@ public class SoqlTranslator(
                || type == typeof(TimeOnly) || type == typeof(TimeSpan));
 
     /// <summary>
-    /// Whether a field can read as null: a nullable property, a field of a parent (which may be missing, or not visible to
-    /// the user), a function of a field (whose property isn't kept), an aggregate other than a count.
+    /// Whether a field of <paramref name="query"/> can read as null: anything but the key and a non-nullable value-type
+    /// property of the queried object itself (a reference type's nullability annotation isn't enforced when values are
+    /// read, so <c>string Title = null!</c> can hold a null), and counts. A field of a parent (which may be missing, or not
+    /// visible to the user), a function of a field (whose property isn't kept), other aggregates and the grouped fields of a
+    /// ROLLUP or CUBE (null in the subtotal rows) can.
     /// </summary>
-    private static bool MayBeNull(SoqlField field)
+    internal static bool MayBeNull(SoqlField field, SoqlExpression query)
         => field switch
         {
             { IsAggregate: true, Function: "COUNT" or "COUNT_DISTINCT" } => false,
             { IsAggregate: true } => true,
-            { Property: { IsNullable: false } } when !field.IsOptional && field.PolymorphicType == null && field.RecordTypes == null && !field.Name.Contains('.') => false,
+            _ when query.GroupByModifier != null
+                   && query.GroupBy.Any(g => string.Equals(g.Expression, field.Expression, StringComparison.OrdinalIgnoreCase)) => true,
+            { Property: { IsNullable: false } property, IsOptional: false, PolymorphicType: null, RecordTypes: null }
+                when !field.Name.Contains('.') && (property.IsPrimaryKey() || (property.ClrType.IsValueType && Nullable.GetUnderlyingType(property.ClrType) == null))
+                => false,
             _ => true
         };
 

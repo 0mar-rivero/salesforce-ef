@@ -85,6 +85,13 @@ public class LiveNullOrderingTests(ITestOutputHelper output)
             Assert.Equal("a,d", string.Join(",", (await Opportunities("AccountId DESC")).Split(',').Skip(2).Order()));
             Assert.Equal("t1,t2", await Tasks("WhatId DESC"));
 
+            // ROLLUP: the subtotal row's key is null, and sorts with the nulls (NULLS LAST is accepted).
+            Task<string> Rollup(string order)
+                => Order($"SELECT NextStep, GROUPING(NextStep) s FROM Opportunity WHERE Name LIKE '{run}-%' GROUP BY ROLLUP(NextStep) ORDER BY {order}",
+                    r => Field(r, "s") == "1" ? "sub" : Field(r, "NextStep"));
+            Assert.Equal("Zed,Mid,Abe,null,sub", string.Join(",", (await Rollup("NextStep DESC NULLS LAST")).Split(',') is var last ? last[..3].Concat(last[3..].Order()) : []));
+            Assert.Equal("null,sub", string.Join(",", (await Rollup("NextStep DESC")).Split(',')[..2].Order()));
+
             // NULLS LAST is accepted everywhere the provider orders.
             Assert.Equal("c,b,d,a", await Contacts("Title DESC NULLS LAST"));
             Assert.Equal("Zed,Mid,Abe,null", await Groups("NextStep DESC NULLS LAST"));

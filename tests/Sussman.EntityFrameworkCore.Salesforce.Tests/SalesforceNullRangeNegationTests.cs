@@ -287,6 +287,9 @@ public class SalesforceNullRangeNegationTests
         Assert.EndsWith("ORDER BY Rank__c DESC NULLS LAST", context.Contacts.OrderByDescending(c => c.Rank).ToQueryString());
         Assert.EndsWith("ORDER BY Rank__c ASC", context.Contacts.OrderBy(c => c.Rank).ToQueryString());
         Assert.EndsWith("ORDER BY Id DESC", context.Contacts.OrderByDescending(c => c.Id).ToQueryString());
+        Assert.EndsWith("ORDER BY Score__c DESC", context.Contacts.OrderByDescending(c => c.Score).ToQueryString());
+        // A non-nullable string can still read a null (its annotation isn't enforced).
+        Assert.EndsWith("ORDER BY LastName DESC NULLS LAST", context.Contacts.OrderByDescending(c => c.LastName).ToQueryString());
         Assert.EndsWith("ORDER BY Account.Name DESC NULLS LAST", context.Contacts.OrderByDescending(c => c.Account!.Name).ToQueryString());
         Assert.EndsWith("ORDER BY COUNT(Id) DESC", context.Contacts.GroupBy(c => c.AccountId).OrderByDescending(g => g.Count()).Select(g => g.Key).ToQueryString());
         Assert.EndsWith("ORDER BY MAX(Rank__c) DESC NULLS LAST",
@@ -298,6 +301,24 @@ public class SalesforceNullRangeNegationTests
             await context.Contacts.OrderByDescending(c => c.Rank).ThenBy(c => c.LastName).Select(c => c.LastName).ToListAsync());
         Assert.Equal(ContactRows.OrderBy(c => c.Birthdate).ThenBy(c => c.LastName).Last().LastName,
             (await context.Contacts.OrderBy(c => c.Birthdate).ThenBy(c => c.LastName).LastAsync()).LastName);
+    }
+
+    [Fact]
+    public async Task Rollup_keys_are_null_in_the_subtotal_rows()
+    {
+        await using var context = CreateContext();
+
+        // Salesforce sorts the subtotal rows with the nulls (checked in an org), so descending they're last.
+        var ordered = context.Contacts.GroupBy(c => EF.Functions.Rollup(c.Score)).OrderByDescending(g => g.Key)
+            .Select(g => new { g.Key, Subtotal = EF.Functions.Grouping(g.Key) });
+        Assert.EndsWith("GROUP BY ROLLUP(Score__c) ORDER BY Score__c DESC NULLS LAST", ordered.ToQueryString());
+        var rows = await ordered.ToListAsync();
+        Assert.Equal(ContactRows.Select(c => c.Score).Distinct().Select(_ => false).Append(true), rows.Select(r => r.Subtotal));
+
+        // A negated range keeps the subtotal row, whose key (0 for a non-nullable key, as LINQ reads it) is null.
+        var negated = context.Contacts.GroupBy(c => EF.Functions.Rollup(c.Score)).Where(g => !(g.Key > 3)).Select(g => new { g.Key, Count = g.Count() });
+        Assert.Contains("HAVING ((Score__c <= 3) OR (Score__c = null))", negated.ToQueryString());
+        Assert.Contains(ContactRows.Length, (await negated.ToListAsync()).Select(r => r.Count));
     }
 
     [Theory]
