@@ -148,8 +148,18 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
                 SoqlIn @in => In(Value(@in.Field, row, group), @in.Values.Select(v => SalesforceQuerySqlGenerator.ResolveValue(v, parameters))),
                 SoqlInParameter inParameter => In(Value(inParameter.Field, row, group), SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters)),
                 SoqlSemiJoin semiJoin => SemiJoin(semiJoin, row) != semiJoin.Negated,
+                SoqlSumComparison sum => SumComparison(sum, Value((SoqlField)sum.Comparison.Left, row, group)),
                 _ => throw new NotSupportedException($"In-memory evaluation of '{node.GetType().Name}' is not supported.")
             };
+
+        // LINQ's Sum, as the provider writes the comparison (checked in an org): a group of nulls (a null SUM) is 0, and a
+        // comparison with null is false (true for !=); Negated is the opposite.
+        private bool SumComparison(SoqlSumComparison node, object? sum)
+        {
+            var value = Operand(node.Comparison.Right);
+            var holds = value == null ? node.Comparison.Operator == "!=" : Compare(node.Comparison.Operator, sum ?? 0m, value, false) == true;
+            return holds != node.Negated;
+        }
 
         private object? Operand(SoqlNode node)
             => node switch

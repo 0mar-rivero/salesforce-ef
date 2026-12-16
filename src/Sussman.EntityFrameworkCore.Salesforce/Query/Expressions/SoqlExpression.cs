@@ -86,6 +86,15 @@ public sealed record SoqlBinary(string Operator, SoqlNode Left, SoqlNode Right) 
 
 public sealed record SoqlNot(SoqlNode Operand) : SoqlNode;
 
+/// <summary>
+/// <c>SUM(field) op value</c> in HAVING, as LINQ's <c>Sum</c> evaluates it. Salesforce's <c>SUM</c> of a group whose
+/// values are all null is null, where LINQ's is 0, so the null groups match when the comparison holds for 0
+/// (<c>SUM(Amount) &lt; 5 OR SUM(Amount) = null</c>) and only then (<c>SUM(Amount) != 0 AND SUM(Amount) != null</c>).
+/// Whether it holds is known once the value is: a parameter's when the query runs. <paramref name="Negated"/>: the
+/// condition that holds exactly when the comparison doesn't (the opposite comparison, or for a null value, true).
+/// </summary>
+public sealed record SoqlSumComparison(SoqlBinary Comparison, bool Negated = false) : SoqlNode;
+
 /// <summary>A constant condition. SOQL has no boolean literals, so it renders as an always true/false Id test.</summary>
 public sealed record SoqlBool(bool Value) : SoqlNode;
 

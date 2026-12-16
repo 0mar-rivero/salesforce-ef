@@ -380,6 +380,7 @@ public class SoqlTranslator(
             SoqlInLiterals literals => [literals.Field],
             SoqlSemiJoin semiJoin => [semiJoin.Field],
             SoqlPolymorphicComparison polymorphic => Fields(polymorphic.Comparison),
+            SoqlSumComparison sum => Fields(sum.Comparison),
             _ => []
         };
 
@@ -555,6 +556,8 @@ public class SoqlTranslator(
                     : null,
             SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field } range when MayBeUnknown(range)
                 => NegateRange(range, field),
+            // A SUM read as LINQ's (0 for a group of nulls) is true or false: NOT (Sum < v) is Sum >= v (true for a null v).
+            SoqlSumComparison sum => sum with { Negated = !sum.Negated },
             SoqlBool b => new SoqlBool(!b.Value),
             SoqlNot not => not.Operand,
             SoqlIncludes includes => includes with { Excludes = !includes.Excludes },
@@ -651,6 +654,8 @@ public class SoqlTranslator(
         {
             SoqlBinary { Operator: "AND" or "OR" } logical => MayBeUnknown(logical.Left) || MayBeUnknown(logical.Right),
             SoqlNot not => MayBeUnknown(not.Operand),
+            // SUM(Amount) > 5 is unknown for a group of nulls; negated, the comparison is turned around instead.
+            SoqlSumComparison => true,
             SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field } => HasUnknownRanges(field) && MayBeNull(field),
             SoqlBinary { Operator: "=", Left: SoqlField field, Right: SoqlDateLiteral } => MayBeNull(field),
             _ => false
@@ -1612,6 +1617,12 @@ public class SoqlTranslator(
     /// </summary>
     private SoqlNode? PolymorphicComparison(SoqlField field, SoqlBinary comparison, SoqlNode value)
     {
+        // g.Sum(o => o.Amount) < 5: a group of nulls sums to 0 in LINQ, and to null in Salesforce.
+        if (field is { IsAggregate: true, Function: "SUM" } && value is SoqlValue or SoqlCurrencyLiteral)
+        {
+            return new SoqlSumComparison(comparison);
+        }
+
         if (field is { PolymorphicType: null, RecordTypes: { } recordTypes, RecordTypePath: { } recordTypePath })
         {
             return comparison.Operator is ("=" or "!=") && value is SoqlValue recordTypeValue

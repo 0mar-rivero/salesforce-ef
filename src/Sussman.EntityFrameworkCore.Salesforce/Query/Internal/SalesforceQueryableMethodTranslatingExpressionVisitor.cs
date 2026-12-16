@@ -1685,8 +1685,9 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 Items.Add(item);
             }
 
-            // A group has at least one row, so null only comes from all-null inputs; non-nullable results get default.
-            var readType = type.IsValueType && Nullable.GetUnderlyingType(type) == null
+            // A group has at least one row, so null only comes from all-null inputs; non-nullable results get default, and
+            // so does a SUM, which LINQ never makes null (the Sum of nulls is 0, a null SUM in Salesforce).
+            var readType = (type.IsValueType && Nullable.GetUnderlyingType(type) == null) || (function == "SUM" && type.IsValueType)
                 ? Unwrap(Items[index].ProviderClrType)
                 : MakeNullable(Unwrap(Items[index].ProviderClrType));
             Expression read = Expression.Call(
