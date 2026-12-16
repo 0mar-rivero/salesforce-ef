@@ -22,11 +22,18 @@ public readonly record struct SoqlFieldReference(SoqlField Field, int Index, boo
 /// reads. Methods return <c>null</c> when an expression can't be translated, which makes EF Core report a clear
 /// translation failure.
 /// </summary>
+/// <param name="reportEnclosingField">
+/// Reports a subquery's comparison with the enclosing row's field (see <c>ReportEnclosingField</c>); <paramref name="reportError"/>
+/// when not given. A semi-join's condition reports only those, as an alternative translation may follow.
+/// </param>
 public class SoqlTranslator(
     SoqlExpression soql,
     Func<Expression, ShapedQueryExpression?>? translateSubquery = null,
-    Action<string>? reportError = null)
+    Action<string>? reportError = null,
+    Action<string>? reportEnclosingField = null)
 {
+    private readonly Action<string>? _reportEnclosingField = reportEnclosingField ?? reportError;
+
     private const string HighlightOnlyInResults =
         "EF.Functions.Highlight can only be selected (in the Select of a Search() query): filter and order by the field itself.";
 
@@ -1239,6 +1246,15 @@ public class SoqlTranslator(
     private string? Untranslatable(Expression expression)
     {
         expression = StripConvert(expression);
+
+        // a.Contacts.Count(...) > 0 in a filter of the rows.
+        if (expression is MethodCallExpression { Method: { Name: nameof(Queryable.Count) or nameof(Queryable.LongCount), DeclaringType: var countType }, Arguments: [var counted, ..] }
+            && (countType == typeof(Queryable) || countType == typeof(Enumerable)) && typeof(IQueryable).IsAssignableFrom(counted.Type))
+        {
+            return "SOQL can't filter rows by a count of their children or of another query's records: for Count(...) > 0 use Any(...) "
+                   + "(a semi-join, Id IN (SELECT ...)), and for == 0 !Any(...); for other counts, add a roll-up summary field (of a "
+                   + "master-detail relationship) and filter by it, or filter on the client.";
+        }
         if (!ReadsField(expression))
         {
             return null;
@@ -1310,14 +1326,15 @@ public class SoqlTranslator(
     private SoqlNode? TranslateCorrelation(
         SoqlFieldReference? left, SoqlFieldReference? right, Expression leftExpression, Expression rightExpression, string op)
     {
-        if (_nonConjunctiveDepth > 0)
-        {
-            return null;
-        }
-
         var (outer, other, otherExpression) = left is { IsOuter: true }
             ? (left.Value, right, rightExpression)
             : (right!.Value, left, leftExpression);
+
+        if (_nonConjunctiveDepth > 0)
+        {
+            ReportEnclosingField(outer, other, op);
+            return null;
+        }
 
         // outer.Id != null: record Ids are never null.
         if (other == null && StripConvert(otherExpression) is ConstantExpression { Value: null } && outer.Field.Property?.IsPrimaryKey() == true)
@@ -1337,7 +1354,73 @@ public class SoqlTranslator(
             return new SoqlBool(true);
         }
 
+        ReportEnclosingField(outer, other, op);
         return null;
+    }
+
+    /// <summary>
+    /// A second correlation of a subquery with the enclosing row (<c>c.LastName == a.Name</c>, or another lookup compared
+    /// with its Id) besides <paramref name="relationship"/>, the one it's the children of: a comparison with its field.
+    /// </summary>
+    public void ReportEnclosingComparison((SoqlField Outer, SoqlField Inner) correlation, (SoqlField Outer, SoqlField Inner)? relationship)
+        => ReportEnclosingField(new SoqlFieldReference(correlation.Outer, -1, true), new SoqlFieldReference(correlation.Inner, -1, false), "=", relationship);
+
+    /// <summary>
+    /// A subquery's condition comparing with the enclosing row's field (<c>a.Contacts.Any(c =&gt; c.OwnerId == a.OwnerId)</c>):
+    /// SOQL compares a field only with a value, also in a subquery (checked in an org: <c>Id IN (SELECT AccountId FROM
+    /// Contact WHERE OwnerId = Account.OwnerId)</c> and <c>(SELECT Id FROM Contacts WHERE OwnerId = Account.OwnerId)</c>
+    /// are MALFORMED_QUERY). A comparison of the enclosing row's key is its correlation, unless the subquery is already
+    /// correlated by another lookup (<paramref name="relationship"/>, or the subquery's).
+    /// </summary>
+    private void ReportEnclosingField(SoqlFieldReference outer, SoqlFieldReference? other, string op, (SoqlField Outer, SoqlField Inner)? relationship = null)
+    {
+        if (_reportEnclosingField == null || outer.Field.Property is not { } outerProperty || outerProperty.DeclaringType is not IEntityType outerType)
+        {
+            return;
+        }
+
+        relationship ??= soql.Correlation;
+        var child = soql.EntityType.GetSalesforceObjectName();
+        var parent = outerType.GetSalesforceObjectName();
+
+        // The lookup the subquery is the children of, of several to the parent (its correlation's).
+        var lookup = parent;
+        if ((relationship?.Inner.Property?.GetContainingForeignKeys()
+                ?? soql.EntityType.GetForeignKeys().Where(fk => fk.PrincipalEntityType.IsAssignableFrom(outerType)))
+            .FirstOrDefault(fk => fk.PrincipalEntityType.IsAssignableFrom(outerType)) is { } foreignKey)
+        {
+            try
+            {
+                lookup = foreignKey.GetSalesforceParentRelationshipName();
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        if (outerProperty.IsPrimaryKey())
+        {
+            // c.ReportsToId == a.Id in a.Contacts.Any(...): the children of AccountId compared by another lookup too.
+            if (op == "=" && other is { IsOuter: false } otherLookup && relationship is var (_, inner) && inner != otherLookup.Field)
+            {
+                _reportEnclosingField(
+                    $"The subquery of {child} is {parent}'s children by {inner.Name} (its relationship), and also compares {otherLookup.Field.Name} "
+                    + $"with the enclosing {parent} row's Id: a subquery is matched to the enclosing row by one lookup, and SOQL compares a field "
+                    + $"only with a value. Test the other lookup in a condition of its own: Any over a query of {child} that matches {otherLookup.Field.Name} "
+                    + "to the row's Id (a second semi-join), or combine the conditions on the client.");
+            }
+
+            return;
+        }
+
+        var compared = other is { IsOuter: false } field ? field.Field.Name : "a value";
+        var formula = other is { IsOuter: false } formulaField ? $"{formulaField.Field.Name} {op} {lookup}.{outer.Field.Name}" : $"{lookup}.{outer.Field.Name}";
+        _reportEnclosingField(
+            $"The subquery of {child} compares {compared} with the enclosing {parent} row's field {outer.Field.Name}, which SOQL can't do: "
+            + "it compares a field only with a value, also in a subquery (Salesforce rejects a field on the right of a comparison as a "
+            + $"MALFORMED_QUERY). Add a formula field on {child} that computes the comparison (a checkbox: {formula}) and filter by it, "
+            + "compare with a variable instead, or load the children and filter on the client. (In a Select, a child relationship's "
+            + "filter that compares Ids, checkboxes, whole numbers, dates or date/times with the enclosing row's fields is applied on the client.)");
     }
 
     private T NonConjunctive<T>(Func<T> translate)
@@ -1709,13 +1792,15 @@ public class SoqlTranslator(
         {
             var lambda = (LambdaExpression)StripQuote(predicate);
             var body = ReplacingExpressionVisitor.Replace(lambda.Parameters[0], subquery.ShaperExpression, lambda.Body);
-            var predicateTranslator = new SoqlTranslator(child, translateSubquery);
+            var predicateTranslator = new SoqlTranslator(child, translateSubquery, reportEnclosingField: _reportEnclosingField);
             var translated = predicateTranslator.TranslatePredicate(body);
 
             if (predicateTranslator.Correlation is { } predicateCorrelation)
             {
                 if (correlation != null && correlation != predicateCorrelation)
                 {
+                    // c.LastName == a.Name, taken for a correlation: a comparison with the enclosing row's field.
+                    predicateTranslator.ReportEnclosingComparison(predicateCorrelation, correlation);
                     return null;
                 }
 

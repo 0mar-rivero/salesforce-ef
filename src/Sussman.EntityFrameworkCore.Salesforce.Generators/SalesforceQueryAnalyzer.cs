@@ -722,6 +722,181 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     yield return (UntranslatableFilter, problemLocation, [problem], false);
                 }
             }
+
+            foreach (var problem in EnclosingRowReads(invocation).Take(1))
+            {
+                yield return problem;
+            }
+        }
+
+        private const string EnclosingRowInstead =
+            "add a formula field on the child object that compares them (a checkbox) and filter by it, compare with a variable instead, "
+            + "or filter the children after the query";
+
+        /// <summary>
+        /// The children filtered or ordered by the enclosing row's fields (<c>a.Contacts.Count(c =&gt; c.LastName == a.Name)</c>),
+        /// which SOQL can't do in a child subquery (it compares a field only with a value). In a projection, the provider
+        /// compares the children with their parent row's fields on the client, for what it compares there as Salesforce
+        /// does: Ids (here, properties named <c>Id</c> or ending in <c>Id</c>; the provider takes the model's keys and
+        /// foreign keys), checkboxes, whole numbers, dates and date/times. The rest is refused, and so are such filters of
+        /// the query's rows (<c>Where(a =&gt; a.Contacts.Any(c =&gt; c.OwnerId == a.OwnerId))</c>, a semi-join), comparisons
+        /// with a grandparent's fields, and orderings by the enclosing row's fields.
+        /// </summary>
+        private IEnumerable<(DiagnosticDescriptor Descriptor, Location Location, object[] Args, bool Client)> EnclosingRowReads(IInvocationOperation invocation)
+        {
+            var method = invocation.TargetMethod.Name;
+            var isOrdering = method is "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending";
+            if ((!isOrdering && !PredicateMethods.Contains(method)) || invocation.Arguments.Length < 2
+                || invocation.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is not { Symbol.Parameters.Length: 1 } lambda)
+            {
+                yield break;
+            }
+
+            // The rows of the enclosing lambdas (a in a.Contacts.Count(c => ...), and its parents' in a grandchild's).
+            var enclosing = new List<IParameterSymbol>();
+            // Only the query's lambdas: a query operator's, or one over a child relationship (not a handler's around the query).
+            for (var parent = invocation.Parent; parent != null; parent = parent.Parent)
+            {
+                if (parent is IAnonymousFunctionOperation outer)
+                {
+                    if (QueryOwner(outer) == null && !(Call(outer) is { } call && IsEnumerable(call.TargetMethod)))
+                    {
+                        break;
+                    }
+
+                    enclosing.AddRange(outer.Symbol.Parameters);
+                }
+            }
+
+            if (enclosing.Count == 0)
+            {
+                yield break;
+            }
+
+            if (isOrdering)
+            {
+                if (enclosing.Any(p => Reads(lambda.Body, p)))
+                {
+                    yield return (UnsupportedOperator, OperatorLocation(invocation), [method,
+                        "SOQL can't order the children by a value of the enclosing row (a child subquery reads only the children's fields and their parents'). "
+                        + "Order them by their own fields, or after the query"], false);
+                }
+
+                yield break;
+            }
+
+            var parentRow = NavigationParameter(invocation);
+            var inProjection = TopLevelProjection(invocation) != null;
+            foreach (var operation in Own(lambda.Body))
+            {
+                (IOperation Left, IOperation Right, bool Equality)? compared = operation switch
+                {
+                    IBinaryOperation { OperatorKind: var kind } comparison when IsComparison(kind)
+                        => (comparison.LeftOperand, comparison.RightOperand, kind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals),
+                    IInvocationOperation { TargetMethod.Name: "Equals", Instance: { } instance, Arguments.Length: 1 } call => (instance, call.Arguments[0].Value, true),
+                    IInvocationOperation { TargetMethod.Name: "Equals", Instance: null, Arguments.Length: 2 } call => (call.Arguments[0].Value, call.Arguments[1].Value, true),
+                    _ => null
+                };
+
+                if (compared is not var (left, right, equality)
+                    || enclosing.FirstOrDefault(p => Reads(left, p) || Reads(right, p)) is not { } row)
+                {
+                    continue;
+                }
+
+                // a.Id == c.AccountId: the relationship's own correlation (its lookup, by the conventions: AccountId, or a
+                // navigation to the row's type and its Id), not another lookup's (c.ReportsToId == a.Id).
+                var (rowSide, childSide) = Reads(left, row) ? (left, right) : (right, left);
+                if (Unwrap(rowSide) is IPropertyReferenceOperation { Property.Name: "Id" }
+                    && Unwrap(childSide) is IPropertyReferenceOperation { Property: { Name: var lookup, ContainingType: var childType } }
+                    && (lookup == row.Type.Name + "Id"
+                        || childType.GetMembers().OfType<IPropertySymbol>().Any(p => p.Name + "Id" == lookup && SymbolEqualityComparer.Default.Equals(p.Type.OriginalDefinition, row.Type.OriginalDefinition))))
+                {
+                    continue;
+                }
+
+                string? reason;
+                if (!inProjection || !SymbolEqualityComparer.Default.Equals(row, parentRow))
+                {
+                    reason = "SOQL can't compare a child subquery's records with the enclosing row's fields (it compares a field only with a value), "
+                             + (inProjection ? "nor are a grandparent's fields compared on the client: " : "and outside a Select (in a filter or an ordering of the query's rows) the children aren't read to compare them on the client: ")
+                             + EnclosingRowInstead;
+                }
+                else if (ComparedOnTheClient(left, right, equality, lambda.Symbol.Parameters[0], row) is { } inexact)
+                {
+                    reason = "SOQL can't compare a child subquery's records with the enclosing row's fields (it compares a field only with a value), "
+                             + "so the provider compares them on the client, only for Ids, checkboxes, whole numbers, dates and date/times: "
+                             + inexact + ". Instead, " + EnclosingRowInstead;
+                }
+                else
+                {
+                    continue;
+                }
+
+                yield return (UntranslatableFilter, operation.Syntax.GetLocation(), [reason], false);
+                yield break;
+            }
+        }
+
+        /// <summary>Why the provider doesn't compare the operands on the client (as Salesforce would), or null when it does.</summary>
+        private static string? ComparedOnTheClient(IOperation left, IOperation right, bool equality, IParameterSymbol child, IParameterSymbol row)
+        {
+            var (originalLeft, originalRight) = (left, right);
+            (left, right) = (Unwrap(left), Unwrap(right));
+            if (left is ILiteralOperation { ConstantValue: { HasValue: true, Value: null } } || right is ILiteralOperation { ConstantValue: { HasValue: true, Value: null } })
+            {
+                return null;
+            }
+
+            // A computed value (a.CreatedDate.AddDays(30), c.Age + 1): only fields are compared.
+            foreach (var operand in new[] { left, right })
+            {
+                if ((Reads(operand, child) || Reads(operand, row)) && operand is not IPropertyReferenceOperation)
+                {
+                    return $"'{operand.Syntax}' is a computed value";
+                }
+            }
+
+            // Each operand's type and the comparison's ((decimal?)c.Age > a.Revenue compares decimals).
+            return new[] { originalLeft.Type, originalRight.Type, left.Type, right.Type }
+                .Where(t => t != null)
+                .Select(t => t is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : t!)
+                .Select(t => Why(t, equality, left, right))
+                .FirstOrDefault(w => w != null);
+        }
+
+        private static string? Why(ITypeSymbol type, bool equality, IOperation left, IOperation right)
+            => type switch
+            {
+                { SpecialType: SpecialType.System_Boolean } => equality ? null : "checkboxes are compared with == and != only",
+                { SpecialType: SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Int16 or SpecialType.System_Byte or SpecialType.System_SByte
+                    or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_DateTime } => null,
+                { Name: "DateTimeOffset" or "DateOnly", ContainingNamespace.Name: "System" } => null,
+                { SpecialType: SpecialType.System_String } => equality && IsIdProperty(left) && IsIdProperty(right)
+                    ? null
+                    : "Salesforce compares text case-insensitively and by the org's collation, which the client doesn't",
+                { SpecialType: SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single }
+                    => "a fractional number may be a currency field, which Salesforce compares converted to the org's currency",
+                { TypeKind: TypeKind.Enum } => "a picklist isn't compared on the client as Salesforce compares it",
+                { SpecialType: SpecialType.System_Object } => null,
+                _ => $"values of type {type.Name} aren't compared on the client as Salesforce compares them"
+            };
+
+        private static bool IsIdProperty(IOperation operand)
+            => operand is IPropertyReferenceOperation { Property.Name: var name } && name.EndsWith("Id", System.StringComparison.Ordinal);
+
+        /// <summary>The row whose child relationship an operator of <c>Enumerable</c> is on (<c>a</c> in <c>a.Contacts.Count(...)</c>).</summary>
+        private static IParameterSymbol? NavigationParameter(IInvocationOperation invocation)
+        {
+            var current = Unwrap(invocation.Arguments[0].Value);
+            while (current is IInvocationOperation { Arguments.Length: > 0 } call && IsEnumerable(call.TargetMethod))
+            {
+                current = Unwrap(call.Arguments[0].Value);
+            }
+
+            return current is IPropertyReferenceOperation { Instance: { } instance } && Unwrap(instance) is IParameterReferenceOperation { Parameter: var parameter }
+                ? parameter
+                : null;
         }
 
         /// <summary>
