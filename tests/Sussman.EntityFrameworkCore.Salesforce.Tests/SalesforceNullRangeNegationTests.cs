@@ -280,12 +280,34 @@ public class SalesforceNullRangeNegationTests
 
     [Theory]
     [MemberData(nameof(Evaluators))]
+    public async Task Descending_orderings_of_values_that_can_be_null_put_the_nulls_last(string evaluator)
+    {
+        // Salesforce sorts nulls first both ways by default (checked in an org), LINQ last descending.
+        await using var context = CreateContext(evaluator);
+        Assert.EndsWith("ORDER BY Rank__c DESC NULLS LAST", context.Contacts.OrderByDescending(c => c.Rank).ToQueryString());
+        Assert.EndsWith("ORDER BY Rank__c ASC", context.Contacts.OrderBy(c => c.Rank).ToQueryString());
+        Assert.EndsWith("ORDER BY Id DESC", context.Contacts.OrderByDescending(c => c.Id).ToQueryString());
+        Assert.EndsWith("ORDER BY Account.Name DESC NULLS LAST", context.Contacts.OrderByDescending(c => c.Account!.Name).ToQueryString());
+        Assert.EndsWith("ORDER BY COUNT(Id) DESC", context.Contacts.GroupBy(c => c.AccountId).OrderByDescending(g => g.Count()).Select(g => g.Key).ToQueryString());
+        Assert.EndsWith("ORDER BY MAX(Rank__c) DESC NULLS LAST",
+            context.Contacts.GroupBy(c => c.AccountId).OrderByDescending(g => g.Max(c => c.Rank)).Select(g => g.Key).ToQueryString());
+        Assert.Contains("(SELECT LastName FROM Contacts ORDER BY Rank__c DESC NULLS LAST)",
+            context.Accounts.Select(a => a.Contacts.OrderByDescending(c => c.Rank).Select(c => c.LastName).ToList()).ToQueryString());
+
+        Assert.Equal(ContactRows.OrderByDescending(c => c.Rank).ThenBy(c => c.LastName).Select(c => c.LastName),
+            await context.Contacts.OrderByDescending(c => c.Rank).ThenBy(c => c.LastName).Select(c => c.LastName).ToListAsync());
+        Assert.Equal(ContactRows.OrderBy(c => c.Birthdate).ThenBy(c => c.LastName).Last().LastName,
+            (await context.Contacts.OrderBy(c => c.Birthdate).ThenBy(c => c.LastName).LastAsync()).LastName);
+    }
+
+    [Theory]
+    [MemberData(nameof(Evaluators))]
     public async Task Groups_ordered_by_a_sum_put_the_groups_of_nulls_where_0_is(string evaluator)
     {
         await using var context = CreateContext(evaluator);
         var ascending = context.Contacts.GroupBy(c => c.AccountId).Select(g => new { g.Key, Sum = g.Sum(c => c.Rank) }).OrderBy(g => g.Sum).ThenBy(g => g.Key);
         var descending = context.Contacts.GroupBy(c => c.AccountId).OrderByDescending(g => g.Sum(c => c.Rank)).ThenBy(g => g.Key).Select(g => g.Key);
-        Assert.Contains("ORDER BY SUM(Rank__c) ASC NULLS FIRST, AccountId ASC", ascending.ToQueryString());
+        Assert.Contains("ORDER BY SUM(Rank__c) ASC, AccountId ASC", ascending.ToQueryString());
         Assert.Contains("ORDER BY SUM(Rank__c) DESC NULLS LAST, AccountId ASC", descending.ToQueryString());
 
         var groups = ContactRows.GroupBy(c => c.AccountId);

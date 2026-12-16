@@ -310,7 +310,8 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
     /// <c>a.Contacts.Count(c =&gt; c.LastName == "Smith")</c> with either is refused.</item>
     /// <item>Order: the order of those that order the children (the others take them in any); a read in the opposite
     /// order takes the rows from the last (<c>OrderBy(c =&gt; c.LastName).FirstOrDefault()</c> and <c>LastOrDefault()</c>).
-    /// Salesforce sorts nulls first ascending and last descending, so the reversed rows are in the opposite order.</item>
+    /// Nulls sort first ascending (Salesforce's default) and last descending (sent with NULLS LAST), so the reversed rows
+    /// are in the opposite order.</item>
     /// <item>LIMIT: the most rows any read reads, or all when one reads all, filters the rows on the client or takes them
     /// from the last. Each read applies its own Skip/Take on the client, after its filter (see
     /// <see cref="SoqlCollectionShaperExpression"/>).</item>

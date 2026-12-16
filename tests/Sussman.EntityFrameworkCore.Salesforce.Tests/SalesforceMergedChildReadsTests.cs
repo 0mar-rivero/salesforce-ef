@@ -149,14 +149,14 @@ public class SalesforceMergedChildReadsTests
             [("Doe", "Roe", "Roe,Moe"), (null, null, ""), ("Solo", "Solo", "Solo")],
             (await byName.ToListAsync()).Select(r => (r.First, r.Last, string.Join(",", r.Descending))));
 
-        // Nulls sort first ascending and last descending, so the reversed rows are the descending ones.
+        // Nulls sort first ascending, and descending orderings are sent with NULLS LAST, so the reversed rows are the descending ones.
         var byBirthdate = context.Accounts.Where(a => a.Name == "Acme").Select(a => new
         {
             Ascending = a.Contacts.OrderBy(c => c.Birthdate).ThenByDescending(c => c.LastName).Select(c => c.LastName).ToList(),
             Descending = a.Contacts.OrderByDescending(c => c.Birthdate).ThenBy(c => c.LastName).Select(c => c.LastName).ToList(),
         });
         Assert.Equal(
-            "SELECT (SELECT LastName FROM Contacts ORDER BY Birthdate ASC, LastName DESC) FROM Account WHERE (Name = 'Acme')",
+            "SELECT (SELECT LastName FROM Contacts ORDER BY Birthdate ASC, LastName DESC NULLS LAST) FROM Account WHERE (Name = 'Acme')",
             byBirthdate.ToQueryString());
         var rows = await byBirthdate.SingleAsync();
         Assert.Equal(["Moe", "Doe", "Roe"], rows.Ascending);
@@ -178,7 +178,7 @@ public class SalesforceMergedChildReadsTests
         });
 
         Assert.Equal(
-            "SELECT Id, Name, (SELECT Id, AccountId, Birthdate, DoNotCall, LastCURequestDate, LastName, Rating__c, Score__c FROM Contacts ORDER BY Birthdate DESC) "
+            "SELECT Id, Name, (SELECT Id, AccountId, Birthdate, DoNotCall, LastCURequestDate, LastName, Rating__c, Score__c FROM Contacts ORDER BY Birthdate DESC NULLS LAST) "
             + "FROM Account WHERE (Name = 'Acme')",
             query.ToQueryString());
         var row = await query.SingleAsync();

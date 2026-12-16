@@ -126,7 +126,7 @@ public class SalesforceSingleChildTests
         var query = context.Accounts.OrderBy(a => a.Name)
             .Select(a => a.Contacts.OrderBy(c => c.LastName).LastOrDefault()!.LastName);
 
-        Assert.Equal("SELECT (SELECT LastName FROM Contacts ORDER BY LastName DESC LIMIT 1) FROM Account ORDER BY Name ASC", query.ToQueryString());
+        Assert.Equal("SELECT (SELECT LastName FROM Contacts ORDER BY LastName DESC NULLS LAST LIMIT 1) FROM Account ORDER BY Name ASC", query.ToQueryString());
         Assert.Equal(["Roe", null, "Solo"], await query.ToListAsync());
     }
 

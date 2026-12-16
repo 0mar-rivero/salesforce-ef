@@ -18,7 +18,8 @@ namespace Sussman.EntityFrameworkCore.Salesforce.CodeFixes;
 /// <c>OrderByDescending(a =&gt; a.Name).ThenBy(a =&gt; a.Site)</c>.
 /// </summary>
 /// <remarks>
-/// That's the same rows in the same order: SOQL sorts nulls first ascending and last descending, so reversing each
+/// That's the same rows in the same order: nulls sort first ascending and last descending (in LINQ, and in Salesforce
+/// as the provider sends descending orderings, with NULLS LAST), so reversing each
 /// direction moves them as reversing the rows does, and the order of rows with equal keys isn't defined either way (a query
 /// has no order besides its ORDER BY). Offered only when <c>Reverse()</c> directly follows <c>OrderBy</c>/<c>ThenBy</c> (or
 /// <c>Order</c>) calls of <c>Queryable</c> (or of <c>Enumerable</c>, on a child relationship in a query:
