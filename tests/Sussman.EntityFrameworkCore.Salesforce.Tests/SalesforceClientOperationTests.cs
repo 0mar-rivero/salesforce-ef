@@ -241,6 +241,9 @@ public class SalesforceClientOperationTests
         // A page of groups, in LINQ's order (null first).
         Assert.Equal([null, "Retail"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(2).Select(g => g.Key).ToList());
         Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Skip(2).Take(5).AsEnumerable().Select(g => g.Key));
+        // Descending, the null key is last, as in LINQ (and as the SOQL orderings send it, with NULLS LAST).
+        Assert.Equal(["Tech", "Retail", null], context.Accounts.GroupBy(a => a.Industry).OrderByDescending(g => g.Key).AsEnumerable().Select(g => g.Key));
+        Assert.Equal(["Tech", "Retail", null], context.Accounts.GroupBy(a => a.Industry).OrderByDescending(g => g.Key).Select(g => g.Key).ToList());
         var two = 2;
         Assert.Equal(["Tech", "Retail"], context.Accounts.GroupBy(a => a.Industry)
             .OrderByDescending(g => g.Count()).ThenByDescending(g => g.Key).Take(two).Select(g => g.Key).ToList());
