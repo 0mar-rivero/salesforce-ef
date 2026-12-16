@@ -754,10 +754,16 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
             // The rows of the enclosing lambdas (a in a.Contacts.Count(c => ...), and its parents' in a grandchild's).
             var enclosing = new List<IParameterSymbol>();
+            // Only the query's lambdas: a query operator's, or one over a child relationship (not a handler's around the query).
             for (var parent = invocation.Parent; parent != null; parent = parent.Parent)
             {
                 if (parent is IAnonymousFunctionOperation outer)
                 {
+                    if (QueryOwner(outer) == null && !(Call(outer) is { } call && IsEnumerable(call.TargetMethod)))
+                    {
+                        break;
+                    }
+
                     enclosing.AddRange(outer.Symbol.Parameters);
                 }
             }
@@ -798,9 +804,13 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     continue;
                 }
 
-                // a.Id == c.AccountId: the relationship's own correlation.
-                var rowSide = Reads(left, row) ? left : right;
-                if (Unwrap(rowSide) is IPropertyReferenceOperation { Property.Name: "Id" })
+                // a.Id == c.AccountId: the relationship's own correlation (its lookup, by the conventions: AccountId, or a
+                // navigation to the row's type and its Id), not another lookup's (c.ReportsToId == a.Id).
+                var (rowSide, childSide) = Reads(left, row) ? (left, right) : (right, left);
+                if (Unwrap(rowSide) is IPropertyReferenceOperation { Property.Name: "Id" }
+                    && Unwrap(childSide) is IPropertyReferenceOperation { Property: { Name: var lookup, ContainingType: var childType } }
+                    && (lookup == row.Type.Name + "Id"
+                        || childType.GetMembers().OfType<IPropertySymbol>().Any(p => p.Name + "Id" == lookup && SymbolEqualityComparer.Default.Equals(p.Type.OriginalDefinition, row.Type.OriginalDefinition))))
                 {
                     continue;
                 }
@@ -831,6 +841,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         /// <summary>Why the provider doesn't compare the operands on the client (as Salesforce would), or null when it does.</summary>
         private static string? ComparedOnTheClient(IOperation left, IOperation right, bool equality, IParameterSymbol child, IParameterSymbol row)
         {
+            var (originalLeft, originalRight) = (left, right);
             (left, right) = (Unwrap(left), Unwrap(right));
             if (left is ILiteralOperation { ConstantValue: { HasValue: true, Value: null } } || right is ILiteralOperation { ConstantValue: { HasValue: true, Value: null } })
             {
@@ -846,13 +857,16 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            var type = left.Type ?? right.Type;
-            if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
-            {
-                type = nullable.TypeArguments[0];
-            }
+            // Each operand's type and the comparison's ((decimal?)c.Age > a.Revenue compares decimals).
+            return new[] { originalLeft.Type, originalRight.Type, left.Type, right.Type }
+                .Where(t => t != null)
+                .Select(t => t is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : t!)
+                .Select(t => Why(t, equality, left, right))
+                .FirstOrDefault(w => w != null);
+        }
 
-            return type switch
+        private static string? Why(ITypeSymbol type, bool equality, IOperation left, IOperation right)
+            => type switch
             {
                 { SpecialType: SpecialType.System_Boolean } => equality ? null : "checkboxes are compared with == and != only",
                 { SpecialType: SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Int16 or SpecialType.System_Byte or SpecialType.System_SByte
@@ -864,9 +878,9 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 { SpecialType: SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single }
                     => "a fractional number may be a currency field, which Salesforce compares converted to the org's currency",
                 { TypeKind: TypeKind.Enum } => "a picklist isn't compared on the client as Salesforce compares it",
-                _ => $"values of type {type?.Name} aren't compared on the client as Salesforce compares them"
+                { SpecialType: SpecialType.System_Object } => null,
+                _ => $"values of type {type.Name} aren't compared on the client as Salesforce compares them"
             };
-        }
 
         private static bool IsIdProperty(IOperation operand)
             => operand is IPropertyReferenceOperation { Property.Name: var name } && name.EndsWith("Id", System.StringComparison.Ordinal);

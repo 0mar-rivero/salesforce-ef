@@ -26,9 +26,9 @@ public class SalesforceChildOuterFieldTests
                 {"totalSize":2,"done":true,"records":[
                   {"Id":"001A","Name":"Acme","OwnerId":"005X","CreatedDate":"2024-01-01T00:00:00.000+0000","Revenue":10.5,
                    "Contacts":{"totalSize":3,"done":true,"records":[
-                     {"Id":"003A","LastName":"Smith","OwnerId":"005X","AccountId":"001A","CreatedDate":"2023-06-01T00:00:00.000+0000","Birthdate":null,"Age":30,"Score":1.5},
-                     {"Id":"003B","LastName":"Jones","OwnerId":"005Y","AccountId":"001A","CreatedDate":"2024-06-01T00:00:00.000+0000","Birthdate":null,"Age":40,"Score":2.5},
-                     {"Id":"003C","LastName":"Smith","OwnerId":"005Y","AccountId":"001A","CreatedDate":"2025-01-01T00:00:00.000+0000","Birthdate":null,"Age":null,"Score":null}]}},
+                     {"Id":"003A","LastName":"Smith","OwnerId":"005X","AccountId":"001A","CreatedDate":"2023-06-01T00:00:00.000+0000","Birthdate":null,"ReportsTo":null,"Age":30,"Score":1.5},
+                     {"Id":"003B","LastName":"Jones","OwnerId":"005Y","AccountId":"001A","CreatedDate":"2024-06-01T00:00:00.000+0000","Birthdate":null,"ReportsTo":null,"Age":40,"Score":2.5},
+                     {"Id":"003C","LastName":"Smith","OwnerId":"005Y","AccountId":"001A","CreatedDate":"2025-01-01T00:00:00.000+0000","Birthdate":null,"ReportsTo":null,"Age":null,"Score":null}]}},
                   {"Id":"001B","Name":"Globex","OwnerId":"005Y","CreatedDate":"2024-01-01T00:00:00.000+0000","Revenue":null,"Contacts":null}]}
                 """)!);
     }
@@ -207,6 +207,64 @@ public class SalesforceChildOuterFieldTests
     }
 
     [Fact]
+    public void A_condition_of_the_parents_fields_only_reads_the_childrens_Ids()
+    {
+        using var context = CreateContext();
+        var since = new DateTime(2023, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        var rows = context.Accounts.Select(a => a.Contacts.Count(c => a.CreatedDate > since)).ToList();
+
+        Assert.Equal("SELECT CreatedDate, (SELECT Id FROM Contacts) FROM Account", _executedSoql.Single());
+        Assert.Equal([3, 0], rows);
+    }
+
+    [Fact]
+    public void A_condition_selected_is_aggregated_not_applied_as_a_filter()
+    {
+        using var context = CreateContext();
+
+        var rows = context.Accounts.Select(a => a.Contacts.Max(c => (bool?)(c.CreatedDate > a.CreatedDate))).ToList();
+
+        Assert.Equal([true, null], rows);
+    }
+
+    [Fact]
+    public void A_parents_field_of_the_children_compares_as_null_when_the_parent_is_missing()
+    {
+        using var context = CreateContext();
+
+        // Read as DateTime, a missing ReportsTo would compare as DateTime.MinValue (and count every contact).
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => a.Contacts.Count(c => c.ReportsTo!.CreatedDate < a.CreatedDate)).ToList());
+        Assert.Contains("which is missing for the children without that parent, and isn't nullable (DateTime): cast it to a nullable type", error.Message);
+
+        var rows = context.Accounts.Select(a => a.Contacts.Count(c => (DateTime?)c.ReportsTo!.CreatedDate < a.CreatedDate)).ToList();
+        Assert.Equal([0, 0], rows);
+    }
+
+    [Fact]
+    public void A_whole_number_converted_to_compare_with_a_fractional_one_is_refused()
+    {
+        using var context = CreateContext();
+
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => a.Contacts.Count(c => (decimal?)c.Age > a.Revenue)).ToList());
+
+        Assert.Contains("a fractional number may be a currency field", error.Message);
+    }
+
+    [Fact]
+    public void A_comparer_of_the_children_filtered_by_the_parents_field_is_refused()
+    {
+        using var context = CreateContext();
+
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => a.Contacts.Where(c => c.CreatedDate > a.CreatedDate).Select(c => c.LastName).Max(StringComparer.Ordinal)).ToList());
+
+        Assert.Contains("Max with these arguments", error.Message);
+    }
+
+    [Fact]
     public void Text_compared_with_the_parents_field_is_refused()
     {
         using var context = CreateContext();
@@ -265,6 +323,26 @@ public class SalesforceChildOuterFieldTests
         Assert.Empty(_executedSoql);
     }
 
+    [Fact]
+    public void Filtering_the_parents_by_another_lookup_of_their_children_is_refused()
+    {
+        using var context = CreateContext();
+
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(a => a.Contacts.Any(c => c.MasterAccountId == a.Id)).ToList());
+
+        Assert.Contains("The subquery of Contact is Account's children by AccountId (its relationship), and also compares MasterAccountId with the enclosing Account row's Id", error.Message);
+    }
+
+    [Fact]
+    public void Filtering_the_parents_by_a_count_of_their_children_says_why_it_is_refused()
+    {
+        using var context = CreateContext();
+
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(a => a.Contacts.Count(c => c.LastName == "Smith") > 0).ToList());
+
+        Assert.Contains("SOQL can't filter rows by a count of their children or of another query's records: for Count(...) > 0 use Any(...)", error.Message);
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
@@ -272,7 +350,12 @@ public class SalesforceChildOuterFieldTests
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.Entity<Account>().HasOne<User>().WithMany().HasForeignKey(a => a.OwnerId);
+            modelBuilder.Entity<Account>().HasMany(a => a.Contacts).WithOne(c => c.Account).HasForeignKey(c => c.AccountId);
             modelBuilder.Entity<Contact>().HasOne<User>().WithMany().HasForeignKey(c => c.OwnerId);
+            modelBuilder.Entity<Contact>().HasOne(c => c.ReportsTo).WithMany().HasForeignKey(c => c.ReportsToId);
+
+            // A second lookup to Account, declared first: messages name the relationship the query follows.
+            modelBuilder.Entity<Contact>().HasOne(c => c.MasterAccount).WithMany().HasForeignKey(c => c.MasterAccountId);
         }
     }
 
@@ -296,8 +379,12 @@ public class SalesforceChildOuterFieldTests
         public string Id { get; set; } = null!;
         public string? LastName { get; set; }
         public string? OwnerId { get; set; }
+        public string? MasterAccountId { get; set; }
+        public Account? MasterAccount { get; set; }
         public string? AccountId { get; set; }
         public Account? Account { get; set; }
+        public string? ReportsToId { get; set; }
+        public Contact? ReportsTo { get; set; }
         public DateTime CreatedDate { get; set; }
         public DateTime? Birthdate { get; set; }
         public int? Age { get; set; }

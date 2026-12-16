@@ -48,6 +48,7 @@ public class SalesforceQueryAnalyzerTests
             public string? LastName { get; set; }
             public string? AccountId { get; set; }
             public string? OwnerId { get; set; }
+            public string? ReportsToId { get; set; }
             public DateTime CreatedDate { get; set; }
             public int Age { get; set; }
             public decimal? Amount { get; set; }
@@ -383,6 +384,8 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => a.Contacts.All(c => c.CreatedDate > a.CreatedDate)).ToList();", "SFEF102", "can't compare a child subquery's records with the enclosing row's fields")]
     [InlineData("context.Accounts.Select(a => a.Contacts.Select(c => c.Cases.Count(x => x.ContactId == a.OwnerId)).ToList()).ToList();", "SFEF102", "nor are a grandparent's fields compared on the client")]
     [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.Age == a.NumberOfEmployees).ToList()).ToList();", "SFEF101", "SOQL can't order the children by a value of the enclosing row")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Count(c => (decimal?)c.Age > a.AnnualRevenue)).ToList();", "SFEF102", "a fractional number may be a currency field")]
+    [InlineData("context.Accounts.Where(a => a.Contacts.Any(c => c.ReportsToId == a.Id && c.AccountId == a.Id)).ToList();", "SFEF102", "outside a Select")]
     // A paged count in a projection that isn't a query of the child object matched to the row, or not in a top-level query's.
     [InlineData("context.Accounts.Select(a => context.Contacts.Skip(1).Count()).ToList();", "SFEF101", "Count can't follow them")]
     [InlineData("context.Accounts.Where(a => context.Contacts.Select(c => context.Accounts.Where(x => x.Id == c.AccountId).Skip(1).Count()).Any()).ToList();", "SFEF101", "Count can't follow them")]
@@ -417,6 +420,8 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Select(a => a.Contacts.Count(c => c.Account!.Name == \"x\")).ToList();")]
     [InlineData("context.Accounts.Where(a => a.Contacts.Any(c => c.Account!.Name == \"x\" && c.AccountId == a.Id)).ToList();")]
     [InlineData("context.Accounts.Select(a => a.Contacts.Select(c => new { c.LastName, a.Name }).ToList()).ToList();")]
+    // A lambda around the query (a handler's parameters) isn't the query's row.
+    [InlineData("Func<DateTime, CrmContext, object> handler = (since, db) => db.Accounts.Select(a => a.Contacts.Count(c => c.CreatedDate > since)).ToList();")]
     // On the client, or not a child relationship (values, a string's characters, a parent's children, an enclosing row's).
     [InlineData("context.Accounts.ToList().Select(a => a.Contacts.Last()).ToList();")]
     [InlineData("context.Accounts.AsEnumerable().Select(a => a.Contacts.Reverse<Contact>().ToList()).ToList();")]

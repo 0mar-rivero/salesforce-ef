@@ -87,8 +87,12 @@ internal static class SoqlCorrelatedChildren
         }
 
         var model = enclosing.Model;
-        var relationship = enclosing.GetDerivedTypesInclusive().SelectMany(t => t.GetNavigations())
-            .FirstOrDefault(n => n.IsCollection && n.TargetEntityType.IsAssignableFrom(root.EntityType)) is { } navigation
+        // The relationship the query is correlated by (of the lookup its correlation compares, of several to the parent).
+        var relationship = operators
+            .Where(o => o.Method.Name == nameof(Queryable.Where))
+            .SelectMany(o => Lambda(o.Arguments[1]) is { } filter ? Conjuncts(filter.Body).Where(IsCorrelation) : [])
+            .Select(c => CorrelatedForeignKey(c, root.EntityType, enclosing)?.PrincipalToDependent)
+            .FirstOrDefault(n => n != null) is { } navigation
             ? navigation.GetSalesforceChildRelationshipName()
             : root.EntityType.DisplayName();
         var context = new Context(model, enclosing, root.EntityType, relationship);
@@ -101,7 +105,8 @@ internal static class SoqlCorrelatedChildren
         // Count(c => ...), First(c => ...) and the like filter the children first.
         var terminalArguments = node.Arguments.Skip(1).ToArray();
         var elementType = node.Method.GetGenericArguments()[0];
-        if (name is not nameof(Queryable.All) && !isSequence && terminalArguments is [var terminalLambda] && Lambda(terminalLambda) is { } terminalPredicate
+        if ((name is nameof(Queryable.Count) or nameof(Queryable.LongCount) or nameof(Queryable.Any) || Elements.Contains(name))
+            && terminalArguments is [var terminalLambda] && Lambda(terminalLambda) is { } terminalPredicate
             && terminalPredicate.ReturnType == typeof(bool) && terminalPredicate.Parameters.Count == 1)
         {
             operators.Add(Expression.Call(QueryableMethods.Where.MakeGenericMethod(elementType), node.Arguments[0], Expression.Quote(terminalPredicate)));
@@ -199,9 +204,15 @@ internal static class SoqlCorrelatedChildren
             terminalArguments = [];
         }
 
-        if (client.Count == 0 || terminalArguments.Length > 1)
+        if (client.Count == 0)
         {
             return null;
+        }
+
+        // ElementAt's index is its only other argument (a comparer of Min or Max isn't applied on the client).
+        if (terminalArguments.Length > (name is nameof(Queryable.ElementAt) or nameof(Queryable.ElementAtOrDefault) ? 1 : 0))
+        {
+            return new Result(null, context.ClientOperator($"{name} with these arguments"));
         }
 
         if (name is nameof(Queryable.Last) or nameof(Queryable.LastOrDefault) or nameof(Queryable.ElementAt) or nameof(Queryable.ElementAtOrDefault) && !ordered)
@@ -226,7 +237,6 @@ internal static class SoqlCorrelatedChildren
         var isRecord = context.Model.FindEntityType(rowType) != null || rowType.Name.StartsWith("TransparentIdentifier", StringComparison.Ordinal);
 
         var row = Expression.Parameter(rowType, "child");
-        var readRow = new List<Func<Expression, Expression>>();
         Expression rows;
         Type element;
         if (isRecord)
@@ -243,6 +253,12 @@ internal static class SoqlCorrelatedChildren
             if (needsElements)
             {
                 reads.Add(row);
+            }
+
+            // A condition of the parent's fields only (Any(c => a.IsActive)): the children's Ids, to have a row each.
+            if (reads.Count == 0 && KeyRead(row, context.Model) is { } key)
+            {
+                reads.Add(key);
             }
 
             reads = reads.Distinct(ExpressionEqualityComparer.Instance).ToList();
@@ -403,6 +419,78 @@ internal static class SoqlCorrelatedChildren
         var collector = new RowReadCollector(row);
         collector.Visit(body);
         return collector.Reads;
+    }
+
+    /// <summary>The foreign key of the child's lookup a correlation compares with the enclosing row's key (c.AccountId).</summary>
+    private static IForeignKey? CorrelatedForeignKey(Expression correlation, IEntityType child, IEntityType enclosing)
+    {
+        var finder = new ChildPropertyFinder(child);
+        finder.Visit(correlation);
+        return finder.Properties.SelectMany(p => p.GetContainingForeignKeys())
+            .FirstOrDefault(fk => fk.PrincipalEntityType.IsAssignableFrom(enclosing) || enclosing.IsAssignableFrom(fk.PrincipalEntityType));
+    }
+
+    private sealed class ChildPropertyFinder(IEntityType child) : ExpressionVisitor
+    {
+        public List<IProperty> Properties { get; } = [];
+
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            if (node.Expression is { } instance && StripConvert(instance) is ParameterExpression && child.FindProperty(node.Member.Name) is { } property)
+            {
+                Properties.Add(property);
+            }
+
+            return base.VisitMember(node);
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (TryGetEFProperty(node, out var instance, out var name) && StripConvert(instance) is ParameterExpression && child.FindProperty(name) is { } property)
+            {
+                Properties.Add(property);
+            }
+
+            return base.VisitMethodCall(node);
+        }
+
+        protected override Expression VisitExtension(Expression node) => node;
+    }
+
+    /// <summary>The key of the row's entity (the child's, through the joins of its parents), read to have a value per child.</summary>
+    private static Expression? KeyRead(Expression row, IModel model)
+    {
+        var entityType = model.FindEntityType(row.Type);
+        while (entityType == null)
+        {
+            if (row.Type.GetProperty("Outer") is not { } outer)
+            {
+                return null;
+            }
+
+            row = Expression.Property(row, outer);
+            entityType = model.FindEntityType(row.Type);
+        }
+
+        return entityType.FindPrimaryKey() is { Properties: [{ PropertyInfo: { } key }] } ? Expression.Property(row, key) : null;
+    }
+
+    /// <summary>
+    /// Whether a read of the row goes through a parent (c.ReportsTo.CreatedDate: a navigation, or the parent of EF Core's
+    /// join for it, TransparentIdentifier.Inner), which may be missing.
+    /// </summary>
+    private static bool IsThroughParent(Expression expression)
+    {
+        for (var current = StripConvert(expression); current is MemberExpression { Expression: { } instance } member; current = StripConvert(instance))
+        {
+            if (member != expression && (member.Member.Name == "Inner" && member.Member.DeclaringType?.Name.StartsWith("TransparentIdentifier", StringComparison.Ordinal) == true
+                                         || !member.Type.IsValueType && member.Type != typeof(string) && !member.Type.IsArray && member.Member.Name != "Outer"))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsRootedAt(Expression expression, ParameterExpression row)
@@ -569,6 +657,13 @@ internal static class SoqlCorrelatedChildren
                 return node;
             }
 
+            // (DateTime?)c.ReportsTo.CreatedDate: null for a missing parent.
+            if (node is UnaryExpression { NodeType: ExpressionType.Convert, Operand: var operand } lifted && Nullable.GetUnderlyingType(lifted.Type) == operand.Type
+                && reads.FindIndex(r => ExpressionEqualityComparer.Instance.Equals(r, operand)) is var liftedIndex and >= 0)
+            {
+                return Read(values, liftedIndex, lifted.Type);
+            }
+
             var index = reads.FindIndex(r => ExpressionEqualityComparer.Instance.Equals(r, node));
             return index >= 0 ? Read(values, index, node.Type) : base.Visit(node);
         }
@@ -632,6 +727,20 @@ internal static class SoqlCorrelatedChildren
 
         private string? CheckComparison(Expression left, Expression right, bool equality)
         {
+            // A non-nullable value of a parent the child may not have (c.ReportsTo.CreatedDate) would be compared as its default.
+            foreach (var operand in new[] { left, right })
+            {
+                if (StripConvert(operand) is var read && IsThroughParent(read) && read.Type.IsValueType && Nullable.GetUnderlyingType(read.Type) == null
+                    && !(operand is UnaryExpression { NodeType: ExpressionType.Convert } lifted && Nullable.GetUnderlyingType(lifted.Type) == read.Type))
+                {
+                    return $"The children of {relationship} are filtered by a field of their parent ('{read}'), which is missing for the children "
+                           + $"without that parent, and isn't nullable ({read.Type.Name}): cast it to a nullable type ((({read.Type.Name}?){read}), "
+                           + "so that a child without the parent compares as null (false).";
+                }
+            }
+
+            // The comparison's type, and each operand's (a whole number converted to compare with a decimal is a decimal comparison).
+            var types = new[] { left.Type, right.Type };
             left = StripConvert(left);
             right = StripConvert(right);
 
@@ -658,8 +767,18 @@ internal static class SoqlCorrelatedChildren
 
             var enclosingField = EnclosingProperty(left) ?? EnclosingProperty(right);
             var field = enclosingField == null ? null : $"{enclosing.DisplayName()}.{enclosingField.Name}";
-            var type = Nullable.GetUnderlyingType(left.Type) ?? left.Type;
-            string? why = type switch
+            var why = types.Concat([left.Type, right.Type]).Select(t => Nullable.GetUnderlyingType(t) ?? t).Distinct()
+                .Select(type => Why(type, equality, leftProperty, rightProperty)).FirstOrDefault(w => w != null);
+
+            return why == null
+                ? null
+                : $"The children of {relationship} are filtered by comparing with {(field == null ? "the enclosing row's fields" : $"the enclosing row's field {field}")}, "
+                  + "which SOQL can't do in a child subquery (it compares a field only with a value), so the provider evaluates the "
+                  + $"comparison on the client, which it does only for {Exact}: {why}. {Suggestions(enclosingField?.Name)}";
+        }
+
+        private static string? Why(Type type, bool equality, IProperty? leftProperty, IProperty? rightProperty)
+            => type switch
             {
                 _ when type == typeof(bool) => equality ? null : "checkboxes are compared only with == and !=",
                 _ when type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte) || type == typeof(sbyte)
@@ -672,15 +791,9 @@ internal static class SoqlCorrelatedChildren
                 _ when type == typeof(decimal) || type == typeof(double) || type == typeof(float)
                     => "a fractional number may be a currency field, which Salesforce compares converted to the org's currency in multi-currency orgs",
                 _ when type.IsEnum => "a picklist isn't compared on the client as Salesforce compares it",
+                _ when type == typeof(object) => null,
                 _ => $"values of type {type.Name} aren't compared on the client as Salesforce compares them"
             };
-
-            return why == null
-                ? null
-                : $"The children of {relationship} are filtered by comparing with {(field == null ? "the enclosing row's fields" : $"the enclosing row's field {field}")}, "
-                  + "which SOQL can't do in a child subquery (it compares a field only with a value), so the provider evaluates the "
-                  + $"comparison on the client, which it does only for {Exact}: {why}. {Suggestions(enclosingField?.Name)}";
-        }
 
         private string Unsupported(Expression operand)
             => $"The children of {relationship} are filtered with the enclosing {enclosing.DisplayName()} row's fields, which SOQL can't do "

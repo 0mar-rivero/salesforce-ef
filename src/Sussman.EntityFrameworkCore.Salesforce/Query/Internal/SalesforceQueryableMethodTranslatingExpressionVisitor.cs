@@ -226,7 +226,7 @@ public class SalesforceQueryableMethodTranslatingExpressionVisitor : QueryableMe
                 // c.LastName == a.Name after the relationship's correlation: a comparison with the enclosing row's field.
                 if (soql.Correlation != null && soql.Correlation != translator.Correlation)
                 {
-                    translator.ReportEnclosingComparison((outer, inner));
+                    translator.ReportEnclosingComparison((outer, inner), soql.Correlation);
                 }
 
                 return null;
