@@ -44,21 +44,21 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         ConnectionKey = copyFrom.ConnectionKey;
         ConnectionKeySelector = copyFrom.ConnectionKeySelector;
         PicklistCacheLifetime = copyFrom.PicklistCacheLifetime;
-        ClientTextComparison = copyFrom.ClientTextComparison;
+        ComparesTextOnClient = copyFrom.ComparesTextOnClient;
     }
 
     /// <summary>
-    /// How the client compares text where only Salesforce could otherwise (<c>CompareTextOnClient</c>: ordinally ignoring
-    /// case); null: such queries are refused.
+    /// Whether the client compares text where only Salesforce could otherwise (<c>CompareTextOnClient</c>, as
+    /// <c>SalesforceCaseMapping</c> does); false: such queries are refused.
     /// </summary>
-    public StringComparison? ClientTextComparison { get; private set; }
+    public bool ComparesTextOnClient { get; private set; }
 
-    public SalesforceOptionsExtension WithClientTextComparison(StringComparison? comparison)
-        => new SalesforceOptionsExtension(this) { ClientTextComparison = comparison };
+    public SalesforceOptionsExtension WithTextComparedOnClient(bool enabled)
+        => new SalesforceOptionsExtension(this) { ComparesTextOnClient = enabled };
 
-    /// <summary>The <see cref="ClientTextComparison"/> of the options a query is compiled with.</summary>
-    public static StringComparison? ClientTextComparisonOf(IDbContextOptions options)
-        => options.FindExtension<SalesforceOptionsExtension>()?.ClientTextComparison;
+    /// <summary>The <see cref="ComparesTextOnClient"/> of the options a query is compiled with.</summary>
+    public static bool ComparesTextOnClientOf(IDbContextOptions options)
+        => options.FindExtension<SalesforceOptionsExtension>()?.ComparesTextOnClient == true;
 
     /// <summary>How long picklist values read by <c>GetPicklistAsync</c> are kept (<c>CachePicklists</c>); null: not cached.</summary>
     public TimeSpan? PicklistCacheLifetime { get; private set; }

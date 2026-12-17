@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live.Differential;
 
@@ -12,12 +13,15 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live.Differential;
 /// case can run one query against the org and against the rows read from it:
 /// <list type="bullet">
 /// <item>a member of a null (a missing parent, no child) is null, as on EF Core's providers, where LINQ to objects throws;</item>
-/// <item>text compares ignoring case (ordinally): <c>==</c>, <c>!=</c>, <c>Equals</c>, <c>string.Compare</c>/<c>CompareTo</c>
-/// (a null first), <c>StartsWith</c>/<c>EndsWith</c>/<c>Contains</c> (false for a null), <c>Contains</c> of a list,
-/// <c>EF.Functions.Like</c>, orderings, <c>GroupBy</c> and <c>Distinct</c> by text.</item>
+/// <item>text compares ignoring case as Salesforce's <c>=</c> and <c>LIKE</c> do (<see cref="SalesforceCaseMapping"/>:
+/// full case mapping, <c>Straße</c> = <c>STRASSE</c>): <c>==</c>, <c>!=</c>, <c>Equals</c>,
+/// <c>StartsWith</c>/<c>EndsWith</c>/<c>Contains</c> (false for a null), <c>Contains</c> of a list and
+/// <c>EF.Functions.Like</c>; <c>GroupBy</c> and <c>Distinct</c> by text ignore the case of ASCII letters only, as
+/// <c>GROUP BY</c> does; <c>string.Compare</c>/<c>CompareTo</c> (a null first) and orderings compare ordinally ignoring
+/// case.</item>
 /// </list>
-/// Salesforce compares text by the org's collation, so accents and punctuation may compare and sort differently: that's
-/// what the differential tests report, not what this approximates.
+/// Salesforce orders text by the org's collation, so accents and punctuation may sort differently: that's what the
+/// differential tests report, not what this approximates.
 /// </summary>
 public sealed class SalesforceSemanticsQueryable<T> : IOrderedQueryable<T>
 {
@@ -70,19 +74,20 @@ internal sealed class SalesforceSemanticsProvider : IQueryProvider
 /// <summary>Text as the provider documents Salesforce compares it, for <see cref="SalesforceSemanticsQueryable{T}"/>.</summary>
 public static class SalesforceText
 {
-    public static bool Equal(string? left, string? right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    public static bool Equal(string? left, string? right) => SalesforceCaseMapping.AreEqual(left, right);
 
     public static int Compare(string? left, string? right) => string.Compare(left, right, StringComparison.OrdinalIgnoreCase);
 
-    public static bool StartsWith(string? text, string? value) => text != null && value != null && text.StartsWith(value, StringComparison.OrdinalIgnoreCase);
+    public static bool StartsWith(string? text, string? value) => text != null && value != null && SalesforceCaseMapping.StartsWith(text, value);
 
-    public static bool EndsWith(string? text, string? value) => text != null && value != null && text.EndsWith(value, StringComparison.OrdinalIgnoreCase);
+    public static bool EndsWith(string? text, string? value) => text != null && value != null && SalesforceCaseMapping.EndsWith(text, value);
 
-    public static bool Contains(string? text, string? value) => text != null && value != null && text.Contains(value, StringComparison.OrdinalIgnoreCase);
+    public static bool Contains(string? text, string? value) => text != null && value != null && SalesforceCaseMapping.Contains(text, value);
 
     /// <summary>
-    /// SOQL's <c>LIKE</c>: <c>%</c> any text, <c>_</c> one character, <c>\</c> escapes; ignoring case as
-    /// <see cref="StringComparison.OrdinalIgnoreCase"/> does (both upper-cased, invariantly); false for a null.
+    /// SOQL's <c>LIKE</c>: <c>%</c> any text, <c>_</c> one character, <c>\</c> escapes; ignoring case as Salesforce does
+    /// (both uppercased by <see cref="SalesforceCaseMapping.ToUpper"/>, <c>_</c> one character of the uppercased text);
+    /// false for a null.
     /// </summary>
     public static bool Like(string? text, string? pattern)
     {
@@ -91,15 +96,16 @@ public static class SalesforceText
             return false;
         }
 
-        (text, pattern) = (text.ToUpperInvariant(), pattern.ToUpperInvariant());
+        (text, pattern) = (SalesforceCaseMapping.ToUpper(text), SalesforceCaseMapping.ToUpper(pattern));
         var regex = new StringBuilder("^");
         for (var i = 0; i < pattern.Length; i++)
         {
             regex.Append(pattern[i] switch
             {
                 '\\' when i + 1 < pattern.Length => Regex.Escape(pattern[++i].ToString()),
-                '%' => ".*",
-                '_' => ".",
+                '%' => SalesforceClientText.LikeCharacter + "*",
+                // One code point (a surrogate pair is one).
+                '_' => SalesforceClientText.LikeCharacter,
                 var c => Regex.Escape(c.ToString())
             });
         }
@@ -188,14 +194,16 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
         if (method.DeclaringType == typeof(Queryable) || method.DeclaringType == typeof(Enumerable))
         {
             var generic = method.IsGenericMethod ? method.GetGenericArguments() : [];
-            var withComparer = method.Name switch
+            var (withComparer, comparer) = method.Name switch
             {
                 "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" when arguments.Count == 2 && generic[1] == typeof(string)
-                    => (Type?)typeof(IComparer<string>),
-                "GroupBy" when arguments.Count == 2 && generic[1] == typeof(string) => typeof(IEqualityComparer<string>),
-                "Distinct" when arguments.Count == 1 && generic[0] == typeof(string) => typeof(IEqualityComparer<string>),
-                "Contains" when arguments.Count == 2 && generic[0] == typeof(string) => typeof(IEqualityComparer<string>),
-                _ => null
+                    => (typeof(IComparer<string>), (object)StringComparer.OrdinalIgnoreCase),
+                // GROUP BY: ignoring the case of ASCII letters only.
+                "GroupBy" when arguments.Count == 2 && generic[1] == typeof(string) => (typeof(IEqualityComparer<string>), SalesforceCaseMapping.GroupKeyComparer),
+                "Distinct" when arguments.Count == 1 && generic[0] == typeof(string) => (typeof(IEqualityComparer<string>), SalesforceCaseMapping.GroupKeyComparer),
+                // IN: as =.
+                "Contains" when arguments.Count == 2 && generic[0] == typeof(string) => (typeof(IEqualityComparer<string>), SalesforceCaseMapping.Comparer),
+                _ => ((Type?)null, (object?)null)
             };
             if (withComparer != null)
             {
@@ -205,12 +213,12 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
                                  && m.GetParameters()[^1].ParameterType.GetGenericTypeDefinition() == withComparer.GetGenericTypeDefinition()
                                  && m.GetGenericArguments().Length == generic.Length)
                     .MakeGenericMethod(generic);
-                return Expression.Call(overload, arguments.Append(Expression.Constant(StringComparer.OrdinalIgnoreCase, withComparer)));
+                return Expression.Call(overload, arguments.Append(Expression.Constant(comparer, withComparer)));
             }
         }
 
         // list.Contains(text), and array.Contains(text) (C# 14 binds it to MemoryExtensions.Contains of a span): as
-        // Enumerable.Contains, ignoring case.
+        // Enumerable.Contains, ignoring case as IN does.
         var (list, item) = method.Name != nameof(List<string>.Contains) ? (null, null)
             : instance != null && arguments.Count == 1 ? (instance, arguments[0])
             : instance == null && method.DeclaringType == typeof(MemoryExtensions) && arguments.Count == 2 ? (Unspan(arguments[0]), arguments[1])
@@ -218,7 +226,7 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
         if (list != null && item!.Type == typeof(string) && list.Type.IsAssignableTo(typeof(IEnumerable<string>)))
         {
             var contains = typeof(Enumerable).GetMethods().Single(m => m.Name == nameof(Enumerable.Contains) && m.GetParameters().Length == 3).MakeGenericMethod(typeof(string));
-            return Expression.Call(contains, list, item, Expression.Constant(StringComparer.OrdinalIgnoreCase, typeof(IEqualityComparer<string>)));
+            return Expression.Call(contains, list, item, Expression.Constant(SalesforceCaseMapping.Comparer, typeof(IEqualityComparer<string>)));
         }
 
         var call = node.Update(instance, arguments);

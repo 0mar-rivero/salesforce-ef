@@ -13,7 +13,7 @@ public class SalesforceCompiledQueryCacheKeyGenerator(CompiledQueryCacheKeyGener
     : CompiledQueryCacheKeyGenerator(dependencies)
 {
     public override object GenerateCacheKey(System.Linq.Expressions.Expression query, bool async)
-        => new SalesforceCompiledQueryCacheKey(GenerateCacheKeyCore(query, async), SalesforceOptionsExtension.ClientTextComparisonOf(contextOptions));
+        => new SalesforceCompiledQueryCacheKey(GenerateCacheKeyCore(query, async), SalesforceOptionsExtension.ComparesTextOnClientOf(contextOptions));
 
-    private readonly record struct SalesforceCompiledQueryCacheKey(CompiledQueryCacheKey Key, StringComparison? ClientTextComparison);
+    private readonly record struct SalesforceCompiledQueryCacheKey(CompiledQueryCacheKey Key, bool ComparesTextOnClient);
 }

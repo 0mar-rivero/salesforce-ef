@@ -275,18 +275,18 @@ public class SalesforceClientTextComparisonTests
     }
 
     [Fact]
-    public void Starts_with_on_the_client_takes_only_the_clients_comparison()
+    public void Starts_with_on_the_client_compares_as_salesforce_whichever_comparison_ignoring_case_is_written()
     {
         using var context = CreateContext();
 
-        Assert.Equal(
-            [0, 0, 0, 3],
-            context.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name)
-                .Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.OrdinalIgnoreCase))).ToList());
+        var ordered = context.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name);
+        Assert.Equal([0, 0, 0, 3], ordered.Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.OrdinalIgnoreCase))).ToList());
+        Assert.Equal([0, 0, 0, 3], ordered.Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.InvariantCultureIgnoreCase))).ToList());
+        Assert.Equal([0, 0, 0, 3], ordered.Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.CurrentCultureIgnoreCase))).ToList());
 
-        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
-            .Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.InvariantCultureIgnoreCase))).ToList());
-        Assert.Contains("not with the comparison written", error.Message);
+        // A case-sensitive comparison isn't Salesforce's: refused.
+        Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.Ordinal))).ToList());
     }
 
     [Fact]
@@ -324,26 +324,29 @@ public class SalesforceClientTextComparisonTests
     [Fact]
     public void Client_text_is_compared_as_soql_compares_it()
     {
-        Assert.True(SalesforceClientText.AreEqual(null, null, StringComparison.OrdinalIgnoreCase));
-        Assert.False(SalesforceClientText.AreEqual("a", null, StringComparison.OrdinalIgnoreCase));
-        Assert.True(SalesforceClientText.AreEqual("René", "RENÉ", StringComparison.OrdinalIgnoreCase));
-        Assert.False(SalesforceClientText.AreEqual("René", "Rene", StringComparison.OrdinalIgnoreCase));
-        Assert.False(SalesforceClientText.IsLike(null, "a", SoqlLikeKind.StartsWith, StringComparison.OrdinalIgnoreCase));
-        Assert.False(SalesforceClientText.IsLike("a", null, SoqlLikeKind.Contains, StringComparison.OrdinalIgnoreCase));
-        Assert.True(SalesforceClientText.IsLike("Smithers", "ERS", SoqlLikeKind.EndsWith, StringComparison.OrdinalIgnoreCase));
+        Assert.True(SalesforceClientText.AreEqual(null, null));
+        Assert.False(SalesforceClientText.AreEqual("a", null));
+        Assert.True(SalesforceClientText.AreEqual("René", "RENÉ"));
+        Assert.False(SalesforceClientText.AreEqual("René", "Rene"));
+        Assert.False(SalesforceClientText.IsLike(null, "a", SoqlLikeKind.StartsWith));
+        Assert.False(SalesforceClientText.IsLike("a", null, SoqlLikeKind.Contains));
+        Assert.True(SalesforceClientText.IsLike("Smithers", "ERS", SoqlLikeKind.EndsWith));
+        // Full case mapping, as Salesforce's (checked in an org: LiveTextComparisonTests).
+        Assert.True(SalesforceClientText.AreEqual("Straße", "STRASSE"));
+        Assert.True(SalesforceClientText.IsLike("ﬁsh", "ISH", SoqlLikeKind.EndsWith));
+        Assert.True(SalesforceClientText.IsLike("STRASSE", "Straß", SoqlLikeKind.StartsWith));
 
         // 15- and 18-character Ids: an 18-character one as the 15-character Id its suffix gives the case of (a bit per
         // character, five to each: I is the fourth).
-        const StringComparison ignoringCase = StringComparison.OrdinalIgnoreCase;
-        Assert.True(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001Ab00000000Xy", ignoringCase));
-        Assert.True(SalesforceClientText.AreSameId("001ab00000000xyIAI", "001Ab00000000Xy", ignoringCase));
+        Assert.True(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001Ab00000000Xy"));
+        Assert.True(SalesforceClientText.AreSameId("001ab00000000xyIAI", "001Ab00000000Xy"));
         Assert.Equal("001Ab00000000XyIAI", Id18("001Ab00000000Xy"));
-        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xy", ignoringCase));
-        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xyiai", ignoringCase));
-        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", null, ignoringCase));
-        Assert.True(SalesforceClientText.AreSameId(null, null, ignoringCase));
+        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xy"));
+        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xyiai"));
+        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", null));
+        Assert.True(SalesforceClientText.AreSameId(null, null));
         // Not Ids (a text field named like a reference field): text.
-        Assert.True(SalesforceClientText.AreSameId("sku-42", "SKU-42", ignoringCase));
+        Assert.True(SalesforceClientText.AreSameId("sku-42", "SKU-42"));
     }
 
     private enum Level

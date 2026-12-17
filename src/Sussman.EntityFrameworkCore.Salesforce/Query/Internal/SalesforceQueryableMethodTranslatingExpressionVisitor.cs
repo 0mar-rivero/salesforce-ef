@@ -1067,7 +1067,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         {
             if (SoqlCorrelatedChildren.Rewrite(
                     node, Soql.EntityType, StartsFromChildObject,
-                    visitor.ClientTextComparison) is not { } correlated)
+                    visitor.ComparesTextOnClient) is not { } correlated)
             {
                 return null;
             }
@@ -2306,7 +2306,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     private bool UsesBulkApi => QueryCompilationContext.Tags.Contains(SalesforceQueryableExtensions.BulkApiTag);
 
     /// <summary>How text is compared on the client (<c>CompareTextOnClient</c>), or null: only where Salesforce's comparison isn't needed.</summary>
-    private StringComparison? ClientTextComparison => SalesforceOptionsExtension.ClientTextComparisonOf(QueryCompilationContext.ContextOptions);
+    private bool ComparesTextOnClient => SalesforceOptionsExtension.ComparesTextOnClientOf(QueryCompilationContext.ContextOptions);
 
     protected override Expression? TranslateExecuteDelete(ShapedQueryExpression source)
         => TryGetBulkSource(source, out var idQuery)
@@ -2635,8 +2635,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
         // The fields are read at their positions in the grouped query's projection (aliased there).
         var projection = soql.Projection.Select(f => f with { Alias = null }).ToList();
-        var textComparison = ClientTextComparison;
-        if (SoqlClientFilter.Blocker(condition, textComparison) != null
+        var compareText = ComparesTextOnClient;
+        if (SoqlClientFilter.Blocker(condition, compareText) != null
             || SoqlClientFilter.Fields(condition).Any(f => SoqlClientFilter.IndexOf(projection, f) < 0))
         {
             var operation = kind == SoqlClientOperationKind.LongCount ? "LongCount" : kind.ToString();
@@ -2644,9 +2644,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 $"{operation} with a condition after Skip or Take of distinct values or groups is evaluated on the client, over the page's values "
                 + "(they have no Ids to count it over in SOQL), which is done only for conditions the provider evaluates exactly as Salesforce "
                 + "does: null checks, and checkboxes, whole numbers, dates and date/times compared with values of their type. "
-                + (textComparison == null
+                + (!compareText
                     ? "Not text or picklists (Salesforce compares them ignoring case, by the org's collation: to compare them with ==, !=, "
-                      + "Contains of a list, StartsWith, EndsWith and Contains on the client, an approximation, turn on CompareTextOnClient() "
+                      + "Contains of a list, StartsWith, EndsWith and Contains on the client as Salesforce does, turn on CompareTextOnClient() "
                       + "in UseSalesforce(..., o => o.CompareTextOnClient())), "
                     : "Text and picklists with ==, !=, Contains of a list, StartsWith, EndsWith and Contains (CompareTextOnClient), but not "
                       + "their ranges (Salesforce orders text by the org's collation), ")
@@ -2656,7 +2656,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         }
 
         return new ShapedQueryExpression(
-                soql.WithClientOperation(new SoqlClientOperation(kind) { ClientFilter = new SoqlClientFilter(condition, textComparison).Bind(projection) }),
+                soql.WithClientOperation(new SoqlClientOperation(kind) { ClientFilter = new SoqlClientFilter(condition, compareText).Bind(projection) }),
                 Binding(soql, 0))
             .UpdateResultCardinality(ResultCardinality.Single);
     }

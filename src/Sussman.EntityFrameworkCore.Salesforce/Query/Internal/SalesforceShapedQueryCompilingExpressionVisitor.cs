@@ -33,7 +33,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             Expression.Call(
                 SalesforceClientText.CheckComparisonMethod,
                 QueryCompilationContext.QueryContextParameter,
-                Expression.Constant(SalesforceOptionsExtension.ClientTextComparisonOf(QueryCompilationContext.ContextOptions), typeof(StringComparison?))),
+                Expression.Constant(SalesforceOptionsExtension.ComparesTextOnClientOf(QueryCompilationContext.ContextOptions))),
             query);
     }
 
@@ -50,7 +50,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         var (soql, shaper) = AddPolymorphicIncludes(
             (SoqlExpression)shapedQueryExpression.QueryExpression, shapedQueryExpression.ShaperExpression);
         (soql, shaper) = Prune(soql, shaper);
-        (soql, shaper) = MergeChildSubqueries(soql, shaper, SalesforceOptionsExtension.ClientTextComparisonOf(QueryCompilationContext.ContextOptions));
+        (soql, shaper) = MergeChildSubqueries(soql, shaper, SalesforceOptionsExtension.ComparesTextOnClientOf(QueryCompilationContext.ContextOptions));
         // Conditions and orderings Salesforce rejects (IsSalesforceFilterable/IsSalesforceSortable(false)), however they got
         // into the final query: refused before anything is sent.
         SoqlFieldCapabilities.Check(soql);
@@ -221,9 +221,9 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
     /// refused otherwise. Then the same within each child subquery, whose fields may now include two subqueries of a
     /// grandchild relationship.
     /// </summary>
-    private static (SoqlExpression, Expression) MergeChildSubqueries(SoqlExpression soql, Expression shaper, StringComparison? textComparison)
+    private static (SoqlExpression, Expression) MergeChildSubqueries(SoqlExpression soql, Expression shaper, bool compareText)
     {
-        (soql, shaper) = MergeOwnChildSubqueries(soql, shaper, textComparison);
+        (soql, shaper) = MergeOwnChildSubqueries(soql, shaper, compareText);
 
         // The children's own subqueries, for each column together: after a merge, several shapers read one.
         var byColumn = new Dictionary<int, List<SoqlCollectionShaperExpression>>();
@@ -243,7 +243,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         foreach (var (column, collections) in byColumn)
         {
             var shapers = collections.Count == 1 ? collections[0].ChildShaper : Expression.Block(collections.Select(c => c.ChildShaper));
-            var (child, merged) = MergeChildSubqueries(projection[column].Subquery!, shapers, textComparison);
+            var (child, merged) = MergeChildSubqueries(projection[column].Subquery!, shapers, compareText);
             projection[column] = projection[column] with { Subquery = child };
             for (var i = 0; i < collections.Count; i++)
             {
@@ -257,7 +257,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
     }
 
     /// <summary>Merges the query's own subqueries of the same relationship (not those inside them).</summary>
-    private static (SoqlExpression, Expression) MergeOwnChildSubqueries(SoqlExpression soql, Expression shaper, StringComparison? textComparison)
+    private static (SoqlExpression, Expression) MergeOwnChildSubqueries(SoqlExpression soql, Expression shaper, bool compareText)
     {
         var projection = soql.Projection.ToList();
         var duplicates = projection
@@ -279,7 +279,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         {
             var (first, column) = group.First();
             var subquery = first.Subquery!;
-            var rows = MergedRows(generator, soql, first.Name, group.Select(g => g.Field.Subquery!).ToList(), textComparison);
+            var rows = MergedRows(generator, soql, first.Name, group.Select(g => g.Field.Subquery!).ToList(), compareText);
             merged[column] = (column, 0, rows.Reads[0]);
             foreach (var ((other, index), read) in group.Skip(1).Zip(rows.Reads.Skip(1)))
             {
@@ -353,7 +353,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
     /// Reads that filter or order otherwise are refused.
     /// </summary>
     private static (SoqlNode? Predicate, IReadOnlyList<SoqlOrdering> Orderings, Expression? Limit, IReadOnlyList<MergedRead> Reads) MergedRows(
-        SalesforceQuerySqlGenerator generator, SoqlExpression soql, string relationship, List<SoqlExpression> subqueries, StringComparison? textComparison)
+        SalesforceQuerySqlGenerator generator, SoqlExpression soql, string relationship, List<SoqlExpression> subqueries, bool compareText)
     {
         string Filter(SoqlExpression subquery) => generator.Generate(subquery.WithProjection([], []).WithOrderings([]).WithLimit(null));
         string Order(SoqlExpression subquery) => generator.Generate(subquery.ReplacePredicate(null).WithProjection([], []).WithLimit(null));
@@ -366,10 +366,10 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         if (distinctFilters.Count > 1)
         {
             // The read whose filter the client can't evaluate, compared with another filter in the message.
-            var blocked = subqueries.FindIndex(q => q.Predicate != null && !SoqlClientFilter.CanEvaluate(q.Predicate, textComparison));
+            var blocked = subqueries.FindIndex(q => q.Predicate != null && !SoqlClientFilter.CanEvaluate(q.Predicate, compareText));
             if (blocked >= 0)
             {
-                var blocker = SoqlClientFilter.Blocker(subqueries[blocked].Predicate!, textComparison)!;
+                var blocker = SoqlClientFilter.Blocker(subqueries[blocked].Predicate!, compareText)!;
                 var condition = generator.Generate(subqueries[blocked].ReplacePredicate(blocker).WithProjection([], []).WithOrderings([]).WithLimit(null));
                 throw Refused(filters[blocked], distinctFilters.First(f => f != filters[blocked]), filters: true,
                     condition[(condition.IndexOf(" WHERE ", StringComparison.Ordinal) + " WHERE ".Length)..]);
@@ -380,7 +380,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 : distinctFilters.Select(f => subqueries[filters.IndexOf(f)].Predicate!).Aggregate((a, b) => new SoqlBinary("OR", a, b));
             for (var i = 0; i < subqueries.Count; i++)
             {
-                clientFilters[i] = subqueries[i].Predicate is { } own ? new SoqlClientFilter(own, textComparison) : null;
+                clientFilters[i] = subqueries[i].Predicate is { } own ? new SoqlClientFilter(own, compareText) : null;
             }
         }
 
@@ -445,9 +445,9 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 + (filters
                     ? " (Reads with different filters are merged when each filter only checks for null or compares checkboxes, whole "
                       + "numbers, dates or date/times, which are evaluated again on the client as Salesforce does; not fractional numbers, "
-                      + (textComparison == null
+                      + (!compareText
                           ? "text or picklists, which Salesforce compares ignoring case, by the org's collation: to compare text and picklists "
-                            + "with =, !=, IN and LIKE on the client, an approximation, turn on CompareTextOnClient() in UseSalesforce(..., o => "
+                            + "with =, !=, IN and LIKE on the client as Salesforce does, turn on CompareTextOnClient() in UseSalesforce(..., o => "
                             + "o.CompareTextOnClient())"
                           : "nor ranges of text or picklists (Salesforce orders text by the org's collation)")
                       + $". Here the condition {blocker} isn't.)"

@@ -313,32 +313,44 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
         private bool Like(SoqlLike like, object? value)
             => value is string text && SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, parameters) is string pattern
-               && like.Kind switch
-               {
-                   SoqlLikeKind.StartsWith => text.StartsWith(pattern, StringComparison.OrdinalIgnoreCase),
-                   SoqlLikeKind.EndsWith => text.EndsWith(pattern, StringComparison.OrdinalIgnoreCase),
-                   // % any characters, _ one; \%, \_ and \\ are the characters themselves, as the generated SOQL reads
-                   // them (any other backslash is a backslash).
-                   SoqlLikeKind.Pattern => System.Text.RegularExpressions.Regex.IsMatch(text,
-                       "^" + string.Concat(System.Text.RegularExpressions.Regex.Matches(pattern, @"\\[%_\\]|%|_|\\|[^%_\\]+").Select(m => m.Value switch
-                       {
-                           "%" => ".*",
-                           "_" => ".",
-                           @"\%" or @"\_" or @"\\" => System.Text.RegularExpressions.Regex.Escape(m.Value[1..]),
-                           _ => System.Text.RegularExpressions.Regex.Escape(m.Value)
-                       })) + "$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline),
-                   _ => text.Contains(pattern, StringComparison.OrdinalIgnoreCase)
-               };
+               && (like.Kind == SoqlLikeKind.Pattern
+                   // % any characters, _ one (of the uppercased text: checked in an org, 'STRA__E' matches Straße).
+                   ? SalesforceClientText.MatchesLikePattern(text, pattern)
+                   // Ignoring case as Salesforce does (SalesforceCaseMapping): the uppercased text matches the uppercased pattern.
+                   : SalesforceClientText.IsLikeOfUppercased(text, Upper(pattern), like.Kind));
+
+        // The constants' uppercased text (SalesforceCaseMapping), computed once for the rows.
+        private readonly Dictionary<string, string> _uppercased = new(StringComparer.Ordinal);
+
+        private string Upper(string text)
+        {
+            if (!_uppercased.TryGetValue(text, out var upper))
+            {
+                _uppercased[text] = upper = SalesforceCaseMapping.ToUpper(text);
+            }
+
+            return upper;
+        }
 
         // As in Salesforce (verified against an org): a null in the list matches a null, so AccountId IN (null, '001...')
-        // has the records with no account, and NOT IN (null, ...) doesn't.
-        private static bool In(object? value, IEnumerable<object?> values) => values.Any(v => AreEqual(value, v));
+        // has the records with no account, and NOT IN (null, ...) doesn't. Text as =, uppercased (the row's once).
+        private bool In(object? value, IEnumerable<object?> values)
+        {
+            if (value is not string text)
+            {
+                return values.Any(v => AreEqual(value, v));
+            }
 
-        // INCLUDES ('a', 'b;c'): has a, or has both b and c; EXCLUDES: none of them.
+            var upper = SalesforceCaseMapping.ToUpper(text);
+            return values.Any(v => v is string other ? string.Equals(upper, Upper(other), StringComparison.Ordinal) : AreEqual(value, v));
+        }
+
+        // INCLUDES ('a', 'b;c'): has a, or has both b and c; EXCLUDES: none of them. Values compared as = compares text (not
+        // checked in an org beyond case: a multi-select's values are the picklist's).
         private bool Includes(SoqlIncludes includes, string? stored)
         {
             var selected = (stored ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                .ToHashSet(SalesforceCaseMapping.Comparer!);
             var wanted = includes.Values
                 .Select(v => SalesforceQuerySqlGenerator.ResolveValue(v, parameters))
                 .SelectMany(v => v is IEnumerable items and not string ? items.Cast<object?>() : [v])
@@ -447,7 +459,8 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 {
                     "GROUPING" => group is Subtotal subtotal && subtotal.RolledUp.Contains(plain.Expression) ? 1 : 0,
                     "COUNT" => values.Count,
-                    "COUNT_DISTINCT" => values.Distinct(new ValueComparer()).Count(),
+                    // Text counted with case (checked in an org: COUNT_DISTINCT of Smith and SMITH is 2).
+                    "COUNT_DISTINCT" => values.Distinct(new ValueComparer(StringComparer.Ordinal)).Count(),
                     "SUM" => values.Count == 0 ? null : values.Sum(v => Convert.ToDecimal(v, CultureInfo.InvariantCulture)),
                     "AVG" => values.Count == 0 ? null : values.Average(v => Convert.ToDecimal(v, CultureInfo.InvariantCulture)),
                     "MIN" => values.Count == 0 ? null : values.Min(Comparer<object?>.Create((a, b) => CompareValues(a!, b!))),
@@ -727,6 +740,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
         // --- Comparing values ---
 
+        // Text as SOQL's = compares it: ignoring case with full case mapping (SalesforceCaseMapping).
         private static bool AreEqual(object? left, object? right)
             => left == null || right == null ? left == null && right == null : CompareValues(left, right) == 0;
 
@@ -734,7 +748,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         {
             if (left is string l && right is string r)
             {
-                return string.Compare(l, r, StringComparison.OrdinalIgnoreCase);
+                return CompareText(l, r);
             }
 
             if (IsNumber(left) && IsNumber(right))
@@ -752,9 +766,15 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 return lb.CompareTo(rb);
             }
 
-            return string.Compare(Convert.ToString(Format(left), CultureInfo.InvariantCulture), Convert.ToString(Format(right), CultureInfo.InvariantCulture),
-                StringComparison.OrdinalIgnoreCase);
+            return CompareText(Convert.ToString(Format(left), CultureInfo.InvariantCulture) ?? "", Convert.ToString(Format(right), CultureInfo.InvariantCulture) ?? "");
         }
+
+        // Text equal as SOQL's = compares it (SalesforceCaseMapping) is 0, so a range holds when = does; otherwise ordered
+        // ordinally ignoring case (an approximation of the org's collation), then ordinally.
+        private static int CompareText(string left, string right)
+            => SalesforceCaseMapping.AreEqual(left, right) ? 0
+                : string.Compare(left, right, StringComparison.OrdinalIgnoreCase) is var ignoringCase and not 0 ? ignoringCase
+                : string.CompareOrdinal(left, right);
 
         // An ordering's values: an enum picklist's members in the enum's order, and values that match no member after
         // them in either direction (descending reverses the comparison).
@@ -784,15 +804,16 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         private static bool IsNumber(object value)
             => value is byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal;
 
-        private sealed class ValueComparer : IEqualityComparer<object?>
+        // Values equal as AreEqual compares them, but text as textComparer does.
+        private sealed class ValueComparer(IEqualityComparer<string?> textComparer) : IEqualityComparer<object?>
         {
-            public new bool Equals(object? x, object? y) => AreEqual(x, y);
+            public new bool Equals(object? x, object? y) => x is string l && y is string r ? textComparer.Equals(l, r) : AreEqual(x, y);
 
             public int GetHashCode(object? obj)
                 => obj switch
                 {
                     null => 0,
-                    string s => s.ToUpperInvariant().GetHashCode(),
+                    string s => textComparer.GetHashCode(s),
                     _ when IsNumber(obj) => Convert.ToDecimal(obj, CultureInfo.InvariantCulture).GetHashCode(),
                     _ => Date(obj)?.GetHashCode() ?? obj.GetHashCode()
                 };
@@ -802,9 +823,12 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         {
             private readonly object?[] _values = values;
 
-            public override bool Equals(object? obj) => obj is GroupKey other && _values.Zip(other._values).All(p => AreEqual(p.First, p.Second));
+            // Text as SOQL's GROUP BY groups it: ignoring the case of ASCII letters only (checked in an org).
+            private static readonly ValueComparer Comparer = new(SalesforceCaseMapping.GroupKeyComparer);
 
-            public override int GetHashCode() => _values.Aggregate(0, (hash, v) => HashCode.Combine(hash, new ValueComparer().GetHashCode(v)));
+            public override bool Equals(object? obj) => obj is GroupKey other && _values.Zip(other._values).All(p => Comparer.Equals(p.First, p.Second));
+
+            public override int GetHashCode() => _values.Aggregate(0, (hash, v) => HashCode.Combine(hash, Comparer.GetHashCode(v)));
         }
     }
 }

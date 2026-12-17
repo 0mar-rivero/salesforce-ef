@@ -13,7 +13,7 @@ public static class DifferentialCatalogue
 {
     private const string Collation = "Salesforce orders and compares text by the org's collation (accents and punctuation can sort "
                                      + "differently); the provider sends text comparisons and orderings as written and documents them as "
-                                     + "ignoring case (docs/querying.md), which LINQ approximates with OrdinalIgnoreCase.";
+                                     + "ignoring case (docs/querying.md); LINQ compares text as Salesforce does and orders it with OrdinalIgnoreCase.";
 
     private const string PicklistOrder = "Salesforce sorts a picklist by the order of its values in the field's definition (Industry's "
                                          + "Other is last), not alphabetically; mapped to a string, the model doesn't know that order, so "

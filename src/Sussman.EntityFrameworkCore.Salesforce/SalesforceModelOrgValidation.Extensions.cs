@@ -26,7 +26,7 @@ public static partial class SalesforceDatabaseFacadeExtensions
         var client = database.GetService<ISalesforceClient>();
         var model = database.GetService<ICurrentDbContext>().Context.Model;
         // Whether lookups and text are told apart: only where text is compared on the client (CompareTextOnClient).
-        var comparesTextOnClient = SalesforceOptionsExtension.ClientTextComparisonOf(database.GetService<IDbContextOptions>()) != null;
+        var comparesTextOnClient = SalesforceOptionsExtension.ComparesTextOnClientOf(database.GetService<IDbContextOptions>());
 
         var descriptions = new Dictionary<string, SalesforceObjectDescription?>(StringComparer.OrdinalIgnoreCase);
         var issues = new List<SalesforceModelIssue>();

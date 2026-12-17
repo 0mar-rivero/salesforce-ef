@@ -22,23 +22,23 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 /// unknowns as three-valued logic does. (Text ranges are two-valued, a null sorting first, and picklist ranges aren't
 /// consistent: neither is evaluated here.) A row is kept when its condition is true.
 /// <para>
-/// Text, Ids and picklists are evaluated only with a <paramref name="textComparison"/> (<c>CompareTextOnClient</c>): their
+/// Text, Ids and picklists are evaluated only with <paramref name="compareText"/> (<c>CompareTextOnClient</c>): their
 /// <c>=</c>, <c>!=</c>, <c>IN</c> and <c>LIKE</c> of <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c>, as
-/// <see cref="SalesforceClientText"/> compares them (an approximation of Salesforce's comparison).
+/// <see cref="SalesforceClientText"/> compares them (as Salesforce does, without its collation's ranges).
 /// </para>
 /// </remarks>
-public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textComparison = null)
+public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = false)
 {
     private readonly Dictionary<SoqlField, int>? _indexes;
 
-    private SoqlClientFilter(SoqlNode condition, StringComparison? textComparison, Dictionary<SoqlField, int> indexes)
-        : this(condition, textComparison)
+    private SoqlClientFilter(SoqlNode condition, bool compareText, Dictionary<SoqlField, int> indexes)
+        : this(condition, compareText)
         => _indexes = indexes;
 
     public SoqlNode Condition { get; } = condition;
 
-    /// <summary>How text is compared (<c>CompareTextOnClient</c>), or null when it isn't.</summary>
-    public StringComparison? TextComparison { get; } = textComparison;
+    /// <summary>Whether text is compared (<c>CompareTextOnClient</c>).</summary>
+    public bool ComparesText { get; } = compareText;
 
     /// <summary>
     /// Whether the condition is evaluated on the client as Salesforce evaluates it: null checks of any field;
@@ -46,36 +46,36 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
     /// IN lists of whole numbers, dates and date/times; AND, OR, NOT and constant conditions. Not text (Salesforce's
     /// case-insensitive comparison and collation, 15- and 18-character Ids), picklists, fractional numbers (currency
     /// fields compare converted amounts in multi-currency orgs), parents' fields, functions, LIKE, INCLUDES, date
-    /// literals or semi-joins. With a <paramref name="textComparison"/> (<c>CompareTextOnClient</c>), also text, Ids and
+    /// literals or semi-joins. With <paramref name="compareText"/> (<c>CompareTextOnClient</c>), also text, Ids and
     /// picklists (not multi-select ones) compared with <c>=</c>, <c>!=</c>, <c>IN</c> and the <c>LIKE</c> of
     /// <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c>; not their ranges.
     /// </summary>
-    public static bool CanEvaluate(SoqlNode node, StringComparison? textComparison = null) => Blocker(node, textComparison) == null;
+    public static bool CanEvaluate(SoqlNode node, bool compareText = false) => Blocker(node, compareText) == null;
 
     /// <summary>The first part of the condition that can't be evaluated on the client (see <see cref="CanEvaluate"/>), or null.</summary>
-    public static SoqlNode? Blocker(SoqlNode node, StringComparison? textComparison = null)
+    public static SoqlNode? Blocker(SoqlNode node, bool compareText = false)
         => node switch
         {
             SoqlBool or SoqlBoolParameter or SoqlBoolValue => null,
-            SoqlBinary { Operator: "AND" or "OR" } logical => Blocker(logical.Left, textComparison) ?? Blocker(logical.Right, textComparison),
-            SoqlNot not => Blocker(not.Operand, textComparison),
+            SoqlBinary { Operator: "AND" or "OR" } logical => Blocker(logical.Left, compareText) ?? Blocker(logical.Right, compareText),
+            SoqlNot not => Blocker(not.Operand, compareText),
             SoqlBinary { Operator: "=" or "!=", Left: SoqlField field, Right: SoqlValue { Value: System.Linq.Expressions.ConstantExpression { Value: null }, TargetType: null } }
                 => IsOwnField(field) ? null : node,
             SoqlBinary { Operator: var op, Left: SoqlField field, Right: SoqlValue value } when IsComparison(op)
-                => IsComparable(field, value, textComparison) && (op is "=" or "!=" || !IsEqualityOnly(Kind(field, textComparison))) ? null : node,
+                => IsComparable(field, value, compareText) && (op is "=" or "!=" || !IsEqualityOnly(Kind(field, compareText))) ? null : node,
             // A null in an IN list matches a null field (checked in an org for whole numbers, dates and date/times; a
             // checkbox is never null, and wasn't).
-            SoqlIn @in => Kind(@in.Field, textComparison) != ValueKind.Boolean && @in.Values.All(v => IsComparable(@in.Field, v, textComparison)) ? null : node,
-            SoqlInParameter inParameter => Kind(inParameter.Field, textComparison) is not ValueKind.Boolean and var kind
-                                           && IsComparable(inParameter.Field, null, textComparison)
+            SoqlIn @in => Kind(@in.Field, compareText) != ValueKind.Boolean && @in.Values.All(v => IsComparable(@in.Field, v, compareText)) ? null : node,
+            SoqlInParameter inParameter => Kind(inParameter.Field, compareText) is not ValueKind.Boolean and var kind
+                                           && IsComparable(inParameter.Field, null, compareText)
                                            && (inParameter.Collection.Property?.GetTypeMapping().Converter == null || IsTextKind(kind))
                                            && ElementType(inParameter.Collection.Value.Type) is { } element
                                            && ValueKindOf(element, kind) == kind
                 ? null
                 : node,
             // StartsWith, EndsWith and Contains of text (not EF.Functions.Like's patterns).
-            SoqlLike { Kind: not SoqlLikeKind.Pattern } like => IsTextKind(Kind(like.Field, textComparison))
-                                                               && IsComparable(like.Field, like.Pattern, textComparison)
+            SoqlLike { Kind: not SoqlLikeKind.Pattern } like => IsTextKind(Kind(like.Field, compareText))
+                                                               && IsComparable(like.Field, like.Pattern, compareText)
                 ? null
                 : node,
             _ => node
@@ -111,7 +111,7 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
 
     /// <summary>The filter reading its fields at their positions in the merged subquery's <paramref name="projection"/>.</summary>
     public SoqlClientFilter Bind(IReadOnlyList<SoqlField> projection)
-        => new(Condition, TextComparison, Fields(Condition).Distinct().ToDictionary(f => f, f => IndexOf(projection, f) is var i and >= 0
+        => new(Condition, ComparesText, Fields(Condition).Distinct().ToDictionary(f => f, f => IndexOf(projection, f) is var i and >= 0
             ? i
             : throw new InvalidOperationException($"The merged child subquery doesn't select '{f.Name}', which a read filters on.")));
 
@@ -127,7 +127,7 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
 
         // The values compared, resolved once for the rows (a parameter's, a collection's).
         var values = new Dictionary<SoqlNode, object?>(ReferenceEqualityComparer.Instance);
-        var evaluator = new Evaluator(indexes, values, TextComparison);
+        var evaluator = new Evaluator(indexes, values, ComparesText);
         evaluator.Resolve(Condition, parameters);
         return rows.Where(row => evaluator.Test(Condition, row) == true).ToList();
     }
@@ -159,9 +159,9 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
 
     // A field of a kind compared exactly (or text, with a comparison), without a value converter (text: one to text), and
     // a value of the same kind.
-    private static bool IsComparable(SoqlField field, SoqlValue? value, StringComparison? textComparison)
+    private static bool IsComparable(SoqlField field, SoqlValue? value, bool compareText)
     {
-        var kind = Kind(field, textComparison);
+        var kind = Kind(field, compareText);
         return IsOwnField(field)
                && kind is not ValueKind.None
                && (field.Property?.GetTypeMapping().Converter == null || IsTextKind(kind))
@@ -175,10 +175,10 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
                                  || (IsTextKind(kind) && value.Property != null && Unwrap(value.Property.ClrType).IsEnum)))));
     }
 
-    private static ValueKind Kind(SoqlField field, StringComparison? textComparison)
+    private static ValueKind Kind(SoqlField field, bool compareText)
         => Kind(field.ProviderClrType) is not ValueKind.None and var kind
             ? kind
-            : textComparison != null && IsText(field.ProviderClrType)
+            : compareText && IsText(field.ProviderClrType)
                 // A lookup (IsSalesforceReference: a key, a foreign key, a marked property, or one named as Salesforce's
                 // lookups are, OwnerId), or, without a property (a parent's field), a field named as they are.
                 ? Unwrap(field.ProviderClrType) == typeof(string)
@@ -215,9 +215,10 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
         };
 
     // Evaluates the condition over rows: the values it compares with are resolved once, for the rows.
-    private sealed class Evaluator(Dictionary<SoqlField, int> indexes, Dictionary<SoqlNode, object?> values, StringComparison? textComparison)
+    private sealed class Evaluator(Dictionary<SoqlField, int> indexes, Dictionary<SoqlNode, object?> values, bool compareText)
     {
-        // The value each comparison compares with (as Salesforce compares it), each IN list's, and each boolean condition's.
+        // The value each comparison compares with (as Salesforce compares it: text uppercased, once), each IN list's, and each
+        // boolean condition's.
         public void Resolve(SoqlNode node, IReadOnlyDictionary<string, object?> parameters)
         {
             switch (node)
@@ -251,10 +252,11 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
                     values[node] = SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Select(v => Literal(inParameter.Field, v)).ToList();
                     break;
 
-                // A null pattern fails, as the query does when it sends one.
+                // A null pattern fails, as the query does when it sends one; the pattern is uppercased (also an Id's).
                 case SoqlLike like:
-                    values[node] = Literal(like.Field, SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, parameters))
-                                   ?? throw SalesforceClientText.NullPattern(like.Kind, like.Field.Name);
+                    values[node] = SalesforceCaseMapping.ToUpper(
+                        (string?)Literal(like.Field, SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, parameters))
+                        ?? throw SalesforceClientText.NullPattern(like.Kind, like.Field.Name));
                     break;
             }
         }
@@ -288,36 +290,49 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
                     return !Test(not.Operand, row);
 
                 case SoqlBinary { Left: SoqlField field, Right: SoqlValue } comparison:
-                    return Compare(field, comparison.Operator, Read(row, field), values[node]);
+                    return Compare(field, comparison.Operator, ReadKey(row, field), values[node]);
 
                 case SoqlIn @in:
                 {
-                    var stored = Read(row, @in.Field);
+                    var stored = ReadKey(row, @in.Field);
                     return ((List<object?>)values[node]!).Any(v => AreEqual(@in.Field, stored, v));
                 }
 
                 case SoqlInParameter inParameter:
                 {
-                    var stored = Read(row, inParameter.Field);
+                    var stored = ReadKey(row, inParameter.Field);
                     return ((List<object?>)values[node]!).Any(v => AreEqual(inParameter.Field, stored, v));
                 }
 
                 // LIKE of a null is false, and NOT LIKE true (checked in an org).
                 case SoqlLike like:
-                    return SalesforceClientText.IsLike((string?)Read(row, like.Field), (string?)values[node], like.Kind, TextComparison(like.Field));
+                    CheckText(like.Field);
+                    return SalesforceClientText.IsLikeOfUppercased((string?)Read(row, like.Field), (string)values[node]!, like.Kind);
 
                 default:
                     throw new InvalidOperationException($"The condition '{node.GetType().Name}' can't be evaluated on the client.");
             }
         }
 
-        private StringComparison TextComparison(SoqlField field)
-            => textComparison ?? throw new InvalidOperationException($"Text ('{field.Name}') is compared on the client only with CompareTextOnClient().");
+        private void CheckText(SoqlField field)
+        {
+            if (!compareText)
+            {
+                throw new InvalidOperationException($"Text ('{field.Name}') is compared on the client only with CompareTextOnClient().");
+            }
+        }
 
-        private ValueKind Kind(SoqlField field) => SoqlClientFilter.Kind(field, textComparison);
+        private ValueKind Kind(SoqlField field) => SoqlClientFilter.Kind(field, compareText);
 
         private object? Read(ValueBuffer row, SoqlField field)
             => Normalize(field, row[indexes[field]]);
+
+        // A field's value as it's compared with the values resolved: text uppercased (SalesforceCaseMapping).
+        private object? ReadKey(ValueBuffer row, SoqlField field)
+            => Uppercased(field, Read(row, field));
+
+        private object? Uppercased(SoqlField field, object? value)
+            => Kind(field) == ValueKind.Text && value is string text ? SalesforceCaseMapping.ToUpper(text) : value;
 
         // A value as Salesforce compares it: the literal the query is sent with, so a date/time to the second, in UTC.
         private object? Literal(SoqlField field, object? value)
@@ -328,7 +343,7 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
                     ValueKind.DateTime => DateTimeOffset.ParseExact(
                         SalesforceQuerySqlGenerator.FormatLiteral(value), "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
                         DateTimeStyles.AssumeUniversal).UtcDateTime,
-                    _ => Normalize(field, value)
+                    _ => Uppercased(field, Normalize(field, value))
                 };
 
         private object? Normalize(SoqlField field, object? value)
@@ -343,11 +358,12 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
                 _ => value
             };
 
+        // Text and Ids are of their kinds only with CompareTextOnClient (Kind); text is uppercased on both sides (ReadKey, Literal).
         private bool AreEqual(SoqlField field, object? stored, object? value)
             => Kind(field) switch
             {
-                ValueKind.Text => SalesforceClientText.AreEqual((string?)stored, (string?)value, TextComparison(field)),
-                ValueKind.Id => SalesforceClientText.AreSameId((string?)stored, (string?)value, TextComparison(field)),
+                ValueKind.Text => stored == null || value == null ? stored == null && value == null : string.Equals((string)stored, (string)value, StringComparison.Ordinal),
+                ValueKind.Id => SalesforceClientText.AreSameId((string?)stored, (string?)value),
                 _ => stored == null || value == null ? stored == null && value == null : Comparer.Default.Compare(stored, value) == 0
             };
 

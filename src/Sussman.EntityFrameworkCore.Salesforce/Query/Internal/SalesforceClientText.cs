@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
 using Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal;
@@ -7,11 +8,11 @@ using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
 namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 
 /// <summary>
-/// Text compared on the client as SOQL compares it, with the comparison <c>CompareTextOnClient</c> configures (Salesforce's
-/// own, case-insensitive and by the org's collation, is approximated): <c>=</c> is two-valued (a null equals only a null),
-/// and <c>LIKE</c> is false for a null.
+/// Text compared on the client as SOQL compares it (<c>CompareTextOnClient</c>): ignoring case with Unicode's full
+/// uppercase mapping (<see cref="SalesforceCaseMapping"/>); <c>=</c> is two-valued (a null equals only a null), and
+/// <c>LIKE</c> is false for a null.
 /// </summary>
-public static class SalesforceClientText
+public static partial class SalesforceClientText
 {
     public static readonly MethodInfo AreEqualMethod = typeof(SalesforceClientText).GetMethod(nameof(AreEqual))!;
     public static readonly MethodInfo AreSameIdMethod = typeof(SalesforceClientText).GetMethod(nameof(AreSameId))!;
@@ -23,21 +24,20 @@ public static class SalesforceClientText
     /// Fails a query compiled with a <c>CompareTextOnClient</c> setting other than its context's: a compiled query
     /// (<c>EF.CompileQuery</c>, compiled once per model) run by contexts with and without it.
     /// </summary>
-    public static void CheckComparison(QueryContext queryContext, StringComparison? compiledWith)
+    public static void CheckComparison(QueryContext queryContext, bool compiledWith)
     {
-        var current = SalesforceOptionsExtension.ClientTextComparisonOf(queryContext.Context.GetService<IDbContextOptions>());
+        var current = SalesforceOptionsExtension.ComparesTextOnClientOf(queryContext.Context.GetService<IDbContextOptions>());
         if (current != compiledWith)
         {
             throw new InvalidOperationException(
-                $"This query was compiled for a context {(compiledWith == null ? "without" : "with")} CompareTextOnClient(), and runs on one "
-                + $"{(current == null ? "without" : "with")} it: a compiled query (EF.CompileQuery) is compiled once, for the first "
+                $"This query was compiled for a context {(compiledWith ? "with" : "without")} CompareTextOnClient(), and runs on one "
+                + $"{(current ? "with" : "without")} it: a compiled query (EF.CompileQuery) is compiled once, for the first "
                 + "context that runs it. Compile it once for each setting (a compiled query each).");
         }
     }
 
     /// <summary>SOQL's <c>a = b</c> of text: null-safe.</summary>
-    public static bool AreEqual(string? a, string? b, StringComparison comparison)
-        => a == null || b == null ? a == null && b == null : string.Equals(a, b, comparison);
+    public static bool AreEqual(string? a, string? b) => SalesforceCaseMapping.AreEqual(a, b);
 
     /// <summary>
     /// SOQL's <c>a = b</c> of Ids: an 18-character Id is its 15-character form followed by three characters encoding the
@@ -47,13 +47,13 @@ public static class SalesforceClientText
     /// a text field named like a reference field) are compared as text, and an Id
     /// with a value that isn't one differs from it.
     /// </summary>
-    public static bool AreSameId(string? a, string? b, StringComparison comparison)
+    public static bool AreSameId(string? a, string? b)
         => a == null || b == null
             ? a == null && b == null
             : (ShortId(a), ShortId(b)) switch
             {
                 ({ } first, { } second) => string.Equals(first, second, StringComparison.Ordinal),
-                (null, null) => string.Equals(a, b, comparison),
+                (null, null) => SalesforceCaseMapping.AreEqual(a, b),
                 // An Id and something else (an 18-character Id in lowercase, whose suffix doesn't encode the case).
                 _ => false
             };
@@ -97,12 +97,12 @@ public static class SalesforceClientText
     /// SOQL's <c>value LIKE pattern</c> for <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c> (the pattern's text
     /// escaped): false for a null value or pattern (a field's).
     /// </summary>
-    public static bool IsLike(string? value, string? pattern, SoqlLikeKind kind, StringComparison comparison)
+    public static bool IsLike(string? value, string? pattern, SoqlLikeKind kind)
         => value != null && pattern != null && kind switch
         {
-            SoqlLikeKind.StartsWith => value.StartsWith(pattern, comparison),
-            SoqlLikeKind.EndsWith => value.EndsWith(pattern, comparison),
-            SoqlLikeKind.Contains => value.Contains(pattern, comparison),
+            SoqlLikeKind.StartsWith => SalesforceCaseMapping.StartsWith(value, pattern),
+            SoqlLikeKind.EndsWith => SalesforceCaseMapping.EndsWith(value, pattern),
+            SoqlLikeKind.Contains => SalesforceCaseMapping.Contains(value, pattern),
             _ => throw new InvalidOperationException($"The LIKE pattern of {kind} isn't evaluated on the client.")
         };
 
@@ -110,8 +110,50 @@ public static class SalesforceClientText
     /// <see cref="IsLike"/> of a variable's or a constant's pattern, which fails for a null pattern, as the query sends
     /// it (<c>SalesforceQuerySqlGenerator</c>).
     /// </summary>
-    public static bool IsLikeOfValue(string? value, string? pattern, SoqlLikeKind kind, StringComparison comparison, string field)
-        => IsLike(value, pattern ?? throw NullPattern(kind, field), kind, comparison);
+    public static bool IsLikeOfValue(string? value, string? pattern, SoqlLikeKind kind, string field)
+        => IsLike(value, pattern ?? throw NullPattern(kind, field), kind);
+
+    /// <summary>
+    /// <see cref="IsLike"/> with a pattern already uppercased (<see cref="SalesforceCaseMapping.ToUpper"/>), resolved once
+    /// for many values.
+    /// </summary>
+    public static bool IsLikeOfUppercased(string? value, string uppercasedPattern, SoqlLikeKind kind)
+        => value != null && kind switch
+        {
+            SoqlLikeKind.StartsWith => SalesforceCaseMapping.ToUpper(value).StartsWith(uppercasedPattern, StringComparison.Ordinal),
+            SoqlLikeKind.EndsWith => SalesforceCaseMapping.ToUpper(value).EndsWith(uppercasedPattern, StringComparison.Ordinal),
+            SoqlLikeKind.Contains => SalesforceCaseMapping.ToUpper(value).Contains(uppercasedPattern, StringComparison.Ordinal),
+            _ => throw new InvalidOperationException($"The LIKE pattern of {kind} isn't evaluated on the client.")
+        };
+
+    /// <summary>
+    /// SOQL's <c>text LIKE 'pattern'</c> of a written pattern (<c>EF.Functions.Like</c>), for the in-memory org: the
+    /// uppercased text (<see cref="SalesforceCaseMapping.ToUpper"/>) matches the uppercased pattern, where <c>%</c> is any
+    /// characters and <c>_</c> one character of the uppercased text (checked in an org: <c>'STRA__E'</c> matches
+    /// <c>Straße</c>), a code point (<see cref="LikeCharacter"/>); <c>\%</c>, <c>\_</c> and <c>\\</c> are the characters
+    /// themselves, as the generated SOQL reads them, and any other backslash is a backslash.
+    /// </summary>
+    public static bool MatchesLikePattern(string text, string pattern)
+        => Regex.IsMatch(
+            SalesforceCaseMapping.ToUpper(text),
+            "^" + string.Concat(LikeTokens().Matches(SalesforceCaseMapping.ToUpper(pattern)).Select(m => m.Value switch
+            {
+                "%" => LikeCharacter + "*",
+                "_" => LikeCharacter,
+                @"\%" or @"\_" or @"\\" => Regex.Escape(m.Value[1..]),
+                _ => Regex.Escape(m.Value)
+            })) + "$",
+            RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A regular expression of one code point, as <c>LIKE</c>'s <c>_</c> matches it (checked in an org: <c>'_'</c> matches
+    /// <c>𐐨</c>, two UTF-16 units, and <c>'__'</c> doesn't): a surrogate pair, or one other character (a lone surrogate too).
+    /// </summary>
+    public const string LikeCharacter =
+        @"(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\uD800-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF])";
+
+    [GeneratedRegex(@"\\[%_\\]|%|_|\\|[^%_\\]+")]
+    private static partial Regex LikeTokens();
 
     /// <summary>The error of a <c>LIKE</c> with a null pattern, as the query's.</summary>
     public static InvalidOperationException NullPattern(SoqlLikeKind kind, string field)
