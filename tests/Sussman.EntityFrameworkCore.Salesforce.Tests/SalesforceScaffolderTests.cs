@@ -786,6 +786,32 @@ public class SalesforceScaffolderTests
     }
 
     [Fact]
+    public async Task A_polymorphic_lookup_without_child_relationships_is_a_lookup_too()
+    {
+        // Regarding__c points to Account or Opportunity, neither of which lists it as a child relationship.
+        var files = SalesforceScaffolder.Generate(
+        [
+            new SalesforceObjectDescription("Account", [IdField, new("Name", "string")]),
+            new SalesforceObjectDescription("Opportunity", [IdField, new("Name", "string")]),
+            new SalesforceObjectDescription("Note__c",
+            [
+                IdField,
+                new("Regarding__c", "reference", RelationshipName: "Regarding__r", ReferenceTo: ["Account", "Opportunity"], Custom: true),
+                new("Single__c", "reference", RelationshipName: "Single__r", ReferenceTo: ["Account"], Custom: true)
+            ])
+        ], new SalesforceScaffoldingOptions { Objects = [], Namespace = "Notes", ContextName = "NotesContext" });
+
+        await using var context = CreateContext(Compile(files), "Notes.NotesContext");
+        var note = context.Model.GetEntityTypes().Single(t => t.ClrType.Name == "Note");
+        foreach (var name in new[] { "RegardingId", "SingleId" })
+        {
+            var property = note.FindProperty(name)!;
+            Assert.True(property.IsForeignKey(), name);
+            Assert.True(property.IsSalesforceReference(), name);
+        }
+    }
+
+    [Fact]
     public async Task Data_annotations_mark_fields_Salesforce_can_t_group_by_and_lookups_on_the_properties()
     {
         var files = await ScaffoldAsync(dataAnnotations: true);

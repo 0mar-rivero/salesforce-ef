@@ -183,7 +183,7 @@ public static partial class SalesforceDatabaseFacadeExtensions
 
         // An enum (not converted to a number) is taken for a picklist, which Salesforce sorts in its values' order (as the
         // in-memory org sorts the enum); one mapped to a text field sorts as text, and is marked as such.
-        if (clrType.IsEnum && !SalesforceMultiSelect.IsFlagsEnum(clrType) && field.Type is "string" or "textarea" && !property.IsSalesforceTextEnum())
+        if (clrType.IsEnum && !SalesforceMultiSelect.IsFlagsEnum(clrType) && IsTextField(field.Type) && !property.IsSalesforceTextEnum())
         {
             issues.Add(Warning(entityType, property.Name,
                 $"The enum is mapped to '{field.Name}', a text field (Salesforce type '{field.Type}'), not a picklist: Salesforce sorts it as text, "
@@ -200,11 +200,11 @@ public static partial class SalesforceDatabaseFacadeExtensions
         if (!field.Groupable && property.IsSalesforceGroupable())
         {
             var path = MemberPath(property);
-            ungroupable.Add((property.Name, path == field.Name ? path : $"{path} ('{field.Name}')"));
+            ungroupable.Add((path, path == field.Name ? path : $"{path} ('{field.Name}')"));
         }
         else if (field.Groupable && !property.IsSalesforceGroupable())
         {
-            issues.Add(Warning(entityType, property.Name,
+            issues.Add(Warning(entityType, MemberPath(property),
                 $"The property is marked as not groupable (IsSalesforceGroupable(false) or [SalesforceGroupable(false)]), but Salesforce can "
                 + $"group by '{field.Name}', so the GroupBy and Distinct of it are refused needlessly. Remove the marker."));
         }
@@ -213,7 +213,7 @@ public static partial class SalesforceDatabaseFacadeExtensions
         // takes for the other kind (IsSalesforceReference: unmarked, by its name) is compared differently from Salesforce.
         var isReferenceField = field.Type is "reference" or "id";
         if (comparesTextOnClient && clrType == typeof(string) && property.IsSalesforceReference() != isReferenceField
-            && (isReferenceField || field.Type is "string" or "textarea" or "email" or "phone" or "url" or "picklist" or "combobox" or "encryptedstring"))
+            && (isReferenceField || IsTextField(field.Type) || field.Type == "picklist"))
         {
             issues.Add(Warning(entityType, property.Name, isReferenceField
                 ? $"'{field.Name}' is a lookup, whose values are record Ids, but the property is compared as text on the client "
@@ -305,6 +305,10 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 ? $"The child relationship is named '{name}', not '{expected}'. Configure it with HasSalesforceRelationshipName(\"{name}\")."
                 : $"'{description.Name}' has no child relationship named '{expected}'."));
     }
+
+    // Text fields, which Salesforce compares and sorts as text (not picklists, lookups or Ids).
+    private static bool IsTextField(string type)
+        => type is "string" or "textarea" or "email" or "phone" or "url" or "combobox" or "encryptedstring";
 
     // A complex type's member as Address.City; a property as its name.
     private static string MemberPath(IReadOnlyProperty property)

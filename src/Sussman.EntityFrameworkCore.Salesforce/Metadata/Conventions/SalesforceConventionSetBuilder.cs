@@ -175,7 +175,8 @@ public class SalesforceSystemFieldConvention : IModelFinalizingConvention
             {
                 var fieldName = property.GetSalesforceFieldName();
 
-                if (NotGroupable.Contains(fieldName))
+                // Also a parent's (Owner.CreatedDate).
+                if (NotGroupable.Contains(fieldName[(fieldName.LastIndexOf('.') + 1)..]))
                 {
                     property.Builder.HasAnnotation(SalesforceAnnotationNames.Groupable, false);
                 }

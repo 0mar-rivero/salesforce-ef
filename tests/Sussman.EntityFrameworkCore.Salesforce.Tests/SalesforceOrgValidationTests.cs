@@ -61,6 +61,9 @@ public class SalesforceOrgValidationTests
             new SalesforceFieldDescription("Probability", "percent", Groupable: false),
             new SalesforceFieldDescription("TotalOpportunityQuantity", "double", Groupable: false),
             new SalesforceFieldDescription("Stage__c", "string"),
+            new SalesforceFieldDescription("Kind__c", "combobox"),
+            new SalesforceFieldDescription("DeliveryCity", "string"),
+            new SalesforceFieldDescription("DeliveryLatitude", "double", Groupable: false),
             new SalesforceFieldDescription("Priority__c", "picklist"),
             new SalesforceFieldDescription("Partner__c", "reference", RelationshipName: "Partner__r", ReferenceTo: ["Account"]),
             new SalesforceFieldDescription("LegacyId", "string"),
@@ -149,13 +152,17 @@ public class SalesforceOrgValidationTests
         var issues = result.Issues.Select(i => i.ToString()).ToList();
 
         // One warning for the entity's unmarked fields that can't be grouped (CreatedDate is marked by convention,
-        // Probability by hand); Name is marked but groupable. Lookups and text aren't told apart without CompareTextOnClient.
+        // Probability by hand), complex members by their path; Name and Location.City are marked but groupable. Lookups and
+        // text aren't told apart without CompareTextOnClient.
         Assert.False(result.HasErrors);
-        Assert.Equal(4, issues.Count);
-        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity: Salesforce can't group by Amount, Quantity ('TotalOpportunityQuantity') ")
+        Assert.Equal(6, issues.Count);
+        Assert.Contains(issues, i => i.StartsWith(
+                                         "Warning: Opportunity: Salesforce can't group by Amount, Quantity ('TotalOpportunityQuantity'), Location.Latitude ('DeliveryLatitude') ")
                                      && i.Contains("IsSalesforceGroupable(false)"));
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Name:") && i.Contains("refused needlessly"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Location.City:") && i.Contains("refused needlessly"));
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Stage:") && i.Contains("a text field") && i.Contains("IsSalesforcePicklist(false)"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Kind:") && i.Contains("'combobox'") && i.Contains("IsSalesforcePicklist(false)"));
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Priority:") && i.Contains("is a picklist") && i.Contains("Remove IsSalesforcePicklist(false)"));
     }
 
@@ -168,7 +175,7 @@ public class SalesforceOrgValidationTests
         var issues = (await context.Database.ValidateSalesforceModelAsync()).Issues.Select(i => i.ToString()).ToList();
 
         // Partner__c is a lookup the name doesn't tell; LegacyId text named as one; OwnerId is told by its name.
-        Assert.Equal(6, issues.Count);
+        Assert.Equal(8, issues.Count);
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Partner:") && i.Contains("is a lookup") && i.Contains("IsSalesforceReference()"));
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.LegacyId:") && i.Contains("is a text field") && i.Contains("IsSalesforceReference(false)"));
     }
@@ -202,8 +209,22 @@ public class SalesforceOrgValidationTests
                 b.Property(o => o.Stage).HasSalesforceFieldName("Stage__c");
                 b.Property(o => o.Priority).HasSalesforceFieldName("Priority__c");
                 b.Property(o => o.Partner).HasSalesforceFieldName("Partner__c");
+                b.Property(o => o.Kind).HasSalesforceFieldName("Kind__c");
+                b.ComplexProperty(o => o.Location, c =>
+                {
+                    c.HasSalesforceFieldPrefix("Delivery");
+                    if (Marked)
+                    {
+                        c.Property(l => l.Latitude).IsSalesforceGroupable(false);
+                    }
+                    else
+                    {
+                        c.Property(l => l.City).IsSalesforceGroupable(false);
+                    }
+                });
                 if (Marked)
                 {
+                    b.Property(o => o.Kind).IsSalesforcePicklist(false);
                     b.Property(o => o.Amount).IsSalesforceGroupable(false);
                     b.Property(o => o.Quantity).IsSalesforceGroupable(false);
                     b.Property(o => o.Stage).IsSalesforcePicklist(false);
@@ -229,9 +250,17 @@ public class SalesforceOrgValidationTests
         public double? Quantity { get; set; }
         public LeadSource? Stage { get; set; }
         public LeadSource? Priority { get; set; }
+        public LeadSource? Kind { get; set; }
+        public Delivery Location { get; set; } = new();
         public string? Partner { get; set; }
         public string? LegacyId { get; set; }
         public string OwnerId { get; set; } = null!;
+    }
+
+    private class Delivery
+    {
+        public string? City { get; set; }
+        public double? Latitude { get; set; }
     }
 
     private class PicklistContext(DbContextOptions options) : DbContext(options)

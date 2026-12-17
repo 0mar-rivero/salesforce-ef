@@ -82,6 +82,7 @@ public class SalesforceFieldMetadataTests
         Assert.False(opportunity.FindProperty(nameof(Opportunity.Quantity))!.IsSalesforceGroupable());
         Assert.False(opportunity.FindProperty(nameof(Opportunity.Amount))!.IsSalesforceGroupable());
         Assert.False(opportunity.FindProperty(nameof(Opportunity.CreatedDate))!.IsSalesforceGroupable());
+        Assert.False(opportunity.FindProperty(nameof(Opportunity.OwnerCreatedDate))!.IsSalesforceGroupable());
         Assert.True(opportunity.FindProperty(nameof(Opportunity.LastModifiedDate))!.IsSalesforceGroupable());
         Assert.True(opportunity.FindProperty(nameof(Opportunity.Name))!.IsSalesforceGroupable());
 
@@ -100,6 +101,9 @@ public class SalesforceFieldMetadataTests
     {
         var exception = Assert.Throws<InvalidOperationException>(() => ModelOf<ReferenceNumberContext>());
         Assert.Contains("'Item.Score' is marked as a lookup ([SalesforceReference] or IsSalesforceReference()), but it isn't stored as text", exception.Message);
+
+        exception = Assert.Throws<InvalidOperationException>(() => ModelOf<ReferenceComplexMemberContext>());
+        Assert.Contains("'WithCode.Coded.Code' is marked as a lookup", exception.Message);
 
         exception = Assert.Throws<InvalidOperationException>(() => ModelOf<UnmarkedForeignKeyContext>());
         Assert.Contains("'Item.AccountId' is marked as not a lookup", exception.Message);
@@ -143,6 +147,7 @@ public class SalesforceFieldMetadataTests
             {
                 b.Property(o => o.Quantity).HasSalesforceFieldName("TotalOpportunityQuantity").IsSalesforceGroupable(false);
                 b.Property(o => o.LastModifiedDate).IsSalesforceGroupable();
+                b.Property(o => o.OwnerCreatedDate).HasSalesforceFieldName("Owner.CreatedDate");
                 b.Property(o => o.Partner).HasSalesforceFieldName("Partner__c");
                 b.Property(o => o.LegacyId).IsSalesforceReference(false);
                 b.Property(o => o.Stage).HasSalesforceFieldName("StageName");
@@ -158,6 +163,7 @@ public class SalesforceFieldMetadataTests
         public string? Name { get; set; }
         public DateTime CreatedDate { get; set; }
         public DateTime LastModifiedDate { get; set; }
+        public DateTime? OwnerCreatedDate { get; set; }
 
         [SalesforceGroupable(false)]
         public decimal? Amount { get; set; }
@@ -197,6 +203,25 @@ public class SalesforceFieldMetadataTests
         public DbSet<Item> Items => Set<Item>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<Item>().Property(i => i.Score).IsSalesforceReference();
+    }
+
+    private class ReferenceComplexMemberContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<WithCode> Items => Set<WithCode>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<WithCode>().ComplexProperty(i => i.Coded);
+    }
+
+    private class WithCode
+    {
+        public string Id { get; set; } = null!;
+        public Coded Coded { get; set; } = new();
+    }
+
+    private class Coded
+    {
+        [SalesforceReference]
+        public int? Code { get; set; }
     }
 
     private class UnmarkedForeignKeyContext(DbContextOptions options) : DbContext(options)
