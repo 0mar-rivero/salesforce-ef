@@ -73,6 +73,32 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
         return Update(extension => extension.WithPicklistCacheLifetime(lifetime));
     }
 
+    /// <summary>
+    /// Lets the provider compare text on the client, ordinally ignoring case, where it otherwise refuses a query because
+    /// only Salesforce compares text as Salesforce does: a child relationship read twice with different filters on text
+    /// (<c>new { All = a.Contacts.Count(), Smiths = a.Contacts.Count(c =&gt; c.LastName == "Smith") }</c>), children compared
+    /// with the enclosing row's text (<c>a.Contacts.Count(c =&gt; c.LastName == a.Name)</c>), and a condition over a page of
+    /// distinct values (<c>Select(a =&gt; a.Industry).Distinct().Take(5).Any(i =&gt; i == "Tech")</c>). Off by default:
+    /// those queries fail translation, saying why.
+    /// </summary>
+    /// <remarks>
+    /// The client evaluates <c>==</c>, <c>!=</c>, <c>Equals</c> and <c>Contains</c> of a list (SOQL's <c>=</c>, <c>!=</c>
+    /// and <c>IN</c>), and <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c> of text (SOQL's <c>LIKE</c>), with
+    /// Salesforce's null semantics: a null equals only a null, and a <c>LIKE</c> of a null is false. Text ranges and
+    /// orderings stay refused (Salesforce orders text by the org's collation). Ids (keys, foreign keys, and fields named
+    /// like Salesforce's reference fields, ending in <c>Id</c>) are compared as Salesforce matches them, an 18-character Id
+    /// as the 15-character one its suffix encodes the case of, and picklists mapped to enums by their values. It's an
+    /// approximation, with <see cref="StringComparison.OrdinalIgnoreCase"/>: Salesforce ignores case with full case
+    /// mapping (checked in an org: <c>Straße</c> equals <c>STRASSE</c>, <c>Kılıç</c> equals <c>KILIÇ</c> and <c>ﬁsh</c>
+    /// equals <c>fish</c>, which the client tells apart), and tells accents apart (<c>René</c> isn't <c>Rene</c>), as the
+    /// client does. Culture comparisons aren't offered: the invariant culture's is no closer to Salesforce's (it matches
+    /// <c>Straße</c> and <c>STRAẞE</c>, which Salesforce tells apart), and the current culture's would depend on the thread
+    /// a cached query first ran on. A compiled query (<c>EF.CompileQuery</c>) runs only on contexts with the setting it
+    /// was compiled for.
+    /// </remarks>
+    public virtual SalesforceDbContextOptionsBuilder CompareTextOnClient(bool enabled = true)
+        => Update(extension => extension.WithClientTextComparison(enabled ? StringComparison.OrdinalIgnoreCase : null));
+
     private SalesforceDbContextOptionsBuilder Update(Func<SalesforceOptionsExtension, SalesforceOptionsExtension> update)
     {
         var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();

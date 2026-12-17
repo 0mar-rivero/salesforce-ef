@@ -44,7 +44,21 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         ConnectionKey = copyFrom.ConnectionKey;
         ConnectionKeySelector = copyFrom.ConnectionKeySelector;
         PicklistCacheLifetime = copyFrom.PicklistCacheLifetime;
+        ClientTextComparison = copyFrom.ClientTextComparison;
     }
+
+    /// <summary>
+    /// How the client compares text where only Salesforce could otherwise (<c>CompareTextOnClient</c>: ordinally ignoring
+    /// case); null: such queries are refused.
+    /// </summary>
+    public StringComparison? ClientTextComparison { get; private set; }
+
+    public SalesforceOptionsExtension WithClientTextComparison(StringComparison? comparison)
+        => new SalesforceOptionsExtension(this) { ClientTextComparison = comparison };
+
+    /// <summary>The <see cref="ClientTextComparison"/> of the options a query is compiled with.</summary>
+    public static StringComparison? ClientTextComparisonOf(IDbContextOptions options)
+        => options.FindExtension<SalesforceOptionsExtension>()?.ClientTextComparison;
 
     /// <summary>How long picklist values read by <c>GetPicklistAsync</c> are kept (<c>CachePicklists</c>); null: not cached.</summary>
     public TimeSpan? PicklistCacheLifetime { get; private set; }
@@ -163,6 +177,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             .TryAdd<IQueryableMethodTranslatingExpressionVisitorFactory, SalesforceQueryableMethodTranslatingExpressionVisitorFactory>()
             .TryAdd<IShapedQueryCompilingExpressionVisitorFactory, SalesforceShapedQueryCompilingExpressionVisitorFactory>()
             .TryAdd<IQueryContextFactory, SalesforceQueryContextFactory>()
+            .TryAdd<ICompiledQueryCacheKeyGenerator, SalesforceCompiledQueryCacheKeyGenerator>()
             .TryAdd<IQueryTranslationPreprocessorFactory, SalesforceQueryTranslationPreprocessorFactory>()
             .TryAdd<IDatabase, SalesforceDatabase>()
             .TryAdd<IDatabaseCreator, SalesforceDatabaseCreator>()
@@ -332,7 +347,8 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
 
         // The explicit client is resolved per context, so only the config affects the service provider. The other
         // settings (e.g. the picklist cache's lifetime: the cache is the connection's, registered either way) are read per
-        // call, so contexts that differ only in them share one.
+        // call, so contexts that differ only in them share one; the client text comparison, which queries are compiled
+        // with, is in their cache keys (SalesforceCompiledQueryCacheKeyGenerator).
         public override int GetServiceProviderHashCode()
             => Extension.Config?.GetHashCode() ?? 0;
 

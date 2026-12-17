@@ -372,7 +372,8 @@ public class SalesforceClientOperationTests
         // Not text, picklists, fractional numbers or aggregates, which the client can't compare as Salesforce does.
         var refused = Assert.Throws<InvalidOperationException>(() => context.Opportunities.Select(o => o.Name).Distinct().Take(2).Any(n => n == "A"));
         Assert.Contains("evaluated on the client, over the page's values", refused.Message);
-        Assert.Contains("Not text (Salesforce compares it ignoring case", refused.Message);
+        Assert.Contains("Not text or picklists (Salesforce compares them ignoring case", refused.Message);
+        Assert.Contains("CompareTextOnClient()", refused.Message);
         Assert.Throws<InvalidOperationException>(() => context.Opportunities.Select(o => o.Amount).Distinct().Take(2).Any(a => a > 2));
         Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.Probability).Select(g => new { g.Key, Count = g.Count() }).Take(3).Any(g => g.Count > 1));
     }
