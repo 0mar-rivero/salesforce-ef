@@ -40,10 +40,10 @@ public class SalesforceCompiledModelTests
                     ? """[{"attributes":{"type":"RecordType"},"Id":"012E","DeveloperName":"Enterprise"}]"""
                     : soql.Contains("FROM Account")
                     ? """
-                      [{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","Interests__c":"Golf;Tennis","Channels__c":"Email","Type":"Customer - Direct",
+                      [{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","Interests__c":"Golf;Tennis","Channels__c":"Email","Type":"Customer - Direct","Rating":"Hot",
                         "BillingCity":"Paris","BillingStreet":null,"RecordType":{"DeveloperName":"Enterprise"},"Tier__c":"Gold"}]
                       """
-                    : """[{"attributes":{"type":"Task"},"Id":"00TA","Subject":"Call","WhatId":"001E","What":{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","Interests__c":null,"Channels__c":null,"Type":null,"BillingCity":null,"BillingStreet":null,"Tier__c":null}}]""";
+                    : """[{"attributes":{"type":"Task"},"Id":"00TA","Subject":"Call","WhatId":"001E","What":{"attributes":{"type":"Account"},"Id":"001E","Name":"Big","Interests__c":null,"Channels__c":null,"Type":null,"Rating":null,"BillingCity":null,"BillingStreet":null,"Tier__c":null}}]""";
                 return JsonSerializer.Deserialize<SalesforceQueryResult>($$"""{"totalSize":1,"done":true,"records":{{records}}}""")!;
             });
         _client.ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
@@ -100,6 +100,12 @@ public class SalesforceCompiledModelTests
         Assert.Equal(AccountType.CustomerDirect, account.Type);
         Assert.Equal("Paris", account.BillingAddress.City);
         Assert.Equal("Gold", account.Tier);
+        Assert.Equal("Hot", account.Rating);
+
+        // [SalesforcePicklist] is carried by the compiled model: text ranges are still refused.
+        Assert.True(model.FindEntityType(typeof(Account))!.FindProperty(nameof(Account.Rating))!.IsSalesforcePicklist());
+        Assert.Contains("picklist 'Rating'",
+            Assert.Throws<InvalidOperationException>(() => compiled.Accounts.Where(a => string.Compare(a.Rating, "M") < 0).ToQueryString()).Message);
 
         var task = await compiled.Tasks.Include(t => t.What).SingleAsync();
         Assert.Same(account, task.What.Value); // identity resolution: the record already tracked

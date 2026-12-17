@@ -34,6 +34,10 @@ public class Account
     public string[] Interests { get; set; } = [];
     public Channels Channels { get; set; }
     public AccountType? Type { get; set; }
+
+    [SalesforcePicklist]
+    public string? Rating { get; set; }
+
     public Address BillingAddress { get; set; } = new();
     public DateTime? LastModifiedDate { get; set; }
 }

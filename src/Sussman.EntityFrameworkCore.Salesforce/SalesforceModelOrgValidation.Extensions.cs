@@ -153,13 +153,15 @@ public static partial class SalesforceDatabaseFacadeExtensions
             issues.Add(Warning(entityType, property.Name,
                 $"The field '{field.Name}' is a picklist mapped to a string. Salesforce evaluates text ranges on picklists inconsistently "
                 + "(nulls, negations), so a range comparison such as string.Compare(x, \"M\") < 0 can return the wrong records. Mark the "
-                + "property with IsSalesforcePicklist(), which refuses them (equality and Contains work as usual), or map it to an enum."));
+                + "property with [SalesforcePicklist] or IsSalesforcePicklist(), which refuse them (equality and Contains work as usual), "
+                + "or map it to an enum."));
         }
         // A multi-select picklist's text ranges aren't verified in an org: the marker is left alone there.
         else if (!isPicklist && field.Type != "multipicklist" && property.IsSalesforcePicklist())
         {
             issues.Add(Warning(entityType, property.Name,
-                $"The property is marked with IsSalesforcePicklist(), but the field '{field.Name}' is of Salesforce type '{field.Type}', "
+                "The property is marked as a picklist ([SalesforcePicklist] or IsSalesforcePicklist()), but the field "
+                + $"'{field.Name}' is of Salesforce type '{field.Type}', "
                 + "not a picklist, so its range comparisons are refused needlessly. Remove the marker."));
         }
 

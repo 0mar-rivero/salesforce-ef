@@ -212,9 +212,20 @@ public class SalesforceScaffolderTests
         Assert.Contains("[ConcurrencyCheck]", account);
         Assert.Contains("using System.ComponentModel.DataAnnotations.Schema;", account);
         Assert.Contains("[SalesforceObject(\"Task\")]", task);
+        Assert.Contains("""
+                [SalesforcePicklist]
+                public string? Status { get; set; }
+            """.ReplaceLineEndings(), task);
+        Assert.Contains("""
+                [SalesforcePicklist]
+                public string? Type { get; set; }
+            """.ReplaceLineEndings(), account);
 
-        // Only what has no attribute stays fluent.
+        // Only what has no attribute stays fluent: an address's members are configured in the context.
         Assert.DoesNotContain("HasSalesforceFieldName(\"External_Key__c\")", context);
+        Assert.DoesNotContain("b.Property(e => e.Status).IsSalesforcePicklist()", context);
+        Assert.DoesNotContain("b.Property(e => e.Type).IsSalesforcePicklist()", context);
+        Assert.Contains("c.Property(a => a.GeocodeAccuracy).IsSalesforcePicklist().ValueGeneratedOnAddOrUpdate();", context);
         Assert.DoesNotContain("ToSalesforceObject", context);
         Assert.Contains("b.Property(e => e.LegacyCode).Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);", context);
         Assert.Contains("b.HasOne(e => e.Parent)", context);
@@ -686,6 +697,7 @@ public class SalesforceScaffolderTests
         // Picklists as strings are marked, so that their text ranges (which Salesforce evaluates inconsistently) are refused.
         Assert.Contains("b.Property(e => e.Type).IsSalesforcePicklist();", context);
         Assert.Contains("b.Property(e => e.Status).IsSalesforcePicklist();", context);
+        Assert.DoesNotContain("[SalesforcePicklist]", (await ScaffoldAsync()).Single(f => f.FileName == "SalesforceTask.cs").Content);
         Assert.Contains("b.Property(e => e.LegacyCode).HasSalesforceFieldName(\"Legacy_Code__c\").Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);", context);
         Assert.Contains("b.HasOne(e => e.Parent).WithMany(p => p.Children).HasForeignKey(e => e.ParentId);", context);
         Assert.Contains("b.Navigation(e => e.Children).HasSalesforceRelationshipName(\"Children__r\");", context);

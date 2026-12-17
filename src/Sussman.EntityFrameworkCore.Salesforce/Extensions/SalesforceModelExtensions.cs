@@ -86,6 +86,7 @@ public static class SalesforceModelExtensions
     /// text ranges on picklists inconsistently (nulls, negations). Equality and <c>Contains</c> on a list of values
     /// translate as usual. The scaffolder marks the picklists it maps to strings, and
     /// <c>ValidateSalesforceModelAsync</c> warns about unmarked ones. An enum property needs no marker.
+    /// <see cref="SalesforcePicklistAttribute"/> (<c>[SalesforcePicklist]</c>) is the attribute form.
     /// </summary>
     public static PropertyBuilder IsSalesforcePicklist(this PropertyBuilder builder)
     {
@@ -111,7 +112,7 @@ public static class SalesforceModelExtensions
     public static ComplexTypePropertyBuilder<TProperty> IsSalesforcePicklist<TProperty>(this ComplexTypePropertyBuilder<TProperty> builder)
         => (ComplexTypePropertyBuilder<TProperty>)IsSalesforcePicklist((ComplexTypePropertyBuilder)builder);
 
-    /// <summary>Whether the property is marked with <c>IsSalesforcePicklist()</c>.</summary>
+    /// <summary>Whether the property is marked with <c>IsSalesforcePicklist()</c> or <c>[SalesforcePicklist]</c>.</summary>
     public static bool IsSalesforcePicklist(this IReadOnlyProperty property)
         => property.FindAnnotation(SalesforceAnnotationNames.Picklist)?.Value is true;
 

@@ -45,15 +45,17 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
 
         foreach (var member in type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly))
         {
-            var field = Attribute.IsDefined(member, typeof(SalesforceFieldAttribute));
-            var externalId = Attribute.IsDefined(member, typeof(SalesforceExternalIdAttribute));
-            if ((field || externalId) && entityType.FindProperty(member.Name) == null && entityType.FindComplexProperty(member.Name) == null)
+            var attribute = Attribute.IsDefined(member, typeof(SalesforceFieldAttribute)) ? "SalesforceField"
+                : Attribute.IsDefined(member, typeof(SalesforceExternalIdAttribute)) ? "SalesforceExternalId"
+                : Attribute.IsDefined(member, typeof(SalesforcePicklistAttribute)) ? "SalesforcePicklist"
+                : null;
+            if (attribute != null && entityType.FindProperty(member.Name) == null && entityType.FindComplexProperty(member.Name) == null)
             {
                 var what = entityType.FindNavigation(member.Name) != null
                     ? "a navigation: name its relationship with HasSalesforceRelationshipName"
                     : "not mapped as a property";
                 throw new InvalidOperationException(
-                    $"[{(field ? "SalesforceField" : "SalesforceExternalId")}] on '{entityType.DisplayName()}.{member.Name}' has no effect: it's {what}.");
+                    $"[{attribute}] on '{entityType.DisplayName()}.{member.Name}' has no effect: it's {what}.");
             }
         }
 
@@ -190,15 +192,15 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
         ValidateConcurrencyTokens(entityType);
         ValidateExternalId(entityType);
 
-        // IsSalesforcePicklist() refuses text ranges: it means nothing on a number or a date.
+        // IsSalesforcePicklist() ([SalesforcePicklist]) refuses text ranges: it means nothing on a number or a date.
         if (entityType.GetFlattenedProperties().FirstOrDefault(p => p.IsSalesforcePicklist()
                 && (p.GetTypeMapping().Converter?.ProviderClrType ?? p.ClrType) is var stored
                 && (Nullable.GetUnderlyingType(stored) ?? stored) is var type && type != typeof(string) && !type.IsEnum) is { } picklist)
         {
             throw new InvalidOperationException(
-                $"The property '{picklist.DeclaringType.DisplayName()}.{picklist.Name}' is marked with IsSalesforcePicklist(), but it isn't "
-                + "stored as text. Only a string property mapped to a picklist field needs the marker (an enum picklist's ranges are "
-                + "refused anyway): remove it.");
+                $"The property '{picklist.DeclaringType.DisplayName()}.{picklist.Name}' is marked as a picklist ([SalesforcePicklist] or "
+                + "IsSalesforcePicklist()), but it isn't stored as text. Only a string property mapped to a picklist field needs the marker "
+                + "(an enum picklist's ranges are refused anyway): remove it.");
         }
     }
 
