@@ -227,11 +227,14 @@ public class SalesforceClientTextComparisonTests
         Assert.False(SalesforceClientText.IsLike("a", null, SoqlLikeKind.Contains, StringComparison.OrdinalIgnoreCase));
         Assert.True(SalesforceClientText.IsLike("Smithers", "ERS", SoqlLikeKind.EndsWith, StringComparison.OrdinalIgnoreCase));
 
-        // 15- and 18-character Ids: by the first 15 characters, with case.
-        Assert.True(SalesforceClientText.AreSameId("001Ab00000000XyAAA", "001Ab00000000Xy"));
-        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyAAA", "001ab00000000xyaaa"));
-        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyAAA", "001ab00000000xy"));
-        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyAAA", null));
+        // 15- and 18-character Ids: an 18-character one as the 15-character Id its suffix gives the case of (a bit per
+        // character, five to each: I is the fourth).
+        Assert.True(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001Ab00000000Xy"));
+        Assert.True(SalesforceClientText.AreSameId("001ab00000000xyIAI", "001Ab00000000Xy"));
+        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xy"));
+        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xyiai"));
+        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", null));
+        Assert.True(SalesforceClientText.AreSameId(null, null));
     }
 
     private enum Level

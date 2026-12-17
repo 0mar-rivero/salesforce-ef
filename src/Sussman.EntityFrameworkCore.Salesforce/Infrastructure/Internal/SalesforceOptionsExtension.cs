@@ -177,6 +177,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
             .TryAdd<IQueryableMethodTranslatingExpressionVisitorFactory, SalesforceQueryableMethodTranslatingExpressionVisitorFactory>()
             .TryAdd<IShapedQueryCompilingExpressionVisitorFactory, SalesforceShapedQueryCompilingExpressionVisitorFactory>()
             .TryAdd<IQueryContextFactory, SalesforceQueryContextFactory>()
+            .TryAdd<ICompiledQueryCacheKeyGenerator, SalesforceCompiledQueryCacheKeyGenerator>()
             .TryAdd<IQueryTranslationPreprocessorFactory, SalesforceQueryTranslationPreprocessorFactory>()
             .TryAdd<IDatabase, SalesforceDatabase>()
             .TryAdd<IDatabaseCreator, SalesforceDatabaseCreator>()
@@ -344,24 +345,20 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         public override string LogFragment
             => Extension.Config != null ? $"DomainUrl={Extension.Config.DomainUrl} " : "";
 
-        // The explicit client is resolved per context, so only the config affects the service provider, and the client
-        // text comparison, which queries are compiled with (they're cached by the service provider). The other settings
-        // (e.g. the picklist cache's lifetime: the cache is the connection's, registered either way) are read per call, so
-        // contexts that differ only in them share one.
+        // The explicit client is resolved per context, so only the config affects the service provider. The other
+        // settings (e.g. the picklist cache's lifetime: the cache is the connection's, registered either way) are read per
+        // call, so contexts that differ only in them share one; the client text comparison, which queries are compiled
+        // with, is in their cache keys (SalesforceCompiledQueryCacheKeyGenerator).
         public override int GetServiceProviderHashCode()
-            => HashCode.Combine(Extension.Config?.GetHashCode() ?? 0, Extension.ClientTextComparison);
+            => Extension.Config?.GetHashCode() ?? 0;
 
         public override bool ShouldUseSameServiceProvider(DbContextOptionsExtensionInfo other)
-            => other is ExtensionInfo otherInfo && Equals(Extension.Config, otherInfo.Extension.Config)
-                                                && Extension.ClientTextComparison == otherInfo.Extension.ClientTextComparison;
+            => other is ExtensionInfo otherInfo && Equals(Extension.Config, otherInfo.Extension.Config);
 
         public override void PopulateDebugInfo(IDictionary<string, string> debugInfo)
-        {
-            debugInfo["Salesforce:ClientTextComparison"] = Extension.ClientTextComparison?.ToString() ?? "(off)";
-            debugInfo["Salesforce:DomainUrl"] = Extension.Config?.DomainUrl
+            => debugInfo["Salesforce:DomainUrl"] = Extension.Config?.DomainUrl
                                                    ?? (Extension.ConnectionKey != null ? $"(application connection '{Extension.ConnectionKey}')"
                                                        : Extension.ConnectionKeySelector != null ? "(application connection picked per scope)"
                                                        : "(application services)");
-        }
     }
 }

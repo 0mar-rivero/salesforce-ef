@@ -19,16 +19,52 @@ public static class SalesforceClientText
         => a == null || b == null ? a == null && b == null : string.Equals(a, b, comparison);
 
     /// <summary>
-    /// SOQL's <c>a = b</c> of Ids: an 18-character Id is its 15-character form with a suffix encoding the case of its
-    /// letters, and Salesforce matches either form, with case (checked in an org: an 18-character Id matches its first 15
-    /// characters, not its 18 characters in lowercase), so Ids are compared by their first 15 characters, ordinally.
+    /// SOQL's <c>a = b</c> of Ids: an 18-character Id is its 15-character form followed by three characters encoding the
+    /// case of its letters, and Salesforce matches either form (checked in an org: an 18-character Id matches its first 15
+    /// characters, and not its 18 characters in lowercase, whose suffix doesn't encode them). So an 18-character Id is
+    /// compared as the 15-character Id its suffix gives, ordinally.
     /// </summary>
     public static bool AreSameId(string? a, string? b)
         => a == null || b == null
             ? a == null && b == null
-            : a.Length is 15 or 18 && b.Length is 15 or 18
-                ? string.CompareOrdinal(a, 0, b, 0, 15) == 0
+            : ShortId(a) is { } first && ShortId(b) is { } second
+                ? string.Equals(first, second, StringComparison.Ordinal)
                 : string.Equals(a, b, StringComparison.Ordinal);
+
+    private const string SuffixCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+
+    // The 15-character Id: the Id itself, or an 18-character one's first 15 characters with the case its suffix encodes
+    // (a bit per character, five to each suffix character); null for anything else.
+    private static string? ShortId(string id)
+    {
+        if (id.Length == 15)
+        {
+            return id;
+        }
+
+        if (id.Length != 18)
+        {
+            return null;
+        }
+
+        var characters = id[..15].ToCharArray();
+        for (var block = 0; block < 3; block++)
+        {
+            var bits = SuffixCharacters.IndexOf(id[15 + block], StringComparison.Ordinal);
+            if (bits < 0)
+            {
+                return null;
+            }
+
+            for (var bit = 0; bit < 5; bit++)
+            {
+                var i = block * 5 + bit;
+                characters[i] = (bits & (1 << bit)) != 0 ? char.ToUpperInvariant(characters[i]) : char.ToLowerInvariant(characters[i]);
+            }
+        }
+
+        return new string(characters);
+    }
 
     /// <summary>
     /// SOQL's <c>value LIKE pattern</c> for <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c> (the pattern's text

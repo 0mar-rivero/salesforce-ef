@@ -83,7 +83,8 @@ public class LiveTextComparisonTests(ITestOutputHelper output)
             Assert.Empty(await NamesAsync("Title LIKE '%'"));
             Assert.Equal(stored.Count, (await NamesAsync("NOT (Title LIKE '%')")).Count);
 
-            // Ids: an 18-character Id matches its 15-character form, with case (not its 18 characters in lowercase).
+            // Ids: an 18-character Id matches its 15-character form, with case, and not its 18 characters in lowercase (whose
+            // suffix doesn't encode the case).
             var id = contacts["Smith"];
             Assert.Single(await NamesAsync($"Id = '{id[..15]}'"));
             Assert.Empty(await NamesAsync($"Id = '{id.ToLowerInvariant()}'"));

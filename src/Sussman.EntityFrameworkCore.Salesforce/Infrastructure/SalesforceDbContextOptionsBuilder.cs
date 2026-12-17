@@ -85,8 +85,8 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     /// The client evaluates <c>==</c>, <c>!=</c>, <c>Equals</c> and <c>Contains</c> of a list (SOQL's <c>=</c>, <c>!=</c>
     /// and <c>IN</c>), and <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c> of text (SOQL's <c>LIKE</c>), with
     /// Salesforce's null semantics: a null equals only a null, and a <c>LIKE</c> of a null is false. Text ranges and
-    /// orderings stay refused (Salesforce orders text by the org's collation). Ids are compared by their first 15
-    /// characters, as Salesforce matches an 18-character Id with its 15-character form, and picklists mapped to enums by
+    /// orderings stay refused (Salesforce orders text by the org's collation). Ids are compared as Salesforce matches
+    /// them: an 18-character Id as the 15-character one its last three characters give the case of, and picklists mapped to enums by
     /// their values. It's an approximation: Salesforce ignores case with full case mapping (checked in an org:
     /// <c>Straße</c> equals <c>STRASSE</c>, <c>Kılıç</c> equals <c>KILIÇ</c> and <c>ﬁsh</c> equals <c>fish</c>, which
     /// <see cref="StringComparison.OrdinalIgnoreCase"/> tells apart), and tells accents apart (<c>René</c> isn't
