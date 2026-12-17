@@ -2,7 +2,7 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
-## Unreleased
+## 0.1.0-preview.6
 
 - `[SalesforcePicklist]`, the attribute form of `IsSalesforcePicklist()`, marks a `string` property (or a complex type's member) as a picklist, so its text ranges are refused; compiled models carry it. With `--data-annotations` (`UseDataAnnotations`), the scaffolder puts it on the properties of the picklists it maps to strings instead of calling `IsSalesforcePicklist()` in the context (an address's members stay configured in the context). `IsSalesforcePicklist(false)` unmarks a property the attribute marks (the fluent methods take an optional `bool`). Put on a navigation or an unmapped member, it fails model validation, as `[SalesforceField]` does; and the validation messages about the marker name both forms.
 - Mapping attributes (`[SalesforceField]`, `[SalesforceExternalId]`, `[SalesforcePicklist]`) where they have no effect fail model validation, saying where to put them, in more places: on a complex type's member that isn't mapped (e.g. ignored), on a field that isn't mapped or is a property's backing field (EF Core reads the property's attributes), and (`[SalesforceExternalId]`, `[SalesforcePicklist]`) on a complex property itself rather than its members. They were ignored silently, so a model with such an attribute now fails to build. A member with several of them names them all.
