@@ -104,15 +104,17 @@ public class SalesforceQueryAnalyzerTests
 
     private static readonly CSharpCompilationOptions Options = new(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable);
 
-    private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string code, bool otherProvider = false, MetadataReference? extra = null)
+    private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string code, bool otherProvider = false, MetadataReference? extra = null, string? otherFile = null)
     {
-        var compilation = CSharpCompilation.Create("App", [CSharpSyntaxTree.ParseText(Model), CSharpSyntaxTree.ParseText(code)], References(otherProvider, extra), Options);
+        var compilation = CSharpCompilation.Create("App",
+            [CSharpSyntaxTree.ParseText(Model), CSharpSyntaxTree.ParseText(code), .. otherFile == null ? [] : new[] { CSharpSyntaxTree.ParseText(otherFile) }],
+            References(otherProvider, extra), Options);
         var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
         return await compilation.WithAnalyzers([new SalesforceQueryAnalyzer()]).GetAnalyzerDiagnosticsAsync();
     }
 
-    private static string Query(string body) => $$"""
+    private static string Query(string body, string members = "") => $$"""
         using System;
         using System.Collections.Generic;
         using System.Linq;
@@ -126,8 +128,65 @@ public class SalesforceQueryAnalyzerTests
             {
                 {{body}}
             }
+            {{members}}
         }
         """;
+
+    private const string Active = "static IQueryable<Account> Active(IQueryable<Account> q) => q.Where(a => a.Site != null);";
+
+    [Theory]
+    [InlineData("Active(context.Accounts).Last();", Active, "SFEF103", "Last needs an order")]
+    [InlineData("Active(context.Accounts).Reverse().ToList();", Active, "SFEF101", "Reverse can't be translated")]
+    [InlineData("Active(context.Accounts).Where(a => a.Name == a.Site).ToList();", Active, "SFEF102", "not with another field")]
+    [InlineData("await Active(context.Accounts).LastOrDefaultAsync();", Active, "SFEF103", "LastOrDefaultAsync needs an order")]
+    [InlineData("Active(context.Accounts).Last();", "static IQueryable<Account> Active(IQueryable<Account> q) { return q.Where(a => a.Site != null); }", "SFEF103", "Last needs an order")]
+    // Generic, nested, over the context, an extension of IQueryable, a local function.
+    [InlineData("Page(context.Accounts.OrderBy(a => a.Name)).Last();", "static IQueryable<T> Page<T>(IQueryable<T> q) => q.Skip(10);", "SFEF103", "after Skip or Take")]
+    [InlineData("Active(Recent(context.Accounts)).Last();", Active + " static IQueryable<Account> Recent(IQueryable<Account> q) => q.Where(a => a.CreatedDate > DateTime.Today);", "SFEF103", "Last needs an order")]
+    [InlineData("Accounts(context).Last();", "static IQueryable<Account> Accounts(CrmContext db) => db.Accounts;", "SFEF103", "Last needs an order")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Paged().Last();", "static IQueryable<Account> Paged(this IQueryable<Account> q) => q.Take(5);", "SFEF103", "after Skip or Take")]
+    [InlineData("IQueryable<Account> Mine(IQueryable<Account> q) => q.Where(a => a.OwnerId == \"x\"); Mine(context.Accounts).Last();", "", "SFEF103", "Last needs an order")]
+    public async Task Queries_are_followed_through_helper_methods_in_the_same_file(string query, string members, string id, string message)
+    {
+        var diagnostic = Assert.Single(await AnalyzeAsync(Query(query, members)));
+
+        Assert.Equal(id, diagnostic.Id);
+        Assert.Contains(message, diagnostic.GetMessage());
+    }
+
+    [Theory]
+    // The helper's orderings are the query's.
+    [InlineData("Ordered(context.Accounts).Last();", "static IQueryable<Account> Ordered(IQueryable<Account> q) => q.OrderBy(a => a.Name);")]
+    [InlineData("context.Accounts.Ordered().Last();", "static IQueryable<Account> Ordered(this IQueryable<Account> q) => q.OrderBy(a => a.Name);")]
+    [InlineData("Active(context.Accounts.OrderBy(a => a.Name)).Last();", Active)]
+    // Not followed: more than a return, overridable.
+    [InlineData("Active(context.Accounts).Last();", "static IQueryable<Account> Active(IQueryable<Account> q) { var r = q.Where(a => a.Site != null); return r; }")]
+    [InlineData("new Helpers().Active(context.Accounts).Last();", "} public class Helpers { public virtual IQueryable<Account> Active(IQueryable<Account> q) => q.Where(a => a.Site != null);")]
+    // Recursive: followed a few calls deep, then left.
+    [InlineData("Loop(context.Accounts).Last();", "static IQueryable<Account> Loop(IQueryable<Account> q) => Loop(q);")]
+    // A helper's parameter isn't the query it's called with when the helper's own operators are analyzed.
+    [InlineData("Active(context.Accounts).ToList();", "static IQueryable<Account> Active(IQueryable<Account> q) => q.Reverse();")]
+    public async Task Helper_methods_are_followed_only_where_sound(string query, string members)
+        => Assert.Empty(await AnalyzeAsync(Query(query, members)));
+
+    [Fact]
+    public async Task Helper_methods_over_contexts_not_over_Salesforce_are_not_checked()
+        => Assert.Empty(await AnalyzeAsync(Query("Active(other.Accounts).Last();", Active), otherProvider: true));
+
+    [Fact]
+    public async Task Helper_methods_in_other_files_are_not_followed()
+    {
+        // Reading them would need the other file's semantic model (Compilation.GetSemanticModel, RS1030).
+        const string helpers = """
+            using System.Linq;
+            public static class Helpers
+            {
+                public static IQueryable<Account> Active(IQueryable<Account> q) => q.Where(a => a.Site != null);
+            }
+            """;
+
+        Assert.Empty(await AnalyzeAsync(Query("Helpers.Active(context.Accounts).Last();"), otherFile: helpers));
+    }
 
     [Theory]
     [InlineData("context.Accounts.Union(context.Accounts).ToList();", "SFEF101", "Union can't be translated to SOQL")]
@@ -368,9 +427,8 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("IQueryable<Account> q = ids.Select(i => new Account { Id = i }).AsQueryable(); q.Reverse().ToList();")]
     [InlineData("foreach (var q in new[] { context.Accounts }) { q.Reverse().ToList(); }")]
     [InlineData("if (context.Accounts is IQueryable<Account> q) { q.Reverse().ToList(); }")]
-    // Over the client's objects (Enumerable's operators), or through a helper method (not followed).
+    // Over the client's objects (Enumerable's operators).
     [InlineData("IEnumerable<Account> q = context.Accounts; q.Reverse().ToList();")]
-    [InlineData("Active(context.Accounts).Last(); static IQueryable<Account> Active(IQueryable<Account> query) => query.Where(a => a.Site != null);")]
     public async Task Locals_that_may_hold_something_else_are_not_followed(string query)
         => Assert.Empty(await AnalyzeAsync(Query(query)));
 
@@ -546,9 +604,6 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Reverse().ToList();")]
     [InlineData("context.Accounts.Select(a => context.Contacts.Skip(1).Count()).ToList();")]
     [InlineData("context.Accounts.Last();")]
-    // Async: no AsEnumerable equivalent.
-    [InlineData("await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ToListAsync();")]
-    [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);")]
     // It would change the type a query is held as, or doesn't compile as IEnumerable.
     [InlineData("var q = context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10); q.ToList();")]
     // A query again after it: AsQueryable() over the client's objects (EnumerableQuery, which ToListAsync, Include, ... refuse).
@@ -583,7 +638,8 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Union(context.Accounts).ToList();", true)]
     [InlineData("context.Accounts.Where(a => a.Name!.ToLower() == \"acme\").ToList();", false)]
     [InlineData("context.Accounts.Where(a => (a.Name ?? a.Site) == \"x\").ToList();", false)]
-    [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);", false)]
+    [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);", true)]
+    [InlineData("await context.Accounts.AnyAsync(a => a.Name!.ToLower() == \"acme\");", false)]
     [InlineData("context.Accounts.Reverse().ToList();", false)]
     [InlineData("context.Accounts.Last();", false)]
     public async Task Only_messages_that_suggest_the_client_offer_client_evaluation(string query, bool offered)
@@ -593,6 +649,55 @@ public class SalesforceQueryAnalyzerTests
         // The key the code fix reads (shared with it as SalesforceDiagnosticProperties.ClientEvaluation).
         Assert.Equal(offered, diagnostic.Properties.ContainsKey("ClientEvaluation"));
     }
+
+    /// <summary>The code with the async client evaluation fix applied to its one diagnostic, or null when it isn't offered.</summary>
+    private static Task<string?> FixAsyncAsync(string code)
+        => FixAsync(code, new SalesforceClientEvaluationCodeFix(), "Evaluate on the client (AsAsyncEnumerable())");
+
+    private const string Token = "System.Threading.CancellationToken token = default;";
+
+    [Theory]
+    [InlineData("await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ToListAsync();",
+        "await context.Accounts.AsAsyncEnumerable().Where(a => a.NumberOfEmployees * 2 > 10).ToListAsync();")]
+    [InlineData(Token + " var list = await context.Accounts.Where(a => a.Site != null).Where(a => a.AnnualRevenue > a.NumberOfEmployees).Select(a => a.Id).ToListAsync(token);",
+        Token + " var list = await context.Accounts.Where(a => a.Site != null).AsAsyncEnumerable().Where(a => a.AnnualRevenue > a.NumberOfEmployees).Select(a => a.Id).ToListAsync(token);")]
+    [InlineData("await context.Accounts.AnyAsync(a => a.NumberOfEmployees * 2 > 10);", "await context.Accounts.AsAsyncEnumerable().AnyAsync(a => a.NumberOfEmployees * 2 > 10);")]
+    [InlineData(Token + " await context.Accounts.CountAsync(a => Math.Abs(a.NumberOfEmployees) > 3, token);",
+        Token + " await context.Accounts.AsAsyncEnumerable().CountAsync(a => Math.Abs(a.NumberOfEmployees) > 3, token);")]
+    [InlineData("var first = await context.Accounts.OrderBy(a => a.Name).Where(a => a.NumberOfEmployees % 2 == 0).FirstOrDefaultAsync();",
+        "var first = await context.Accounts.OrderBy(a => a.Name).AsAsyncEnumerable().Where(a => a.NumberOfEmployees % 2 == 0).FirstOrDefaultAsync();")]
+    [InlineData("await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ToListAsync().ConfigureAwait(false);",
+        "await context.Accounts.AsAsyncEnumerable().Where(a => a.NumberOfEmployees * 2 > 10).ToListAsync().ConfigureAwait(false);")]
+    [InlineData("await foreach (var account in context.Accounts.Where(a => a.AnnualRevenue > a.NumberOfEmployees).AsAsyncEnumerable()) { }",
+        "await foreach (var account in context.Accounts.AsAsyncEnumerable().Where(a => a.AnnualRevenue > a.NumberOfEmployees)) { }")]
+    // Aggregates of a selector: a Select, then the aggregate (AsyncEnumerable has no selector overloads); tokens AsyncEnumerable takes after a comparer, named.
+    [InlineData(Token + " await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).SumAsync(a => a.NumberOfEmployees, token);",
+        Token + " await context.Accounts.AsAsyncEnumerable().Where(a => a.NumberOfEmployees * 2 > 10).Select(a => a.NumberOfEmployees).SumAsync(token);")]
+    [InlineData(Token + " await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).MaxAsync(a => a.AnnualRevenue, token);",
+        Token + " await context.Accounts.AsAsyncEnumerable().Where(a => a.NumberOfEmployees * 2 > 10).Select(a => a.AnnualRevenue).MaxAsync(cancellationToken: token);")]
+    [InlineData(Token + " await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).Select(a => a.NumberOfEmployees).ContainsAsync(3, token);",
+        Token + " await context.Accounts.AsAsyncEnumerable().Where(a => a.NumberOfEmployees * 2 > 10).Select(a => a.NumberOfEmployees).ContainsAsync(3, cancellationToken: token);")]
+    [InlineData(Token + " await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ToDictionaryAsync(a => a.Id, token);",
+        Token + " await context.Accounts.AsAsyncEnumerable().Where(a => a.NumberOfEmployees * 2 > 10).ToDictionaryAsync(a => a.Id, cancellationToken: token);")]
+    public async Task Async_client_evaluation_is_offered_where_it_keeps_the_meaning(string query, string expected)
+        => Assert.Equal(Query(expected), await FixAsyncAsync(Query(query)));
+
+    [Theory]
+    // Not awaited: Task<T> would become ValueTask<T>.
+    [InlineData("var pending = context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ToListAsync(); await pending;")]
+    // Another query as an operand: an IQueryable, not an IAsyncEnumerable.
+    [InlineData("await context.Accounts.Union(context.Accounts).ToArrayAsync();")]
+    // Terminals AsyncEnumerable has no counterpart for, or that aren't run by the query.
+    [InlineData("await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ForEachAsync(a => { });")]
+    [InlineData("await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).LoadAsync();")]
+    [InlineData("await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ExecuteDeleteAsync();")]
+    // What the sync fix refuses: text compared, null fields, navigations, another query's lambda.
+    [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);")]
+    [InlineData("await context.Accounts.Where(a => a.Site!.Trim().Length > 2).ToListAsync();")]
+    [InlineData("await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).Select(a => a.Contacts.Count).ToListAsync();")]
+    [InlineData("await context.Contacts.Where(c => context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).Any()).ToListAsync();")]
+    public async Task Async_client_evaluation_is_not_offered_where_it_would_change_the_meaning(string query)
+        => Assert.Null(await FixAsyncAsync(Query(query)));
 
     private static Task<string?> ReorderAsync(string code)
         => FixAsync(code, new SalesforceReverseOrderingCodeFix(), "Order the other way instead of Reverse()");

@@ -278,7 +278,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             {
                 // The operator's name (SFEF102 is reported on the filter's part), and whether the message suggests the client.
                 var name = OperatorLocation(invocation);
-                var properties = client && !invocation.TargetMethod.Name.EndsWith("Async", System.StringComparison.Ordinal) ? ClientEvaluation : null;
+                var properties = client ? ClientEvaluation : null;
                 if (live)
                 {
                     context.ReportDiagnostic(Diagnostic.Create(descriptor, location, [name], properties, args));
@@ -1306,8 +1306,15 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         private INamedTypeSymbol? Root(IInvocationOperation invocation)
         {
             IOperation? current = invocation;
+            Stack<IInvocationOperation>? helpers = null;
             for (var locals = 0; ;)
             {
+                // A helper (an extension of IQueryable too) is followed into, before its call is taken for a query's operator.
+                if (TryFollowHelper(ref current, ref helpers, ref locals))
+                {
+                    continue;
+                }
+
                 if (current is IInvocationOperation { TargetMethod: var method } call && IsQueryOperator(method) && call.Arguments.Length > 0)
                 {
                     current = Unwrap(call.Arguments[0].Value);
@@ -1347,9 +1354,16 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             var limited = false;
             var maybeLimited = false;
             var locals = 0;
+            Stack<IInvocationOperation>? helpers = null;
             IOperation? current = invocation.Arguments.Length > 0 ? Unwrap(invocation.Arguments[0].Value) : null;
             while (true)
             {
+                // A helper (an extension of IQueryable too) is followed into: its orderings and pages are the query's.
+                if (TryFollowHelper(ref current, ref helpers, ref locals))
+                {
+                    continue;
+                }
+
                 if (current is IInvocationOperation call && call.Arguments.Length > 0)
                 {
                     if (Orderings.Contains(call.TargetMethod.Name))
@@ -1403,7 +1417,76 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                && ordering.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is { Symbol.Parameters.Length: 1 } key
                && !Reads(key.Body, key.Symbol.Parameters[0]);
 
-        // Locals followed back from a query, at most (a chain of them: var a = context.Accounts; var b = a.Where(...); ...).
+        /// <summary>
+        /// One step back through a helper method that returns a query (<c>Active(context.Accounts)</c>, with
+        /// <c>static IQueryable&lt;Account&gt; Active(IQueryable&lt;Account&gt; q) =&gt; q.Where(...)</c>): from its call into the
+        /// query it returns, or from its parameter back out to the call's argument. <paramref name="calls"/> holds the calls
+        /// followed into (innermost last); <paramref name="followed"/> counts them with the locals followed (at most
+        /// <see cref="MaxLocals"/>, which ends recursive helpers). False when <paramref name="current"/> is neither, or not one
+        /// that can be followed.
+        /// </summary>
+        private static bool TryFollowHelper(ref IOperation? current, ref Stack<IInvocationOperation>? calls, ref int followed)
+        {
+            if (current is IParameterReferenceOperation { Parameter: var parameter } && calls is { Count: > 0 }
+                && SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, calls.Peek().TargetMethod.OriginalDefinition))
+            {
+                // Out of the helper: the argument the call passed (written, not a default value or params array).
+                var call = calls.Pop();
+                if (call.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == parameter.Ordinal) is not { ArgumentKind: ArgumentKind.Explicit } argument)
+                {
+                    return false;
+                }
+
+                current = Unwrap(argument.Value);
+                return true;
+            }
+
+            if (current is IInvocationOperation helper && followed < MaxLocals && Returned(helper) is { } returned)
+            {
+                followed++;
+                (calls ??= new Stack<IInvocationOperation>()).Push(helper);
+                current = Unwrap(returned);
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// The query a helper method returns, when it can be read soundly from its call: the method is declared in the call's
+        /// own file (read in the call's semantic model: another file's would need <c>Compilation.GetSemanticModel</c>, which
+        /// analyzers mustn't call, RS1030), its body is one <c>return</c> (or <c>=&gt;</c>) of it, it can't be overridden, and
+        /// it doesn't write its parameters. Null otherwise.
+        /// </summary>
+        private static IOperation? Returned(IInvocationOperation call)
+        {
+            var method = call.TargetMethod.OriginalDefinition;
+            if (method.IsVirtual || method.IsAbstract || method.IsOverride || method.IsExtern || method.IsPartialDefinition
+                || method.MethodKind is not (MethodKind.Ordinary or MethodKind.LocalFunction)
+                || method.Parameters.Any(p => p.RefKind != RefKind.None)
+                || call.SemanticModel is not { } model
+                || method.DeclaringSyntaxReferences.Length != 1 || method.DeclaringSyntaxReferences[0].SyntaxTree != model.SyntaxTree)
+            {
+                return null;
+            }
+
+            var body = model.GetOperation(method.DeclaringSyntaxReferences[0].GetSyntax()) switch
+            {
+                IMethodBodyOperation declared => declared.BlockBody ?? declared.ExpressionBody,
+                ILocalFunctionOperation local => local.Body,
+                _ => null
+            };
+            if (body is not { Operations.Length: 1 } || body.Operations[0] is not IReturnOperation { ReturnedValue: { } returned }
+                || body.Descendants().OfType<IParameterReferenceOperation>()
+                    .Any(p => SymbolEqualityComparer.Default.Equals(p.Parameter.ContainingSymbol, method) && !IsRead(p)))
+            {
+                return null;
+            }
+
+            return returned;
+        }
+
+        // Locals (and helper methods) followed back from a query, at most (a chain of them: var a = context.Accounts; var b = a.Where(...); ...).
         private const int MaxLocals = 8;
 
         /// <summary>
@@ -1513,7 +1596,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         /// Whether a use of a local only reads its value. Anything not known to (a ref or dynamic argument, a ref conditional,
         /// a tuple that may be a deconstruction's target, ...) counts as a possible write.
         /// </summary>
-        private static bool IsRead(ILocalReferenceOperation use) => use.Parent switch
+        private static bool IsRead(IOperation use) => use.Parent switch
         {
             IArgumentOperation { Parameter.RefKind: RefKind.None or RefKind.In } => true,
             IInvocationOperation call => call.Instance == use,   // q.Method(): a reference type's (checked), so q can't change
