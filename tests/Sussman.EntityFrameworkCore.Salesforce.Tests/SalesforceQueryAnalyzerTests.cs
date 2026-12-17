@@ -165,7 +165,9 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.OrderBy(a => a.Name).OrderBy(a => true).ElementAt(1);", "SFEF103", "ElementAt needs an order")]
     [InlineData("context.Accounts.OrderBy(a => a.Name).Take(10).Last();", "SFEF103", "after Skip or Take")]
     [InlineData("context.Accounts.ElementAt(5);", "SFEF103", "ElementAt needs an order")]
-    [InlineData("context.Accounts.GroupBy(a => a.Site).Distinct().ToList();", "SFEF101", "can't return groups")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Take(2).Last();", "SFEF103", "Last needs an order")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).ElementAt(1);", "SFEF103", "ElementAt needs an order")]
+    [InlineData("context.Accounts.Take(5).GroupBy(a => a.Site).OrderBy(g => g.Key).Last();", "SFEF101", "can't return groups")]
     // Pages the provider still can't count or group: a filter after the page, Skip after Take, a condition over distinct
     // values; groups of a page, of distinct values, of subtotals.
     [InlineData("await context.Accounts.Skip(5).Where(a => a.Site != null).LongCountAsync();", "SFEF101", "LongCountAsync can't follow them")]
@@ -231,6 +233,17 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.GroupBy(a => a.Site).Where(g => g.Count() > 1).ToList();")]
     [InlineData("context.Accounts.GroupBy(a => a.Site).OrderBy(g => g.Key).Take(2).ToList();")]
     [InlineData("context.Accounts.GroupBy(a => a.Site).First();")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Distinct().ToList();")]
+    [InlineData("var q = context.Accounts; foreach (var g in q.GroupBy(a => a.Site).Distinct()) { }")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).OrderBy(g => g.Key).Take(2).Last();")]
+    [InlineData("await context.Accounts.GroupBy(a => a.Site).OrderBy(g => g.Key).ElementAtOrDefaultAsync(1);")]
+    [InlineData("context.Accounts.OrderBy(a => a.Name).GroupBy(a => a.Site).LastOrDefault(g => g.Count() > 1);")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Take(5).Max(g => g.Count());")]
+    [InlineData("context.Accounts.GroupBy(a => a.Site).Select(g => g.Count()).Max();")]
+    // Aggregates of a page (on the client), and after DefaultIfEmpty.
+    [InlineData("context.Accounts.OrderBy(a => a.Name).Take(5).Sum(a => a.NumberOfEmployees);")]
+    [InlineData("context.Accounts.Where(a => a.Site == \"x\").DefaultIfEmpty().Select(a => a!.Name).ToList();")]
+    [InlineData("context.Accounts.Select(a => a.NumberOfEmployees).DefaultIfEmpty().Max();")]
     [InlineData("context.Accounts.Where(a => a.Contacts.All(c => c.LastName != null)).ToList();")]
     [InlineData("context.Accounts.Select(a => a.Id).Contains(\"001\");")]
     [InlineData("EF.CompileQuery((CrmContext ctx) => ctx.Accounts.Select(a => a.Id).Contains(\"001\"));")]
@@ -320,7 +333,6 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("IQueryable<Account> q = context.Accounts; if (ids.Count > 0) q = q.Where(a => ids.Contains(a.Id)); q.Last();", "SFEF103", "Last needs an order")]
     [InlineData("IQueryable<Account> q = context.Accounts; q = q.Where(a => a.Site != null).Take(5); q.ElementAt(2);", "SFEF103", "ElementAt needs an order")]
     [InlineData("var q = context.Accounts.OrderBy(a => a.Name).Take(10); q.Last();", "SFEF103", "after Skip or Take")]
-    [InlineData("var q = context.Accounts; foreach (var g in q.GroupBy(a => a.Site).Distinct()) { }", "SFEF101", "can't return groups")]
     public async Task Queries_held_in_locals_are_followed(string query, string id, string message)
     {
         var diagnostic = Assert.Single(await AnalyzeAsync(Query(query)));
@@ -525,7 +537,6 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Reverse().ToList();")]
     [InlineData("context.Accounts.Select(a => context.Contacts.Skip(1).Count()).ToList();")]
     [InlineData("context.Accounts.Last();")]
-    [InlineData("context.Accounts.GroupBy(a => a.Site).Distinct().ToList();")]
     // Async: no AsEnumerable equivalent.
     [InlineData("await context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ToListAsync();")]
     [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);")]

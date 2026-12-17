@@ -573,7 +573,13 @@ public enum SoqlClientOperationKind
     Groups,
 
     /// <summary><c>DefaultIfEmpty()</c>: the rows, or the default when there are none.</summary>
-    DefaultIfEmpty
+    DefaultIfEmpty,
+
+    /// <summary>
+    /// <c>Sum</c>, <c>Average</c>, <c>Min</c> or <c>Max</c> of values SOQL can't aggregate (a page's, a <c>GROUP BY</c>'s):
+    /// the values, aggregated on the client (<see cref="SoqlClientOperation.RowsResult"/>).
+    /// </summary>
+    Aggregate
 }
 
 /// <summary>See <see cref="SoqlExpression.ClientOperation"/>.</summary>
@@ -587,7 +593,10 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
 
     public SoqlField? IdField { get; init; }
 
-    /// <summary>For <c>DefaultIfEmpty</c>: the row when there are none (the default, or a constant selected after it).</summary>
+    /// <summary>
+    /// For <c>DefaultIfEmpty</c>: the row when there are none (the default, or a constant selected after it); null for the
+    /// query's shaper over a row of nulls (after a <c>Select</c> of the row's fields).
+    /// </summary>
     public Expression? DefaultRow { get; init; }
 
     /// <summary>
@@ -601,6 +610,9 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
     /// sequence (of one value for <c>Count</c>, <c>Any</c> or <c>All</c>), or null for the groups themselves.
     /// </summary>
     public LambdaExpression? GroupsResult { get; init; }
+
+    /// <summary>For <c>Aggregate</c>: what's computed from the rows (<c>rows =&gt; new[] { rows.Max() }</c>), a sequence of one value.</summary>
+    public LambdaExpression? RowsResult { get; init; }
 }
 
 /// <summary>

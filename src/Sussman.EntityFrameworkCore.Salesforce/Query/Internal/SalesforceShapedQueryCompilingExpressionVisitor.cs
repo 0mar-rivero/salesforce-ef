@@ -90,12 +90,27 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     typeof(SalesforceClientGroupsEnumerable<,,>).MakeGenericType([..keyAndElement, resultElement]).GetConstructors()[0],
                     queryContext, groups, Expression.Constant(compute.Compile()));
 
-            case { Kind: SoqlClientOperationKind.DefaultIfEmpty, DefaultRow: { } defaultRow }:
-                var defaultLambda = CompileShaper(
-                    soql, defaultRow.Type == shaperLambda.ReturnType ? defaultRow : Expression.Convert(defaultRow, shaperLambda.ReturnType));
+            case { Kind: SoqlClientOperationKind.DefaultIfEmpty, DefaultRow: var defaultRow }:
+                // The default row, or (after a Select of the row's fields) the shaper over a row of nulls.
+                var defaultLambda = defaultRow == null
+                    ? shaperLambda
+                    : CompileShaper(soql, defaultRow.Type == shaperLambda.ReturnType ? defaultRow : Expression.Convert(defaultRow, shaperLambda.ReturnType));
+                var defaultValues = defaultRow == null ? new ValueBuffer(new object?[soql.Projection.Count]) : ValueBuffer.Empty;
                 return Expression.New(
                     typeof(SalesforceDefaultIfEmptyEnumerable<>).MakeGenericType(shaperLambda.ReturnType).GetConstructors()[0],
-                    queryContext, rows, Expression.Constant(defaultLambda.Compile()));
+                    queryContext, rows, Expression.Constant(defaultLambda.Compile()), Expression.Constant(defaultValues));
+
+            case { Kind: SoqlClientOperationKind.Aggregate, RowsResult: { } rowsResult }:
+                // (queryContext, rows) => new[] { rows.Max() }, reading the execution's parameters.
+                var aggregateElement = SalesforceClientGroups.ElementType(rowsResult.ReturnType);
+                var aggregate = Expression.Lambda(
+                    typeof(Func<,,>).MakeGenericType(typeof(QueryContext), rowsResult.Parameters[0].Type, typeof(IEnumerable<>).MakeGenericType(aggregateElement)),
+                    new ParameterReader(QueryCompilationContext.QueryContextParameter).Visit(rowsResult.Body)!,
+                    QueryCompilationContext.QueryContextParameter,
+                    rowsResult.Parameters[0]);
+                return Expression.New(
+                    typeof(SalesforceClientRowsEnumerable<,>).MakeGenericType(shaperLambda.ReturnType, aggregateElement).GetConstructors()[0],
+                    queryContext, rows, Expression.Constant(aggregate.Compile()));
 
             case { } operation:
                 var resultType = operation.Kind switch

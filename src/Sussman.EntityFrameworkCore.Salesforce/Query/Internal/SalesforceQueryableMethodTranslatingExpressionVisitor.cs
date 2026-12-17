@@ -23,6 +23,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 {
     private readonly bool _isSubquery;
 
+    // While above 0, translation errors aren't reported: a translation is only tried (see FilterRowsByKey).
+    private int _quiet;
+
     public SalesforceQueryableMethodTranslatingExpressionVisitor(
         QueryableMethodTranslatingExpressionVisitorDependencies dependencies,
         QueryCompilationContext queryCompilationContext)
@@ -35,6 +38,14 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         : base(parentVisitor.Dependencies, parentVisitor.QueryCompilationContext, subquery: true)
     {
         _isSubquery = true;
+    }
+
+    protected override void AddTranslationErrorDetails(string details)
+    {
+        if (_quiet == 0)
+        {
+            base.AddTranslationErrorDetails(details);
+        }
     }
 
     protected override QueryableMethodTranslatingExpressionVisitor CreateSubqueryVisitor()
@@ -202,7 +213,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         // Of the groups after another operator of them (Take(5).Where(...)), or of an entity's (GroupBy(c => c.Account)).
         if (ClientGroups(source, convert: source.ShaperExpression is SoqlGroupingExpression { IsClientOnly: true }) is { } groups)
         {
-            return ComposeOnGroups(groups, nameof(Enumerable.Where), predicate);
+            return FilterGroups(groups, predicate);
         }
 
         // GroupBy(...).Where(g => g.Count() > 1): HAVING, translated with the Select of the groups.
@@ -427,27 +438,49 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return source;
         }
 
-        // After DefaultIfEmpty, only a value that doesn't depend on the row (Select(_ => "Foo")): it's the default row's too.
-        if (soql.ClientOperation is { Kind: SoqlClientOperationKind.DefaultIfEmpty } defaultIfEmpty)
+        // After DefaultIfEmpty, a value that doesn't depend on the row (Select(_ => "Foo")) is the default row's too; one that
+        // does is the projection of a row of nulls (Select(e => e.Name) is null, as on relational providers, and a value
+        // type's default), the entity null and its child relationships empty.
+        var defaultIfEmpty = soql.ClientOperation is { Kind: SoqlClientOperationKind.DefaultIfEmpty } operation ? operation : null;
+        if (defaultIfEmpty != null && ParameterValueExpression.IsQueryIndependent(selector.Body))
         {
-            if (!ParameterValueExpression.IsQueryIndependent(selector.Body))
-            {
-                AddTranslationErrorDetails(
-                    "After DefaultIfEmpty(), Select can only project a value that doesn't depend on the row: project before DefaultIfEmpty(), "
-                    + "or call AsEnumerable() first.");
-                return null!;
-            }
-
             return source.UpdateQueryExpression(soql.WithClientOperation(defaultIfEmpty with { DefaultRow = selector.Body }))
                 .UpdateShaperExpression(selector.Body);
         }
 
-        var rewriter = new ProjectionRewriter(this, soql);
-        var body = rewriter.Visit(Body(selector, source.ShaperExpression))!;
+        if (defaultIfEmpty is { DefaultRow: not (null or DefaultExpression) })
+        {
+            AddTranslationErrorDetails(
+                "After DefaultIfEmpty() and a Select of a value that doesn't depend on the row, Select can't project the row: "
+                + "project it before, or call AsEnumerable() first.");
+            return null!;
+        }
 
-        return rewriter.Failed || HasSubquery(body)
-            ? null!
-            : source.UpdateQueryExpression(rewriter.Soql).UpdateShaperExpression(body);
+        var shaper = defaultIfEmpty != null ? new NullableEntities().Visit(source.ShaperExpression) : source.ShaperExpression;
+        var rewriter = new ProjectionRewriter(this, soql);
+        var body = rewriter.Visit(Body(selector, shaper))!;
+
+        if (rewriter.Failed || HasSubquery(body))
+        {
+            if (defaultIfEmpty != null)
+            {
+                AddTranslationErrorDetails(
+                    "After DefaultIfEmpty(), Select can project the row's fields (null for the default row) and child relationships (none), "
+                    + "but not another query: project before DefaultIfEmpty(), or call AsEnumerable() first.");
+            }
+
+            return null!;
+        }
+
+        return source.UpdateQueryExpression(defaultIfEmpty != null ? rewriter.Soql.WithClientOperation(defaultIfEmpty with { DefaultRow = null }) : rewriter.Soql)
+            .UpdateShaperExpression(body);
+    }
+
+    /// <summary>The entities of a shaper as nullable: after DefaultIfEmpty(), the default row's are null.</summary>
+    private sealed class NullableEntities : ExpressionVisitor
+    {
+        protected override Expression VisitExtension(Expression node)
+            => node is StructuralTypeShaperExpression entity ? entity.MakeNullable() : base.VisitExtension(node);
     }
 
     /// <summary>
@@ -1894,8 +1927,95 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     protected override ShapedQueryExpression? TranslateMax(ShapedQueryExpression source, LambdaExpression? selector, Type resultType)
         => TranslateAggregate(source, selector, resultType, "MAX");
 
-    /// <summary><c>Sum</c>/<c>Min</c>/<c>Max</c>/<c>Average</c> over the whole result: <c>SELECT SUM(Amount) a0 FROM ...</c>.</summary>
+    private static string EnumerableAggregate(string function)
+        => function switch
+        {
+            "SUM" => nameof(Enumerable.Sum),
+            "AVG" => nameof(Enumerable.Average),
+            "MIN" => nameof(Enumerable.Min),
+            _ => nameof(Enumerable.Max)
+        };
+
+    /// <summary>
+    /// <c>Sum</c>/<c>Min</c>/<c>Max</c>/<c>Average</c>: of the groups of a GroupBy (<c>Max(g =&gt; g.Count())</c>), of the
+    /// values a <c>GROUP BY</c> returns, on the client; of the client groups, there; otherwise SOQL's aggregate.
+    /// </summary>
     private ShapedQueryExpression? TranslateAggregate(ShapedQueryExpression source, LambdaExpression? selector, Type resultType, string function)
+        => OnGroups(
+            source,
+            () => source.ShaperExpression is SoqlGroupingExpression
+                ? !_isSubquery && selector != null && TranslateSelect(source, selector) is { } selected
+                    ? TranslateClientAggregate(selected, null, resultType, function)
+                    : null
+                : TranslateRowsAggregate(source, selector, resultType, function),
+            groups => ComposeAggregateOnGroups(groups, EnumerableAggregate(function), selector, resultType));
+
+    /// <summary>
+    /// An aggregate of a query's rows: SOQL's (<c>SELECT MAX(Amount) a0 FROM ...</c>), also after a top-level
+    /// <c>DefaultIfEmpty()</c> (the default row's value when there are no rows); of a page (after <c>Skip</c>/<c>Take</c>)
+    /// or of the rows of a <c>GROUP BY</c> (distinct values, aggregates of groups), which SOQL can't aggregate again, the
+    /// values read and aggregated on the client.
+    /// </summary>
+    private ShapedQueryExpression? TranslateRowsAggregate(ShapedQueryExpression source, LambdaExpression? selector, Type resultType, string function)
+    {
+        if (source.QueryExpression is SoqlExpression { ClientOperation: { Kind: SoqlClientOperationKind.DefaultIfEmpty } defaultIfEmpty } withDefault)
+        {
+            // The default row is null, a value type's default or a row of nulls (after a Select of its fields), whose value is
+            // the aggregate's of no rows, or that default (Max of no int values is 0 when there's a default row).
+            if (_isSubquery || defaultIfEmpty.DefaultRow is not (null or DefaultExpression) || withDefault.HasLimitOrOffset || withDefault.IsAggregate)
+            {
+                AddTranslationErrorDetails(
+                    "An aggregate after DefaultIfEmpty() is SOQL's aggregate of the rows (or the default row's value when there are none), "
+                    + "not after Skip/Take, GroupBy or Distinct, nor of a value selected after DefaultIfEmpty() that doesn't depend on the row. "
+                    + "Aggregate before DefaultIfEmpty(), or call AsEnumerable() first.");
+                return null;
+            }
+
+            return TranslateAggregate(source.UpdateQueryExpression(withDefault.WithClientOperation(null)), selector, resultType, function, defaultOnEmpty: true);
+        }
+
+        if (!_isSubquery && TryGetComposable(source, out var soql) && (soql.HasLimitOrOffset || soql.IsAggregate))
+        {
+            return TranslateClientAggregate(source, selector, resultType, function);
+        }
+
+        return TranslateAggregate(source, selector, resultType, function, defaultOnEmpty: false);
+    }
+
+    /// <summary>
+    /// An aggregate of the values a query reads, computed on the client (see <see cref="SoqlClientOperationKind.Aggregate"/>):
+    /// a page's (<c>OrderBy(o =&gt; o.CloseDate).Take(10).Sum(o =&gt; o.Amount)</c>, as SOQL's aggregate ignores the
+    /// <c>LIMIT</c>) or a <c>GROUP BY</c>'s (<c>GroupBy(...).Select(g =&gt; g.Count()).Max()</c>).
+    /// </summary>
+    private ShapedQueryExpression? TranslateClientAggregate(ShapedQueryExpression source, LambdaExpression? selector, Type resultType, string function)
+    {
+        if (selector != null && selector.Body != selector.Parameters[0] && (source = TranslateSelect(source, selector)) == null)
+        {
+            return null;
+        }
+
+        if (source is not { QueryExpression: SoqlExpression { ClientOperation: null } soql, ShaperExpression: var values }
+            || values is StructuralTypeShaperExpression or SoqlGroupingExpression)
+        {
+            return null;
+        }
+
+        var rows = Expression.Parameter(typeof(IEnumerable<>).MakeGenericType(values.Type), "rows");
+        if (SalesforceClientGroups.Aggregate(EnumerableAggregate(function), rows, null, resultType) is not { } result)
+        {
+            return null;
+        }
+
+        return source.UpdateQueryExpression(soql.WithClientOperation(
+                new SoqlClientOperation(SoqlClientOperationKind.Aggregate) { RowsResult = Expression.Lambda(result, rows) }))
+            .UpdateResultCardinality(ResultCardinality.Single);
+    }
+
+    /// <summary>
+    /// <c>Sum</c>/<c>Min</c>/<c>Max</c>/<c>Average</c> over the whole result: <c>SELECT SUM(Amount) a0 FROM ...</c>. With
+    /// <paramref name="defaultOnEmpty"/>, no rows (a null aggregate) is the result type's default (a default row's).
+    /// </summary>
+    private ShapedQueryExpression? TranslateAggregate(ShapedQueryExpression source, LambdaExpression? selector, Type resultType, string function, bool defaultOnEmpty)
     {
         if (!TryGetComposable(source, out var soql) || soql.HasLimitOrOffset || soql.IsAggregate)
         {
@@ -1927,8 +2047,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         };
         var aggregate = soql.AsAggregate([item]);
 
-        // SUM of no rows is 0 in LINQ; MIN/MAX/AVG of no rows throw unless the result type is nullable.
-        var isNullable = !resultType.IsValueType || Nullable.GetUnderlyingType(resultType) != null;
+        // SUM of no rows is 0 in LINQ; MIN/MAX/AVG of no rows throw unless the result type is nullable (or there's a default row).
+        var isNullable = !resultType.IsValueType || Nullable.GetUnderlyingType(resultType) != null || defaultOnEmpty;
         var method = function == "SUM"
             ? SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(isNullable ? MakeNullable(item.ProviderClrType) : item.ProviderClrType)
             : isNullable
@@ -1936,9 +2056,10 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 : SalesforceShaperMethods.ReadRequiredAggregateMethod.MakeGenericMethod(item.ProviderClrType);
         Expression read = Expression.Call(method, Binding(aggregate, 0), Expression.Constant(0));
 
-        if (function == "SUM" && isNullable && resultType.IsValueType)
+        if (function == "SUM" ? isNullable && resultType.IsValueType
+                : defaultOnEmpty && resultType.IsValueType && Nullable.GetUnderlyingType(resultType) == null && item.ProviderClrType.IsValueType)
         {
-            // Sum of a nullable sequence is never null.
+            // Sum of a nullable sequence is never null; nor the aggregate of a default row of a value type.
             read = Expression.Coalesce(read, Expression.Default(item.ProviderClrType));
         }
 
@@ -2600,6 +2721,23 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     /// <summary><c>OrderBy(...).ElementAt(n)</c>: <c>LIMIT 1 OFFSET n</c>.</summary>
     protected override ShapedQueryExpression? TranslateElementAtOrDefault(ShapedQueryExpression source, Expression index, bool returnDefaultOnEmpty)
     {
+        // Of the groups of a final GroupBy, on the client: in an order, as for rows.
+        if (ClientGroups(source, convert: true) is { } groups)
+        {
+            if (!GroupsOrdered(groups))
+            {
+                AddTranslationErrorDetails(
+                    "ElementAt of the groups of a final GroupBy needs an order: they're in the order their keys first appear in the rows, "
+                    + "which SOQL returns in no particular order. Order the groups (OrderBy(g => g.Key)) or the rows before GroupBy.");
+                return null;
+            }
+
+            return IsValue(index)
+                ? ComposeSingleOnGroups(
+                    ComposeOnGroups(groups, result => SalesforceClientGroups.Call(nameof(Enumerable.Skip), result, index)), null, returnDefaultOnEmpty, limit: 1)
+                : null;
+        }
+
         if (TryGetComposable(source, out var soql))
         {
             if (soql.Orderings.Count == 0)
@@ -2631,6 +2769,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     /// </summary>
     protected override ShapedQueryExpression? TranslateLastOrDefault(ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty)
     {
+        if (ClientGroups(source, convert: true) is { } groups)
+        {
+            return ComposeLastOnGroups(groups, predicate, returnDefaultOnEmpty);
+        }
+
         if (!TryGetComposable(source, out var soql))
         {
             return null;
