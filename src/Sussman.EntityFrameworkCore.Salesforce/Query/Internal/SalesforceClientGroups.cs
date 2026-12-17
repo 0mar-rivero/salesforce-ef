@@ -276,7 +276,21 @@ public static class SalesforceClientGroups
             => node is { Member.Name: nameof(IGrouping<object, object>.Key) } && node.Expression == group ? key : base.VisitMember(node);
     }
 
-    private sealed class ElementReadFinder(Type groupingType) : ExpressionVisitor
+    private static readonly HashSet<string> Aggregates =
+        [nameof(Enumerable.Count), nameof(Enumerable.LongCount), nameof(Enumerable.Sum), nameof(Enumerable.Min), nameof(Enumerable.Max), nameof(Enumerable.Average)];
+
+    /// <summary>
+    /// Whether a selector of a group (<c>g =&gt; new { g.Key, Names = g.Select(...).ToList() }</c>) reads its elements other
+    /// than through an aggregate of them (<c>g.Count()</c>, <c>g.Sum(a =&gt; a.Amount)</c>), which SOQL's GROUP BY may compute.
+    /// </summary>
+    public static bool ReadsElementsBeyondAggregates(LambdaExpression selector)
+    {
+        var finder = new ElementReadFinder(selector.Parameters[0].Type, skipAggregates: true);
+        finder.Visit(selector.Body);
+        return finder.Found;
+    }
+
+    private sealed class ElementReadFinder(Type groupingType, bool skipAggregates = false) : ExpressionVisitor
     {
         public bool Found { get; private set; }
 
@@ -297,6 +311,32 @@ public static class SalesforceClientGroups
             Found |= node.Type == groupingType;
             return node;
         }
+
+        // An aggregate of the group (g.Count(), g.AsQueryable().Sum(a => a.Amount)), when skipping them: its own lambdas only.
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (skipAggregates && (node.Method.DeclaringType == typeof(Enumerable) || node.Method.DeclaringType == typeof(Queryable))
+                && Aggregates.Contains(node.Method.Name) && node.Arguments.Count > 0 && IsGroup(node.Arguments[0]))
+            {
+                foreach (var argument in node.Arguments.Skip(1))
+                {
+                    Visit(argument);
+                }
+
+                return node;
+            }
+
+            return base.VisitMethodCall(node);
+        }
+
+        private bool IsGroup(Expression expression)
+            => expression switch
+            {
+                ParameterExpression parameter => parameter.Type == groupingType,
+                UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.Quote } unary => IsGroup(unary.Operand),
+                MethodCallExpression { Method.Name: nameof(Queryable.AsQueryable), Arguments: [var source] } => IsGroup(source),
+                _ => false
+            };
     }
 
     private sealed class LambdaRewriter(IModel model) : ExpressionVisitor

@@ -18,7 +18,7 @@ Queries cover filters, ordering and paging, projections (parent paths, child col
 
 ## Live tests
 
-Tests in `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/Live` run against a real org and are skipped unless enabled. They create, update and delete `Account` and `Contact` records named `efcore-live-*` and clean them up afterwards. **Use a sandbox or developer org.**
+Tests in `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/Live` run against a real org and are skipped unless enabled. They create, update and delete `Account`, `Contact`, `Opportunity` (and other) records named `efcore-live-*` and clean them up afterwards. **Use a sandbox or developer org.**
 
 | Variable | |
 | --- | --- |
@@ -50,3 +50,31 @@ In GitHub Actions, the **Live tests** workflow runs them on both frameworks ever
 | `SALESFORCE_JWT_PRIVATE_KEY` | Optional: the PEM private key's contents |
 
 Without the first three, the workflow is skipped with a notice. The upsert test's field can be changed with the repository variable `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` (Settings → Secrets and variables → Actions → Variables).
+
+### Differential tests
+
+`LiveDifferentialTests` (in `Live/Differential`) compares the provider with LINQ against the org. It seeds a fixed set of accounts, contacts and opportunities (`DifferentialData`): nulls in every field type it uses, mixed case, accents and punctuation in text, negative, zero and fractional numbers, dates, checkboxes, missing parents, accounts without children and repeated values to group by. Their names start with a marker of the run (`efcore-live-diff-<random>-`), which every query filters by, so parallel runs and leftovers don't interfere. It reads them once, plainly and without tracking, and links them in memory. Then it runs each query of the catalogue (`DifferentialCatalogue`) through the provider and as LINQ to objects over those rows, and compares the results. The records are deleted at the end, and records of runs that crashed (over an hour old) at the start. A run takes about 30 seconds per framework.
+
+LINQ to objects runs with the semantics the provider documents (`SalesforceSemanticsQueryable`): a member of a null (a missing parent) is null, and text compares ignoring case (`==`, `Equals`, `string.Compare`, `StartsWith`/`EndsWith`/`Contains`, `Contains` of a list, `EF.Functions.Like`, orderings, `GroupBy` and `Distinct` of text). The org's collation can differ from that (accents, punctuation); cases where it matters are marked as known differences.
+
+The report (in the test output, and the failure message) counts the cases by outcome and lists those that didn't pass: `Mismatch` (the SOQL sent, LINQ's result and the org's), `UnexpectedRefusal` (the translation error), `Error` (the provider threw something else, such as an API error, or an exception LINQ doesn't throw), `RefusedAsDocumented`, and `KnownDifference` (both results; it doesn't fail the test). Mismatches, unexpected refusals and errors fail it. A known-difference case that passes is listed with the org's result, as data. Both sides throwing the same exception (`First` of no rows) is a match.
+
+To add a case, append it to `DifferentialCatalogue.Build()`:
+
+```csharp
+yield return new("Contacts: Title == \"abe\"", s => s.Contacts.Where(c => c.Title == "abe").Select(c => c.LastName));
+yield return new("Contacts: OrderBy Birthdate, LastName", s => s.Contacts.OrderBy(c => c.Birthdate).ThenBy(c => c.LastName).Select(c => c.LastName))
+{
+    Ordered = true // the order matters: order totally, with a tie-breaker
+};
+```
+
+- **The query** runs over `s.Accounts`, `s.Contacts` and `s.Opportunities` (the run's records; `s.Marker` is the names' prefix). It returns rows (read synchronously) or a value (`Count()`, `First()`). Project the fields to compare (an entity's own fields are compared, not its navigations).
+- **`Expected`**: the LINQ to objects result, when the query can't run as LINQ to objects (`EF.Functions.Rollup`).
+- **`Ordered`**: compare the rows in order. Otherwise rows, and collections in them, are compared sorted.
+- **`IgnoreCase`**: compare text ignoring case, for a group's key, which Salesforce takes from one of the group's rows.
+- **`KnownDifference`**: a documented difference, with why: reported, not failed.
+- **`Refused`**: the documented reason the provider refuses the query; the test fails if it translates.
+- **`CompareTextOnClient`**: run the query through a context with `CompareTextOnClient()`, which compares text on the client where the provider otherwise refuses to.
+
+`DifferentialInMemoryTests` runs the same catalogue against the in-memory org in the unit tests, which checks the cases and the harness without an org. To seed more data, add rows to `DifferentialData` (and keep the in-memory test passing).

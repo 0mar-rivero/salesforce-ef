@@ -293,6 +293,22 @@ public class SalesforceClientOperationTests
         Assert.Equal("Tech", Assert.Single(large).Key);
         Assert.Equal(["Acme", "Beta"], large[0].Select(a => a.Name).OrderBy(n => n));
 
+        // And a Select reading the elements after them, which GROUP BY can't compute (it failed translation; found by the
+        // live differential tests).
+        var named = Assert.Single(await context.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() > 1).OrderBy(g => g.Key)
+            .Select(g => new { g.Key, Count = g.Count(), Names = g.Select(a => a.Name).OrderBy(n => n).ToList() }).ToListAsync());
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Equal(("Tech", 2), (named.Key, named.Count));
+        Assert.Equal(["Acme", "Beta"], named.Names);
+        Assert.Equal(["Retail", "Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key != null).OrderBy(g => g.Key)
+            .Select(g => g.First().Industry).ToList());
+        // Only those: a Select of the key and aggregates is GROUP BY's after Where too, refused as without it when GROUP BY
+        // can't compute it (rather than reading every row).
+        Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry)
+            .Select(g => new { g.Key, Length = g.Sum(a => a.Name.Length) }).ToList()).Message);
+        Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry)
+            .Where(g => g.Count() > 1).Select(g => new { g.Key, Length = g.Sum(a => a.Name.Length) }).ToList()).Message);
+
         // A page of groups, in LINQ's order (null first).
         Assert.Equal([null, "Retail"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(2).Select(g => g.Key).ToList());
         Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Skip(2).Take(5).AsEnumerable().Select(g => g.Key));

@@ -430,7 +430,21 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
         if (source.ShaperExpression is SoqlGroupingExpression grouping)
         {
-            return grouping.IsClientOnly ? null! : TranslateGroupSelect(soql, grouping, Body(selector, grouping))!;
+            if (grouping.IsClientOnly)
+            {
+                return null!;
+            }
+
+            // A Select reading the groups' elements (not only their key and aggregates), which GROUP BY can't compute,
+            // after the groups' Where or OrderBy is applied on the client with them, as it is after Take. Without those,
+            // or reading only aggregates, it's GROUP BY's (and refused when that can't compute it).
+            if (grouping.Operations.Count > 0 && SalesforceClientGroups.ReadsElementsBeyondAggregates(selector)
+                && ClientGroups(source, convert: true) is { } converted)
+            {
+                return ComposeOnGroups(converted, nameof(Enumerable.Select), selector)!;
+            }
+
+            return TranslateGroupSelect(soql, grouping, Body(selector, grouping))!;
         }
 
         if (selector.Body == selector.Parameters[0])
