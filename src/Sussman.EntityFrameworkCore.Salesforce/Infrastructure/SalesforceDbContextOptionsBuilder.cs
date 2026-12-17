@@ -74,8 +74,8 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     }
 
     /// <summary>
-    /// Lets the provider compare text on the client, ordinally ignoring case, where it otherwise refuses a query because
-    /// only Salesforce compares text as Salesforce does: a child relationship read twice with different filters on text
+    /// Lets the provider compare text on the client, ignoring case as Salesforce does, where it otherwise refuses a query
+    /// because SOQL can't compare it there: a child relationship read twice with different filters on text
     /// (<c>new { All = a.Contacts.Count(), Smiths = a.Contacts.Count(c =&gt; c.LastName == "Smith") }</c>), children compared
     /// with the enclosing row's text (<c>a.Contacts.Count(c =&gt; c.LastName == a.Name)</c>), and a condition over a page of
     /// distinct values (<c>Select(a =&gt; a.Industry).Distinct().Take(5).Any(i =&gt; i == "Tech")</c>). Off by default:
@@ -87,17 +87,15 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     /// Salesforce's null semantics: a null equals only a null, and a <c>LIKE</c> of a null is false. Text ranges and
     /// orderings stay refused (Salesforce orders text by the org's collation). Ids (keys, foreign keys, and fields named
     /// like Salesforce's reference fields, ending in <c>Id</c>) are compared as Salesforce matches them, an 18-character Id
-    /// as the 15-character one its suffix encodes the case of, and picklists mapped to enums by their values. It's an
-    /// approximation, with <see cref="StringComparison.OrdinalIgnoreCase"/>: Salesforce ignores case with full case
-    /// mapping (checked in an org: <c>Straße</c> equals <c>STRASSE</c>, <c>Kılıç</c> equals <c>KILIÇ</c> and <c>ﬁsh</c>
-    /// equals <c>fish</c>, which the client tells apart), and tells accents apart (<c>René</c> isn't <c>Rene</c>), as the
-    /// client does. Culture comparisons aren't offered: the invariant culture's is no closer to Salesforce's (it matches
-    /// <c>Straße</c> and <c>STRAẞE</c>, which Salesforce tells apart), and the current culture's would depend on the thread
-    /// a cached query first ran on. A compiled query (<c>EF.CompileQuery</c>) runs only on contexts with the setting it
-    /// was compiled for.
+    /// as the 15-character one its suffix encodes the case of, and picklists mapped to enums by their values. Text is
+    /// compared as Salesforce compares it (checked in an org): both sides uppercased with Unicode's full case mapping, as
+    /// Java's <c>toUpperCase(Locale.ROOT)</c> does, so <c>Straße</c> equals <c>STRASSE</c>, <c>Kılıç</c> equals
+    /// <c>KILIÇ</c> and <c>ﬁsh</c> equals <c>FISH</c>, while accents differ (<c>René</c> isn't <c>Rene</c>), as do
+    /// <c>istanbul</c> and <c>İstanbul</c>; no <see cref="StringComparison"/> does that. A compiled query
+    /// (<c>EF.CompileQuery</c>) runs only on contexts with the setting it was compiled for.
     /// </remarks>
     public virtual SalesforceDbContextOptionsBuilder CompareTextOnClient(bool enabled = true)
-        => Update(extension => extension.WithClientTextComparison(enabled ? StringComparison.OrdinalIgnoreCase : null));
+        => Update(extension => extension.WithTextComparedOnClient(enabled));
 
     private SalesforceDbContextOptionsBuilder Update(Func<SalesforceOptionsExtension, SalesforceOptionsExtension> update)
     {

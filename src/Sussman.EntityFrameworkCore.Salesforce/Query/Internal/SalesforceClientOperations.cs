@@ -172,11 +172,12 @@ public sealed class SalesforceGroupingEnumerable<TKey, TElement>(SalesforceQuery
     {
         public static readonly KeyValuesComparer Instance = new();
 
-        // Text as Salesforce's GROUP BY compares it: ignoring case (checked in an org: 'Acme' and 'ACME' are one group).
-        // 18-character Ids differ in more than case, so Ids compare the same either way.
+        // Text as Salesforce's GROUP BY groups it: ignoring the case of ASCII letters only (checked in an org: 'Acme' and
+        // 'ACME' are one group, 'Åb' and 'åb' two; SalesforceCaseMapping.GroupKeyComparer). 18-character Ids differ in more
+        // than case, so Ids compare the same either way.
         public bool Equals(object?[]? x, object?[]? y)
             => x!.Length == y!.Length && x.Zip(y).All(p => p is (string first, string second)
-                ? string.Equals(first, second, StringComparison.OrdinalIgnoreCase)
+                ? SalesforceCaseMapping.GroupKeyComparer.Equals(first, second)
                 : object.Equals(p.First, p.Second));
 
         public int GetHashCode(object?[] values)
@@ -184,7 +185,7 @@ public sealed class SalesforceGroupingEnumerable<TKey, TElement>(SalesforceQuery
             var hash = new HashCode();
             foreach (var value in values)
             {
-                hash.Add(value is string text ? StringComparer.OrdinalIgnoreCase.GetHashCode(text) : value);
+                hash.Add(value is string text ? SalesforceCaseMapping.GroupKeyComparer.GetHashCode(text) : value);
             }
 
             return hash.ToHashCode();

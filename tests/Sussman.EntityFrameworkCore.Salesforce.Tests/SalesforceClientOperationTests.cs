@@ -199,6 +199,18 @@ public class SalesforceClientOperationTests
         Assert.Equal(3, cased.Count);
         Assert.Equal(3, context.Accounts.GroupBy(a => a.Industry).Select(g => new { g.Key, Count = g.Count() }).ToList().Single(g => g.Key == "Tech" || g.Key == "TECH").Count);
 
+        // ASCII letters only (checked in an org: 'Åb' and 'åb', 'Straße' and 'STRASSE' are two groups each), though = matches
+        // them with full case mapping: a filter of the groups by the key does.
+        foreach (var industry in new[] { "Énergie", "éNERGIE", "Straße", "STRASSE" })
+        {
+            _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Zeta " + industry, ["Industry"] = industry });
+        }
+
+        var accented = context.Accounts.GroupBy(a => a.Industry, a => a.Name).ToList();
+        Assert.Equal(7, accented.Count);
+        Assert.Equal(["Straße", "STRASSE"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key == "strasse").AsEnumerable().Select(g => g.Key));
+        Assert.Equal(["Straße", "STRASSE"], context.Accounts.GroupBy(a => a.Industry).Take(10).Where(g => g.Key!.StartsWith("STRASS")).AsEnumerable().Select(g => g.Key));
+
         // A Select of the groups of a parent (which SOQL can't group by) still fails.
         Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.Account).Select(g => g.Count()).ToList());
     }

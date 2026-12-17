@@ -67,12 +67,20 @@ public class DifferentialInMemoryTests(ITestOutputHelper output)
         Assert.Equal(["b", "c"], contacts.Where(c => EF.Functions.Like(c.Title, "_b%")).Select(c => c.LastName).ToList());
         Assert.Equal(["a"], contacts.Where(c => string.Compare(c.Title, "ABE") < 0).Select(c => c.LastName).ToList());
 
-        // Comparisons that state their own case sensitivity keep it; LIKE ignores case as OrdinalIgnoreCase does.
+        // Comparisons that state their own case sensitivity keep it; = and LIKE ignore case as Salesforce does (full case
+        // mapping, _ one character of the uppercased text), GroupBy the case of ASCII letters only.
         Assert.Equal(["c"], contacts.Where(c => c.Title != null && c.Title.StartsWith("a", StringComparison.Ordinal)).Select(c => c.LastName).ToList());
         Assert.Equal(["b", "c"], contacts.Where(c => c.Title != null && c.Title.StartsWith("A", StringComparison.OrdinalIgnoreCase)).Select(c => c.LastName).ToList());
         Assert.Equal(["b"], contacts.Where(c => string.Equals(c.Title, "Abe", StringComparison.Ordinal)).Select(c => c.LastName).ToList());
         Assert.True(SalesforceText.Like("Zoë o'Brien", "ZOË O'B%"));
         Assert.False(SalesforceText.Like("Zoe", "ZOË"));
+        Assert.True(SalesforceText.Like("Straße", "STRA__E"));
+        Assert.False(SalesforceText.Like("Straße", "stra_e"));
+        Assert.True(SalesforceText.Equal("Straße", "strasse"));
+        Assert.True(SalesforceText.StartsWith("ﬁsh", "FI"));
+        Assert.Equal([1, 1], new SalesforceSemanticsQueryable<string>(["Åb", "åb"]).GroupBy(n => n).Select(g => g.Count()).ToList());
+        Assert.Equal([2], new SalesforceSemanticsQueryable<string>(["Ab", "aB"]).GroupBy(n => n).Select(g => g.Count()).ToList());
+        Assert.True(new SalesforceSemanticsQueryable<string>(["Straße"]).Any(n => new[] { "STRASSE" }.Contains(n)));
     }
 
     [Fact]
