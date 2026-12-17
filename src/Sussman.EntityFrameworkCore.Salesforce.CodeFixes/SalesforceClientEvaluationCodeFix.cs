@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Composition;
 using System.Linq;
@@ -15,13 +16,18 @@ namespace Sussman.EntityFrameworkCore.Salesforce.CodeFixes;
 /// <summary>
 /// For SFEF101 (operators whose message suggests the client: <c>Union</c>, <c>Concat</c>, <c>SkipWhile</c>, ...) and SFEF102
 /// (filters whose message suggests the client: arithmetic, two fields, <c>Length</c>, ...): evaluates the operator on the
-/// client, inserting <c>AsEnumerable()</c> before it. The query up to there still runs in Salesforce.
+/// client, inserting <c>AsEnumerable()</c> before it. The query up to there still runs in Salesforce. Where the query is
+/// awaited (<c>await ...ToListAsync()</c>), EF Core's <c>AsAsyncEnumerable()</c> instead, the rest then bound to
+/// <c>System.Linq.AsyncEnumerable</c> (in .NET 10's libraries).
 /// </summary>
 /// <remarks>
 /// Offered only where that keeps the code compiling and meaning the same:
 /// <list type="bullet">
-/// <item>The operator then binds to <c>Enumerable</c>'s, and nothing after it is a query again (<c>AsQueryable()</c>).</item>
-/// <item>The whole expression keeps its type (or is a <c>foreach</c>'s collection), and its statement has no new errors (so no async operator follows).</item>
+/// <item>The operator then binds to <c>Enumerable</c>'s (<c>AsyncEnumerable</c>'s), and nothing after it is a query again (<c>AsQueryable()</c>).</item>
+/// <item>
+/// The whole expression keeps its type (async, the awaited value's: EF Core's <c>Task&lt;T&gt;</c> becomes a <c>ValueTask&lt;T&gt;</c>), or is a
+/// <c>foreach</c>'s collection, and its statement has no new errors (so no operator lacks a counterpart: <c>ForEachAsync</c>, ...).
+/// </item>
 /// <item>It isn't inside another query's lambda.</item>
 /// <item>
 /// Every argument that moves to the client (the filter's, and those of operators after it that would have been translated)
@@ -36,6 +42,7 @@ namespace Sussman.EntityFrameworkCore.Salesforce.CodeFixes;
 public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
 {
     internal const string Title = "Evaluate on the client (AsEnumerable())";
+    internal const string AsyncTitle = "Evaluate on the client (AsAsyncEnumerable())";
 
     public override ImmutableArray<string> FixableDiagnosticIds { get; } = ImmutableArray.Create("SFEF101", "SFEF102");
 
@@ -50,20 +57,21 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
                 continue;
             }
 
-            var fixedDocument = await FixAsync(context.Document, diagnostic, context.CancellationToken).ConfigureAwait(false);
-            if (fixedDocument != null)
+            // AsEnumerable() where the query is enumerated synchronously, AsAsyncEnumerable() where it's awaited.
+            if (await FixAsync(context.Document, diagnostic, context.CancellationToken).ConfigureAwait(false) is ({ } fixedDocument, var async))
             {
-                context.RegisterCodeFix(CodeAction.Create(Title, _ => Task.FromResult(fixedDocument), equivalenceKey: Title), diagnostic);
+                var title = async ? AsyncTitle : Title;
+                context.RegisterCodeFix(CodeAction.Create(title, _ => Task.FromResult(fixedDocument), equivalenceKey: title), diagnostic);
             }
         }
     }
 
-    private static async Task<Document?> FixAsync(Document document, Diagnostic diagnostic, CancellationToken cancellationToken)
+    private static async Task<(Document? Document, bool Async)> FixAsync(Document document, Diagnostic diagnostic, CancellationToken cancellationToken)
     {
         if (await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false) is not { } root
             || await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false) is not { } model)
         {
-            return null;
+            return default;
         }
 
         // The operator's name (SFEF102 carries it as its additional location), in receiver.Operator(...).
@@ -72,7 +80,7 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
             || name.Parent is not MemberAccessExpressionSyntax { RawKind: (int)SyntaxKind.SimpleMemberAccessExpression, Parent: InvocationExpressionSyntax invocation } access
             || access.Name != name)
         {
-            return null;
+            return default;
         }
 
         // Inside another query's lambda (an expression tree), AsEnumerable would change what's translated.
@@ -80,7 +88,7 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
                 || n is AnonymousFunctionExpressionSyntax && model.GetTypeInfo(n, cancellationToken).ConvertedType is INamedTypeSymbol { Name: "Expression" } expression
                 && InNamespace(expression, "System", "Linq", "Expressions")))
         {
-            return null;
+            return default;
         }
 
         // The whole fluent chain from the operator on (receiver.Operator(...).ToList()...).
@@ -90,7 +98,18 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
             outer = next;
         }
 
+        // Awaited (also through ConfigureAwait, or in await foreach): async LINQ. Not when the task is blocked on
+        // (.GetAwaiter().GetResult()) or held, as AsyncEnumerable's ValueTask can't be.
+        var async = outer.Parent is AwaitExpressionSyntax || outer.Parent is ForEachStatementSyntax loop && loop.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword);
+
         // What moves to the client: the filter's arguments (SFEF102), and those of the operators after it not already Enumerable's.
+        // Async, EF Core's aggregates of a selector (SumAsync(a => a.Amount)) become a Select and the aggregate (AsyncEnumerable
+        // has no selector overloads), their cancellation tokens are named where AsyncEnumerable takes a comparer before them
+        // (ContainsAsync(item, comparer, token), and Min/Max, ToDictionary, ToHashSet), and
+        // an AsAsyncEnumerable() already there (await foreach) goes, as the query now ends before the operator.
+        var selectorAggregates = new List<InvocationExpressionSyntax>();
+        var tokens = new List<ArgumentSyntax>();
+        var asAsyncEnumerables = new List<InvocationExpressionSyntax>();
         for (SyntaxNode? step = invocation; step != null && step != outer.Parent; step = step.Parent)
         {
             if (step is not InvocationExpressionSyntax call)
@@ -100,65 +119,130 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
 
             if (model.GetOperation(call, cancellationToken) is not IInvocationOperation operation)
             {
-                return null;
+                return default;
             }
 
-            if (call == invocation ? diagnostic.Id == "SFEF102" : !IsEnumerable(operation.TargetMethod))
+            if (call == invocation ? diagnostic.Id == "SFEF102" : !IsEnumerable(operation.TargetMethod) && !IsAsyncEnumerable(operation.TargetMethod))
             {
                 if (operation.Arguments.Skip(operation.TargetMethod.IsExtensionMethod ? 1 : 0).Any(a => !SameOnTheClient(a.Value)))
                 {
-                    return null;
+                    return default;
+                }
+            }
+
+            if (async && call != invocation && IsEntityFrameworkAsAsyncEnumerable(operation.TargetMethod) && call.Expression is MemberAccessExpressionSyntax)
+            {
+                asAsyncEnumerables.Add(call);
+            }
+            else if (async && InNamespace(operation.TargetMethod, "Microsoft", "EntityFrameworkCore"))
+            {
+                if (operation.TargetMethod.Name is "SumAsync" or "AverageAsync" or "MinAsync" or "MaxAsync"
+                    && operation.TargetMethod.Parameters.Length > 1 && operation.TargetMethod.Parameters[1].Name == "selector")
+                {
+                    selectorAggregates.Add(call);
+                }
+
+                if (operation.TargetMethod.Name is "ContainsAsync" or "MinAsync" or "MaxAsync" or "ToDictionaryAsync" or "ToHashSetAsync")
+                {
+                    tokens.AddRange(operation.Arguments
+                        .Where(a => a is { ArgumentKind: ArgumentKind.Explicit, Parameter.Type.Name: "CancellationToken" } && a.Syntax is ArgumentSyntax { NameColon: null })
+                        .Select(a => (ArgumentSyntax)a.Syntax));
                 }
             }
         }
 
         // The statement's (or member's) errors before and after: with the chain's type kept, the rest of the code binds as before.
+        // Async, the awaited value's type (EF Core's Task<T> becomes AsyncEnumerable's ValueTask<T>).
         var scope = outer.AncestorsAndSelf().FirstOrDefault(n => n is StatementSyntax or MemberDeclarationSyntax or ArrowExpressionClauseSyntax) ?? outer;
-        var oldType = outer.Parent is ForEachStatementSyntax ? null : model.GetTypeInfo(outer, cancellationToken).Type;
+        ExpressionSyntax typed = outer.Parent is AwaitExpressionSyntax awaited ? awaited : outer;
+        var oldType = outer.Parent is ForEachStatementSyntax ? null : model.GetTypeInfo(typed, cancellationToken).Type;
         var oldErrors = model.GetDiagnostics(scope.Span, cancellationToken).Count(d => d.Severity == DiagnosticSeverity.Error);
 
-        // receiver.Operator(...) -> receiver.AsEnumerable().Operator(...), the receiver's trailing trivia (a line break) kept after it.
-        var operatorAnnotation = new SyntaxAnnotation();
-        var asEnumerableAnnotation = new SyntaxAnnotation();
-        var outerAnnotation = new SyntaxAnnotation();
-        var scopeAnnotation = new SyntaxAnnotation();
-        var marked = root.ReplaceNodes(new SyntaxNode[] { scope, outer, invocation }.Distinct(), (original, rewritten) => rewritten.WithAdditionalAnnotations(
-            new[] { (scope, scopeAnnotation), (outer, outerAnnotation), (invocation, operatorAnnotation) }.Where(p => p.Item1 == original).Select(p => p.Item2)));
-        var markedInvocation = (InvocationExpressionSyntax)marked.GetAnnotatedNodes(operatorAnnotation).Single();
-        var receiver = ((MemberAccessExpressionSyntax)markedInvocation.Expression).Expression;
-        var asEnumerable = SyntaxFactory.InvocationExpression(
-                SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, receiver.WithoutTrailingTrivia(), SyntaxFactory.IdentifierName("AsEnumerable")))
-            .WithTrailingTrivia(receiver.GetTrailingTrivia())
-            .WithAdditionalAnnotations(asEnumerableAnnotation);
-        var newDocument = document.WithSyntaxRoot(marked.ReplaceNode(receiver, asEnumerable));
+        return (await RewriteAsync().ConfigureAwait(false), async);
 
-        if (await newDocument.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false) is not { } newModel
-            || await newDocument.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false) is not { } fixedRoot)
+        async Task<Document?> RewriteAsync()
         {
-            return null;
-        }
+            // receiver.Operator(...) -> receiver.AsEnumerable().Operator(...), the receiver's trailing trivia (a line break) kept after it.
+            var operatorAnnotation = new SyntaxAnnotation();
+            var asEnumerableAnnotation = new SyntaxAnnotation();
+            var outerAnnotation = new SyntaxAnnotation();
+            var scopeAnnotation = new SyntaxAnnotation();
+            var typedAnnotation = new SyntaxAnnotation();
+            var aggregateAnnotation = new SyntaxAnnotation();
+            var tokenAnnotation = new SyntaxAnnotation();
+            var removedAnnotation = new SyntaxAnnotation();
+            var annotations = new (SyntaxNode Node, SyntaxAnnotation Annotation)[]
+                {
+                    (scope, scopeAnnotation), (typed, typedAnnotation), (outer, outerAnnotation), (invocation, operatorAnnotation)
+                }
+                .Concat(selectorAggregates.Select(a => (Node: (SyntaxNode)a, Annotation: aggregateAnnotation)))
+                .Concat(tokens.Select(t => (Node: (SyntaxNode)t, Annotation: tokenAnnotation)))
+                .Concat(asAsyncEnumerables.Select(a => (Node: (SyntaxNode)a, Annotation: removedAnnotation)))
+                .ToList();
+            var marked = root.ReplaceNodes(annotations.Select(p => p.Node).Distinct(), (original, rewritten) => rewritten.WithAdditionalAnnotations(
+                annotations.Where(p => p.Node == original).Select(p => p.Annotation)));
 
-        var newOperator = fixedRoot.GetAnnotatedNodes(operatorAnnotation).Single();
-        var newOuter = fixedRoot.GetAnnotatedNodes(outerAnnotation).Single();
-        var newScope = fixedRoot.GetAnnotatedNodes(scopeAnnotation).Single();
-        if (!IsEnumerable(newModel.GetSymbolInfo(newOperator, cancellationToken).Symbol)
-            || !IsEnumerable(newModel.GetSymbolInfo(fixedRoot.GetAnnotatedNodes(asEnumerableAnnotation).Single(), cancellationToken).Symbol)
-            || oldType != null && newModel.GetTypeInfo(newOuter, cancellationToken).Type?.ToDisplayString() != oldType.ToDisplayString()
-            || newModel.GetDiagnostics(newScope.Span, cancellationToken).Count(d => d.Severity == DiagnosticSeverity.Error) > oldErrors)
-        {
-            return null;
-        }
+            // ContainsAsync(item, token) -> ContainsAsync(item, cancellationToken: token).
+            marked = marked.ReplaceNodes(marked.GetAnnotatedNodes(tokenAnnotation), (_, token) => ((ArgumentSyntax)token)
+                .WithNameColon(SyntaxFactory.NameColon("cancellationToken").WithTrailingTrivia(SyntaxFactory.Space)));
 
-        // Nothing after it a query again (AsQueryable() over the client's objects: EnumerableQuery, which EF Core's operators refuse).
-        for (var step = newOperator; step != newOuter.Parent && step != null; step = step.Parent)
-        {
-            if (step is InvocationExpressionSyntax && IsQueryable(newModel.GetTypeInfo(step, cancellationToken).Type))
+            // q.SumAsync(a => a.Amount, token) -> q.Select(a => a.Amount).SumAsync(token).
+            marked = marked.ReplaceNodes(marked.GetAnnotatedNodes(aggregateAnnotation), (_, rewritten) =>
+            {
+                var aggregate = (InvocationExpressionSyntax)rewritten;
+                var aggregateAccess = (MemberAccessExpressionSyntax)aggregate.Expression;
+                var arguments = aggregate.ArgumentList.Arguments;
+                var select = SyntaxFactory.InvocationExpression(
+                    aggregateAccess.WithName(SyntaxFactory.IdentifierName("Select")),
+                    SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(arguments[0])));
+                return aggregate.WithExpression(aggregateAccess.WithExpression(select))
+                    .WithArgumentList(aggregate.ArgumentList.WithArguments(SyntaxFactory.SeparatedList(arguments.Skip(1))));
+            });
+
+            // q.Where(...).AsAsyncEnumerable() -> q.AsAsyncEnumerable().Where(...), the call's other annotations (the chain's end) kept.
+            marked = marked.ReplaceNodes(marked.GetAnnotatedNodes(removedAnnotation), (_, rewritten) =>
+                ((MemberAccessExpressionSyntax)((InvocationExpressionSyntax)rewritten).Expression).Expression
+                .WithTriviaFrom(rewritten)
+                .WithAdditionalAnnotations(new[] { outerAnnotation, typedAnnotation }.Where(rewritten.HasAnnotation)));
+
+            var markedInvocation = (InvocationExpressionSyntax)marked.GetAnnotatedNodes(operatorAnnotation).Single();
+            var receiver = ((MemberAccessExpressionSyntax)markedInvocation.Expression).Expression;
+            var asEnumerable = SyntaxFactory.InvocationExpression(
+                    SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, receiver.WithoutTrailingTrivia(),
+                        SyntaxFactory.IdentifierName(async ? "AsAsyncEnumerable" : "AsEnumerable")))
+                .WithTrailingTrivia(receiver.GetTrailingTrivia())
+                .WithAdditionalAnnotations(asEnumerableAnnotation);
+            var newDocument = document.WithSyntaxRoot(marked.ReplaceNode(receiver, asEnumerable));
+
+            if (await newDocument.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false) is not { } newModel
+                || await newDocument.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false) is not { } fixedRoot)
             {
                 return null;
             }
-        }
 
-        return newDocument;
+            var newOperator = fixedRoot.GetAnnotatedNodes(operatorAnnotation).Single();
+            var newOuter = fixedRoot.GetAnnotatedNodes(outerAnnotation).Single();
+            var newScope = fixedRoot.GetAnnotatedNodes(scopeAnnotation).Single();
+            var newAsEnumerable = newModel.GetSymbolInfo(fixedRoot.GetAnnotatedNodes(asEnumerableAnnotation).Single(), cancellationToken).Symbol;
+            if (!(async ? IsAsyncEnumerable(newModel.GetSymbolInfo(newOperator, cancellationToken).Symbol) : IsEnumerable(newModel.GetSymbolInfo(newOperator, cancellationToken).Symbol))
+                || !(async ? IsEntityFrameworkAsAsyncEnumerable(newAsEnumerable) : IsEnumerable(newAsEnumerable))
+                || oldType != null && newModel.GetTypeInfo(fixedRoot.GetAnnotatedNodes(typedAnnotation).Single(), cancellationToken).Type?.ToDisplayString() != oldType.ToDisplayString()
+                || newModel.GetDiagnostics(newScope.Span, cancellationToken).Count(d => d.Severity == DiagnosticSeverity.Error) > oldErrors)
+            {
+                return null;
+            }
+
+            // Nothing after it a query again (AsQueryable() over the client's objects: EnumerableQuery, which EF Core's operators refuse).
+            for (var step = newOperator; step != newOuter.Parent && step != null; step = step.Parent)
+            {
+                if (step is InvocationExpressionSyntax && IsQueryable(newModel.GetTypeInfo(step, cancellationToken).Type))
+                {
+                    return null;
+                }
+            }
+
+            return newDocument;
+        }
     }
 
     /// <summary>Whether an argument means the same evaluated on the client: a lambda (or a value that isn't code) whose reads are.</summary>
@@ -231,6 +315,14 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
     // System.Linq.Enumerable's (LINQ to objects).
     private static bool IsEnumerable(ISymbol? symbol)
         => symbol is IMethodSymbol { ContainingType: { Name: "Enumerable" } type } && InNamespace(type, "System", "Linq");
+
+    // System.Linq.AsyncEnumerable's (LINQ to objects over IAsyncEnumerable: the BCL's from .NET 10, or System.Linq.Async's).
+    private static bool IsAsyncEnumerable(ISymbol? symbol)
+        => symbol is IMethodSymbol { ContainingType: { Name: "AsyncEnumerable" } type } && InNamespace(type, "System", "Linq");
+
+    // EF Core's AsAsyncEnumerable() (EntityFrameworkQueryableExtensions', or DbSet's own), which runs the query.
+    private static bool IsEntityFrameworkAsAsyncEnumerable(ISymbol? symbol)
+        => symbol is IMethodSymbol { Name: "AsAsyncEnumerable", ContainingType: { } type } && InNamespace(type, "Microsoft", "EntityFrameworkCore");
 
     private static bool IsQueryable(ITypeSymbol? type)
         => type != null && (type is INamedTypeSymbol { Name: "IQueryable" } && InNamespace(type, "System", "Linq")
