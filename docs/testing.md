@@ -2,7 +2,7 @@
 
 ## Testing without an org
 
-`Sussman.EntityFrameworkCore.Salesforce.Testing` gives tests an in-memory org: the context runs the same LINQ queries and saves against its records, with Salesforce's semantics (case-insensitive text, null rules, nulls sorted first ascending and last descending, as the provider sends orderings, Ids such as `001...`, `CreatedDate`/`LastModifiedDate`, all-or-nothing requests, `If-Unmodified-Since` concurrency checks):
+`Sussman.EntityFrameworkCore.Salesforce.Testing` gives tests an in-memory org: the context runs the same LINQ queries and saves against its records, with Salesforce's semantics (case-insensitive text, null rules, nulls sorted first ascending and last descending, as the provider sends orderings, picklists mapped to enums sorted in the enum's order, as Salesforce sorts a picklist in its values' order (a `string` picklist sorts as text), Ids such as `001...`, `CreatedDate`/`LastModifiedDate`, all-or-nothing requests, `If-Unmodified-Since` concurrency checks):
 
 ```csharp
 var org = new InMemorySalesforceOrg();

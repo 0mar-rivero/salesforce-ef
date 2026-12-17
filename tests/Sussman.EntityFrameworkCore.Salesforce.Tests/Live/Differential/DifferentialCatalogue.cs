@@ -15,8 +15,9 @@ public static class DifferentialCatalogue
                                      + "differently); the provider sends text comparisons and orderings as written and documents them as "
                                      + "ignoring case (docs/querying.md), which LINQ approximates with OrdinalIgnoreCase.";
 
-    private const string PicklistOrder = "Salesforce sorts a picklist by the order of its values in the field's definition, not "
-                                         + "alphabetically; the provider sends the ordering as written (docs/querying.md, ROADMAP.md).";
+    private const string PicklistOrder = "Salesforce sorts a picklist by the order of its values in the field's definition (Industry's "
+                                         + "Other is last), not alphabetically; mapped to a string, the model doesn't know that order, so "
+                                         + "LINQ sorts it as text (docs/querying.md). An enum declared in the field's order sorts as the org does.";
 
     public static IReadOnlyList<DiffCase> All { get; } = Build().ToList();
 
@@ -64,7 +65,8 @@ public static class DifferentialCatalogue
         yield return new("Opportunities: CloseDate == 2030-01-15", s => s.Opportunities.Where(o => o.CloseDate == close).Select(o => o.Name));
         yield return new("Opportunities: IsPrivate && Amount > 0", s => s.Opportunities.Where(o => o.IsPrivate && o.Amount > 0).Select(o => o.Name));
         yield return new("Opportunities: Probability >= 50", s => s.Opportunities.Where(o => o.Probability >= 50).Select(o => o.Name));
-        yield return new("Opportunities: StageName == \"closed won\"", s => s.Opportunities.Where(o => o.StageName == "closed won").Select(o => o.Name));
+        yield return new("Opportunities: StageName == ClosedWon (enum picklist)", s => s.Opportunities.Where(o => o.StageName == DiffStage.ClosedWon).Select(o => o.Name));
+        yield return new("Opportunities: StageName in [Prospecting, Closed Lost]", s => s.Opportunities.Where(o => new[] { DiffStage.Prospecting, DiffStage.ClosedLost }.Contains(o.StageName)).Select(o => o.Name));
 
         // Parents' fields, missing parents.
         yield return new("Contacts: Account.Industry == \"Technology\"", s => s.Contacts.Where(c => c.Account!.Industry == "Technology").Select(c => c.LastName));
@@ -135,10 +137,18 @@ public static class DifferentialCatalogue
         yield return new("Accounts: OrderByDescending Site, Name", s => s.Accounts.OrderByDescending(a => a.Site).ThenBy(a => a.Name).Select(a => a.Site)) { Ordered = true, KnownDifference = Collation };
         yield return new("Contacts: OrderBy FirstName, LastName (accents)", s => s.Contacts.OrderBy(c => c.FirstName).ThenBy(c => c.LastName).Select(c => c.FirstName)) { Ordered = true, KnownDifference = Collation };
         // Industry's standard values are defined in alphabetical order (but Other, last), so these sort as LINQ does.
-        yield return new("Accounts: OrderBy Industry (picklist), Name", s => s.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name).Select(a => new { a.Name, a.Industry })) { Ordered = true };
-        yield return new("Opportunities: OrderBy StageName (picklist), Name", s => s.Opportunities.OrderBy(o => o.StageName).ThenBy(o => o.Name).Select(o => new { o.Name, o.StageName }))
+        yield return new("Accounts: OrderBy Industry (string picklist), Name", s => s.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name).Select(a => new { a.Name, a.Industry }))
         {
             Ordered = true, KnownDifference = PicklistOrder
+        };
+        // An enum picklist declared in the field's order: LINQ sorts it as Salesforce does.
+        yield return new("Opportunities: OrderBy StageName (enum picklist), Name", s => s.Opportunities.OrderBy(o => o.StageName).ThenBy(o => o.Name).Select(o => new { o.Name, o.StageName }))
+        {
+            Ordered = true
+        };
+        yield return new("Opportunities: OrderByDescending StageName, Name", s => s.Opportunities.OrderByDescending(o => o.StageName).ThenBy(o => o.Name).Select(o => o.Name))
+        {
+            Ordered = true
         };
 
         // Paging and single rows.
@@ -197,8 +207,10 @@ public static class DifferentialCatalogue
         yield return new("Opportunities: GroupBy StageName HAVING !(Max(Amount) > 0)", s => s.Opportunities.GroupBy(o => o.StageName).Where(g => !(g.Max(o => o.Amount) > 0)).Select(g => g.Key));
         yield return new("Opportunities: GroupBy StageName OrderBy Key", s => s.Opportunities.GroupBy(o => o.StageName).OrderBy(g => g.Key).Select(g => new { g.Key, Count = g.Count() }))
         {
-            Ordered = true, KnownDifference = PicklistOrder
+            Ordered = true
         };
+        yield return new("Opportunities: GroupBy StageName OrderByDescending Key Take 3 (client groups)",
+            s => s.Opportunities.GroupBy(o => o.StageName).OrderByDescending(g => g.Key).Take(3).Select(g => g.Key)) { Ordered = true };
         yield return new("Opportunities: GroupBy StageName OrderByDescending Max(Quantity), Key",
             s => s.Opportunities.GroupBy(o => o.StageName).OrderByDescending(g => g.Max(o => o.Quantity)).ThenBy(g => g.Key).Select(g => g.Key)) { Ordered = true };
         yield return new("Opportunities: GroupBy StageName OrderBy Sum(Amount), Key (negative sums)",
@@ -217,11 +229,11 @@ public static class DifferentialCatalogue
             Expected = s => s.Contacts.AsEnumerable().GroupBy(c => c.Birthdate?.Year).Select(g => new { Year = g.Key, Count = g.Count() })
         };
         yield return new("Opportunities: GroupBy Count", s => s.Opportunities.GroupBy(o => o.StageName).Count());
-        yield return new("Opportunities: Rollup StageName", s => s.Opportunities.GroupBy(o => EF.Functions.Rollup(o.StageName))
+        yield return new("Opportunities: Rollup StageName", s => s.Opportunities.GroupBy(o => EF.Functions.Rollup((DiffStage?)o.StageName))
             .Select(g => new { g.Key, Subtotal = EF.Functions.Grouping(g.Key), Count = g.Count(), Sum = g.Sum(o => o.Amount) }))
         {
-            Expected = s => s.Opportunities.AsEnumerable().GroupBy(o => o.StageName).Select(g => new { Key = (string?)g.Key, Subtotal = false, Count = g.Count(), Sum = g.Sum(o => o.Amount) })
-                .Append(new { Key = (string?)null, Subtotal = true, Count = s.Opportunities.Count(), Sum = s.Opportunities.Sum(o => o.Amount) })
+            Expected = s => s.Opportunities.AsEnumerable().GroupBy(o => o.StageName).Select(g => new { Key = (DiffStage?)g.Key, Subtotal = false, Count = g.Count(), Sum = g.Sum(o => o.Amount) })
+                .Append(new { Key = (DiffStage?)null, Subtotal = true, Count = s.Opportunities.Count(), Sum = s.Opportunities.Sum(o => o.Amount) })
         };
 
         // Groups returned or composed further, on the client (#118).

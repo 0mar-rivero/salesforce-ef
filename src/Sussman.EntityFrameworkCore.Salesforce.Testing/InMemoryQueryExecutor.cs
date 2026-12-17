@@ -175,8 +175,14 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
             {
                 // As the provider sends orderings: nulls first ascending (Salesforce's default), and last descending (sent
                 // with NULLS LAST for values that can be null; Salesforce's default puts them first, checked in an org).
-                var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : -1 : b == null ? 1 : CompareValues(a, b));
-                object? Key((Record? Row, List<Record>? Group) r) => Value(ordering.Field, soql, r.Row, r.Group);
+                // A picklist mapped to an enum sorts in the enum's order, as Salesforce sorts a picklist in its values'
+                // order (checked in an org); one mapped to a string, whose order the model doesn't know, sorts as text.
+                var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : -1 : b == null ? 1 : CompareOrderValues(a, b));
+                var picklist = ordering.Field is { Function: null, IsAggregate: false } field ? SalesforcePicklist.OrderedEnumType(field.Property) : null;
+                object? Key((Record? Row, List<Record>? Group) r)
+                    => Value(ordering.Field, soql, r.Row, r.Group) is var value && picklist != null && value is string text
+                        ? SalesforcePicklist.TryFromValue(picklist, text) ?? value
+                        : value;
                 ordered = ordered == null
                     ? ordering.IsAscending ? rows.OrderBy(Key, comparer) : rows.OrderByDescending(Key, comparer)
                     : ordering.IsAscending ? ordered.ThenBy(Key, comparer) : ordered.ThenByDescending(Key, comparer);
@@ -739,6 +745,16 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
             return string.Compare(Convert.ToString(Format(left), CultureInfo.InvariantCulture), Convert.ToString(Format(right), CultureInfo.InvariantCulture),
                 StringComparison.OrdinalIgnoreCase);
         }
+
+        // An ordering's values: an enum picklist's members in the enum's order, before values that match no member.
+        private static int CompareOrderValues(object left, object right)
+            => (left, right) switch
+            {
+                (Enum l, Enum r) => Comparer<object>.Default.Compare(l, r),
+                (Enum, _) => -1,
+                (_, Enum) => 1,
+                _ => CompareValues(left, right)
+            };
 
         private static bool IsNumber(object value)
             => value is byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal;

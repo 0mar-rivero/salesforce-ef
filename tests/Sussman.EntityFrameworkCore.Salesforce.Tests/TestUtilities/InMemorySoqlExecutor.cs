@@ -306,7 +306,7 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
                 // As the provider sends orderings: nulls first ascending (Salesforce's default), and last descending (sent
                 // with NULLS LAST for values that can be null; Salesforce's default puts them first, checked in an org).
                 var comparer = Comparer<object?>.Create((a, b) =>
-                    a == null ? b == null ? 0 : -1 : b == null ? 1 : CompareValues(a, b));
+                    a == null ? b == null ? 0 : -1 : b == null ? 1 : a is Enum && b is Enum ? Comparer<object>.Default.Compare(a, b) : CompareValues(a, b)); // an enum picklist: the enum's order, as Salesforce sorts picklists
                 Func<T, object?> key = r => Value(ordering.Field, row(r), group(r));
 
                 ordered = ordered == null
