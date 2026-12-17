@@ -354,6 +354,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 ".IsConcurrencyToken()" => "[ConcurrencyCheck]",
                 ".ValueGeneratedOnAddOrUpdate()" => "[DatabaseGenerated(DatabaseGeneratedOption.Computed)]",
                 ".IsSalesforceExternalId()" => "[SalesforceExternalId]",
+                ".IsSalesforcePicklist()" => "[SalesforcePicklist]",
                 _ => null
             };
 
@@ -963,7 +964,8 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                     configuration.Add($".HasSalesforceFieldName({CSharpNames.StringLiteral(field.Name)})");
                 }
 
-                // State and country picklists (StateCode, CountryCode): their text ranges are refused.
+                // State and country picklists (StateCode, CountryCode): their text ranges are refused. Fluent also with data
+                // annotations, as the rest of a compound's configuration: the address type is shared by all of them.
                 if (field.Type == "picklist")
                 {
                     configuration.Add(".IsSalesforcePicklist()");

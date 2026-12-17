@@ -14,7 +14,7 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
     {
         var conventionSet = base.CreateConventionSet();
 
-        // [SalesforceObject], [SalesforceField], [SalesforceExternalId].
+        // [SalesforceObject], [SalesforceField], [SalesforceExternalId], [SalesforcePicklist].
         conventionSet.EntityTypeAddedConventions.Add(new SalesforceObjectAttributeConvention(Dependencies));
         var fieldAttributes = new SalesforceFieldAttributeConvention(Dependencies);
         conventionSet.PropertyAddedConventions.Add(fieldAttributes);
@@ -22,6 +22,9 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
         var externalIdAttributes = new SalesforceExternalIdAttributeConvention(Dependencies);
         conventionSet.PropertyAddedConventions.Add(externalIdAttributes);
         conventionSet.PropertyFieldChangedConventions.Add(externalIdAttributes);
+        var picklistAttributes = new SalesforcePicklistAttributeConvention(Dependencies);
+        conventionSet.PropertyAddedConventions.Add(picklistAttributes);
+        conventionSet.PropertyFieldChangedConventions.Add(picklistAttributes);
 
         conventionSet.ModelFinalizingConventions.Add(new SalesforceIdConvention());
         conventionSet.ModelFinalizingConventions.Add(new SalesforceSystemFieldConvention());
@@ -60,6 +63,15 @@ public class SalesforceExternalIdAttributeConvention(ProviderConventionSetBuilde
     protected override void ProcessPropertyAdded(
         IConventionPropertyBuilder propertyBuilder, SalesforceExternalIdAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
         => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.ExternalId, true, fromDataAnnotation: true);
+}
+
+/// <summary>Marks properties (and complex types' members) with <see cref="SalesforcePicklistAttribute"/> as picklists.</summary>
+public class SalesforcePicklistAttributeConvention(ProviderConventionSetBuilderDependencies dependencies)
+    : PropertyAttributeConventionBase<SalesforcePicklistAttribute>(dependencies)
+{
+    protected override void ProcessPropertyAdded(
+        IConventionPropertyBuilder propertyBuilder, SalesforcePicklistAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
+        => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.Picklist, true, fromDataAnnotation: true);
 }
 
 /// <summary>
