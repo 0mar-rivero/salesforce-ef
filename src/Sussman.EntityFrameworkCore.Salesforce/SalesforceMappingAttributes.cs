@@ -46,6 +46,30 @@ public sealed class SalesforceGroupableAttribute(bool groupable = true) : Attrib
 }
 
 /// <summary>
+/// With <c>false</c>, marks a property (or a complex type's member) as mapped to a field Salesforce can't filter on (a long
+/// text area, some computed fields), so that queries with a condition on it are refused up front: the attribute form of
+/// <c>IsSalesforceFilterable</c>, e.g. <c>[SalesforceFilterable(false)]</c>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
+public sealed class SalesforceFilterableAttribute(bool filterable = true) : Attribute
+{
+    /// <summary>Whether SOQL can filter on the field.</summary>
+    public bool Filterable { get; } = filterable;
+}
+
+/// <summary>
+/// With <c>false</c>, marks a property (or a complex type's member) as mapped to a field Salesforce can't sort by (most long
+/// text areas, some computed fields), so that orderings by it are refused up front: the attribute form of
+/// <c>IsSalesforceSortable</c>, e.g. <c>[SalesforceSortable(false)]</c>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
+public sealed class SalesforceSortableAttribute(bool sortable = true) : Attribute
+{
+    /// <summary>Whether SOQL can sort by the field.</summary>
+    public bool Sortable { get; } = sortable;
+}
+
+/// <summary>
 /// Marks a <c>string</c> property as mapped to a lookup field, whose values are record Ids (with <c>false</c>, to a text
 /// field though its name ends in <c>Id</c>): the attribute form of <c>IsSalesforceReference</c>.
 /// </summary>

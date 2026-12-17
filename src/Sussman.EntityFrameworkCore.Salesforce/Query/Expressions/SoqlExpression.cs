@@ -21,6 +21,12 @@ public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Pro
     /// <summary>A SOQL function applied to the field, e.g. <c>CALENDAR_YEAR</c> or <c>SUM</c>.</summary>
     public string? Function { get; init; }
 
+    /// <summary>
+    /// For a function of a mapped field (<c>CALENDAR_YEAR(CreatedDate)</c>, <c>SUM(Amount)</c>, whose <see cref="Property"/>
+    /// is null): the field's property, for what Salesforce can do with the field (filter on it, sort by it).
+    /// </summary>
+    public IProperty? FunctionOf { get; init; }
+
     /// <summary>Whether <see cref="Function"/> is an aggregate (only valid in SELECT, HAVING and ORDER BY of grouped queries).</summary>
     public bool IsAggregate { get; init; }
 

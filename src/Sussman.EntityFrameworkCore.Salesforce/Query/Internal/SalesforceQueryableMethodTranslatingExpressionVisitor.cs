@@ -254,6 +254,14 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return null;
         }
 
+        // Long text areas, some computed fields: refused by Salesforce (IsSalesforceFilterable(false)). A Where of a final
+        // GroupBy's groups on such a key stays on the client (FilterRowsByKey).
+        if (SoqlFieldCapabilities.FindNotFilterable(translated) is { } notFilterable)
+        {
+            AddTranslationErrorDetails(SoqlFieldCapabilities.NotFilterableMessage(notFilterable, soql.GroupBy.Count > 0 ? "HAVING" : "WHERE"));
+            return null;
+        }
+
         if (SemiJoinProblem(soql.Predicate is { } existing && soql.GroupBy.Count == 0 ? new SoqlBinary("AND", existing, translated) : translated) is { } problem)
         {
             AddTranslationErrorDetails(problem);
@@ -350,6 +358,13 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (field?.ProviderClrType == typeof(byte[]))
         {
             AddTranslationErrorDetails($"SOQL can't order by the binary field '{field.Name}'.");
+            return null;
+        }
+
+        // Long text areas, some computed fields: refused by Salesforce (IsSalesforceSortable(false)).
+        if (field != null && SoqlFieldCapabilities.NotSortable(field) is { } notSortable)
+        {
+            AddTranslationErrorDetails(notSortable);
             return null;
         }
 
@@ -673,6 +688,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                     Function = "convertCurrency",
                     Alias = "cc" + Soql.Projection.Count(f => f.Function == "convertCurrency"),
                     Property = null,
+                    FunctionOf = currencyField.Property,
                     ProviderClrType = typeof(decimal),
                     IsOptional = true
                 };
@@ -1870,6 +1886,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 IsAggregate = true,
                 Alias = "a" + Items.Count,
                 Property = null,
+                FunctionOf = field.Property,
                 IsOptional = true
             };
 
@@ -1919,6 +1936,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 IsAggregate = true,
                 Alias = "a" + Items.Count,
                 Property = null,
+                FunctionOf = field.Property,
                 IsOptional = true,
                 ProviderClrType = typeof(int)
             });
@@ -2112,6 +2130,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             IsAggregate = true,
             Alias = "a0",
             Property = null,
+            FunctionOf = field.Property,
             IsOptional = true,
             ProviderClrType = function is "SUM" or "AVG" ? Unwrap(resultType) : Unwrap(field.ProviderClrType)
         };

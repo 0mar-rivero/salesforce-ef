@@ -1,4 +1,8 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Testing;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
@@ -270,6 +274,30 @@ public class InMemoryOrgTests
     }
 
     [Fact]
+    public async Task Conditions_and_orderings_on_fields_Salesforce_can_t_filter_or_sort_are_rejected_as_Salesforce_rejects_them()
+    {
+        _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = "x", ["Description"] = "notes" });
+        await using var context = CreateContext();
+
+        // The provider refuses them before they reach the org; the org rejects them too, whatever the data, with
+        // Salesforce's error, as for any query that reaches it otherwise.
+        Assert.Contains("can't filter on the field 'Description'",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => context.Leads.Where(l => l.Description != null).ToListAsync())).Message);
+
+        var lead = context.Model.FindEntityType(typeof(Lead))!;
+        var description = lead.FindProperty(nameof(Lead.Description))!;
+        var field = SoqlExpression.CreateField(description);
+        var executor = context.GetService<ISalesforceQueryExecutor>();
+        var filtered = new SoqlExpression(lead).WithPredicate(new SoqlBinary("!=", field, new SoqlValue(Expression.Constant(null, typeof(string)), description)));
+        var ordered = new SoqlExpression(lead).WithOrderings([new SoqlOrdering(field, true)]);
+
+        Assert.Equal("field 'Description' can not be filtered in a query call",
+            (await Assert.ThrowsAsync<NotSupportedException>(() => executor.ExecuteAsync(new SoqlBatch(filtered.ToString(), filtered), new Dictionary<string, object?>(), default))).Message);
+        Assert.Equal("field 'Description' can not be sorted in a query call",
+            (await Assert.ThrowsAsync<NotSupportedException>(() => executor.ExecuteAsync(new SoqlBatch(ordered.ToString(), ordered), new Dictionary<string, object?>(), default))).Message);
+    }
+
+    [Fact]
     public async Task What_the_org_doesn_t_model_fails_clearly()
     {
         await using var context = CreateContext();
@@ -299,6 +327,7 @@ public class InMemoryOrgTests
             modelBuilder.Entity<Opportunity>().Property(o => o.Stage).HasSalesforceFieldName("StageName");
             modelBuilder.Entity<Lead>().Property(l => l.Status).HasConversion<string>();
             modelBuilder.Entity<Lead>().Property(l => l.Rating).HasSalesforceFieldName("Rating__c").IsSalesforcePicklist(false);
+            modelBuilder.Entity<Lead>().Property(l => l.Description).IsSalesforceFilterable(false).IsSalesforceSortable(false);
         }
     }
 
@@ -339,6 +368,7 @@ public class InMemoryOrgTests
         public string? LastName { get; set; }
         public LeadStatus? Status { get; set; }
         public LeadRating? Rating { get; set; }
+        public string? Description { get; set; }
     }
 
     private enum LeadRating

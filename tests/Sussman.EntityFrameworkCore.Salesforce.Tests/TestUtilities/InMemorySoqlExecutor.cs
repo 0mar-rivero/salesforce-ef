@@ -38,6 +38,12 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
             throw new NotSupportedException("FromSoql queries can't be evaluated in memory.");
         }
 
+        // As Salesforce rejects them: conditions and orderings on fields marked as not filterable or sortable.
+        if (SoqlFieldCapabilities.SalesforceError(soql) is { } error)
+        {
+            throw new NotSupportedException(error);
+        }
+
         var records = new Evaluator(this, parameterValues, soql.EntityType.Model).Run(soql, Rows(soql.EntityType), out var count);
         return Task.FromResult(new SalesforceQueryResult(count, true, null, records));
     }

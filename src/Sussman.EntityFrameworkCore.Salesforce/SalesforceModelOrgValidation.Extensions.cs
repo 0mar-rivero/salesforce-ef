@@ -209,6 +209,39 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 + $"group by '{field.Name}', so the GroupBy and Distinct of it are refused needlessly. Remove the marker."));
         }
 
+        // Long text areas, some computed fields (Opportunity.HasOpenActivity): their conditions and orderings fail in
+        // Salesforce, in a child subquery only once there are parent records.
+        var notFilterable = !field.Filterable && property.IsSalesforceFilterable();
+        var notSortable = !field.Sortable && property.IsSalesforceSortable();
+        if (notFilterable || notSortable)
+        {
+            var (cant, flag, queries, error, markers) = (notFilterable, notSortable) switch
+            {
+                (true, true) => ("filter on or sort by", "filterable or sortable", "a Where or an OrderBy", "can not be filtered\" / \"can not be sorted",
+                    "IsSalesforceFilterable(false) and IsSalesforceSortable(false) (or [SalesforceFilterable(false), SalesforceSortable(false)])"),
+                (true, false) => ("filter on", "filterable", "a Where", "can not be filtered", "IsSalesforceFilterable(false) (or [SalesforceFilterable(false)])"),
+                _ => ("sort by", "sortable", "an OrderBy", "can not be sorted", "IsSalesforceSortable(false) (or [SalesforceSortable(false)])")
+            };
+            issues.Add(Warning(entityType, MemberPath(property),
+                $"Salesforce can't {cant} '{field.Name}' (not {flag} in the describe), so {queries} on it fails in Salesforce (\"{error} in a "
+                + $"query call\"; in a child subquery only once there are parent records). Mark it with {markers}, so that the provider (and the "
+                + "in-memory org) refuses such queries up front, saying what to write instead."));
+        }
+
+        if (field.Filterable && !property.IsSalesforceFilterable())
+        {
+            issues.Add(Warning(entityType, MemberPath(property),
+                $"The property is marked as not filterable (IsSalesforceFilterable(false) or [SalesforceFilterable(false)]), but Salesforce can "
+                + $"filter on '{field.Name}', so the conditions on it are refused needlessly. Remove the marker."));
+        }
+
+        if (field.Sortable && !property.IsSalesforceSortable())
+        {
+            issues.Add(Warning(entityType, MemberPath(property),
+                $"The property is marked as not sortable (IsSalesforceSortable(false) or [SalesforceSortable(false)]), but Salesforce can "
+                + $"sort by '{field.Name}', so the orderings by it are refused needlessly. Remove the marker."));
+        }
+
         // Lookups' values are compared as Ids on the client, and text ignoring case (CompareTextOnClient): a string the model
         // takes for the other kind (IsSalesforceReference: unmarked, by its name) is compared differently from Salesforce.
         var isReferenceField = field.Type is "reference" or "id";

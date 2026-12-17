@@ -51,6 +51,9 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             (SoqlExpression)shapedQueryExpression.QueryExpression, shapedQueryExpression.ShaperExpression);
         (soql, shaper) = Prune(soql, shaper);
         (soql, shaper) = MergeChildSubqueries(soql, shaper, SalesforceOptionsExtension.ClientTextComparisonOf(QueryCompilationContext.ContextOptions));
+        // Conditions and orderings Salesforce rejects (IsSalesforceFilterable/IsSalesforceSortable(false)), however they got
+        // into the final query: refused before anything is sent.
+        SoqlFieldCapabilities.Check(soql);
         var shaperLambda = CompileShaper(soql, shaper);
 
         var standAloneStateManager = QueryCompilationContext.QueryTrackingBehavior

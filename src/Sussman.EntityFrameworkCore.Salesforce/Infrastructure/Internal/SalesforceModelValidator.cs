@@ -172,6 +172,16 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
             attributes.Add("[SalesforceGroupable]");
         }
 
+        if (Attribute.IsDefined(member, typeof(SalesforceFilterableAttribute)))
+        {
+            attributes.Add("[SalesforceFilterable]");
+        }
+
+        if (Attribute.IsDefined(member, typeof(SalesforceSortableAttribute)))
+        {
+            attributes.Add("[SalesforceSortable]");
+        }
+
         if (Attribute.IsDefined(member, typeof(SalesforceReferenceAttribute)))
         {
             attributes.Add("[SalesforceReference]");

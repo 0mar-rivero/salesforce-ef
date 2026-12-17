@@ -80,7 +80,9 @@ public static class DifferentialData
 
         await Create("Account", AccountRows.Select(a => (a.Key, new Dictionary<string, object?>
         {
-            ["Name"] = marker + a.Key, ["Site"] = a.Site, ["Industry"] = a.Industry, ["NumberOfEmployees"] = a.Employees, ["AnnualRevenue"] = a.Revenue
+            ["Name"] = marker + a.Key, ["Site"] = a.Site, ["Industry"] = a.Industry, ["NumberOfEmployees"] = a.Employees, ["AnnualRevenue"] = a.Revenue,
+            // A long text area, which Salesforce can't filter on or sort by.
+            ["Description"] = a.Key switch { "a01" => "Key account, renewal due", "a03" => "ábaco notes", "a06" => "O'Brien & Co. (legal)", _ => null }
         })).ToList());
 
         (string, Dictionary<string, object?>) Contact((string Key, string? First, string? Title, string? Department, string? Birthdate, string? Account, string? ReportsTo) c)
@@ -154,6 +156,7 @@ public class DifferentialContext(DbContextOptions options) : DbContext(options)
         {
             b.ToSalesforceObject("Account");
             b.Property(a => a.Industry).IsSalesforcePicklist();
+            b.Property(a => a.Description).IsSalesforceGroupable(false).IsSalesforceFilterable(false).IsSalesforceSortable(false);
             b.HasOne<DiffUser>().WithMany().HasForeignKey(a => a.OwnerId);
         });
         modelBuilder.Entity<DiffContact>(b =>
@@ -185,6 +188,7 @@ public class DiffAccount
     public string? Industry { get; set; }
     public int? NumberOfEmployees { get; set; }
     public decimal? AnnualRevenue { get; set; }
+    public string? Description { get; set; }
     public DateTime CreatedDate { get; set; }
     public string OwnerId { get; set; } = null!;
     public List<DiffContact> Contacts { get; set; } = [];

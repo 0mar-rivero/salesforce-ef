@@ -110,6 +110,13 @@ public class SalesforceCompiledModelTests
         Assert.False(model.FindEntityType(typeof(Account))!.FindProperty(nameof(Account.LastModifiedDate))!.IsSalesforceGroupable());
         Assert.Contains("can't group by the field 'LastModifiedDate'",
             Assert.Throws<InvalidOperationException>(() => compiled.Accounts.Select(a => a.LastModifiedDate).Distinct().ToQueryString()).Message);
+        // And [SalesforceFilterable(false)], [SalesforceSortable(false)]: its conditions and orderings are refused.
+        Assert.False(model.FindEntityType(typeof(Account))!.FindProperty(nameof(Account.Description))!.IsSalesforceFilterable());
+        Assert.False(model.FindEntityType(typeof(Account))!.FindProperty(nameof(Account.Description))!.IsSalesforceSortable());
+        Assert.Contains("can't filter on the field 'Description'",
+            Assert.Throws<InvalidOperationException>(() => compiled.Accounts.Where(a => a.Description == "x").ToQueryString()).Message);
+        Assert.Contains("can't sort by the field 'Description'",
+            Assert.Throws<InvalidOperationException>(() => compiled.Accounts.OrderBy(a => a.Description).ToQueryString()).Message);
 
         var task = await compiled.Tasks.Include(t => t.What).SingleAsync();
         Assert.Same(account, task.What.Value); // identity resolution: the record already tracked

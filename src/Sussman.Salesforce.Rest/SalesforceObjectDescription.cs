@@ -30,6 +30,13 @@ public sealed record SalesforceObjectSummary(
 /// Whether SOQL can group by the field (<c>GROUP BY</c>); date/times, numbers with decimals, currencies, percents and long
 /// text areas can't be.
 /// </param>
+/// <param name="Filterable">
+/// Whether SOQL can filter on the field (<c>WHERE</c>, <c>HAVING</c>); long text areas and some computed fields
+/// (<c>Opportunity.HasOpenActivity</c>) can't be.
+/// </param>
+/// <param name="Sortable">
+/// Whether SOQL can sort by the field (<c>ORDER BY</c>); most long text areas and some computed fields can't be.
+/// </param>
 public sealed record SalesforceFieldDescription(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("type")] string Type,
@@ -47,7 +54,9 @@ public sealed record SalesforceFieldDescription(
     [property: JsonPropertyName("restrictedPicklist")] bool RestrictedPicklist = false,
     [property: JsonPropertyName("compoundFieldName")] string? CompoundFieldName = null,
     [property: JsonPropertyName("deprecatedAndHidden")] bool DeprecatedAndHidden = false,
-    [property: JsonPropertyName("groupable")] bool Groupable = true);
+    [property: JsonPropertyName("groupable")] bool Groupable = true,
+    [property: JsonPropertyName("filterable")] bool Filterable = true,
+    [property: JsonPropertyName("sortable")] bool Sortable = true);
 
 /// <summary>A value of a picklist field.</summary>
 public sealed record SalesforcePicklistValue(

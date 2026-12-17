@@ -353,6 +353,8 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 ".IsSalesforceExternalId()" => "[SalesforceExternalId]",
                 ".IsSalesforcePicklist()" => "[SalesforcePicklist]",
                 ".IsSalesforceGroupable(false)" => "[SalesforceGroupable(false)]",
+                ".IsSalesforceFilterable(false)" => "[SalesforceFilterable(false)]",
+                ".IsSalesforceSortable(false)" => "[SalesforceSortable(false)]",
                 ".IsSalesforceReference()" => "[SalesforceReference]",
                 ".IsSalesforceReference(false)" => "[SalesforceReference(false)]",
                 _ => null
@@ -449,6 +451,17 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             if (!field.Groupable)
             {
                 yield return ".IsSalesforceGroupable(false)";
+            }
+
+            // Its conditions and orderings fail in Salesforce (long text areas, some computed fields): refused up front.
+            if (!field.Filterable)
+            {
+                yield return ".IsSalesforceFilterable(false)";
+            }
+
+            if (!field.Sortable)
+            {
+                yield return ".IsSalesforceSortable(false)";
             }
 
             // Text named as lookups are (JigsawContactId), which the provider would take for a lookup: compared as text.
@@ -969,9 +982,10 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                     : null;
                 // Numbers with decimals, which Salesforce can't group by.
                 var groupable = part.Groupable ? null : ".IsSalesforceGroupable(false)";
-                if (behavior != null || groupable != null)
+                var markers = groupable + (part.Filterable ? null : ".IsSalesforceFilterable(false)") + (part.Sortable ? null : ".IsSalesforceSortable(false)");
+                if (behavior != null || markers.Length > 0)
                 {
-                    lines.Add($"c.Property(g => g.{member}){groupable}{behavior};");
+                    lines.Add($"c.Property(g => g.{member}){markers}{behavior};");
                 }
             }
 
@@ -1015,6 +1029,16 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 if (!field.Groupable)
                 {
                     configuration.Add(".IsSalesforceGroupable(false)");
+                }
+
+                if (!field.Filterable)
+                {
+                    configuration.Add(".IsSalesforceFilterable(false)");
+                }
+
+                if (!field.Sortable)
+                {
+                    configuration.Add(".IsSalesforceSortable(false)");
                 }
 
                 if (!field.Createable && !field.Updateable)
