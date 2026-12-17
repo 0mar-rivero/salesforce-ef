@@ -40,6 +40,9 @@ public class Account
 
     public Address BillingAddress { get; set; } = new();
     public DateTime? LastModifiedDate { get; set; }
+
+    [SalesforceFilterable(false), SalesforceSortable(false)]
+    public string? Description { get; set; }
 }
 
 public class EnterpriseAccount : Account

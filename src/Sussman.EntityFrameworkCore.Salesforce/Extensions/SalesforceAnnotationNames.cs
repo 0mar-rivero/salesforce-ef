@@ -17,6 +17,8 @@ public static class SalesforceAnnotationNames
     public const string ExternalId = Prefix + "ExternalId";
     public const string Picklist = Prefix + "Picklist";
     public const string Groupable = Prefix + "Groupable";
+    public const string Filterable = Prefix + "Filterable";
+    public const string Sortable = Prefix + "Sortable";
     public const string Reference = Prefix + "Reference";
     public const string FieldPrefix = Prefix + "FieldPrefix";
     public const string CompoundField = Prefix + "CompoundField";

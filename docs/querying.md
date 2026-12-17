@@ -6,7 +6,7 @@ Supported LINQ, translated to SOQL:
 
 | LINQ | SOQL |
 | --- | --- |
-| `Where` with `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!`, bool members, null checks | `WHERE` |
+| `Where` with `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!`, bool members, null checks | `WHERE`. A condition on a field Salesforce can't filter on (marked with `IsSalesforceFilterable(false)`: long text areas such as `Description`, see [Mapping](model.md)), anywhere it would be sent (also a parent's field, children's, `HAVING`), is refused before it's sent: filter on the client after `AsEnumerable()` |
 | `StartsWith`, `EndsWith`, `Contains` on strings (also with `StringComparison.*IgnoreCase`; `Equals` too) | `LIKE` (wildcards in values are escaped); SOQL ignores case, so a case-sensitive comparison is refused |
 | `EF.Functions.Like(a.Name, "Ac%")` | `LIKE 'Ac%'`: the pattern as written (`%`, `_`, escaped with `\`) |
 | `DateTime.Now`, `UtcNow`, `Today`, `DateTimeOffset.Now`/`UtcNow` | a value, evaluated each time the query runs |
@@ -16,7 +16,7 @@ Supported LINQ, translated to SOQL:
 | `list.Contains(e.Field)` | `IN (...)`; long lists are split into several queries (see below) |
 | `e.Interests.Contains("Golf")`, `e.Interests.HasFlag(Interest.Golf)` on multi-select picklists | `INCLUDES ('Golf')`; negated: `EXCLUDES` |
 | `values.Any(v => e.Interests.Contains(v))`, `e.Interests.Contains("Golf") \|\| e.Interests.Contains("Chess")` | `INCLUDES ('Golf', 'Chess')` (any of them); negated (or `!Contains(a) && !Contains(b)`): `EXCLUDES ('Golf', 'Chess')` |
-| `OrderBy` / `ThenBy` (and descending) | `ORDER BY`, with nulls sorted as LINQ sorts them, lowest: first ascending, and last descending (`ORDER BY Title DESC NULLS LAST`, for a value that can be null: Salesforce puts nulls first in both directions by default, see below); by a constant or a variable (`OrderBy(a => 3)`), nothing: the rows stay unordered (`Last`/`ElementAt` need another order), and a `ThenBy` after it orders |
+| `OrderBy` / `ThenBy` (and descending) | `ORDER BY`, with nulls sorted as LINQ sorts them, lowest: first ascending, and last descending (`ORDER BY Title DESC NULLS LAST`, for a value that can be null: Salesforce puts nulls first in both directions by default, see below); by a constant or a variable (`OrderBy(a => 3)`), nothing: the rows stay unordered (`Last`/`ElementAt` need another order), and a `ThenBy` after it orders. By a field Salesforce can't sort by (marked with `IsSalesforceSortable(false)`: most long text areas, see [Mapping](model.md)), also of children or groups, refused before it's sent: sort on the client after `AsEnumerable()` |
 | `Take` / `Skip` | `LIMIT` / `OFFSET` |
 | `Select` of members / anonymous types | only the fields used are selected; `Where`/`OrderBy` can follow the `Select` |
 | `First`, `FirstOrDefault`, `Single`, `SingleOrDefault`, `Find` | `LIMIT 1` / `LIMIT 2` |

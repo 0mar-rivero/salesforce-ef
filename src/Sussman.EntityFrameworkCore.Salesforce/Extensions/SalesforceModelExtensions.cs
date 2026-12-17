@@ -168,6 +168,90 @@ public static class SalesforceModelExtensions
         => property.FindAnnotation(SalesforceAnnotationNames.Groupable)?.Value is not false;
 
     /// <summary>
+    /// Marks the property as mapped to a field Salesforce can't filter on (<c>filterable</c> is false in the describe): a
+    /// long text area (<c>Description</c>), some computed fields (<c>Opportunity.HasOpenActivity</c>). A condition on it in
+    /// SOQL's <c>WHERE</c> or <c>HAVING</c> fails in Salesforce ("field 'Description' can not be filtered in a query
+    /// call"; in a child subquery only when there are parent records), so the provider refuses the queries that would send
+    /// one up front: a <c>Where</c> on it (also of a parent's field, of children in <c>Any</c>, <c>Count</c> or a
+    /// projection, of groups), <c>Count</c>/<c>Any</c>/<c>First</c> with such a condition. Filter on the client after
+    /// <c>AsEnumerable()</c>; a <c>Where</c> of a final <c>GroupBy</c>'s groups on such a key is applied on the client. The
+    /// scaffolder marks the fields the org describes as not filterable, and <c>ValidateSalesforceModelAsync</c> reports
+    /// unmarked ones. <see cref="SalesforceFilterableAttribute"/> (<c>[SalesforceFilterable(false)]</c>) is the attribute
+    /// form.
+    /// </summary>
+    public static PropertyBuilder IsSalesforceFilterable(this PropertyBuilder builder, bool filterable = true)
+    {
+        builder.HasAnnotation(SalesforceAnnotationNames.Filterable, filterable);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforceFilterable(PropertyBuilder, bool)" />
+    public static PropertyBuilder<TProperty> IsSalesforceFilterable<TProperty>(this PropertyBuilder<TProperty> builder, bool filterable = true)
+        => (PropertyBuilder<TProperty>)IsSalesforceFilterable((PropertyBuilder)builder, filterable);
+
+    /// <summary>
+    /// Marks a complex type's member as mapped to a field Salesforce can't filter on. See
+    /// <see cref="IsSalesforceFilterable(PropertyBuilder, bool)"/>.
+    /// </summary>
+    public static ComplexTypePropertyBuilder IsSalesforceFilterable(this ComplexTypePropertyBuilder builder, bool filterable = true)
+    {
+        builder.HasAnnotation(SalesforceAnnotationNames.Filterable, filterable);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforceFilterable(ComplexTypePropertyBuilder, bool)" />
+    public static ComplexTypePropertyBuilder<TProperty> IsSalesforceFilterable<TProperty>(this ComplexTypePropertyBuilder<TProperty> builder, bool filterable = true)
+        => (ComplexTypePropertyBuilder<TProperty>)IsSalesforceFilterable((ComplexTypePropertyBuilder)builder, filterable);
+
+    /// <summary>
+    /// Whether SOQL can filter on the property's field: true unless it's marked with <c>IsSalesforceFilterable(false)</c>
+    /// or <c>[SalesforceFilterable(false)]</c>.
+    /// </summary>
+    public static bool IsSalesforceFilterable(this IReadOnlyProperty property)
+        => property.FindAnnotation(SalesforceAnnotationNames.Filterable)?.Value is not false;
+
+    /// <summary>
+    /// Marks the property as mapped to a field Salesforce can't sort by (<c>sortable</c> is false in the describe): most
+    /// long text areas (<c>Description</c>; <c>Case.Comments</c> sorts), some computed fields
+    /// (<c>Opportunity.HasOpenActivity</c>). SOQL's <c>ORDER BY</c> of it fails in Salesforce ("field 'Description' can not
+    /// be sorted in a query call"; in a child subquery only when there are parent records), so the provider refuses an
+    /// <c>OrderBy</c>/<c>ThenBy</c> by it up front (also of a parent's field, of children, of groups, and before
+    /// <c>Last</c>, which reverses the ordering). Sort on the client after <c>AsEnumerable()</c>. The scaffolder marks the
+    /// fields the org describes as not sortable, and <c>ValidateSalesforceModelAsync</c> reports unmarked ones.
+    /// <see cref="SalesforceSortableAttribute"/> (<c>[SalesforceSortable(false)]</c>) is the attribute form.
+    /// </summary>
+    public static PropertyBuilder IsSalesforceSortable(this PropertyBuilder builder, bool sortable = true)
+    {
+        builder.HasAnnotation(SalesforceAnnotationNames.Sortable, sortable);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforceSortable(PropertyBuilder, bool)" />
+    public static PropertyBuilder<TProperty> IsSalesforceSortable<TProperty>(this PropertyBuilder<TProperty> builder, bool sortable = true)
+        => (PropertyBuilder<TProperty>)IsSalesforceSortable((PropertyBuilder)builder, sortable);
+
+    /// <summary>
+    /// Marks a complex type's member as mapped to a field Salesforce can't sort by. See
+    /// <see cref="IsSalesforceSortable(PropertyBuilder, bool)"/>.
+    /// </summary>
+    public static ComplexTypePropertyBuilder IsSalesforceSortable(this ComplexTypePropertyBuilder builder, bool sortable = true)
+    {
+        builder.HasAnnotation(SalesforceAnnotationNames.Sortable, sortable);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforceSortable(ComplexTypePropertyBuilder, bool)" />
+    public static ComplexTypePropertyBuilder<TProperty> IsSalesforceSortable<TProperty>(this ComplexTypePropertyBuilder<TProperty> builder, bool sortable = true)
+        => (ComplexTypePropertyBuilder<TProperty>)IsSalesforceSortable((ComplexTypePropertyBuilder)builder, sortable);
+
+    /// <summary>
+    /// Whether SOQL can sort by the property's field: true unless it's marked with <c>IsSalesforceSortable(false)</c> or
+    /// <c>[SalesforceSortable(false)]</c>.
+    /// </summary>
+    public static bool IsSalesforceSortable(this IReadOnlyProperty property)
+        => property.FindAnnotation(SalesforceAnnotationNames.Sortable)?.Value is not false;
+
+    /// <summary>
     /// Marks a <c>string</c> property as mapped to a lookup field (<c>reference</c> in the describe), whose values are
     /// record Ids, e.g. a custom lookup without a relationship in the model (<c>Partner__c</c>); with <c>false</c>, as
     /// mapped to a text field though its name ends in <c>Id</c> (<c>JigsawContactId</c>). Where text is compared on the

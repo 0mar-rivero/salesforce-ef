@@ -108,6 +108,24 @@ public static class DifferentialCatalogue
             Refused = "SOQL has no UPPER: a method without a SOQL equivalent fails translation (docs/querying.md)."
         };
 
+        // A long text area: read, but neither filtered on nor sorted by in Salesforce ("can not be filtered/sorted in a query
+        // call"), so refused up front when marked (IsSalesforceFilterable/IsSalesforceSortable(false)).
+        yield return new("Accounts: Description in a projection (long text area)", s => s.Accounts.OrderBy(a => a.Name).Select(a => new { a.Name, a.Description })) { Ordered = true };
+        yield return new("Accounts: Where Description != null (long text area)", s => s.Accounts.Where(a => a.Description != null).Select(a => a.Name))
+        {
+            Refused = "Salesforce can't filter on a long text area (filterable: false in the describe): marked with IsSalesforceFilterable(false), the condition is refused before it's sent (docs/model.md)."
+        };
+        yield return new("Contacts: Where Account.Description.Contains(\"notes\") (parent's long text area)",
+            s => s.Contacts.Where(c => c.Account!.Description!.Contains("notes")).Select(c => c.LastName))
+        {
+            Refused = "Salesforce can't filter on a long text area, also a parent's: refused before it's sent (docs/model.md)."
+        };
+        yield return new("Accounts: OrderBy Description (long text area)", s => s.Accounts.OrderBy(a => a.Description).ThenBy(a => a.Name).Select(a => a.Name))
+        {
+            Ordered = true,
+            Refused = "Salesforce can't sort by a long text area (sortable: false in the describe): marked with IsSalesforceSortable(false), the ordering is refused before it's sent (docs/model.md)."
+        };
+
         // Orderings, ascending and descending, multi-key, nullable and parents' fields.
         yield return new("Contacts: OrderBy Birthdate, LastName", s => s.Contacts.OrderBy(c => c.Birthdate).ThenBy(c => c.LastName).Select(c => c.LastName)) { Ordered = true };
         yield return new("Contacts: OrderByDescending Birthdate, LastName", s => s.Contacts.OrderByDescending(c => c.Birthdate).ThenBy(c => c.LastName).Select(c => c.LastName)) { Ordered = true };

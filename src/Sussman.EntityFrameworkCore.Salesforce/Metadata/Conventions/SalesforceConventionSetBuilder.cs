@@ -15,7 +15,7 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
         var conventionSet = base.CreateConventionSet();
 
         // [SalesforceObject], [SalesforceField], [SalesforceExternalId], [SalesforcePicklist], [SalesforceGroupable],
-        // [SalesforceReference].
+        // [SalesforceFilterable], [SalesforceSortable], [SalesforceReference].
         conventionSet.EntityTypeAddedConventions.Add(new SalesforceObjectAttributeConvention(Dependencies));
         var fieldAttributes = new SalesforceFieldAttributeConvention(Dependencies);
         conventionSet.PropertyAddedConventions.Add(fieldAttributes);
@@ -29,6 +29,12 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
         var groupableAttributes = new SalesforceGroupableAttributeConvention(Dependencies);
         conventionSet.PropertyAddedConventions.Add(groupableAttributes);
         conventionSet.PropertyFieldChangedConventions.Add(groupableAttributes);
+        var filterableAttributes = new SalesforceFilterableAttributeConvention(Dependencies);
+        conventionSet.PropertyAddedConventions.Add(filterableAttributes);
+        conventionSet.PropertyFieldChangedConventions.Add(filterableAttributes);
+        var sortableAttributes = new SalesforceSortableAttributeConvention(Dependencies);
+        conventionSet.PropertyAddedConventions.Add(sortableAttributes);
+        conventionSet.PropertyFieldChangedConventions.Add(sortableAttributes);
         var referenceAttributes = new SalesforceReferenceAttributeConvention(Dependencies);
         conventionSet.PropertyAddedConventions.Add(referenceAttributes);
         conventionSet.PropertyFieldChangedConventions.Add(referenceAttributes);
@@ -88,6 +94,24 @@ public class SalesforceGroupableAttributeConvention(ProviderConventionSetBuilder
     protected override void ProcessPropertyAdded(
         IConventionPropertyBuilder propertyBuilder, SalesforceGroupableAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
         => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.Groupable, attribute.Groupable, fromDataAnnotation: true);
+}
+
+/// <summary>Marks properties (and complex types' members) with <see cref="SalesforceFilterableAttribute"/> as filterable or not.</summary>
+public class SalesforceFilterableAttributeConvention(ProviderConventionSetBuilderDependencies dependencies)
+    : PropertyAttributeConventionBase<SalesforceFilterableAttribute>(dependencies)
+{
+    protected override void ProcessPropertyAdded(
+        IConventionPropertyBuilder propertyBuilder, SalesforceFilterableAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
+        => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.Filterable, attribute.Filterable, fromDataAnnotation: true);
+}
+
+/// <summary>Marks properties (and complex types' members) with <see cref="SalesforceSortableAttribute"/> as sortable or not.</summary>
+public class SalesforceSortableAttributeConvention(ProviderConventionSetBuilderDependencies dependencies)
+    : PropertyAttributeConventionBase<SalesforceSortableAttribute>(dependencies)
+{
+    protected override void ProcessPropertyAdded(
+        IConventionPropertyBuilder propertyBuilder, SalesforceSortableAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
+        => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.Sortable, attribute.Sortable, fromDataAnnotation: true);
 }
 
 /// <summary>Marks properties with <see cref="SalesforceReferenceAttribute"/> as lookups or not.</summary>

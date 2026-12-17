@@ -28,7 +28,7 @@ public class SalesforceScaffolderTests
         new("Name", "string", Nillable: false, Label: "Account Name"),
         new("Type", "picklist", PicklistValues: [new("Customer - Direct"), new("Partner"), new("Old", Active: false)]),
         new("AnnualRevenue", "currency", Groupable: false),
-        new("Description", "textarea", Groupable: false),
+        new("Description", "textarea", Groupable: false, Filterable: false, Sortable: false),
         new("JigsawCompanyId", "string", Createable: false, Updateable: false),
         new("Regions__c", "multipicklist", PicklistValues: [new("EMEA"), new("North America"), new("Old", Active: false)]),
         new("NumberOfEmployees", "int"),
@@ -81,6 +81,8 @@ public class SalesforceScaffolderTests
         new("Name", "string", Nillable: false),
         new("Amount", "currency", Groupable: false),
         new("CloseDate", "date", Nillable: false),
+        new("HasOpenActivity", "boolean", Nillable: false, Createable: false, Updateable: false, Filterable: false, Sortable: false),
+        new("Notes__c", "textarea", Custom: true, Groupable: false, Filterable: false),
         new("AccountId", "reference", RelationshipName: "Account", ReferenceTo: ["Account"])
     ],
     [new("Tasks", "Task", "WhatId")]);
@@ -761,7 +763,7 @@ public class SalesforceScaffolderTests
 
         // As the describe says (groupable: false): numbers with decimals, currencies, long text areas, an address's latitude.
         Assert.Contains("b.Property(e => e.AnnualRevenue).IsSalesforceGroupable(false);", context);
-        Assert.Contains("b.Property(e => e.Description).IsSalesforceGroupable(false);", context);
+        Assert.Contains("b.Property(e => e.Description).IsSalesforceGroupable(false).IsSalesforceFilterable(false).IsSalesforceSortable(false);", context);
         Assert.Contains("b.Property(e => e.Amount).IsSalesforceGroupable(false);", context);
         Assert.Contains("c.Property(a => a.Latitude).IsSalesforceGroupable(false);", context);
         // CreatedDate and LastModifiedDate are marked by convention, as the system fields' other settings are.
@@ -783,6 +785,27 @@ public class SalesforceScaffolderTests
         Assert.True(account.FindProperty("OwnerId")!.IsSalesforceReference());
         Assert.False(account.FindProperty("JigsawCompanyId")!.IsSalesforceReference());
         Assert.False(account.FindComplexProperty("BillingAddress")!.ComplexType.FindProperty("City")!.IsSalesforceReference());
+    }
+
+    [Fact]
+    public async Task Marks_fields_Salesforce_can_t_filter_or_sort()
+    {
+        var context = (await ScaffoldAsync()).Single(f => f.FileName == "CrmContext.cs").Content;
+
+        // As the describe says (filterable/sortable: false): long text areas, computed checkboxes (Opportunity.HasOpenActivity),
+        // and a long text area that sorts (as Case.Comments does).
+        Assert.Contains("b.Property(e => e.HasOpenActivity).ValueGeneratedOnAddOrUpdate().IsSalesforceFilterable(false).IsSalesforceSortable(false);", context);
+        Assert.Contains("b.Property(e => e.Notes).HasSalesforceFieldName(\"Notes__c\").IsSalesforceGroupable(false).IsSalesforceFilterable(false);", context);
+        Assert.DoesNotContain("e.Name).IsSalesforceFilterable", context);
+
+        await using var compiled = CreateContext(Compile(await ScaffoldAsync()), "Crm.Models.CrmContext");
+        var opportunity = compiled.Model.GetEntityTypes().Single(t => t.ClrType.Name == "Opportunity");
+        Assert.False(opportunity.FindProperty("HasOpenActivity")!.IsSalesforceFilterable());
+        Assert.False(opportunity.FindProperty("HasOpenActivity")!.IsSalesforceSortable());
+        Assert.False(opportunity.FindProperty("Notes")!.IsSalesforceFilterable());
+        Assert.True(opportunity.FindProperty("Notes")!.IsSalesforceSortable());
+        Assert.True(opportunity.FindProperty("Name")!.IsSalesforceFilterable());
+        Assert.True(opportunity.FindProperty("Name")!.IsSalesforceSortable());
     }
 
     [Fact]
@@ -823,6 +846,12 @@ public class SalesforceScaffolderTests
                 public decimal? AnnualRevenue { get; set; }
             """.ReplaceLineEndings(), account);
         Assert.Contains("""
+                [SalesforceGroupable(false)]
+                [SalesforceFilterable(false)]
+                [SalesforceSortable(false)]
+                public string? Description { get; set; }
+            """.ReplaceLineEndings(), account);
+        Assert.Contains("""
                 [SalesforceField("Manager__c")]
                 [SalesforceReference]
                 public string? ManagerId { get; set; }
@@ -834,6 +863,8 @@ public class SalesforceScaffolderTests
             """.ReplaceLineEndings(), account);
         Assert.DoesNotContain("IsSalesforceGroupable(false);", context.Replace("c.Property(a => a.Latitude).IsSalesforceGroupable(false);", ""));
         Assert.DoesNotContain("IsSalesforceReference", context);
+        Assert.DoesNotContain("IsSalesforceFilterable", context);
+        Assert.DoesNotContain("IsSalesforceSortable", context);
         // An address's members stay configured in the context: the address type is shared.
         Assert.Contains("c.Property(a => a.Latitude).IsSalesforceGroupable(false);", context);
     }

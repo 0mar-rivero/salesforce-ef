@@ -67,7 +67,10 @@ public class SalesforceOrgValidationTests
             new SalesforceFieldDescription("Priority__c", "picklist"),
             new SalesforceFieldDescription("Partner__c", "reference", RelationshipName: "Partner__r", ReferenceTo: ["Account"]),
             new SalesforceFieldDescription("LegacyId", "string"),
-            new SalesforceFieldDescription("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"])
+            new SalesforceFieldDescription("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"]),
+            new SalesforceFieldDescription("Description", "textarea", Groupable: false, Filterable: false, Sortable: false),
+            new SalesforceFieldDescription("HasOpenActivity", "boolean", Nillable: false, Createable: false, Updateable: false, Filterable: false, Sortable: false),
+            new SalesforceFieldDescription("Comments__c", "textarea", Groupable: false, Filterable: false)
         ]));
 
         _client.DescribeAsync("Nope__c", Arg.Any<CancellationToken>())
@@ -155,7 +158,7 @@ public class SalesforceOrgValidationTests
         // Probability by hand), complex members by their path; Name and Location.City are marked but groupable. Lookups and
         // text aren't told apart without CompareTextOnClient.
         Assert.False(result.HasErrors);
-        Assert.Equal(6, issues.Count);
+        Assert.Equal(10, issues.Count);
         Assert.Contains(issues, i => i.StartsWith(
                                          "Warning: Opportunity: Salesforce can't group by Amount, Quantity ('TotalOpportunityQuantity'), Location.Latitude ('DeliveryLatitude') ")
                                      && i.Contains("IsSalesforceGroupable(false)"));
@@ -164,6 +167,14 @@ public class SalesforceOrgValidationTests
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Stage:") && i.Contains("a text field") && i.Contains("IsSalesforcePicklist(false)"));
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Kind:") && i.Contains("'combobox'") && i.Contains("IsSalesforcePicklist(false)"));
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Priority:") && i.Contains("is a picklist") && i.Contains("Remove IsSalesforcePicklist(false)"));
+
+        // Fields Salesforce can't filter on or sort by, one warning per property, and a marker on a field it can sort by.
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Description: Salesforce can't filter on or sort by 'Description' (not filterable or sortable")
+                                     && i.Contains("IsSalesforceFilterable(false) and IsSalesforceSortable(false) (or [SalesforceFilterable(false), SalesforceSortable(false)])"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.HasOpenActivity: Salesforce can't filter on or sort by 'HasOpenActivity'"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Comments: Salesforce can't filter on 'Comments__c' (not filterable in the describe), so a Where")
+                                     && i.Contains("\"can not be filtered in a query call\"") && i.Contains("IsSalesforceFilterable(false) (or [SalesforceFilterable(false)])"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Comments: The property is marked as not sortable") && i.Contains("Remove the marker"));
     }
 
     [Fact]
@@ -175,7 +186,7 @@ public class SalesforceOrgValidationTests
         var issues = (await context.Database.ValidateSalesforceModelAsync()).Issues.Select(i => i.ToString()).ToList();
 
         // Partner__c is a lookup the name doesn't tell; LegacyId text named as one; OwnerId is told by its name.
-        Assert.Equal(8, issues.Count);
+        Assert.Equal(12, issues.Count);
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Partner:") && i.Contains("is a lookup") && i.Contains("IsSalesforceReference()"));
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.LegacyId:") && i.Contains("is a text field") && i.Contains("IsSalesforceReference(false)"));
     }
@@ -210,6 +221,9 @@ public class SalesforceOrgValidationTests
                 b.Property(o => o.Priority).HasSalesforceFieldName("Priority__c");
                 b.Property(o => o.Partner).HasSalesforceFieldName("Partner__c");
                 b.Property(o => o.Kind).HasSalesforceFieldName("Kind__c");
+                b.Property(o => o.Description).IsSalesforceGroupable(false);
+                b.Property(o => o.HasOpenActivity).ValueGeneratedOnAddOrUpdate();
+                b.Property(o => o.Comments).HasSalesforceFieldName("Comments__c").IsSalesforceGroupable(false);
                 b.ComplexProperty(o => o.Location, c =>
                 {
                     c.HasSalesforceFieldPrefix("Delivery");
@@ -230,9 +244,13 @@ public class SalesforceOrgValidationTests
                     b.Property(o => o.Stage).IsSalesforcePicklist(false);
                     b.Property(o => o.Partner).IsSalesforceReference();
                     b.Property(o => o.LegacyId).IsSalesforceReference(false);
+                    b.Property(o => o.Description).IsSalesforceFilterable(false).IsSalesforceSortable(false);
+                    b.Property(o => o.HasOpenActivity).IsSalesforceFilterable(false).IsSalesforceSortable(false);
+                    b.Property(o => o.Comments).IsSalesforceFilterable(false);
                 }
                 else
                 {
+                    b.Property(o => o.Comments).IsSalesforceSortable(false);
                     b.Property(o => o.Name).IsSalesforceGroupable(false);
                     b.Property(o => o.Priority).IsSalesforcePicklist(false);
                 }
@@ -255,6 +273,9 @@ public class SalesforceOrgValidationTests
         public string? Partner { get; set; }
         public string? LegacyId { get; set; }
         public string OwnerId { get; set; } = null!;
+        public string? Description { get; set; }
+        public bool HasOpenActivity { get; set; }
+        public string? Comments { get; set; }
     }
 
     private class Delivery
