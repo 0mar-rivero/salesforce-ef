@@ -80,6 +80,14 @@ public static class SalesforcePicklist
         return Enum.ToObject(enumType, bits);
     }
 
+    /// <summary>The enum member for a picklist value, or null when none matches (or for a [Flags] enum).</summary>
+    public static object? TryFromValue(Type enumType, string value)
+    {
+        var map = GetMap(enumType);
+        return !map.IsFlags && map.FromValue.TryGetValue(value, out var member) ? member : null;
+    }
+
+
     private static object Lookup(Map map, Type enumType, string value)
         => map.FromValue.TryGetValue(value, out var member)
             ? member

@@ -26,7 +26,7 @@ public static class DifferentialData
         ("a06", "o'brien & co.", "Banking", 7, 1000000m),
         ("a07", "Éclair", null, 3, null), // no children
         ("a08", "_under%score", "Technology", null, 5m), // no children
-        ("a09", "acme-2", "Banking", 12, 12.5m) // opportunities only
+        ("a09", "acme-2", "Other", 12, 12.5m) // opportunities only; Other is the last Industry value, not alphabetical
     ];
 
     private static readonly (string Key, string? First, string? Title, string? Department, string? Birthdate, string? Account, string? ReportsTo)[] ContactRows =
@@ -166,7 +166,6 @@ public class DifferentialContext(DbContextOptions options) : DbContext(options)
         modelBuilder.Entity<DiffOpportunity>(b =>
         {
             b.ToSalesforceObject("Opportunity");
-            b.Property(o => o.StageName).IsSalesforcePicklist();
             b.Property(o => o.Quantity).HasSalesforceFieldName("TotalOpportunityQuantity");
             b.HasOne(o => o.Account).WithMany(a => a.Opportunities).HasForeignKey(o => o.AccountId);
         });
@@ -212,7 +211,7 @@ public class DiffOpportunity
 {
     public string Id { get; set; } = null!;
     public string Name { get; set; } = null!;
-    public string StageName { get; set; } = null!;
+    public DiffStage StageName { get; set; }
     public DateOnly CloseDate { get; set; }
     public decimal? Amount { get; set; }
     public decimal? Probability { get; set; }
@@ -223,4 +222,27 @@ public class DiffOpportunity
     public bool IsWon { get; set; }
     public string? AccountId { get; set; }
     public DiffAccount? Account { get; set; }
+}
+
+/// <summary>Opportunity's standard stages, declared in the field's order (as the scaffolder declares a picklist's values).</summary>
+public enum DiffStage
+{
+    Prospecting,
+    Qualification,
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("Needs Analysis")]
+    NeedsAnalysis,
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("Value Proposition")]
+    ValueProposition,
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("Id. Decision Makers")]
+    IdDecisionMakers,
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("Perception Analysis")]
+    PerceptionAnalysis,
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("Proposal/Price Quote")]
+    ProposalPriceQuote,
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("Negotiation/Review")]
+    NegotiationReview,
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("Closed Won")]
+    ClosedWon,
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("Closed Lost")]
+    ClosedLost
 }

@@ -210,6 +210,46 @@ public class InMemoryOrgTests
     }
 
     [Fact]
+    public async Task An_enum_picklist_sorts_in_the_enum_s_order_as_Salesforce_sorts_a_picklist_in_its_values_order()
+    {
+        foreach (var (name, stage) in new[] { ("a", "Closed Won"), ("b", "Prospecting"), ("c", null), ("d", "Needs Analysis"), ("e", "Prospecting") })
+        {
+            _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = name, ["StageName"] = stage });
+        }
+
+        await using var context = CreateContext();
+
+        // The enum declares the values in the field's order (as scaffolded), not alphabetically.
+        Assert.Equal(["c", "b", "e", "d", "a"], await context.Opportunities.OrderBy(o => o.Stage).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+        Assert.Equal(["a", "d", "b", "e", "c"], await context.Opportunities.OrderByDescending(o => o.Stage).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+        Assert.Equal("a", (await context.Opportunities.OrderBy(o => o.Stage).ThenBy(o => o.Name).LastAsync()).Name);
+        // Grouped by SOQL, and on the client.
+        Assert.Equal([null, Stage.Prospecting, Stage.NeedsAnalysis, Stage.ClosedWon],
+            await context.Opportunities.GroupBy(o => o.Stage).OrderBy(g => g.Key).Select(g => g.Key).ToListAsync());
+        Assert.Equal([Stage.ClosedWon, Stage.NeedsAnalysis],
+            await context.Opportunities.GroupBy(o => o.Stage).OrderByDescending(g => g.Key).Take(2).Select(g => g.Key).ToListAsync());
+
+        // A value no member matches comes after the members both ways (only the names are read here); nulls first ascending
+        // and last descending, as always.
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "m", ["StageName"] = "Mystery" });
+        Assert.Equal(["c", "b", "e", "d", "a", "m"], await context.Opportunities.OrderBy(o => o.Stage).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+        Assert.Equal(["a", "d", "b", "e", "m", "c"], await context.Opportunities.OrderByDescending(o => o.Stage).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+
+        // An enum stored with HasConversion<string>() (its member names): sorted as the text Salesforce sorts.
+        foreach (var (name, status) in new[] { ("x", "Working"), ("y", "Open"), ("z", "Closed") })
+        {
+            _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = name, ["Status"] = status });
+        }
+
+        Assert.Equal(["z", "y", "x"], await context.Leads.OrderBy(l => l.Status).Select(l => l.LastName).ToListAsync());
+
+        // A picklist mapped to a string: the model doesn't know its order, so the in-memory org sorts it as text.
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "x", ["Industry"] = "Other" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "y", ["Industry"] = "Energy" });
+        Assert.Equal(["y", "x"], await context.Accounts.OrderBy(a => a.Industry).Select(a => a.Name).ToListAsync());
+    }
+
+    [Fact]
     public async Task What_the_org_doesn_t_model_fails_clearly()
     {
         await using var context = CreateContext();
@@ -236,6 +276,8 @@ public class InMemoryOrgTests
             });
             modelBuilder.Entity<PartnerAccount>().HasSalesforceRecordType("Partner");
             modelBuilder.Entity<Contact>().Property(c => c.Interests).HasSalesforceFieldName("Interests__c");
+            modelBuilder.Entity<Opportunity>().Property(o => o.Stage).HasSalesforceFieldName("StageName");
+            modelBuilder.Entity<Lead>().Property(l => l.Status).HasConversion<string>();
         }
     }
 
@@ -257,12 +299,31 @@ public class InMemoryOrgTests
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
         public DateTime? CloseDate { get; set; }
+        public Stage? Stage { get; set; }
+    }
+
+    // As the scaffolder declares a picklist's values: in the field's order.
+    private enum Stage
+    {
+        Prospecting,
+        [System.Text.Json.Serialization.JsonStringEnumMemberName("Needs Analysis")]
+        NeedsAnalysis,
+        [System.Text.Json.Serialization.JsonStringEnumMemberName("Closed Won")]
+        ClosedWon
     }
 
     private class Lead
     {
         public string Id { get; set; } = null!;
         public string? LastName { get; set; }
+        public LeadStatus? Status { get; set; }
+    }
+
+    private enum LeadStatus
+    {
+        Open,
+        Working,
+        Closed
     }
 
     private class Contact
