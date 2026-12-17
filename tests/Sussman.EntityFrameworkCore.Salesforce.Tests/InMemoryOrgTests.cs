@@ -308,6 +308,36 @@ public class InMemoryOrgTests
             (await Assert.ThrowsAsync<NotSupportedException>(() => context.Database.ValidateSalesforceModelAsync())).Message);
     }
 
+    [Fact]
+    public async Task Text_is_compared_and_grouped_as_salesforce_does()
+    {
+        var account = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Straße", ["Industry"] = "Énergie" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "STRASSE", ["Industry"] = "éNERGIE" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "𐐨", ["Industry"] = "x" });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = account, ["Interests__c"] = "Straße" });
+        await using var context = CreateContext();
+
+        // =, IN, LIKE and a written pattern: full case mapping (checked in an org).
+        Assert.Equal(2, await context.Accounts.CountAsync(a => a.Name == "strasse"));
+        Assert.Equal(2, await context.Accounts.CountAsync(a => new[] { "STRASSE" }.Contains(a.Name)));
+        Assert.Equal(2, await context.Accounts.CountAsync(a => a.Name!.StartsWith("STRAS")));
+        Assert.Equal(2, await context.Accounts.CountAsync(a => EF.Functions.Like(a.Name, "STRA__E")));
+        Assert.Equal(0, await context.Accounts.CountAsync(a => EF.Functions.Like(a.Name, "stra_e")));
+
+        // _ is a code point: 𐐨 is one (two UTF-16 units).
+        Assert.Equal(1, await context.Accounts.CountAsync(a => EF.Functions.Like(a.Name, "_")));
+        Assert.Equal(0, await context.Accounts.CountAsync(a => EF.Functions.Like(a.Name, "__")));
+
+        // A range holds where = does: equal text is inside a closed range.
+        Assert.Equal(2, await context.Accounts.CountAsync(a => string.Compare(a.Name, "strasse") >= 0 && string.Compare(a.Name, "strasse") <= 0));
+
+        // GROUP BY ignores the case of ASCII letters only: Énergie and éNERGIE are two groups.
+        Assert.Equal(3, (await context.Accounts.GroupBy(a => a.Industry).Select(g => new { g.Key, Count = g.Count() }).ToListAsync()).Count);
+
+        // INCLUDES compares a multi-select's values as = does (not checked in an org beyond case).
+        Assert.Equal(1, await context.Contacts.CountAsync(c => c.Interests.Contains("STRASSE")));
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();

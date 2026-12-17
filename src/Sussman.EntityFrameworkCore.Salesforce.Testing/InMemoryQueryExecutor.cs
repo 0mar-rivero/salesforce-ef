@@ -313,33 +313,44 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
         private bool Like(SoqlLike like, object? value)
             => value is string text && SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, parameters) is string pattern
-               && like.Kind switch
-               {
+               && (like.Kind == SoqlLikeKind.Pattern
+                   // % any characters, _ one (of the uppercased text: checked in an org, 'STRA__E' matches Straße).
+                   ? SalesforceClientText.MatchesLikePattern(text, pattern)
                    // Ignoring case as Salesforce does (SalesforceCaseMapping): the uppercased text matches the uppercased pattern.
-                   SoqlLikeKind.StartsWith => SalesforceCaseMapping.StartsWith(text, pattern),
-                   SoqlLikeKind.EndsWith => SalesforceCaseMapping.EndsWith(text, pattern),
-                   // % any characters, _ one (of the uppercased text: checked in an org, 'STRA__E' matches Straße); \%, \_
-                   // and \\ are the characters themselves, as the generated SOQL reads them (any other backslash is a backslash).
-                   SoqlLikeKind.Pattern => System.Text.RegularExpressions.Regex.IsMatch(SalesforceCaseMapping.ToUpper(text),
-                       "^" + string.Concat(System.Text.RegularExpressions.Regex.Matches(SalesforceCaseMapping.ToUpper(pattern), @"\\[%_\\]|%|_|\\|[^%_\\]+").Select(m => m.Value switch
-                       {
-                           "%" => ".*",
-                           "_" => ".",
-                           @"\%" or @"\_" or @"\\" => System.Text.RegularExpressions.Regex.Escape(m.Value[1..]),
-                           _ => System.Text.RegularExpressions.Regex.Escape(m.Value)
-                       })) + "$", System.Text.RegularExpressions.RegexOptions.Singleline | System.Text.RegularExpressions.RegexOptions.CultureInvariant),
-                   _ => SalesforceCaseMapping.Contains(text, pattern)
-               };
+                   : SalesforceClientText.IsLikeOfUppercased(text, Upper(pattern), like.Kind));
+
+        // The constants' uppercased text (SalesforceCaseMapping), computed once for the rows.
+        private readonly Dictionary<string, string> _uppercased = new(StringComparer.Ordinal);
+
+        private string Upper(string text)
+        {
+            if (!_uppercased.TryGetValue(text, out var upper))
+            {
+                _uppercased[text] = upper = SalesforceCaseMapping.ToUpper(text);
+            }
+
+            return upper;
+        }
 
         // As in Salesforce (verified against an org): a null in the list matches a null, so AccountId IN (null, '001...')
-        // has the records with no account, and NOT IN (null, ...) doesn't.
-        private static bool In(object? value, IEnumerable<object?> values) => values.Any(v => AreEqual(value, v));
+        // has the records with no account, and NOT IN (null, ...) doesn't. Text as =, uppercased (the row's once).
+        private bool In(object? value, IEnumerable<object?> values)
+        {
+            if (value is not string text)
+            {
+                return values.Any(v => AreEqual(value, v));
+            }
 
-        // INCLUDES ('a', 'b;c'): has a, or has both b and c; EXCLUDES: none of them.
+            var upper = SalesforceCaseMapping.ToUpper(text);
+            return values.Any(v => v is string other ? string.Equals(upper, Upper(other), StringComparison.Ordinal) : AreEqual(value, v));
+        }
+
+        // INCLUDES ('a', 'b;c'): has a, or has both b and c; EXCLUDES: none of them. Values compared as = compares text (not
+        // checked in an org beyond case: a multi-select's values are the picklist's).
         private bool Includes(SoqlIncludes includes, string? stored)
         {
             var selected = (stored ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                .ToHashSet(SalesforceCaseMapping.Comparer!);
             var wanted = includes.Values
                 .Select(v => SalesforceQuerySqlGenerator.ResolveValue(v, parameters))
                 .SelectMany(v => v is IEnumerable items and not string ? items.Cast<object?>() : [v])
@@ -731,15 +742,13 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
         // Text as SOQL's = compares it: ignoring case with full case mapping (SalesforceCaseMapping).
         private static bool AreEqual(object? left, object? right)
-            => left == null || right == null ? left == null && right == null
-                : left is string l && right is string r ? SalesforceCaseMapping.AreEqual(l, r)
-                : CompareValues(left, right) == 0;
+            => left == null || right == null ? left == null && right == null : CompareValues(left, right) == 0;
 
         private static int CompareValues(object left, object right)
         {
             if (left is string l && right is string r)
             {
-                return string.Compare(l, r, StringComparison.OrdinalIgnoreCase);
+                return CompareText(l, r);
             }
 
             if (IsNumber(left) && IsNumber(right))
@@ -757,9 +766,15 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 return lb.CompareTo(rb);
             }
 
-            return string.Compare(Convert.ToString(Format(left), CultureInfo.InvariantCulture), Convert.ToString(Format(right), CultureInfo.InvariantCulture),
-                StringComparison.OrdinalIgnoreCase);
+            return CompareText(Convert.ToString(Format(left), CultureInfo.InvariantCulture) ?? "", Convert.ToString(Format(right), CultureInfo.InvariantCulture) ?? "");
         }
+
+        // Text equal as SOQL's = compares it (SalesforceCaseMapping) is 0, so a range holds when = does; otherwise ordered
+        // ordinally ignoring case (an approximation of the org's collation), then ordinally.
+        private static int CompareText(string left, string right)
+            => SalesforceCaseMapping.AreEqual(left, right) ? 0
+                : string.Compare(left, right, StringComparison.OrdinalIgnoreCase) is var ignoringCase and not 0 ? ignoringCase
+                : string.CompareOrdinal(left, right);
 
         // An ordering's values: an enum picklist's members in the enum's order, and values that match no member after
         // them in either direction (descending reverses the comparison).

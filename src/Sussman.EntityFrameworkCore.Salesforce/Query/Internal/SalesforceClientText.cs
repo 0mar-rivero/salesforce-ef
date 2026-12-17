@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
 using Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal;
@@ -11,7 +12,7 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 /// uppercase mapping (<see cref="SalesforceCaseMapping"/>); <c>=</c> is two-valued (a null equals only a null), and
 /// <c>LIKE</c> is false for a null.
 /// </summary>
-public static class SalesforceClientText
+public static partial class SalesforceClientText
 {
     public static readonly MethodInfo AreEqualMethod = typeof(SalesforceClientText).GetMethod(nameof(AreEqual))!;
     public static readonly MethodInfo AreSameIdMethod = typeof(SalesforceClientText).GetMethod(nameof(AreSameId))!;
@@ -111,6 +112,48 @@ public static class SalesforceClientText
     /// </summary>
     public static bool IsLikeOfValue(string? value, string? pattern, SoqlLikeKind kind, string field)
         => IsLike(value, pattern ?? throw NullPattern(kind, field), kind);
+
+    /// <summary>
+    /// <see cref="IsLike"/> with a pattern already uppercased (<see cref="SalesforceCaseMapping.ToUpper"/>), resolved once
+    /// for many values.
+    /// </summary>
+    public static bool IsLikeOfUppercased(string? value, string uppercasedPattern, SoqlLikeKind kind)
+        => value != null && kind switch
+        {
+            SoqlLikeKind.StartsWith => SalesforceCaseMapping.ToUpper(value).StartsWith(uppercasedPattern, StringComparison.Ordinal),
+            SoqlLikeKind.EndsWith => SalesforceCaseMapping.ToUpper(value).EndsWith(uppercasedPattern, StringComparison.Ordinal),
+            SoqlLikeKind.Contains => SalesforceCaseMapping.ToUpper(value).Contains(uppercasedPattern, StringComparison.Ordinal),
+            _ => throw new InvalidOperationException($"The LIKE pattern of {kind} isn't evaluated on the client.")
+        };
+
+    /// <summary>
+    /// SOQL's <c>text LIKE 'pattern'</c> of a written pattern (<c>EF.Functions.Like</c>), for the in-memory org: the
+    /// uppercased text (<see cref="SalesforceCaseMapping.ToUpper"/>) matches the uppercased pattern, where <c>%</c> is any
+    /// characters and <c>_</c> one character of the uppercased text (checked in an org: <c>'STRA__E'</c> matches
+    /// <c>Straße</c>), a code point (<see cref="LikeCharacter"/>); <c>\%</c>, <c>\_</c> and <c>\\</c> are the characters
+    /// themselves, as the generated SOQL reads them, and any other backslash is a backslash.
+    /// </summary>
+    public static bool MatchesLikePattern(string text, string pattern)
+        => Regex.IsMatch(
+            SalesforceCaseMapping.ToUpper(text),
+            "^" + string.Concat(LikeTokens().Matches(SalesforceCaseMapping.ToUpper(pattern)).Select(m => m.Value switch
+            {
+                "%" => LikeCharacter + "*",
+                "_" => LikeCharacter,
+                @"\%" or @"\_" or @"\\" => Regex.Escape(m.Value[1..]),
+                _ => Regex.Escape(m.Value)
+            })) + "$",
+            RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A regular expression of one code point, as <c>LIKE</c>'s <c>_</c> matches it (checked in an org: <c>'_'</c> matches
+    /// <c>𐐨</c>, two UTF-16 units, and <c>'__'</c> doesn't): a surrogate pair, or one other character (a lone surrogate too).
+    /// </summary>
+    public const string LikeCharacter =
+        @"(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\uD800-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF])";
+
+    [GeneratedRegex(@"\\[%_\\]|%|_|\\|[^%_\\]+")]
+    private static partial Regex LikeTokens();
 
     /// <summary>The error of a <c>LIKE</c> with a null pattern, as the query's.</summary>
     public static InvalidOperationException NullPattern(SoqlLikeKind kind, string field)

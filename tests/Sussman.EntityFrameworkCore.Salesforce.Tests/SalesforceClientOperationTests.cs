@@ -210,6 +210,15 @@ public class SalesforceClientOperationTests
         Assert.Equal(7, accented.Count);
         Assert.Equal(["Straße", "STRASSE"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key == "strasse").AsEnumerable().Select(g => g.Key));
         Assert.Equal(["Straße", "STRASSE"], context.Accounts.GroupBy(a => a.Industry).Take(10).Where(g => g.Key!.StartsWith("STRASS")).AsEnumerable().Select(g => g.Key));
+        // Also written with a comparison ignoring case, as SOQL translates it; a case-sensitive one is .NET's.
+        Assert.Equal(["Straße", "STRASSE"], context.Accounts.GroupBy(a => a.Industry).Take(10)
+            .Where(g => g.Key!.Equals("strasse", StringComparison.OrdinalIgnoreCase)).AsEnumerable().Select(g => g.Key));
+        Assert.Equal(["Straße", "STRASSE"], context.Accounts.GroupBy(a => a.Industry).Take(10)
+            .Where(g => string.Equals(g.Key, "strasse", StringComparison.InvariantCultureIgnoreCase)).AsEnumerable().Select(g => g.Key));
+        Assert.Equal(["Straße", "STRASSE"], context.Accounts.GroupBy(a => a.Industry).Take(10)
+            .Where(g => g.Key!.StartsWith("strass", StringComparison.CurrentCultureIgnoreCase)).AsEnumerable().Select(g => g.Key));
+        Assert.Equal(["STRASSE"], context.Accounts.GroupBy(a => a.Industry).Take(10)
+            .Where(g => g.Key != null && g.Key.StartsWith("STRASS", StringComparison.Ordinal)).AsEnumerable().Select(g => g.Key));
 
         // A Select of the groups of a parent (which SOQL can't group by) still fails.
         Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.Account).Select(g => g.Count()).ToList());

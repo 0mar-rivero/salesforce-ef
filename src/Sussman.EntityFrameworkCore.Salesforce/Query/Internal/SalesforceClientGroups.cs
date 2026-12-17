@@ -358,15 +358,16 @@ public static class SalesforceClientGroups
 
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
-            // a.Equals(b), string.Equals(a, b): ignoring case (null-safe, as == is).
-            if (node.Method.DeclaringType == typeof(string) && node.Method.Name == nameof(string.Equals))
+            // a.Equals(b), string.Equals(a, b), also with a comparison ignoring case (as SOQL translates it): ignoring case as
+            // Salesforce does (null-safe, as == is). A case-sensitive comparison stays .NET's.
+            if (node.Method.DeclaringType == typeof(string) && node.Method.Name == nameof(string.Equals) && IgnoresCase(node))
             {
-                if (node is { Object: { } instance, Arguments: [{ Type: var argumentType } argument] } && argumentType == typeof(string))
+                if (node is { Object: { } instance, Arguments: [{ Type: var argumentType } argument, ..] } && argumentType == typeof(string))
                 {
                     return IgnoringCase(Visit(instance), Visit(argument));
                 }
 
-                if (node is { Object: null, Arguments: [var first, var second] } && first.Type == typeof(string) && second.Type == typeof(string))
+                if (node is { Object: null, Arguments: [var first, var second, ..] } && first.Type == typeof(string) && second.Type == typeof(string))
                 {
                     return IgnoringCase(Visit(first), Visit(second));
                 }
@@ -376,7 +377,8 @@ public static class SalesforceClientGroups
             // the null key's group).
             if (node.Method.DeclaringType == typeof(string)
                 && node.Method.Name is nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
-                && node is { Object: { } text, Arguments: [{ Type: var patternType } pattern] } && patternType == typeof(string))
+                && node is { Object: { } text, Arguments: [{ Type: var patternType } pattern, ..] } && patternType == typeof(string)
+                && IgnoresCase(node))
             {
                 var kind = node.Method.Name switch
                 {
@@ -478,6 +480,13 @@ public static class SalesforceClientGroups
 
             return definition.FullName + "[" + string.Join(",", type.GetGenericArguments().Select(a => TypeName(a, fromQueryable))) + "]";
         }
+
+        // Without a comparison after the text arguments, or with a constant one ignoring case (what SOQL translates).
+        private static bool IgnoresCase(MethodCallExpression call)
+            => call.Arguments.SkipWhile(a => a.Type == typeof(string)).ToList() is var rest
+               && (rest.Count == 0
+                   || rest is [ConstantExpression { Value: StringComparison.OrdinalIgnoreCase or StringComparison.InvariantCultureIgnoreCase
+                       or StringComparison.CurrentCultureIgnoreCase }]);
 
         // As SOQL's = (and HAVING's) compares text: ignoring case with full case mapping, a null equal only to a null.
         private static Expression IgnoringCase(Expression left, Expression right)

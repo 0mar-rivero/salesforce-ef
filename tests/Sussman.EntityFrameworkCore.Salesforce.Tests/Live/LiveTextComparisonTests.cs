@@ -127,7 +127,19 @@ public class LiveTextComparisonTests(ITestOutputHelper output)
                 var matched = await NamesAsync($"LastName LIKE '{Literal(pattern)}'");
                 output.WriteLine($"LIKE '{pattern}': {string.Join(", ", matched)}");
                 Assert.Equal(expected.Order(StringComparer.Ordinal), matched.Order(StringComparer.Ordinal));
+                Assert.Equal(expected.Order(StringComparer.Ordinal), stored.Where(s => SalesforceClientText.MatchesLikePattern(s, pattern)).Order(StringComparer.Ordinal));
             }
+
+            // _ is one character of the uppercased text, a supplementary one too (𐐨, two UTF-16 units), and the in-memory org's
+            // patterns match what Salesforce matched.
+            foreach (var pattern in new[] { "_", "__" })
+            {
+                var matched = await NamesAsync($"LastName LIKE '{pattern}'");
+                output.WriteLine($"LIKE '{pattern}': {string.Join(", ", matched)}");
+                Assert.Equal(matched.Order(StringComparer.Ordinal), stored.Where(s => SalesforceClientText.MatchesLikePattern(s, pattern)).Order(StringComparer.Ordinal));
+            }
+
+            Assert.Contains("\U00010428", await NamesAsync("LastName LIKE '_'"));
 
             Assert.True(SalesforceClientText.IsLike("Straße", "STRAS", SoqlLikeKind.StartsWith));
             Assert.True(SalesforceClientText.IsLike("ﬁsh", "ISH", SoqlLikeKind.EndsWith));

@@ -217,7 +217,8 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
     // Evaluates the condition over rows: the values it compares with are resolved once, for the rows.
     private sealed class Evaluator(Dictionary<SoqlField, int> indexes, Dictionary<SoqlNode, object?> values, bool compareText)
     {
-        // The value each comparison compares with (as Salesforce compares it), each IN list's, and each boolean condition's.
+        // The value each comparison compares with (as Salesforce compares it: text uppercased, once), each IN list's, and each
+        // boolean condition's.
         public void Resolve(SoqlNode node, IReadOnlyDictionary<string, object?> parameters)
         {
             switch (node)
@@ -251,10 +252,11 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
                     values[node] = SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Select(v => Literal(inParameter.Field, v)).ToList();
                     break;
 
-                // A null pattern fails, as the query does when it sends one.
+                // A null pattern fails, as the query does when it sends one; the pattern is uppercased (also an Id's).
                 case SoqlLike like:
-                    values[node] = Literal(like.Field, SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, parameters))
-                                   ?? throw SalesforceClientText.NullPattern(like.Kind, like.Field.Name);
+                    values[node] = SalesforceCaseMapping.ToUpper(
+                        (string?)Literal(like.Field, SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, parameters))
+                        ?? throw SalesforceClientText.NullPattern(like.Kind, like.Field.Name));
                     break;
             }
         }
@@ -288,24 +290,24 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
                     return !Test(not.Operand, row);
 
                 case SoqlBinary { Left: SoqlField field, Right: SoqlValue } comparison:
-                    return Compare(field, comparison.Operator, Read(row, field), values[node]);
+                    return Compare(field, comparison.Operator, ReadKey(row, field), values[node]);
 
                 case SoqlIn @in:
                 {
-                    var stored = Read(row, @in.Field);
+                    var stored = ReadKey(row, @in.Field);
                     return ((List<object?>)values[node]!).Any(v => AreEqual(@in.Field, stored, v));
                 }
 
                 case SoqlInParameter inParameter:
                 {
-                    var stored = Read(row, inParameter.Field);
+                    var stored = ReadKey(row, inParameter.Field);
                     return ((List<object?>)values[node]!).Any(v => AreEqual(inParameter.Field, stored, v));
                 }
 
                 // LIKE of a null is false, and NOT LIKE true (checked in an org).
                 case SoqlLike like:
                     CheckText(like.Field);
-                    return SalesforceClientText.IsLike((string?)Read(row, like.Field), (string?)values[node], like.Kind);
+                    return SalesforceClientText.IsLikeOfUppercased((string?)Read(row, like.Field), (string)values[node]!, like.Kind);
 
                 default:
                     throw new InvalidOperationException($"The condition '{node.GetType().Name}' can't be evaluated on the client.");
@@ -325,6 +327,13 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
         private object? Read(ValueBuffer row, SoqlField field)
             => Normalize(field, row[indexes[field]]);
 
+        // A field's value as it's compared with the values resolved: text uppercased (SalesforceCaseMapping).
+        private object? ReadKey(ValueBuffer row, SoqlField field)
+            => Uppercased(field, Read(row, field));
+
+        private object? Uppercased(SoqlField field, object? value)
+            => Kind(field) == ValueKind.Text && value is string text ? SalesforceCaseMapping.ToUpper(text) : value;
+
         // A value as Salesforce compares it: the literal the query is sent with, so a date/time to the second, in UTC.
         private object? Literal(SoqlField field, object? value)
             => value == null
@@ -334,7 +343,7 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
                     ValueKind.DateTime => DateTimeOffset.ParseExact(
                         SalesforceQuerySqlGenerator.FormatLiteral(value), "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
                         DateTimeStyles.AssumeUniversal).UtcDateTime,
-                    _ => Normalize(field, value)
+                    _ => Uppercased(field, Normalize(field, value))
                 };
 
         private object? Normalize(SoqlField field, object? value)
@@ -349,11 +358,11 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
                 _ => value
             };
 
-        // Text and Ids are of their kinds only with CompareTextOnClient (Kind).
+        // Text and Ids are of their kinds only with CompareTextOnClient (Kind); text is uppercased on both sides (ReadKey, Literal).
         private bool AreEqual(SoqlField field, object? stored, object? value)
             => Kind(field) switch
             {
-                ValueKind.Text => SalesforceClientText.AreEqual((string?)stored, (string?)value),
+                ValueKind.Text => stored == null || value == null ? stored == null && value == null : string.Equals((string)stored, (string)value, StringComparison.Ordinal),
                 ValueKind.Id => SalesforceClientText.AreSameId((string?)stored, (string?)value),
                 _ => stored == null || value == null ? stored == null && value == null : Comparer.Default.Compare(stored, value) == 0
             };

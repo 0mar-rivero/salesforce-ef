@@ -109,6 +109,23 @@ public class SalesforceCaseMappingTests
     }
 
     [Fact]
+    public void Like_patterns_match_code_points_of_the_uppercased_text()
+    {
+        // Checked in an org: '_' matches a supplementary character, '__' doesn't; 'STRA__E' matches Straße.
+        Assert.True(SalesforceClientText.MatchesLikePattern("\U00010428", "_"));
+        Assert.False(SalesforceClientText.MatchesLikePattern("\U00010428", "__"));
+        Assert.True(SalesforceClientText.MatchesLikePattern("a\U00010428b", "A_B"));
+        Assert.True(SalesforceClientText.MatchesLikePattern("a\U00010428b", "%B"));
+        Assert.True(SalesforceClientText.MatchesLikePattern("Straße", "STRA__E"));
+        Assert.False(SalesforceClientText.MatchesLikePattern("Straße", "stra_e"));
+        Assert.True(SalesforceClientText.MatchesLikePattern("50%\noff", @"50\%_OFF"));
+        Assert.False(SalesforceClientText.MatchesLikePattern("50x off", @"50\%%"));
+        // A lone surrogate is one character.
+        Assert.True(SalesforceClientText.MatchesLikePattern("x\uD800", "X_"));
+        Assert.True(SalesforceClientText.MatchesLikePattern("\uDC00x", "_X"));
+    }
+
+    [Fact]
     public void Group_keys_ignore_the_case_of_ascii_letters_only()
     {
         // Checked in an org: GROUP BY LastName puts Smith, smith and SMITH in one group, and each of these pairs in two.

@@ -103,8 +103,9 @@ public static class SalesforceText
             regex.Append(pattern[i] switch
             {
                 '\\' when i + 1 < pattern.Length => Regex.Escape(pattern[++i].ToString()),
-                '%' => ".*",
-                '_' => ".",
+                '%' => SalesforceClientText.LikeCharacter + "*",
+                // One code point (a surrogate pair is one).
+                '_' => SalesforceClientText.LikeCharacter,
                 var c => Regex.Escape(c.ToString())
             });
         }

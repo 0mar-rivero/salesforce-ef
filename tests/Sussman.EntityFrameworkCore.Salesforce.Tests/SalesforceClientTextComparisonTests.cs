@@ -275,18 +275,18 @@ public class SalesforceClientTextComparisonTests
     }
 
     [Fact]
-    public void Starts_with_on_the_client_takes_only_the_clients_comparison()
+    public void Starts_with_on_the_client_compares_as_salesforce_whichever_comparison_ignoring_case_is_written()
     {
         using var context = CreateContext();
 
-        Assert.Equal(
-            [0, 0, 0, 3],
-            context.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name)
-                .Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.OrdinalIgnoreCase))).ToList());
+        var ordered = context.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name);
+        Assert.Equal([0, 0, 0, 3], ordered.Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.OrdinalIgnoreCase))).ToList());
+        Assert.Equal([0, 0, 0, 3], ordered.Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.InvariantCultureIgnoreCase))).ToList());
+        Assert.Equal([0, 0, 0, 3], ordered.Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.CurrentCultureIgnoreCase))).ToList());
 
-        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
-            .Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.InvariantCultureIgnoreCase))).ToList());
-        Assert.Contains("not with the comparison written", error.Message);
+        // A case-sensitive comparison isn't Salesforce's: refused.
+        Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.Ordinal))).ToList());
     }
 
     [Fact]

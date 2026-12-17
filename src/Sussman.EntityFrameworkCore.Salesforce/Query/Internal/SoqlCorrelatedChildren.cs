@@ -722,12 +722,7 @@ internal static class SoqlCorrelatedChildren
                     return CheckComparison(left, right, equality: true);
                 case MethodCallExpression { Method.Name: nameof(Equals), Arguments: [var argument], Object: { } instance }:
                     return CheckComparison(instance, argument, equality: true);
-                case MethodCallExpression { Object: not null } written when compareText && IsLike(written, anyComparison: true) && !IsLike(written):
-                    return $"The children of {relationship} are filtered with the enclosing {enclosing.DisplayName()} row's fields, which SOQL "
-                           + "can't do in a child subquery, so the provider evaluates that condition on the client, ignoring case as Salesforce does "
-                           + $"(CompareTextOnClient()), not with the comparison written in '{condition}': write {written.Method.Name}(value) or "
-                           + $"{written.Method.Name}(value, StringComparison.OrdinalIgnoreCase). {Suggestions(null)}";
-                case MethodCallExpression { Object: { } text } like when IsLike(like, anyComparison: !compareText):
+                case MethodCallExpression { Object: { } text } like when IsLike(like):
                     return !compareText
                         ? $"The children of {relationship} are filtered with the enclosing {enclosing.DisplayName()} row's fields, which SOQL "
                           + "can't do in a child subquery (it compares a field only with a value), so the provider evaluates that condition on "
@@ -835,18 +830,19 @@ internal static class SoqlCorrelatedChildren
             => compareText ? (LambdaExpression)new TextComparer(this).Visit(condition) : condition;
 
         /// <summary>
-        /// <c>StartsWith</c>, <c>EndsWith</c> or <c>Contains</c> of text, without a comparison or with the client's
-        /// (<see cref="StringComparison.OrdinalIgnoreCase"/>, written in the query); with <paramref name="anyComparison"/>,
-        /// with any comparison ignoring case (what SOQL translates).
+        /// <c>StartsWith</c>, <c>EndsWith</c> or <c>Contains</c> of text, without a comparison or with one ignoring case
+        /// (what SOQL translates): all compared on the client as Salesforce compares text (<see cref="SalesforceClientText"/>),
+        /// whichever is written.
         /// </summary>
-        public static bool IsLike(MethodCallExpression call, bool anyComparison = false)
+        public static bool IsLike(MethodCallExpression call)
             => call.Method.DeclaringType == typeof(string)
                && call.Method.Name is nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
                && call is { Object: not null, Arguments: [{ Type: var patternType }, ..] }
                && patternType == typeof(string)
-               && call.Arguments.Skip(1).All(a => a is ConstantExpression { Value: StringComparison written }
-                                                  && (written == StringComparison.OrdinalIgnoreCase
-                                                      || (anyComparison && written is StringComparison.InvariantCultureIgnoreCase or StringComparison.CurrentCultureIgnoreCase)));
+               && call.Arguments.Skip(1).All(a => a is ConstantExpression
+               {
+                   Value: StringComparison.OrdinalIgnoreCase or StringComparison.InvariantCultureIgnoreCase or StringComparison.CurrentCultureIgnoreCase
+               });
 
         private sealed class TextComparer(Context context) : ExpressionVisitor
         {
