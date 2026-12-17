@@ -722,7 +722,12 @@ internal static class SoqlCorrelatedChildren
                     return CheckComparison(left, right, equality: true);
                 case MethodCallExpression { Method.Name: nameof(Equals), Arguments: [var argument], Object: { } instance }:
                     return CheckComparison(instance, argument, equality: true);
-                case MethodCallExpression { Object: { } text } like when IsLike(like):
+                case MethodCallExpression { Object: not null } written when textComparison != null && IsLike(written, anyComparison: true) && !IsLike(written):
+                    return $"The children of {relationship} are filtered with the enclosing {enclosing.DisplayName()} row's fields, which SOQL "
+                           + "can't do in a child subquery, so the provider evaluates that condition on the client, ordinally ignoring case "
+                           + $"(CompareTextOnClient()), not with the comparison written in '{condition}': write {written.Method.Name}(value) or "
+                           + $"{written.Method.Name}(value, StringComparison.OrdinalIgnoreCase). {Suggestions(null)}";
+                case MethodCallExpression { Object: { } text } like when IsLike(like, anyComparison: textComparison == null):
                     return textComparison == null
                         ? $"The children of {relationship} are filtered with the enclosing {enclosing.DisplayName()} row's fields, which SOQL "
                           + "can't do in a child subquery (it compares a field only with a value), so the provider evaluates that condition on "
@@ -829,16 +834,19 @@ internal static class SoqlCorrelatedChildren
         public LambdaExpression CompareText(LambdaExpression condition)
             => textComparison is { } comparison ? (LambdaExpression)new TextComparer(this, comparison).Visit(condition) : condition;
 
-        /// <summary><c>StartsWith</c>, <c>EndsWith</c> or <c>Contains</c> of text (with a comparison ignoring case, written in the query).</summary>
-        public static bool IsLike(MethodCallExpression call)
+        /// <summary>
+        /// <c>StartsWith</c>, <c>EndsWith</c> or <c>Contains</c> of text, without a comparison or with the client's
+        /// (<see cref="StringComparison.OrdinalIgnoreCase"/>, written in the query); with <paramref name="anyComparison"/>,
+        /// with any comparison ignoring case (what SOQL translates).
+        /// </summary>
+        public static bool IsLike(MethodCallExpression call, bool anyComparison = false)
             => call.Method.DeclaringType == typeof(string)
                && call.Method.Name is nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
                && call is { Object: not null, Arguments: [{ Type: var patternType }, ..] }
                && patternType == typeof(string)
-               && call.Arguments.Skip(1).All(a => a is ConstantExpression
-               {
-                   Value: StringComparison.OrdinalIgnoreCase or StringComparison.InvariantCultureIgnoreCase or StringComparison.CurrentCultureIgnoreCase
-               });
+               && call.Arguments.Skip(1).All(a => a is ConstantExpression { Value: StringComparison written }
+                                                  && (written == StringComparison.OrdinalIgnoreCase
+                                                      || (anyComparison && written is StringComparison.InvariantCultureIgnoreCase or StringComparison.CurrentCultureIgnoreCase)));
 
         private sealed class TextComparer(Context context, StringComparison comparison) : ExpressionVisitor
         {
@@ -851,12 +859,12 @@ internal static class SoqlCorrelatedChildren
 
             protected override Expression VisitMethodCall(MethodCallExpression node)
             {
-                if (node.Method.DeclaringType == typeof(string) && node.Method.Name == nameof(string.Equals)
-                    && (node is { Object: { } instance, Arguments: [{ Type: var argumentType } argument] } && argumentType == typeof(string)
-                        ? Equal(instance, argument)
-                        : node is { Object: null, Arguments: [{ Type: var firstType } first, { Type: var secondType } second] }
-                          && firstType == typeof(string) && secondType == typeof(string)
-                            ? Equal(first, second)
+                // a.Equals(b), string.Equals(a, b), object.Equals(a, b), a.Equals((object)b): of text, compared as text.
+                if (node.Method.Name == nameof(Equals)
+                    && (node is { Object: { } instance, Arguments: [var argument] }
+                        ? Equal(Text(instance), Text(argument))
+                        : node is { Object: null, Arguments: [var first, var second] }
+                            ? Equal(Text(first), Text(second))
                             : null) is { } equal)
                 {
                     return equal;
@@ -870,18 +878,28 @@ internal static class SoqlCorrelatedChildren
                         nameof(string.EndsWith) => Expressions.SoqlLikeKind.EndsWith,
                         _ => Expressions.SoqlLikeKind.Contains
                     };
-                    return Expression.Call(SalesforceClientText.IsLikeMethod, text, node.Arguments[0], Expression.Constant(kind), Expression.Constant(comparison));
+                    // A field's null value is false, as LIKE of a null; a variable's fails, as the query does.
+                    var pattern = node.Arguments[0];
+                    return context.Property(pattern) != null
+                        ? Expression.Call(SalesforceClientText.IsLikeMethod, text, pattern, Expression.Constant(kind), Expression.Constant(comparison))
+                        : Expression.Call(SalesforceClientText.IsLikeOfValueMethod, text, pattern, Expression.Constant(kind), Expression.Constant(comparison),
+                            Expression.Constant(context.Property(text)?.GetSalesforceFieldName() ?? text.ToString()));
                 }
 
                 return base.VisitMethodCall(node);
             }
 
-            // Null checks stay as they are; Ids are compared as Ids.
-            private Expression? Equal(Expression left, Expression right)
-                => StripConvert(left) is ConstantExpression { Value: null } || StripConvert(right) is ConstantExpression { Value: null }
+            // An operand of text (boxed as an object for object.Equals), or null.
+            private static Expression? Text(Expression operand)
+                => StripConvert(operand) is { } text && text.Type == typeof(string) ? text : null;
+
+            // Null checks stay as they are; Ids (and fields named as reference fields) are compared as Ids.
+            private Expression? Equal(Expression? left, Expression? right)
+                => left == null || right == null
+                   || StripConvert(left) is ConstantExpression { Value: null } || StripConvert(right) is ConstantExpression { Value: null }
                     ? null
-                    : IsId(context.Property(left)) || IsId(context.Property(right))
-                        ? Expression.Call(SalesforceClientText.AreSameIdMethod, left, right)
+                    : IsIdField(context.Property(left)) || IsIdField(context.Property(right))
+                        ? Expression.Call(SalesforceClientText.AreSameIdMethod, left, right, Expression.Constant(comparison))
                         : Expression.Call(SalesforceClientText.AreEqualMethod, left, right, Expression.Constant(comparison));
         }
 
@@ -898,6 +916,10 @@ internal static class SoqlCorrelatedChildren
                   + "compare with a variable instead, or filter the children on the client after the query.";
 
         private static bool IsId(IProperty? property) => property != null && (property.IsPrimaryKey() || property.IsForeignKey());
+
+        // An Id, or a field named as Salesforce's reference fields are (OwnerId, RecordTypeId), maybe not a foreign key in the model.
+        private static bool IsIdField(IProperty? property)
+            => IsId(property) || property?.GetSalesforceFieldName() is { } field && field.EndsWith("Id", StringComparison.Ordinal);
 
         // A field of the enclosing row or of a child (or of its parent, joined for c.Account.Name).
         public IProperty? Property(Expression expression)

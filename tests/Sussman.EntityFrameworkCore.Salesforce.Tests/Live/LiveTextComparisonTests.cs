@@ -88,8 +88,8 @@ public class LiveTextComparisonTests(ITestOutputHelper output)
             var id = contacts["Smith"];
             Assert.Single(await NamesAsync($"Id = '{id[..15]}'"));
             Assert.Empty(await NamesAsync($"Id = '{id.ToLowerInvariant()}'"));
-            Assert.True(SalesforceClientText.AreSameId(id, id[..15]));
-            Assert.False(SalesforceClientText.AreSameId(id, id.ToLowerInvariant()));
+            Assert.True(SalesforceClientText.AreSameId(id, id[..15], StringComparison.OrdinalIgnoreCase));
+            Assert.False(SalesforceClientText.AreSameId(id, id.ToLowerInvariant(), StringComparison.OrdinalIgnoreCase));
         }
         finally
         {

@@ -29,21 +29,13 @@ public class SalesforceClientTextComparisonTests
         _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Roe", ["AccountId"] = beta, ["Level"] = "Cold" });
     }
 
-    private CrmContext CreateContext(StringComparison? comparison = StringComparison.OrdinalIgnoreCase)
-        => new(new DbContextOptionsBuilder<CrmContext>()
-            .UseSalesforceInMemory(_org, o =>
-            {
-                if (comparison is { } c)
-                {
-                    o.CompareTextOnClient(c);
-                }
-            })
-            .Options);
+    private CrmContext CreateContext(bool textOnClient = true)
+        => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org, o => o.CompareTextOnClient(textOnClient)).Options);
 
     [Fact]
     public void Text_isnt_compared_on_the_client_by_default()
     {
-        using var context = CreateContext(comparison: null);
+        using var context = CreateContext(textOnClient: false);
 
         var merged = Assert.Throws<InvalidOperationException>(() => context.Accounts
             .Select(a => new { All = a.Contacts.Count(), Smiths = a.Contacts.Count(c => c.LastName == "Smith") }).ToList());
@@ -178,23 +170,6 @@ public class SalesforceClientTextComparisonTests
     }
 
     [Fact]
-    public void Groups_compare_their_keys_with_the_comparison()
-    {
-        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Fish", ["Industry"] = "ﬁsh" });
-        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Fish", ["Industry"] = "FISH" });
-
-        // The ligature ﬁ is FI only linguistically (and in Salesforce).
-        using (var ordinal = CreateContext())
-        {
-            Assert.Equal(2, ordinal.Accounts.Where(a => a.Name == "Fish").GroupBy(a => a.Industry).ToList().Count);
-        }
-
-        using var invariant = CreateContext(StringComparison.InvariantCultureIgnoreCase);
-        Assert.Single(invariant.Accounts.Where(a => a.Name == "Fish").GroupBy(a => a.Industry).ToList());
-        Assert.Single(invariant.Accounts.Where(a => a.Name == "Fish").GroupBy(a => a.Industry).Where(g => g.Key == "Fish").ToList());
-    }
-
-    [Fact]
     public void Contexts_with_and_without_the_option_dont_share_compiled_queries()
     {
         using (var on = CreateContext())
@@ -202,18 +177,123 @@ public class SalesforceClientTextComparisonTests
             Assert.True(on.Accounts.Select(a => a.Industry).Distinct().Take(5).Any(i => i == "tech"));
         }
 
-        using var off = CreateContext(comparison: null);
+        using var off = CreateContext(textOnClient: false);
         Assert.Throws<InvalidOperationException>(() => off.Accounts.Select(a => a.Industry).Distinct().Take(5).Any(i => i == "tech"));
     }
 
-    [Theory]
-    [InlineData(StringComparison.Ordinal)]
-    [InlineData(StringComparison.InvariantCulture)]
-    [InlineData(StringComparison.CurrentCulture)]
-    public void Only_comparisons_ignoring_case_are_accepted(StringComparison comparison)
+    [Fact]
+    public void A_compiled_query_fails_on_a_context_with_the_other_setting()
     {
-        var error = Assert.Throws<ArgumentException>(() => new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org, o => o.CompareTextOnClient(comparison)));
-        Assert.Contains("Salesforce compares text ignoring case", error.Message);
+        var count = EF.CompileQuery((CrmContext context) => context.Accounts.Select(a => a.Industry).Distinct().Take(5).Count(i => i == "tech"));
+        using (var on = CreateContext())
+        {
+            Assert.Equal(1, count(on));
+        }
+
+        using (var off = CreateContext(textOnClient: false))
+        {
+            Assert.Contains("compiled for a context with CompareTextOnClient(), and runs on one without it",
+                Assert.Throws<InvalidOperationException>(() => count(off)).Message);
+        }
+
+        // Also a query that doesn't compare text, and the other way around.
+        var named = EF.CompileQuery((CrmContext context) => context.Accounts.Count(a => a.Name == "Smith"));
+        using (var off = CreateContext(textOnClient: false))
+        {
+            Assert.Equal(1, named(off));
+        }
+
+        using var again = CreateContext();
+        Assert.Contains("compiled for a context without CompareTextOnClient(), and runs on one with it",
+            Assert.Throws<InvalidOperationException>(() => named(again)).Message);
+        Assert.Equal(1, count(again));
+    }
+
+    [Fact]
+    public void Object_equals_of_text_is_compared_as_text()
+    {
+        using var context = CreateContext();
+
+        var rows = context.Accounts.Where(a => a.Id == _acme).Select(a => new
+        {
+            Static = a.Contacts.Count(c => Equals(c.LastName, a.Name)),
+            Instance = a.Contacts.Count(c => c.LastName!.Equals((object?)a.Name)),
+            String = a.Contacts.Count(c => string.Equals(c.LastName, a.Name)),
+        }).Single();
+
+        // Smith and SMITH.
+        Assert.Equal((2, 2, 2), (rows.Static, rows.Instance, rows.String));
+    }
+
+    [Fact]
+    public void Fields_named_as_reference_fields_are_compared_as_ids()
+    {
+        var owner = Id18("005Ab000000XyZq");
+        var account = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Owned", ["OwnerId"] = owner });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "A", ["AccountId"] = account, ["OwnerId"] = owner[..15] });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "B", ["AccountId"] = account, ["OwnerId"] = owner.ToLowerInvariant() });
+        using var context = CreateContext();
+        var shortOwner = owner[..15];
+
+        var row = context.Accounts.Where(a => a.Id == account).Select(a => new
+        {
+            All = a.Contacts.Count(),
+            ByVariable = a.Contacts.Count(c => c.OwnerId == shortOwner),
+            ByRow = a.Contacts.Count(c => c.OwnerId == a.OwnerId),
+        }).Single();
+
+        // The 15-character form matches; the lowercase 18 characters don't (their suffix doesn't encode them).
+        Assert.Equal((2, 1, 1), (row.All, row.ByVariable, row.ByRow));
+
+        using var off = CreateContext(textOnClient: false);
+        Assert.Throws<InvalidOperationException>(() => off.Accounts.Select(a => a.Contacts.Count(c => c.OwnerId == a.OwnerId)).ToList());
+    }
+
+    [Fact]
+    public void Starts_with_on_the_client_takes_only_the_clients_comparison()
+    {
+        using var context = CreateContext();
+
+        Assert.Equal(
+            [0, 0, 0, 3],
+            context.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name)
+                .Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.OrdinalIgnoreCase))).ToList());
+
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(a.Name!, StringComparison.InvariantCultureIgnoreCase))).ToList());
+        Assert.Contains("not with the comparison written", error.Message);
+    }
+
+    [Fact]
+    public void A_null_pattern_fails_as_the_query_does()
+    {
+        using var context = CreateContext();
+        string? prefix = null;
+
+        Assert.Contains("must not be null", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Select(a => a.Industry).Distinct().Take(5).Any(i => i!.StartsWith(prefix!))).Message);
+        Assert.Contains("must not be null", Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => new { All = a.Contacts.Count(), Prefixed = a.Contacts.Count(c => c.LastName!.StartsWith(prefix!)) }).ToList()).Message);
+        Assert.Contains("must not be null", Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => a.Contacts.Count(c => c.LastName!.StartsWith(prefix!) || c.LastName == a.Name)).ToList()).Message);
+    }
+
+    // The 18-character form of a 15-character Id: a suffix character per five, encoding which are uppercase.
+    private static string Id18(string id)
+    {
+        var suffix = "";
+        for (var block = 0; block < 3; block++)
+        {
+            var bits = 0;
+            for (var bit = 0; bit < 5; bit++)
+            {
+                bits |= char.IsAsciiLetterUpper(id[block * 5 + bit]) ? 1 << bit : 0;
+            }
+
+            suffix += "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"[bits];
+        }
+
+        return id + suffix;
     }
 
     [Fact]
@@ -229,12 +309,16 @@ public class SalesforceClientTextComparisonTests
 
         // 15- and 18-character Ids: an 18-character one as the 15-character Id its suffix gives the case of (a bit per
         // character, five to each: I is the fourth).
-        Assert.True(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001Ab00000000Xy"));
-        Assert.True(SalesforceClientText.AreSameId("001ab00000000xyIAI", "001Ab00000000Xy"));
-        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xy"));
-        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xyiai"));
-        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", null));
-        Assert.True(SalesforceClientText.AreSameId(null, null));
+        const StringComparison ignoringCase = StringComparison.OrdinalIgnoreCase;
+        Assert.True(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001Ab00000000Xy", ignoringCase));
+        Assert.True(SalesforceClientText.AreSameId("001ab00000000xyIAI", "001Ab00000000Xy", ignoringCase));
+        Assert.Equal("001Ab00000000XyIAI", Id18("001Ab00000000Xy"));
+        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xy", ignoringCase));
+        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xyiai", ignoringCase));
+        Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", null, ignoringCase));
+        Assert.True(SalesforceClientText.AreSameId(null, null, ignoringCase));
+        // Not Ids (a text field named like a reference field): text.
+        Assert.True(SalesforceClientText.AreSameId("sku-42", "SKU-42", ignoringCase));
     }
 
     private enum Level
@@ -255,6 +339,7 @@ public class SalesforceClientTextComparisonTests
         public string? Name { get; set; }
         public string? Industry { get; set; }
         public Level? Rating { get; set; }
+        public string? OwnerId { get; set; }
         public List<Contact> Contacts { get; set; } = [];
     }
 
@@ -264,6 +349,7 @@ public class SalesforceClientTextComparisonTests
         public string? LastName { get; set; }
         public string? AccountId { get; set; }
         public Level? Level { get; set; }
+        public string? OwnerId { get; set; }
         public Account? Account { get; set; }
     }
 }

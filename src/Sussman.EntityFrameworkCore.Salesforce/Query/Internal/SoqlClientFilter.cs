@@ -73,8 +73,8 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
                                            && ValueKindOf(element, kind) == kind
                 ? null
                 : node,
-            // StartsWith, EndsWith and Contains of text (not EF.Functions.Like's patterns, nor of Ids).
-            SoqlLike { Kind: not SoqlLikeKind.Pattern } like => Kind(like.Field, textComparison) == ValueKind.Text
+            // StartsWith, EndsWith and Contains of text (not EF.Functions.Like's patterns).
+            SoqlLike { Kind: not SoqlLikeKind.Pattern } like => IsTextKind(Kind(like.Field, textComparison))
                                                                && IsComparable(like.Field, like.Pattern, textComparison)
                 ? null
                 : node,
@@ -179,7 +179,9 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
         => Kind(field.ProviderClrType) is not ValueKind.None and var kind
             ? kind
             : textComparison != null && IsText(field.ProviderClrType)
-                ? field.Property is { } property && (property.IsPrimaryKey() || property.IsForeignKey()) && Unwrap(field.ProviderClrType) == typeof(string)
+                // A key or foreign key, or a field named as Salesforce's reference fields are (OwnerId, RecordTypeId).
+                ? Unwrap(field.ProviderClrType) == typeof(string)
+                  && (field.Property is { } property && (property.IsPrimaryKey() || property.IsForeignKey()) || field.Name.EndsWith("Id", StringComparison.Ordinal))
                     ? ValueKind.Id
                     : ValueKind.Text
                 : ValueKind.None;
@@ -248,8 +250,10 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
                     values[node] = SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Select(v => Literal(inParameter.Field, v)).ToList();
                     break;
 
+                // A null pattern fails, as the query does when it sends one.
                 case SoqlLike like:
-                    values[node] = Literal(like.Field, SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, parameters));
+                    values[node] = Literal(like.Field, SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, parameters))
+                                   ?? throw SalesforceClientText.NullPattern(like.Kind, like.Field.Name);
                     break;
             }
         }
@@ -342,7 +346,7 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
             => Kind(field) switch
             {
                 ValueKind.Text => SalesforceClientText.AreEqual((string?)stored, (string?)value, TextComparison(field)),
-                ValueKind.Id => SalesforceClientText.AreSameId((string?)stored, (string?)value),
+                ValueKind.Id => SalesforceClientText.AreSameId((string?)stored, (string?)value, TextComparison(field)),
                 _ => stored == null || value == null ? stored == null && value == null : Comparer.Default.Compare(stored, value) == 0
             };
 

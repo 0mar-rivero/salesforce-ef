@@ -120,15 +120,11 @@ public sealed class SalesforcePageCountEnumerable<TRow, TResult>(
 /// A final <c>GroupBy</c> (<c>context.Accounts.GroupBy(a =&gt; a.Industry).ToList()</c>): SOQL returns no groups of
 /// records, so the rows are read and grouped here, in the order their keys first appear, as LINQ groups them. Rows are
 /// in a group when their key's values are equal (the fields, and an entity's key), as EF Core's relational providers
-/// compare keys, whether or not the key's type defines equality; text ignoring case, as Salesforce's GROUP BY groups it
-/// (with <paramref name="textComparison"/>: ordinally, or as <c>CompareTextOnClient</c> sets).
+/// compare keys, whether or not the key's type defines equality; text ignoring case, as Salesforce's GROUP BY groups it.
 /// </summary>
-public sealed class SalesforceGroupingEnumerable<TKey, TElement>(
-    SalesforceQueryingEnumerable<SalesforceGroupRow<TKey, TElement>> rows, StringComparison textComparison = StringComparison.OrdinalIgnoreCase)
+public sealed class SalesforceGroupingEnumerable<TKey, TElement>(SalesforceQueryingEnumerable<SalesforceGroupRow<TKey, TElement>> rows)
     : IEnumerable<IGrouping<TKey, TElement>>, IAsyncEnumerable<IGrouping<TKey, TElement>>, IQueryingEnumerable
 {
-    private readonly KeyValuesComparer _keys = new(StringComparer.FromComparison(textComparison));
-
     public IEnumerator<IGrouping<TKey, TElement>> GetEnumerator() => Group(rows).GetEnumerator();
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
@@ -149,10 +145,10 @@ public sealed class SalesforceGroupingEnumerable<TKey, TElement>(
 
     public string ToQueryString() => rows.ToQueryString();
 
-    private List<IGrouping<TKey, TElement>> Group(IEnumerable<SalesforceGroupRow<TKey, TElement>> rows)
+    private static List<IGrouping<TKey, TElement>> Group(IEnumerable<SalesforceGroupRow<TKey, TElement>> rows)
     {
         var groups = new List<IGrouping<TKey, TElement>>();
-        var byKey = new Dictionary<object?[], Grouping>(_keys);
+        var byKey = new Dictionary<object?[], Grouping>(KeyValuesComparer.Instance);
         foreach (var row in rows)
         {
             if (!byKey.TryGetValue(row.KeyValues, out var group))
@@ -172,13 +168,15 @@ public sealed class SalesforceGroupingEnumerable<TKey, TElement>(
         public TKey Key { get; } = key;
     }
 
-    private sealed class KeyValuesComparer(StringComparer text) : IEqualityComparer<object?[]>
+    private sealed class KeyValuesComparer : IEqualityComparer<object?[]>
     {
+        public static readonly KeyValuesComparer Instance = new();
+
         // Text as Salesforce's GROUP BY compares it: ignoring case (checked in an org: 'Acme' and 'ACME' are one group).
         // 18-character Ids differ in more than case, so Ids compare the same either way.
         public bool Equals(object?[]? x, object?[]? y)
             => x!.Length == y!.Length && x.Zip(y).All(p => p is (string first, string second)
-                ? text.Equals(first, second)
+                ? string.Equals(first, second, StringComparison.OrdinalIgnoreCase)
                 : object.Equals(p.First, p.Second));
 
         public int GetHashCode(object?[] values)
@@ -186,7 +184,7 @@ public sealed class SalesforceGroupingEnumerable<TKey, TElement>(
             var hash = new HashCode();
             foreach (var value in values)
             {
-                hash.Add(value is string s ? text.GetHashCode(s) : value);
+                hash.Add(value is string text ? StringComparer.OrdinalIgnoreCase.GetHashCode(text) : value);
             }
 
             return hash.ToHashCode();

@@ -48,8 +48,8 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
     }
 
     /// <summary>
-    /// How the client compares text where only Salesforce could otherwise (<c>CompareTextOnClient</c>); null: such queries
-    /// are refused.
+    /// How the client compares text where only Salesforce could otherwise (<c>CompareTextOnClient</c>: ordinally ignoring
+    /// case); null: such queries are refused.
     /// </summary>
     public StringComparison? ClientTextComparison { get; private set; }
 

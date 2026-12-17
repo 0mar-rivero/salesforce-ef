@@ -25,6 +25,20 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
 
     protected override Expression VisitShapedQuery(ShapedQueryExpression shapedQueryExpression)
     {
+        // A query compiled for one CompareTextOnClient setting doesn't run on a context with the other (see
+        // SalesforceClientText.CheckComparison): the query cache's keys tell them apart, but a compiled query
+        // (EF.CompileQuery) is compiled once per model, which the contexts share.
+        var query = ShapeQuery(shapedQueryExpression);
+        return Expression.Block(
+            Expression.Call(
+                SalesforceClientText.CheckComparisonMethod,
+                QueryCompilationContext.QueryContextParameter,
+                Expression.Constant(SalesforceOptionsExtension.ClientTextComparisonOf(QueryCompilationContext.ContextOptions), typeof(StringComparison?))),
+            query);
+    }
+
+    private Expression ShapeQuery(ShapedQueryExpression shapedQueryExpression)
+    {
         if (shapedQueryExpression.ShaperExpression is SoqlGroupingExpression)
         {
             throw new InvalidOperationException(
@@ -59,9 +73,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 var keyAndElement = shaperLambda.ReturnType.GetGenericArguments();
                 var groups = Expression.New(
                     typeof(SalesforceGroupingEnumerable<,>).MakeGenericType(keyAndElement).GetConstructors()[0],
-                    rows,
-                    Expression.Constant(
-                        SalesforceOptionsExtension.ClientTextComparisonOf(QueryCompilationContext.ContextOptions) ?? StringComparison.OrdinalIgnoreCase));
+                    rows);
                 if (groupsOperation.GroupsResult is not { } result)
                 {
                     return groups;
