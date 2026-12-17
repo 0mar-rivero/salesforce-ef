@@ -43,20 +43,32 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
                 + $"Put it on '{entityType.GetRootType().DisplayName()}'.");
         }
 
-        foreach (var member in type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly))
+        foreach (var member in DeclaredMembers(type))
         {
-            var attribute = Attribute.IsDefined(member, typeof(SalesforceFieldAttribute)) ? "SalesforceField"
-                : Attribute.IsDefined(member, typeof(SalesforceExternalIdAttribute)) ? "SalesforceExternalId"
-                : Attribute.IsDefined(member, typeof(SalesforcePicklistAttribute)) ? "SalesforcePicklist"
-                : null;
-            if (attribute != null && entityType.FindProperty(member.Name) == null && entityType.FindComplexProperty(member.Name) == null)
+            var attributes = MappingAttributes(member);
+            if (attributes.Count == 0 || entityType.FindProperty(member.Name) != null)
             {
-                var what = entityType.FindNavigation(member.Name) != null
-                    ? "a navigation: name its relationship with HasSalesforceRelationshipName"
-                    : "not mapped as a property";
-                throw new InvalidOperationException(
-                    $"[{attribute}] on '{entityType.DisplayName()}.{member.Name}' has no effect: it's {what}.");
+                continue;
             }
+
+            var name = $"'{entityType.DisplayName()}.{member.Name}'";
+            if (entityType.FindComplexProperty(member.Name) is { } complex)
+            {
+                ThrowIfOnComplexProperty(attributes, name, complex);
+                continue;
+            }
+
+            var what = entityType.FindNavigation(member.Name) != null
+                ? "a navigation: name its relationship with HasSalesforceRelationshipName"
+                : BackedProperty(member, entityType.GetProperties()) is { } backed
+                ? $"the backing field of '{backed}': put {(attributes.Count == 1 ? "it" : "them")} on the property"
+                : "not mapped as a property";
+            throw new InvalidOperationException($"{Describe(attributes)} on {name} {HaveNoEffect(attributes)}: it's {what}.");
+        }
+
+        foreach (var complex in entityType.GetDeclaredComplexProperties())
+        {
+            ValidateComplexMembers(complex.ComplexType);
         }
 
         foreach (var complex in entityType.GetComplexProperties())
@@ -68,6 +80,101 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
             }
         }
     }
+
+    // A complex type's members: their attributes apply like an entity's (and so have no effect where they wouldn't).
+    private static void ValidateComplexMembers(IComplexType complexType)
+    {
+        for (var type = complexType.ClrType; type != null && type != typeof(object); type = type.BaseType)
+        {
+            foreach (var member in DeclaredMembers(type))
+            {
+                var attributes = MappingAttributes(member);
+                if (attributes.Count == 0 || complexType.FindProperty(member.Name) != null)
+                {
+                    continue;
+                }
+
+                var name = $"'{complexType.ClrType.Name}.{member.Name}'";
+                if (complexType.FindComplexProperty(member.Name) is { } nested)
+                {
+                    ThrowIfOnComplexProperty(attributes, name, nested);
+                    continue;
+                }
+
+                throw new InvalidOperationException(
+                    $"{Describe(attributes)} on {name} {HaveNoEffect(attributes)}: it's "
+                    + (BackedProperty(member, complexType.GetProperties()) is { } backed
+                        ? $"the backing field of '{backed}': put {(attributes.Count == 1 ? "it" : "them")} on the property."
+                        : $"not mapped as a property of the complex type '{complexType.DisplayName()}'."));
+            }
+        }
+
+        foreach (var nested in complexType.GetComplexProperties())
+        {
+            ValidateComplexMembers(nested.ComplexType);
+        }
+    }
+
+    // [SalesforceField] on a complex property is left alone; the markers of a single field mean nothing there.
+    private static void ThrowIfOnComplexProperty(List<string> attributes, string name, IComplexProperty complex)
+    {
+        var misplaced = attributes.Where(a => a != "[SalesforceField]").ToList();
+        if (misplaced.Count == 0)
+        {
+            return;
+        }
+
+        var members = complex.ComplexType.GetProperties()
+            .Where(p => (Nullable.GetUnderlyingType(p.ClrType) ?? p.ClrType) == typeof(string))
+            .Select(p => $"'{complex.ComplexType.ClrType.Name}.{p.Name}'")
+            .ToList();
+        throw new InvalidOperationException(
+            $"{Describe(misplaced)} on {name} {HaveNoEffect(misplaced)}: it's a complex property, whose members are the fields. Put "
+            + (misplaced.Count == 1 ? "it" : "them") + " on the members mapped to the fields instead"
+            + (members.Count > 0 ? $" (its string members: {string.Join(", ", members)})." : "."));
+    }
+
+    private static IEnumerable<System.Reflection.MemberInfo> DeclaredMembers(Type type)
+    {
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
+                                                     | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly;
+        return type.GetProperties(flags).Cast<System.Reflection.MemberInfo>()
+            .Concat(type.GetFields(flags).Where(f => !Attribute.IsDefined(f, typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute))));
+    }
+
+    // EF Core reads attributes on a backing field only for a property without a CLR property (one mapped to the field,
+    // found by its name): the property whose backing field it is otherwise.
+    private static string? BackedProperty(System.Reflection.MemberInfo member, IEnumerable<IReadOnlyPropertyBase> properties)
+        => member is System.Reflection.FieldInfo field && properties.FirstOrDefault(p => p.FieldInfo == field) is { } property
+            ? $"{property.DeclaringType.DisplayName()}.{property.Name}"
+            : null;
+
+    private static List<string> MappingAttributes(System.Reflection.MemberInfo member)
+    {
+        var attributes = new List<string>();
+        if (Attribute.IsDefined(member, typeof(SalesforceFieldAttribute)))
+        {
+            attributes.Add("[SalesforceField]");
+        }
+
+        if (Attribute.IsDefined(member, typeof(SalesforceExternalIdAttribute)))
+        {
+            attributes.Add("[SalesforceExternalId]");
+        }
+
+        if (Attribute.IsDefined(member, typeof(SalesforcePicklistAttribute)))
+        {
+            attributes.Add("[SalesforcePicklist]");
+        }
+
+        return attributes;
+    }
+
+    private static string Describe(List<string> attributes)
+        => attributes.Count == 1 ? attributes[0] : string.Join(", ", attributes[..^1]) + " and " + attributes[^1];
+
+    private static string HaveNoEffect(List<string> attributes)
+        => attributes.Count == 1 ? "has no effect" : "have no effect";
 
     /// <summary>
     /// Inheritance maps record types (TPH on <c>RecordType.DeveloperName</c>): one object, a record type per concrete

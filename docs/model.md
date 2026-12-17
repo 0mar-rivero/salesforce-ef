@@ -24,7 +24,7 @@ modelBuilder.Entity<Invoice>(b =>
 });
 ```
 
-Or with attributes, which fluent configuration overrides:
+Or with attributes, which fluent configuration overrides (`IsSalesforcePicklist(false)` unmarks a `[SalesforcePicklist]`). An attribute where it would have no effect (a navigation, an unmapped member or field, a property's backing field, `[SalesforcePicklist]` on a complex property rather than its members) fails model validation instead of being ignored:
 
 ```csharp
 [SalesforceObject("Invoice__c")]

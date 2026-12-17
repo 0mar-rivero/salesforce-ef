@@ -68,6 +68,118 @@ public class SalesforceMappingAttributeTests
         Assert.Contains("[SalesforcePicklist] on 'MarkedNavigation.Invoice' has no effect: it's a navigation", exception.Message);
     }
 
+    [Fact]
+    public void Fluent_configuration_unmarks_a_picklist_attribute()
+    {
+        using var context = new UnmarkedContext(new DbContextOptionsBuilder<UnmarkedContext>().UseSalesforce(Substitute.For<ISalesforceClient>()).Options);
+        var lead = context.Model.FindEntityType(typeof(Lead))!;
+        Assert.False(lead.FindProperty(nameof(Lead.Rating))!.IsSalesforcePicklist());
+        Assert.False(lead.FindComplexProperty(nameof(Lead.Address))!.ComplexType.FindProperty(nameof(LeadAddress.CountryCode))!.IsSalesforcePicklist());
+        Assert.EndsWith("WHERE (Rating < 'M')", context.Leads.Where(l => string.Compare(l.Rating, "M") < 0).ToQueryString());
+    }
+
+    [Fact]
+    public void Attributes_on_complex_properties_unmapped_complex_members_and_fields_are_reported()
+    {
+        // On the complex property itself: its members are the fields.
+        var exception = Assert.Throws<InvalidOperationException>(() => ModelOf<OnComplexContext>());
+        Assert.Contains("[SalesforcePicklist] on 'OnComplex.Address' has no effect: it's a complex property", exception.Message);
+        Assert.Contains("'LeadAddress.City', 'LeadAddress.CountryCode'", exception.Message);
+
+        // On an ignored member of a complex type.
+        exception = Assert.Throws<InvalidOperationException>(() => ModelOf<IgnoredComplexMemberContext>());
+        Assert.Contains("[SalesforcePicklist] on 'LeadAddress.CountryCode' has no effect: it's not mapped as a property of the complex type", exception.Message);
+
+        // On a field that isn't mapped (EF Core maps properties), with every attribute listed.
+        exception = Assert.Throws<InvalidOperationException>(() => ModelOf<OnFieldContext>());
+        Assert.Contains("[SalesforceField] and [SalesforcePicklist] on 'OnField.Code' have no effect: it's not mapped as a property.", exception.Message);
+
+        // On a property's backing field: EF Core reads the property's attributes.
+        exception = Assert.Throws<InvalidOperationException>(() => ModelOf<BackedContext>());
+        Assert.Contains("[SalesforcePicklist] on 'Backed._rating' has no effect: it's the backing field of 'Backed.Rating': put it on the property", exception.Message);
+    }
+
+    private static Microsoft.EntityFrameworkCore.Metadata.IModel ModelOf<TContext>()
+        where TContext : DbContext
+    {
+        using var context = (TContext)Activator.CreateInstance(typeof(TContext),
+            new DbContextOptionsBuilder<TContext>().UseSalesforce(Substitute.For<ISalesforceClient>()).Options)!;
+        return context.Model;
+    }
+
+    private class UnmarkedContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Lead> Leads => Set<Lead>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Lead>(b =>
+            {
+                b.Property(l => l.Rating).IsSalesforcePicklist(false);
+                b.ComplexProperty(l => l.Address, c =>
+                {
+                    c.HasSalesforceFieldPrefix("Billing");
+                    c.Property(a => a.CountryCode).IsSalesforcePicklist(false);
+                });
+            });
+    }
+
+    private class BackedContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Backed> Items => Set<Backed>();
+    }
+
+    private class Backed
+    {
+        [SalesforcePicklist]
+        private string? _rating;
+
+        public string Id { get; set; } = null!;
+
+        public string? Rating
+        {
+            get => _rating;
+            set => _rating = value;
+        }
+    }
+
+    private class OnComplexContext(DbContextOptions options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<OnComplex>().ComplexProperty(o => o.Address).HasSalesforceFieldPrefix("Billing");
+    }
+
+    private class OnComplex
+    {
+        public string Id { get; set; } = null!;
+
+        [SalesforcePicklist]
+        public LeadAddress Address { get; set; } = new();
+    }
+
+    private class IgnoredComplexMemberContext(DbContextOptions options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Lead>().ComplexProperty(l => l.Address, c =>
+            {
+                c.HasSalesforceFieldPrefix("Billing");
+                c.Ignore(a => a.CountryCode);
+            });
+    }
+
+    private class OnFieldContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<OnField> Items => Set<OnField>();
+    }
+
+    private class OnField
+    {
+        [SalesforceField("Code__c")]
+        [SalesforcePicklist]
+        public string? Code;
+
+        public string Id { get; set; } = null!;
+    }
+
     private class PicklistContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Lead> Leads => Set<Lead>();
