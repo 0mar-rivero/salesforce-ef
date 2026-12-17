@@ -29,7 +29,7 @@ public class LiveDifferentialTests(ITestOutputHelper output)
         // Leftovers of runs that crashed before cleaning up (an hour old, so a parallel run's records stay).
         var stale = DateTime.UtcNow.AddHours(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
         var cleanupErrors = new List<string>();
-        var leftovers = await DeleteAsync(client, $"LIKE '{DifferentialData.MarkerPrefix}%' AND CreatedDate < {stale}", cleanupErrors);
+        var leftovers = await DifferentialHarness.DeleteAsync(client, DifferentialHarness.SeededObjects, $"LIKE '{DifferentialData.MarkerPrefix}%' AND CreatedDate < {stale}", cleanupErrors);
         if (leftovers > 0)
         {
             output.WriteLine($"Deleted {leftovers} records left by earlier runs.");
@@ -64,7 +64,7 @@ public class LiveDifferentialTests(ITestOutputHelper output)
         }
         finally
         {
-            await DeleteAsync(client, $"LIKE '{marker}%'", cleanupErrors);
+            await DifferentialHarness.DeleteAsync(client, DifferentialHarness.SeededObjects, $"LIKE '{marker}%'", cleanupErrors);
             output.WriteLine($"Done in {stopwatch.Elapsed.TotalSeconds:0.0}s.");
             foreach (var error in cleanupErrors)
             {
@@ -73,31 +73,6 @@ public class LiveDifferentialTests(ITestOutputHelper output)
         }
 
         Assert.True(cleanupErrors.Count == 0, $"Records of the run weren't deleted: {string.Join("; ", cleanupErrors)}");
-    }
-
-    /// <summary>
-    /// Deletes the opportunities, contacts and accounts whose name matches the condition; returns how many, and adds the
-    /// records that failed (other than ones already deleted) to <paramref name="errors"/>.
-    /// </summary>
-    private static async Task<int> DeleteAsync(ISalesforceClient client, string nameCondition, List<string> errors)
-    {
-        var deleted = 0;
-        foreach (var (objectName, nameField) in new[] { ("Opportunity", "Name"), ("Contact", "LastName"), ("Account", "Name") })
-        {
-            var ids = (await client.ExecuteSoqlAsync($"SELECT Id FROM {objectName} WHERE {nameField} {nameCondition}")).Records
-                .Select(r => r.GetProperty("Id").GetString()!).ToList();
-            foreach (var chunk in ids.Chunk(200))
-            {
-                var results = await client.DeleteRecordsAsync(chunk, allOrNone: false);
-                errors.AddRange(results.Select((r, i) => (Result: r, Id: chunk[i]))
-                    .Where(r => !r.Result.Success && r.Result.Errors.All(e => e.ErrorCode != "ENTITY_IS_DELETED"))
-                    .Select(r => $"{objectName} {r.Id}: {string.Join(", ", r.Result.Errors.Select(e => $"{e.ErrorCode} {e.Message}"))}"));
-            }
-
-            deleted += ids.Count;
-        }
-
-        return deleted;
     }
 }
 
@@ -124,6 +99,34 @@ public static class DifferentialHarness
             new SalesforceSemanticsQueryable<DiffOpportunity>(rows.Opportunities),
             marker);
         return DifferentialCatalogue.All.Select(c => DifferentialRunner.Run(c, c.CompareTextOnClient ? providerTextOnClient : provider, memory, soqlLog)).ToList();
+    }
+
+    /// <summary>The objects the query tests seed, children first, and their name fields.</summary>
+    public static readonly (string Object, string NameField)[] SeededObjects = [("Opportunity", "Name"), ("Contact", "LastName"), ("Account", "Name")];
+
+    /// <summary>
+    /// Deletes the records of the objects (children first) whose name matches the condition; returns how many, and adds the
+    /// records that failed (other than ones already deleted) to <paramref name="errors"/>.
+    /// </summary>
+    public static async Task<int> DeleteAsync(ISalesforceClient client, IEnumerable<(string Object, string NameField)> objects, string nameCondition, List<string> errors)
+    {
+        var deleted = 0;
+        foreach (var (objectName, nameField) in objects)
+        {
+            var ids = (await client.ExecuteSoqlAsync($"SELECT Id FROM {objectName} WHERE {nameField} {nameCondition}")).Records
+                .Select(r => r.GetProperty("Id").GetString()!).ToList();
+            foreach (var chunk in ids.Chunk(200))
+            {
+                var results = await client.DeleteRecordsAsync(chunk, allOrNone: false);
+                errors.AddRange(results.Select((r, i) => (Result: r, Id: chunk[i]))
+                    .Where(r => !r.Result.Success && r.Result.Errors.All(e => e.ErrorCode != "ENTITY_IS_DELETED"))
+                    .Select(r => $"{objectName} {r.Id}: {string.Join(", ", r.Result.Errors.Select(e => $"{e.ErrorCode} {e.Message}"))}"));
+            }
+
+            deleted += ids.Count;
+        }
+
+        return deleted;
     }
 
     /// <summary>The SOQL of an "Executed SOQL query (12ms): ..." message, with the marker shortened.</summary>

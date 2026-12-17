@@ -55,6 +55,10 @@ public class SalesforcePartialSaveTests
         Assert.Equal(2, result.Saved);
         Assert.Equal(["Bad parent", "Orphan"], result.Failures.Select(f => f.Entry.Entity switch { Account a => a.Name, Contact c => c.LastName, _ => null }).Order());
         Assert.Equal(["Kept"], _org.Records("Contact").Select(r => (string)r["LastName"]!));
+
+        // Reported as its parent's failure, not as the halted reference Salesforce reports for it in the same composite
+        // request (PROCESSING_HALTED, seen by the live differential tests of saves).
+        Assert.Equal("PARENT_NOT_SAVED", Assert.Single(result.Failures, f => f.Entry.Entity is Contact).Errors.Single().ErrorCode);
     }
 
     [Fact]

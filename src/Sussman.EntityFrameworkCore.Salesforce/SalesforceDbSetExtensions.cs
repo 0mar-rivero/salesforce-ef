@@ -402,13 +402,13 @@ public static class SalesforceDbSetExtensions
 
         // Results come back in any order, with the fields as submitted: match them to the entities by those fields
         // (records with identical fields are interchangeable), or by external Id for an upsert.
-        var columns = externalId != null
-            ? [externalId.GetSalesforceFieldName()]
-            : records.SelectMany(r => r.Fields.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        var signatures = new SalesforceBulkSignature(externalId != null
+            ? records.Select(r => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?> { [externalId.GetSalesforceFieldName()] = r.Fields[externalId.GetSalesforceFieldName()] })
+            : records.Select(r => (IReadOnlyDictionary<string, object?>)r.Fields));
         var pending = new Dictionary<string, Queue<(TEntity Entity, IProperty Key)>>(StringComparer.Ordinal);
         foreach (var (entity, key, fields) in records)
         {
-            var signature = Signature(columns, c => fields.FirstOrDefault(f => string.Equals(f.Key, c, StringComparison.OrdinalIgnoreCase)).Value);
+            var signature = signatures.Of(fields);
             if (!pending.TryGetValue(signature, out var queue))
             {
                 pending[signature] = queue = new Queue<(TEntity, IProperty)>();
@@ -450,7 +450,7 @@ public static class SalesforceDbSetExtensions
         set.GetService<Microsoft.EntityFrameworkCore.Diagnostics.IDiagnosticsLogger<DbLoggerCategory.Database.Command>>()
             .ExecutedSave([$"{verb.ToUpperInvariant()} {objectName} ({records.Count} records, Bulk API job {string.Join(", ", result.JobIds)})"], stopwatch.Elapsed);
 
-        AssignIds(result);
+        var unmatched = AssignIds(result);
 
         if (result.Failed.Count > 0 || result.Unprocessed > 0)
         {
@@ -461,13 +461,23 @@ public static class SalesforceDbSetExtensions
                 + $"See job {string.Join(", ", result.JobIds)} in Setup > Bulk Data Load Jobs.");
         }
 
+        if (unmatched > 0)
+        {
+            throw new DbUpdateException(
+                $"Bulk {verb}ing {objectName} records: all {result.Successful.Count} were {verb}ed, but {unmatched} of the results couldn't be matched to "
+                + "their entities by the fields Salesforce echoed, so those entities have no Id. Read the records back by a field that identifies "
+                + $"them (e.g. a name or an external Id). Job(s): {string.Join(", ", result.JobIds)}.");
+        }
+
         return result.Successful.Count;
 
-        void AssignIds(SalesforceBulkResult bulkResult)
+        // Gives the entities their records' Ids; returns how many successes matched no entity.
+        int AssignIds(SalesforceBulkResult bulkResult)
         {
+            var unmatchedResults = 0;
             foreach (var inserted in bulkResult.Successful)
             {
-                var signature = Signature(columns, c => inserted.Fields.TryGetValue(c, out var value) ? value : null);
+                var signature = signatures.Of(inserted.Fields);
                 if (inserted.Id != null && pending.TryGetValue(signature, out var queue) && queue.TryDequeue(out var match))
                 {
                     // Through EF Core's setter: fields, getter-only properties and value converters (e.g. a typed Id).
@@ -477,11 +487,14 @@ public static class SalesforceDbSetExtensions
                         match.Entity, converter == null ? inserted.Id : converter.ConvertFromProvider(inserted.Id));
 #pragma warning restore EF1001
                 }
+                else
+                {
+                    unmatchedResults++;
+                }
             }
-        }
 
-        static string Signature(IReadOnlyList<string> columns, Func<string, object?> value)
-            => string.Join("\u001f", columns.Select(c => SalesforceBulkFormat.Format(value(c))));
+            return unmatchedResults;
+        }
     }
 
     private static object? ToProvider(IProperty property, object? value)

@@ -43,5 +43,6 @@ The suites' remaining failures are mostly what SOQL can't express (joins, subque
 
 ## Follow-ups from the save/concurrency work
 
+- **An empty multi-select picklist on insert** is saved as null, which an insert leaves out, so the field's default applies (`QuickText.Channel` defaults to `Email` in the test org: an entity inserted with `Channel = []` reads back `["Email"]`, seen by the live differential tests of saves; documented in docs/saving.md). Sending it as null would save it blank, but scaffolded entities initialize multi-selects to `[]`, so every insert that doesn't set one would then override the field's default too. Options: an option or attribute per property to send empty collections on insert, or keep it documented (an update to empty after the insert saves it blank).
 - **Concurrency precision is one second.** `If-Unmodified-Since` can't detect a competing change within the same second as the loaded version. Investigated: Salesforce's strong validation (ETag with `If-Match`) is documented only for Account records on the single-record resource, and SOQL results don't carry ETags, so it would cost an extra GET per record. Not worth it for one object; revisit if Salesforce extends it.
 
