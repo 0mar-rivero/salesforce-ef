@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Sussman.Salesforce;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live.Differential;
 
@@ -65,40 +66,40 @@ public static class DifferentialRunner
         var soql = soqlLog.ToList();
         var (expected, expectedError) = Evaluate(() => (diffCase.Expected ?? diffCase.Query)(memory));
 
-        var refused = actualError is InvalidOperationException e && (e.Message.Contains("could not be translated") || e.Message.Contains("can't be translated"))
-                      || actualError is NotSupportedException;
+        // A refusal is EF Core's translation failure; anything else the provider throws is an error (or, when LINQ throws
+        // the same exception, as First of no rows does, a match).
+        var refused = actualError is InvalidOperationException e && e.Message.Contains("could not be translated");
         string Show(object? value, Exception? error) => error != null
             ? $"throws {error.GetType().Name}: {FirstLine(error.Message)}"
-            : Format(value, !diffCase.Ordered, memory.Marker);
+            : Format(value, !diffCase.Ordered, memory.Marker, diffCase.IgnoreCase);
 
         var expectedText = Show(expected, expectedError);
         var actualText = Show(actual, actualError);
-        if (expectedError != null && !refused && actualError == null)
-        {
-            // Show the whole exception: the expectation itself failed.
-            expectedText = $"throws {expectedError}";
-        }
-
         DiffOutcome outcome;
-        if (diffCase.Refused != null)
+        if (refused)
         {
-            outcome = refused ? DiffOutcome.RefusedAsDocumented : DiffOutcome.TranslatesThoughDocumentedRefused;
-        }
-        else if (refused)
-        {
-            outcome = DiffOutcome.UnexpectedRefusal;
+            outcome = diffCase.Refused != null ? DiffOutcome.RefusedAsDocumented : DiffOutcome.UnexpectedRefusal;
             actualText = $"refused: {string.Join(" ", actualError!.Message.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))}";
         }
-        else if (actualError != null && expectedError == null)
+        else if (actualError != null && (expectedError?.GetType() != actualError.GetType() || actualError is SalesforceApiException))
         {
             outcome = DiffOutcome.Error;
             actualText = $"throws {actualError}";
         }
+        else if (diffCase.Refused != null)
+        {
+            outcome = DiffOutcome.TranslatesThoughDocumentedRefused;
+        }
         else
         {
-            // Both throwing (First of no rows) is a match; so are results equal as text.
-            var same = actualError != null && expectedError != null
-                       || string.Equals(expectedText, actualText, diffCase.IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            if (expectedError != null && actualError == null)
+            {
+                // Show the whole exception: the expectation itself failed.
+                expectedText = $"throws {expectedError}";
+            }
+
+            var same = actualError != null
+                       || expectedError == null && string.Equals(expectedText, actualText, diffCase.IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
             outcome = same ? DiffOutcome.Pass : diffCase.KnownDifference != null ? DiffOutcome.KnownDifference : DiffOutcome.Mismatch;
         }
 
@@ -125,7 +126,7 @@ public static class DifferentialRunner
     /// properties (an entity's fields, not its navigations), decimals and doubles to 9 decimal places, the run's marker
     /// shortened to <c>~</c>.
     /// </summary>
-    public static string Format(object? value, bool sort, string marker)
+    public static string Format(object? value, bool sort, string marker, bool ignoreCase = false)
     {
         var text = new StringBuilder();
         Write(value);
@@ -200,12 +201,15 @@ public static class DifferentialRunner
 
         void WriteSequence(IEnumerable sequence)
         {
-            var items = sequence.Cast<object?>().Select(item => Format(item, sort, marker));
-            text.Append('[').Append(string.Join(", ", sort ? items.Order(StringComparer.Ordinal) : items)).Append(']');
+            var items = sequence.Cast<object?>().Select(item => Format(item, sort, marker, ignoreCase));
+            text.Append('[').Append(string.Join(", ", sort ? items.Order(ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal) : items)).Append(']');
         }
     }
 
-    /// <summary>The results as a report: a summary, then every case that didn't pass, with the SOQL sent.</summary>
+    /// <summary>
+    /// The results as a report: a summary, then every case that didn't pass (with the SOQL sent and both results) and the
+    /// org's result for the known-difference cases that did.
+    /// </summary>
     public static string Report(IReadOnlyList<DiffResult> results, TimeSpan elapsed)
     {
         var text = new StringBuilder();
@@ -213,15 +217,16 @@ public static class DifferentialRunner
                         + string.Join(", ", results.GroupBy(r => r.Outcome).OrderBy(g => g.Key).Select(g => $"{g.Count()} {g.Key}")));
         foreach (var result in results)
         {
+            if (result.Outcome == DiffOutcome.Pass && result.Case.KnownDifference == null)
+            {
+                continue;
+            }
+
             text.AppendLine($"[{result.Outcome}] {result.Case.Name}");
             if (result.Outcome == DiffOutcome.Pass)
             {
                 // What the org did where it may differ (its collation), as data.
-                if (result.Case.KnownDifference != null)
-                {
-                    text.AppendLine($"    org (as LINQ): {result.Actual}");
-                }
-
+                text.AppendLine($"    org (as LINQ): {result.Actual}");
                 continue;
             }
 

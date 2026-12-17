@@ -134,7 +134,7 @@ public static class DifferentialCatalogue
         yield return new("Accounts: OrderBy Site, Name (accents, punctuation)", s => s.Accounts.OrderBy(a => a.Site).ThenBy(a => a.Name).Select(a => a.Site)) { Ordered = true, KnownDifference = Collation };
         yield return new("Accounts: OrderByDescending Site, Name", s => s.Accounts.OrderByDescending(a => a.Site).ThenBy(a => a.Name).Select(a => a.Site)) { Ordered = true, KnownDifference = Collation };
         yield return new("Contacts: OrderBy FirstName, LastName (accents)", s => s.Contacts.OrderBy(c => c.FirstName).ThenBy(c => c.LastName).Select(c => c.FirstName)) { Ordered = true, KnownDifference = Collation };
-        // Industry's standard values are defined alphabetically, so it sorts as LINQ does.
+        // Industry's standard values are defined in alphabetical order (but Other, last), so these sort as LINQ does.
         yield return new("Accounts: OrderBy Industry (picklist), Name", s => s.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name).Select(a => new { a.Name, a.Industry })) { Ordered = true };
         yield return new("Opportunities: OrderBy StageName (picklist), Name", s => s.Opportunities.OrderBy(o => o.StageName).ThenBy(o => o.Name).Select(o => new { o.Name, o.StageName }))
         {

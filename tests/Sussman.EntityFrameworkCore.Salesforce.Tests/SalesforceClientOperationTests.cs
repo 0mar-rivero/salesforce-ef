@@ -302,6 +302,12 @@ public class SalesforceClientOperationTests
         Assert.Equal(["Acme", "Beta"], named.Names);
         Assert.Equal(["Retail", "Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key != null).OrderBy(g => g.Key)
             .Select(g => g.First().Industry).ToList());
+        // Only those: a Select of the key and aggregates is GROUP BY's after Where too, refused as without it when GROUP BY
+        // can't compute it (rather than reading every row).
+        Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry)
+            .Select(g => new { g.Key, Length = g.Sum(a => a.Name.Length) }).ToList()).Message);
+        Assert.Contains("could not be translated", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry)
+            .Where(g => g.Count() > 1).Select(g => new { g.Key, Length = g.Sum(a => a.Name.Length) }).ToList()).Message);
 
         // A page of groups, in LINQ's order (null first).
         Assert.Equal([null, "Retail"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(2).Select(g => g.Key).ToList());

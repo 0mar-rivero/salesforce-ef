@@ -57,7 +57,7 @@ Without the first three, the workflow is skipped with a notice. The upsert test'
 
 LINQ to objects runs with the semantics the provider documents (`SalesforceSemanticsQueryable`): a member of a null (a missing parent) is null, and text compares ignoring case (`==`, `Equals`, `string.Compare`, `StartsWith`/`EndsWith`/`Contains`, `Contains` of a list, `EF.Functions.Like`, orderings, `GroupBy` and `Distinct` of text). The org's collation can differ from that (accents, punctuation); cases where it matters are marked as known differences.
 
-The report (in the test output, and the failure message) lists each case: `Pass`, `Mismatch` (the SOQL sent, LINQ's result and the org's), `UnexpectedRefusal` (the translation error), `RefusedAsDocumented`, or `KnownDifference` (both results; it doesn't fail the test). Mismatches, unexpected refusals and errors fail it. For a known-difference case that passes, the report shows the org's result too.
+The report (in the test output, and the failure message) counts the cases by outcome and lists those that didn't pass: `Mismatch` (the SOQL sent, LINQ's result and the org's), `UnexpectedRefusal` (the translation error), `Error` (the provider threw something else, such as an API error, or an exception LINQ doesn't throw), `RefusedAsDocumented`, and `KnownDifference` (both results; it doesn't fail the test). Mismatches, unexpected refusals and errors fail it. A known-difference case that passes is listed with the org's result, as data. Both sides throwing the same exception (`First` of no rows) is a match.
 
 To add a case, append it to `DifferentialCatalogue.Build()`:
 

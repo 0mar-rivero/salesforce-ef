@@ -28,7 +28,8 @@ public class LiveDifferentialTests(ITestOutputHelper output)
 
         // Leftovers of runs that crashed before cleaning up (an hour old, so a parallel run's records stay).
         var stale = DateTime.UtcNow.AddHours(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
-        var leftovers = await DeleteAsync(client, $"LIKE '{DifferentialData.MarkerPrefix}%' AND CreatedDate < {stale}");
+        var cleanupErrors = new List<string>();
+        var leftovers = await DeleteAsync(client, $"LIKE '{DifferentialData.MarkerPrefix}%' AND CreatedDate < {stale}", cleanupErrors);
         if (leftovers > 0)
         {
             output.WriteLine($"Deleted {leftovers} records left by earlier runs.");
@@ -61,13 +62,22 @@ public class LiveDifferentialTests(ITestOutputHelper output)
         }
         finally
         {
-            await DeleteAsync(client, $"LIKE '{marker}%'");
+            await DeleteAsync(client, $"LIKE '{marker}%'", cleanupErrors);
             output.WriteLine($"Done in {stopwatch.Elapsed.TotalSeconds:0.0}s.");
+            foreach (var error in cleanupErrors)
+            {
+                output.WriteLine($"Cleanup: {error}");
+            }
         }
+
+        Assert.True(cleanupErrors.Count == 0, $"Records of the run weren't deleted: {string.Join("; ", cleanupErrors)}");
     }
 
-    /// <summary>Deletes the opportunities, contacts and accounts whose name matches the condition; returns how many.</summary>
-    private static async Task<int> DeleteAsync(ISalesforceClient client, string nameCondition)
+    /// <summary>
+    /// Deletes the opportunities, contacts and accounts whose name matches the condition; returns how many, and adds the
+    /// records that failed (other than ones already deleted) to <paramref name="errors"/>.
+    /// </summary>
+    private static async Task<int> DeleteAsync(ISalesforceClient client, string nameCondition, List<string> errors)
     {
         var deleted = 0;
         foreach (var (objectName, nameField) in new[] { ("Opportunity", "Name"), ("Contact", "LastName"), ("Account", "Name") })
@@ -76,7 +86,10 @@ public class LiveDifferentialTests(ITestOutputHelper output)
                 .Select(r => r.GetProperty("Id").GetString()!).ToList();
             foreach (var chunk in ids.Chunk(200))
             {
-                await client.DeleteRecordsAsync(chunk, allOrNone: false);
+                var results = await client.DeleteRecordsAsync(chunk, allOrNone: false);
+                errors.AddRange(results.Select((r, i) => (Result: r, Id: chunk[i]))
+                    .Where(r => !r.Result.Success && r.Result.Errors.All(e => e.ErrorCode != "ENTITY_IS_DELETED"))
+                    .Select(r => $"{objectName} {r.Id}: {string.Join(", ", r.Result.Errors.Select(e => $"{e.ErrorCode} {e.Message}"))}"));
             }
 
             deleted += ids.Count;

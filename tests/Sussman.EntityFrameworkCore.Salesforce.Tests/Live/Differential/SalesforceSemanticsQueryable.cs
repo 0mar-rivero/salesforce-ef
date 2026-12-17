@@ -80,7 +80,10 @@ public static class SalesforceText
 
     public static bool Contains(string? text, string? value) => text != null && value != null && text.Contains(value, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>SOQL's <c>LIKE</c>: <c>%</c> any text, <c>_</c> one character, <c>\</c> escapes; ignoring case; false for a null.</summary>
+    /// <summary>
+    /// SOQL's <c>LIKE</c>: <c>%</c> any text, <c>_</c> one character, <c>\</c> escapes; ignoring case as
+    /// <see cref="StringComparison.OrdinalIgnoreCase"/> does (both upper-cased, invariantly); false for a null.
+    /// </summary>
     public static bool Like(string? text, string? pattern)
     {
         if (text == null || pattern == null)
@@ -88,6 +91,7 @@ public static class SalesforceText
             return false;
         }
 
+        (text, pattern) = (text.ToUpperInvariant(), pattern.ToUpperInvariant());
         var regex = new StringBuilder("^");
         for (var i = 0; i < pattern.Length; i++)
         {
@@ -100,7 +104,7 @@ public static class SalesforceText
             });
         }
 
-        return Regex.IsMatch(text, regex.Append('$').ToString(), RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+        return Regex.IsMatch(text, regex.Append('$').ToString(), RegexOptions.Singleline | RegexOptions.CultureInvariant);
     }
 }
 
@@ -152,16 +156,24 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
 
         if (method.DeclaringType == typeof(string))
         {
+            // Only the overloads without a comparison, or ignoring case (the provider refuses a case-sensitive one).
+            bool IgnoringCase(int plain) => arguments.Count == plain
+                                            || arguments.Count == plain + 1 && arguments[plain] is ConstantExpression
+                                            {
+                                                Value: true or StringComparison.OrdinalIgnoreCase or StringComparison.InvariantCultureIgnoreCase
+                                                or StringComparison.CurrentCultureIgnoreCase
+                                            };
+
             switch (method.Name)
             {
                 case nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
-                    when instance != null && arguments.Count >= 1 && arguments[0].Type == typeof(string):
+                    when instance != null && arguments.Count >= 1 && arguments[0].Type == typeof(string) && IgnoringCase(1):
                     return Expression.Call(Text(method.Name), instance, arguments[0]);
-                case nameof(string.Equals) when instance != null && arguments.Count >= 1 && arguments[0].Type == typeof(string):
+                case nameof(string.Equals) when instance != null && arguments.Count >= 1 && arguments[0].Type == typeof(string) && IgnoringCase(1):
                     return Expression.Call(Text(nameof(SalesforceText.Equal)), instance, arguments[0]);
-                case nameof(string.Equals) when instance == null && arguments.Count >= 2:
+                case nameof(string.Equals) when instance == null && arguments.Count >= 2 && IgnoringCase(2):
                     return Expression.Call(Text(nameof(SalesforceText.Equal)), arguments[0], arguments[1]);
-                case nameof(string.Compare) when instance == null && arguments.Count >= 2 && arguments[1].Type == typeof(string):
+                case nameof(string.Compare) when instance == null && arguments.Count >= 2 && arguments[1].Type == typeof(string) && IgnoringCase(2):
                     return Expression.Call(Text(nameof(SalesforceText.Compare)), arguments[0], arguments[1]);
                 case nameof(string.CompareTo) when instance != null && arguments[0].Type == typeof(string):
                     return Expression.Call(Text(nameof(SalesforceText.Compare)), instance, arguments[0]);

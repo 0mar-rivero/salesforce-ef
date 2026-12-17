@@ -64,5 +64,38 @@ public class DifferentialInMemoryTests(ITestOutputHelper output)
         Assert.Equal([1, 2], contacts.GroupBy(c => c.Title).Select(g => g.Count()).Order().ToList());
         Assert.Equal(["b", "c"], contacts.Where(c => EF.Functions.Like(c.Title, "_b%")).Select(c => c.LastName).ToList());
         Assert.Equal(["a"], contacts.Where(c => string.Compare(c.Title, "ABE") < 0).Select(c => c.LastName).ToList());
+
+        // Comparisons that state their own case sensitivity keep it; LIKE ignores case as OrdinalIgnoreCase does.
+        Assert.Equal(["c"], contacts.Where(c => c.Title != null && c.Title.StartsWith("a", StringComparison.Ordinal)).Select(c => c.LastName).ToList());
+        Assert.Equal(["b", "c"], contacts.Where(c => c.Title != null && c.Title.StartsWith("A", StringComparison.OrdinalIgnoreCase)).Select(c => c.LastName).ToList());
+        Assert.Equal(["b"], contacts.Where(c => string.Equals(c.Title, "Abe", StringComparison.Ordinal)).Select(c => c.LastName).ToList());
+        Assert.True(SalesforceText.Like("Zoë o'Brien", "ZOË O'B%"));
+        Assert.False(SalesforceText.Like("Zoe", "ZOË"));
     }
+
+    [Fact]
+    public void Exceptions_match_only_when_both_sides_throw_the_same_one_and_only_translation_failures_are_refusals()
+    {
+        var provider = new DiffSource(null!, null!, null!, "provider");
+        var memory = new DiffSource(null!, null!, null!, "memory");
+        DiffOutcome Outcome(Func<DiffSource, object?> query, string? refused = null)
+            => DifferentialRunner.Run(new DiffCase("case", query) { Refused = refused }, provider, memory, []).Outcome;
+        Exception Throw(DiffSource s, Exception onProvider, Exception inMemory) => s == provider ? onProvider : inMemory;
+
+        Assert.Equal(DiffOutcome.Pass, Outcome(s => throw Throw(s, new InvalidOperationException("no rows"), new InvalidOperationException("none"))));
+        Assert.Equal(DiffOutcome.Error, Outcome(s => throw Throw(s, new ArgumentException("x"), new InvalidOperationException("none"))));
+        Assert.Equal(DiffOutcome.Error, Outcome(s => s == provider ? throw new NotSupportedException("x") : 1));
+        Assert.Equal(DiffOutcome.Error, Outcome(s => s == provider ? throw new NotSupportedException("x") : 1, refused: "documented"));
+        Assert.Equal(DiffOutcome.Mismatch, Outcome(s => s == provider ? 1 : throw new InvalidOperationException("none")));
+        Assert.Equal(DiffOutcome.RefusedAsDocumented,
+            Outcome(s => s == provider ? throw new InvalidOperationException("The LINQ expression 'x' could not be translated.") : 1, refused: "documented"));
+        Assert.Equal(DiffOutcome.TranslatesThoughDocumentedRefused, Outcome(_ => 1, refused: "documented"));
+    }
+
+    [Fact]
+    public void Unordered_results_compared_ignoring_case_sort_ignoring_case()
+        => Assert.Equal(
+            DifferentialRunner.Format(new[] { "Sales", "ops" }, sort: true, marker: "~", ignoreCase: true),
+            DifferentialRunner.Format(new[] { "Ops", "Sales" }, sort: true, marker: "~", ignoreCase: true),
+            StringComparer.OrdinalIgnoreCase);
 }
