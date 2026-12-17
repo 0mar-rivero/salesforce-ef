@@ -743,7 +743,7 @@ public class SalesforceDatabase(
             var unmatchedSuccesses = 0;
             if (operation == SalesforceBulkOperation.Insert)
             {
-                var signatures = new SalesforceBulkSignature(records);
+                var signatures = new SalesforceBulkSignature(records, batch.Select(o => o.Entry.EntityType));
                 var pending = new Dictionary<string, Queue<SaveOperation>>(StringComparer.Ordinal);
                 foreach (var (o, record) in batch.Zip(records))
                 {

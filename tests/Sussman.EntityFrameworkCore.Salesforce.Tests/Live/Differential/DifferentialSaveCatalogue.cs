@@ -98,7 +98,8 @@ public static class DifferentialSaveCatalogue
             })
             {
                 KnownDifference = "An empty multi-select picklist is saved as null, and an insert leaves nulls out, so the field's default applies "
-                                  + "(QuickText.Channel's is Email in the test org). To save it blank, update it to empty after the insert."
+                                  + "(QuickText.Channel's is Email in the test org). To save it blank, update it to empty after the insert.",
+                KnownDifferenceChecks = ["quick texts"]
             };
 
             yield return new("Update: a lookup set to a 15-character Id", async s =>
@@ -527,6 +528,35 @@ public static class DifferentialSaveCatalogue
                 };
                 s.Check("inserted", 2, await context.QuickTexts.BulkInsertAsync(texts));
                 await s.CheckStateAsync("quick texts", texts);
+
+                // Values Salesforce echoes in another form (date/times in UTC with milliseconds, numbers) or saves changed
+                // (trimmed text, line breaks as spaces, 15-character Ids): each entity must still get its Id.
+                var account = await AddAsync(s, new SaveAccount { Name = s.Name("parent") });
+                var contacts = new SaveContact[]
+                {
+                    new()
+                    {
+                        LastName = s.Name("c1") + "  ", FirstName = "  Ana  ", Title = "a\r\nb", AccountId = account.Id[..15], Birthdate = new DateOnly(1990, 5, 17),
+                        EmailBouncedDate = new DateTimeOffset(2030, 1, 15, 10, 20, 30, 999, TimeSpan.FromHours(5.5))
+                    },
+                    new() { LastName = s.Name("c2"), FirstName = "  Ana  ", EmailBouncedDate = new DateTimeOffset(2030, 1, 15, 10, 20, 30, 123, TimeSpan.Zero), AccountId = account.Id },
+                    new() { LastName = s.Name("c3"), EmailBouncedDate = new DateTimeOffset(2030, 1, 15, 10, 20, 30, TimeSpan.Zero) }
+                };
+                s.Check("inserted", 3, await context.Contacts.BulkInsertAsync(contacts));
+                s.Check("each contact's Id", "18, 18, 18", string.Join(", ", contacts.Select(c => c.Id?.Length)));
+                await s.CheckStateAsync("contacts", contacts);
+
+                var times = new SaveContactTime[]
+                {
+                    new() { LastName = s.Name("t1"), EmailBouncedDate = new DateTime(2030, 3, 10, 1, 30, 45, 678, DateTimeKind.Local) },
+                    new() { LastName = s.Name("t2"), EmailBouncedDate = new DateTime(2030, 3, 10, 1, 30, 45, 678, DateTimeKind.Unspecified) }
+                };
+                s.Check("inserted", 2, await context.ContactTimes.BulkInsertAsync(times));
+                s.Check("each contact's Id", "18, 18", string.Join(", ", times.Select(c => c.Id?.Length)));
+                await s.CheckStateAsync("contacts as DateTime", times.Concat(contacts.Select(c => new SaveContactTime
+                {
+                    Id = c.Id, LastName = c.LastName, EmailBouncedDate = c.EmailBouncedDate?.UtcDateTime
+                })));
             })
             {
                 BulkWrites = true

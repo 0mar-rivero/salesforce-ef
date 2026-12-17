@@ -20,8 +20,14 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live.Differential;
 /// </summary>
 public sealed record SaveCase(string Name, Func<SaveScope, Task> Run)
 {
-    /// <summary>A documented difference: a mismatch is reported, with both sides, but doesn't fail the test.</summary>
+    /// <summary>
+    /// A documented difference in the checks named in <see cref="KnownDifferenceChecks"/>: their mismatch is reported,
+    /// with both sides, but doesn't fail the test; a mismatch of any other check does.
+    /// </summary>
     public string? KnownDifference { get; init; }
+
+    /// <summary>The checks (by <see cref="SaveCheck.What"/>) <see cref="KnownDifference"/> is about.</summary>
+    public IReadOnlyList<string> KnownDifferenceChecks { get; init; } = [];
 
     /// <summary>Writes through Bulk API jobs, which save a long text area's <c>\r\n</c> as <c>\n</c>.</summary>
     public bool BulkWrites { get; init; }
@@ -461,7 +467,7 @@ public static class DifferentialSaveRunner
 
         var outcome = error != null ? SaveOutcome.Error
             : scope.Checks.All(c => c.Same) ? SaveOutcome.Pass
-            : saveCase.KnownDifference != null ? SaveOutcome.KnownDifference
+            : saveCase.KnownDifference != null && scope.Checks.Where(c => !c.Same).All(c => saveCase.KnownDifferenceChecks.Contains(c.What)) ? SaveOutcome.KnownDifference
             : SaveOutcome.Mismatch;
         List<string> calls;
         lock (scope.Calls)
