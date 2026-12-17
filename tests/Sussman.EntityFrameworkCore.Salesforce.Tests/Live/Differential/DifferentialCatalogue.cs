@@ -235,6 +235,17 @@ public static class DifferentialCatalogue
             s => s.Opportunities.GroupBy(o => o.StageName).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => g.Key).First());
         yield return new("Contacts: GroupBy Title Any(Count > 2)", s => s.Contacts.GroupBy(c => c.Title).Any(g => g.Count() > 2));
 
+        // More of the groups on the client (#123): aggregates, Last/ElementAt, a key filter pushed into SOQL.
+        yield return new("Opportunities: GroupBy StageName OrderBy Key Take 3 Max(Count)", s => s.Opportunities.GroupBy(o => o.StageName).OrderBy(g => g.Key).Take(3).Max(g => g.Count()));
+        yield return new("Opportunities: GroupBy StageName Sum of Counts", s => s.Opportunities.GroupBy(o => o.StageName).Sum(g => g.Count()));
+        yield return new("Opportunities: GroupBy CloseDate OrderBy Key Last", s => s.Opportunities.GroupBy(o => o.CloseDate).OrderBy(g => g.Key).Select(g => new { g.Key, Count = g.Count() }).Last());
+        yield return new("Opportunities: GroupBy StageName OrderBy Key ElementAt 1", s => s.Opportunities.GroupBy(o => o.StageName).OrderBy(g => g.Key).ElementAt(1).Key);
+        yield return new("Contacts: GroupBy Department Where Key == \"sales\" (pushed down)", s => s.Contacts.GroupBy(c => c.Department).Where(g => g.Key == "sales")) { IgnoreCase = true };
+        yield return new("Contacts: GroupBy Birthdate Where Key > 1990 (pushed down) Count", s => s.Contacts.GroupBy(c => c.Birthdate).Where(g => g.Key > born1990).Take(10).Count());
+        yield return new("Opportunities: OrderBy Name Take 4 Sum Amount (page)", s => s.Opportunities.OrderBy(o => o.Name).Take(4).Sum(o => o.Amount));
+        // (Not of TotalOpportunityQuantity: Salesforce can't group by it, "field can not be grouped", as Distinct needs.)
+        yield return new("Accounts: Distinct NumberOfEmployees Average", s => s.Accounts.Select(a => a.NumberOfEmployees).Distinct().Average());
+
         // Child relationships in projections.
         yield return new("Accounts: Contacts' names", s => s.Accounts.OrderBy(a => a.Name).Select(a => new { a.Name, Contacts = a.Contacts.OrderBy(c => c.LastName).Select(c => c.LastName).ToList() }))
         {
@@ -330,5 +341,8 @@ public static class DifferentialCatalogue
         yield return new("Contacts: DefaultIfEmpty of none", s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty());
         yield return new("Contacts: DefaultIfEmpty of some", s => s.Contacts.Where(c => c.Title == "Zed").DefaultIfEmpty());
         yield return new("Contacts: DefaultIfEmpty Select constant", s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty().Select(_ => "none"));
+        yield return new("Contacts: DefaultIfEmpty of none Select field", s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty().Select(c => c!.LastName));
+        yield return new("Contacts: DefaultIfEmpty of some Select field", s => s.Contacts.Where(c => c.Title == "Zed").DefaultIfEmpty().Select(c => c!.LastName));
+        yield return new("Opportunities: DefaultIfEmpty of none Max Amount", s => s.Opportunities.Where(o => o.Name == "none").DefaultIfEmpty().Max(o => o!.Amount));
     }
 }
