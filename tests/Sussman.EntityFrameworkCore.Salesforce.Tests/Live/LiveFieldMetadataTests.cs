@@ -13,7 +13,7 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live;
 /// Checks of the field facts the model carries from the describe: fields Salesforce can't group by, filter on or sort by
 /// are described as such, refused by the org, scaffolded with <c>IsSalesforceGroupable(false)</c>,
 /// <c>IsSalesforceFilterable(false)</c> and <c>IsSalesforceSortable(false)</c>, and refused by the provider before a query is
-/// sent. Read-only, but for an account and a contact one test creates and deletes.
+/// sent. Read-only, but for an account one test creates and deletes.
 /// </summary>
 [Trait("Category", "Live")]
 public class LiveFieldMetadataTests(ITestOutputHelper output)
@@ -84,6 +84,17 @@ public class LiveFieldMetadataTests(ITestOutputHelper output)
         _ = await client.ExecuteSoqlAsync("SELECT Id FROM Case ORDER BY Comments LIMIT 1");
         _ = await client.ExecuteSoqlAsync("SELECT HasOpenActivity, COUNT(Id) FROM Opportunity GROUP BY HasOpenActivity");
 
+        // A date function of a date/time that can't be filtered fails as the field does (ActivityFieldHistory's CreatedDate,
+        // a big object's); DISTANCE of a location, whose compound field can't be filtered, filters.
+        var history = await client.DescribeAsync("ActivityFieldHistory");
+        Assert.False(history.FindField("CreatedDate")!.Filterable);
+        await Refused("SELECT Id FROM ActivityFieldHistory WHERE CALENDAR_YEAR(CreatedDate) = 2024", "INVALID_FIELD", "field 'CreatedDate' can not be filtered in a query call");
+        await Refused("SELECT Id FROM ActivityFieldHistory WHERE DAY_ONLY(CreatedDate) = 2024-01-01", "INVALID_FIELD", "field 'CreatedDate' can not be filtered in a query call");
+        if (account.Fields.FirstOrDefault(f => f.Type == "location" && !f.Filterable) is { } location)
+        {
+            _ = await client.ExecuteSoqlAsync($"SELECT Id FROM Account WHERE DISTANCE({location.Name}, GEOLOCATION(1, 2), 'km') < 5");
+        }
+
         // A child subquery's only once there are parent records: the provider refuses them whatever the data.
         var name = LiveSettings.RecordPrefix + "filter-sort-" + Guid.NewGuid().ToString("N")[..8];
         var created = await client.CreateRecordsAsync([new SalesforceNewRecord("Account", new Dictionary<string, object?> { ["Name"] = name })]);
@@ -152,6 +163,7 @@ public class LiveFieldMetadataTests(ITestOutputHelper output)
         var orderBy = Assert.Throws<InvalidOperationException>(() => Query("Accounts", nameof(Queryable.OrderBy), "Description", notNull: false).Take(1).ToList());
         Assert.Contains("Salesforce can't sort by the field 'Description'", orderBy.Message);
         Assert.DoesNotContain(sent, m => m.Contains("Description", StringComparison.Ordinal) && m.Contains("WHERE", StringComparison.Ordinal));
+        Assert.DoesNotContain(sent, m => m.Contains("ORDER BY Description", StringComparison.Ordinal));
 
         _ = Query("Cases", nameof(Queryable.OrderBy), "Comments", notNull: false).Take(1).ToList();
         Assert.Contains(sent, m => m.Contains("ORDER BY Comments", StringComparison.Ordinal));

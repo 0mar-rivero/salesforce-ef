@@ -62,6 +62,13 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 throw new NotSupportedException("Search (SOSL) can't be evaluated by the in-memory org: test it against a sandbox.");
             }
 
+            // As Salesforce rejects them (INVALID_FIELD, MALFORMED_QUERY): conditions and orderings on fields marked with
+            // IsSalesforceFilterable/IsSalesforceSortable(false), also in child subqueries, whatever the data.
+            if (SoqlFieldCapabilities.SalesforceError(soql) is { } error)
+            {
+                throw new NotSupportedException(error);
+            }
+
             var rows = Filter(org.RecordsOf(soql.ObjectName, soql.IncludeDeleted), soql).ToList();
             if (soql.IsCount)
             {

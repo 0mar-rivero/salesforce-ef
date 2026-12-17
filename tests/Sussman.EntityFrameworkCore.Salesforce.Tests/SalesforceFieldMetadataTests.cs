@@ -124,6 +124,12 @@ public class SalesforceFieldMetadataTests
         Assert.Contains("'Description'", Assert.Throws<InvalidOperationException>(() =>
             context.Accounts.Include(a => a.Opportunities.Where(o => o.Description == "x")).ToQueryString()).Message);
 
+        // A date function of such a field: CALENDAR_YEAR(CreatedDate) of a CreatedDate that can't be filtered fails as the
+        // field does (checked in an org, on ActivityFieldHistory).
+        var year = Assert.Throws<InvalidOperationException>(() => context.Opportunities.Where(o => o.ArchivedAt!.Value.Year == 2024).ToQueryString()).Message;
+        Assert.Contains("Salesforce can't filter on the field 'Archived_At__c'", year);
+        Assert.Contains("the condition on CALENDAR_YEAR(Archived_At__c) is sent in SOQL's WHERE", year);
+
         // HAVING: HasOpenActivity groups, but can't be filtered there either (checked in an org).
         var having = Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.HasOpenActivity)
             .Select(g => new { g.Key, Count = g.Count() }).Where(g => g.Key).ToQueryString()).Message;
@@ -279,6 +285,7 @@ public class SalesforceFieldMetadataTests
                 b.Property(o => o.Priority).HasSalesforceFieldName("Priority__c").IsSalesforcePicklist(false);
                 b.Property(o => o.HasOpenActivity).IsSalesforceFilterable(false).IsSalesforceSortable(false);
                 b.Property(o => o.Comments).HasSalesforceFieldName("Comments__c").IsSalesforceFilterable(false);
+                b.Property(o => o.ArchivedAt).HasSalesforceFieldName("Archived_At__c").IsSalesforceFilterable(false).IsSalesforceSortable(false);
             });
             modelBuilder.Entity<Account>(b =>
             {
@@ -323,6 +330,8 @@ public class SalesforceFieldMetadataTests
 
         [SalesforceSortable]
         public string? Comments { get; set; }
+
+        public DateTime? ArchivedAt { get; set; }
     }
 
     private class Account

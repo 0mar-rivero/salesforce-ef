@@ -688,6 +688,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                     Function = "convertCurrency",
                     Alias = "cc" + Soql.Projection.Count(f => f.Function == "convertCurrency"),
                     Property = null,
+                    FunctionOf = currencyField.Property,
                     ProviderClrType = typeof(decimal),
                     IsOptional = true
                 };
@@ -1885,6 +1886,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 IsAggregate = true,
                 Alias = "a" + Items.Count,
                 Property = null,
+                FunctionOf = field.Property,
                 IsOptional = true
             };
 
@@ -1934,6 +1936,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 IsAggregate = true,
                 Alias = "a" + Items.Count,
                 Property = null,
+                FunctionOf = field.Property,
                 IsOptional = true,
                 ProviderClrType = typeof(int)
             });
@@ -2127,6 +2130,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             IsAggregate = true,
             Alias = "a0",
             Property = null,
+            FunctionOf = field.Property,
             IsOptional = true,
             ProviderClrType = function is "SUM" or "AVG" ? Unwrap(resultType) : Unwrap(field.ProviderClrType)
         };

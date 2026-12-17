@@ -136,6 +136,7 @@ public class SoqlTranslator(
                             Function = zonedFunction,
                             ProviderClrType = zonedType,
                             Property = null,
+                            FunctionOf = zoned.Field.Property,
                             Alias = null,
                             IsOptional = false
                         },
@@ -150,7 +151,7 @@ public class SoqlTranslator(
                     && (Unwrap(date.Field.ProviderClrType) != typeof(DateOnly) || function is not ("DAY_ONLY" or "HOUR_IN_DAY")))
                 {
                     return new SoqlFieldReference(
-                        date.Field with { Function = function, ProviderClrType = type, Property = null, Alias = null, IsOptional = false },
+                        date.Field with { Function = function, ProviderClrType = type, Property = null, FunctionOf = date.Field.Property, Alias = null, IsOptional = false },
                         -1,
                         false);
                 }
@@ -196,7 +197,7 @@ public class SoqlTranslator(
                 }
 
                 return new SoqlFieldReference(
-                    field with { Function = function, Property = null, ProviderClrType = typeof(string), IsOptional = true, Alias = null },
+                    field with { Function = function, Property = null, FunctionOf = field.Property, ProviderClrType = typeof(string), IsOptional = true, Alias = null },
                     -1,
                     false);
             }
