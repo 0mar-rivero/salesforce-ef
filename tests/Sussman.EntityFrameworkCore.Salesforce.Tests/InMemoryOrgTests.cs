@@ -229,6 +229,20 @@ public class InMemoryOrgTests
         Assert.Equal([Stage.ClosedWon, Stage.NeedsAnalysis],
             await context.Opportunities.GroupBy(o => o.Stage).OrderByDescending(g => g.Key).Take(2).Select(g => g.Key).ToListAsync());
 
+        // A value no member matches comes after the members both ways (only the names are read here); nulls first ascending
+        // and last descending, as always.
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "m", ["StageName"] = "Mystery" });
+        Assert.Equal(["c", "b", "e", "d", "a", "m"], await context.Opportunities.OrderBy(o => o.Stage).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+        Assert.Equal(["a", "d", "b", "e", "m", "c"], await context.Opportunities.OrderByDescending(o => o.Stage).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+
+        // An enum stored with HasConversion<string>() (its member names): sorted as the text Salesforce sorts.
+        foreach (var (name, status) in new[] { ("x", "Working"), ("y", "Open"), ("z", "Closed") })
+        {
+            _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = name, ["Status"] = status });
+        }
+
+        Assert.Equal(["z", "y", "x"], await context.Leads.OrderBy(l => l.Status).Select(l => l.LastName).ToListAsync());
+
         // A picklist mapped to a string: the model doesn't know its order, so the in-memory org sorts it as text.
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "x", ["Industry"] = "Other" });
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "y", ["Industry"] = "Energy" });
@@ -263,6 +277,7 @@ public class InMemoryOrgTests
             modelBuilder.Entity<PartnerAccount>().HasSalesforceRecordType("Partner");
             modelBuilder.Entity<Contact>().Property(c => c.Interests).HasSalesforceFieldName("Interests__c");
             modelBuilder.Entity<Opportunity>().Property(o => o.Stage).HasSalesforceFieldName("StageName");
+            modelBuilder.Entity<Lead>().Property(l => l.Status).HasConversion<string>();
         }
     }
 
@@ -301,6 +316,14 @@ public class InMemoryOrgTests
     {
         public string Id { get; set; } = null!;
         public string? LastName { get; set; }
+        public LeadStatus? Status { get; set; }
+    }
+
+    private enum LeadStatus
+    {
+        Open,
+        Working,
+        Closed
     }
 
     private class Contact

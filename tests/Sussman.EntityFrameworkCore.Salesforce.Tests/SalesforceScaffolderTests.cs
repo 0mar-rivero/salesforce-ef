@@ -532,10 +532,11 @@ public class SalesforceScaffolderTests
     }
 
     [Fact]
-    public async Task Picklist_enums_declare_the_values_in_the_field_s_order_also_when_merged()
+    public async Task Picklist_enums_declare_the_values_in_the_field_s_order_and_merging_appends_new_ones()
     {
         // Salesforce sorts a picklist by its values' order in the field's definition (the describe's order), not
         // alphabetically, and the in-memory org and client-side orderings sort an enum picklist in the enum's order.
+        // Merging (--merge) appends new values, keeping the existing members' values.
         IReadOnlyList<ScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
             [new SalesforceObjectDescription("Opportunity", [IdField, new("StageName", "picklist", PicklistValues: values.Select(v => new SalesforcePicklistValue(v)).ToList())])],
             new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true, ContextName = "SalesContext" });
@@ -554,12 +555,14 @@ public class SalesforceScaffolderTests
             await File.WriteAllTextAsync(path, (await File.ReadAllTextAsync(path)).Replace("public partial class Opportunity\n{", "public partial class Opportunity\n{\n    // mine")
                 .Replace("public partial class Opportunity\r\n{", "public partial class Opportunity\r\n{\r\n    // mine"));
 
-            // The org added values before, between and after the existing ones: merged in its order.
+            // The org added values before, between and after the existing ones. Merging appends them, so the existing
+            // members keep their values (inserting would renumber the later ones, or collide with explicit values); the
+            // enum is then out of the org's order until it's regenerated without --merge.
             await SalesforceScaffoldedFiles.WriteAsync(Generate("Lead", "Prospecting", "Needs Analysis", "Closed Won", "Closed Lost"), directory, false, false, merge: true);
 
             var merged = await File.ReadAllTextAsync(path);
             Assert.Contains("// mine", merged);
-            var mergedPositions = Positions(merged, "Lead", "Prospecting", "NeedsAnalysis", "ClosedWon", "ClosedLost");
+            var mergedPositions = Positions(merged, "Prospecting", "ClosedWon", "Lead", "NeedsAnalysis", "ClosedLost");
             Assert.All(mergedPositions, p => Assert.True(p > 0, merged));
             Assert.Equal(mergedPositions.Order(), mergedPositions);
         }

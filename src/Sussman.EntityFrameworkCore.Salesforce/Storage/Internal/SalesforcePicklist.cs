@@ -87,16 +87,6 @@ public static class SalesforcePicklist
         return !map.IsFlags && map.FromValue.TryGetValue(value, out var member) ? member : null;
     }
 
-    /// <summary>
-    /// The enum a picklist property is mapped to (not a [Flags] one, a multi-select), whose order is the picklist's order
-    /// as far as the model knows it: Salesforce sorts a picklist by its values' order in the field's definition, which a
-    /// scaffolded enum declares in that order. Null for anything else.
-    /// </summary>
-    public static Type? OrderedEnumType(Microsoft.EntityFrameworkCore.Metadata.IReadOnlyProperty? property)
-        => property != null && (Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType) is { IsEnum: true } type
-           && !type.IsDefined(typeof(FlagsAttribute), false)
-            ? type
-            : null;
 
     private static object Lookup(Map map, Type enumType, string value)
         => map.FromValue.TryGetValue(value, out var member)

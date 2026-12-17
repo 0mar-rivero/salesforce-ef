@@ -294,36 +294,6 @@ internal static partial class ScaffoldedCodeMerger
                 return full[..start] + "1L << " + nextBit++ + full[(start + value.Span.Length)..];
             }
 
-            // A picklist's enum declares its values in the field's order, which is how Salesforce sorts them: a new value
-            // goes before the existing one that follows it in the org's order. (A [Flags] enum's order doesn't matter.)
-            if (!isFlags)
-            {
-                var existingByName = existing.Members.ToDictionary(m => m.Identifier.ValueText, StringComparer.Ordinal);
-                var anchors = new Dictionary<EnumMemberDeclarationSyntax, List<EnumMemberDeclarationSyntax>>();
-                for (var i = 0; i < generated.Members.Count; i++)
-                {
-                    if (!missing.Contains(generated.Members[i])
-                        || generated.Members.Skip(i + 1).Select(m => existingByName.GetValueOrDefault(m.Identifier.ValueText)).FirstOrDefault(m => m != null) is not { } next)
-                    {
-                        continue;
-                    }
-
-                    (anchors.TryGetValue(next, out var before) ? before : anchors[next] = []).Add(generated.Members[i]);
-                }
-
-                foreach (var (next, before) in anchors)
-                {
-                    Insert(next.FullSpan.Start, string.Concat(before.Select(m => Block(Value(m).TrimEnd() + ",", NewLine))));
-                }
-
-                Added.AddRange(anchors.Values.SelectMany(m => m).Select(m => $"{label}.{m.Identifier.ValueText}"));
-                missing = missing.Except(anchors.Values.SelectMany(m => m)).ToList();
-                if (missing.Count == 0)
-                {
-                    return;
-                }
-            }
-
             // After the last value, which then needs a comma.
             var code = string.Concat(missing.Select(m => Block(Value(m).TrimEnd() + ",", NewLine)));
             if (existing.Members.Count == 0)

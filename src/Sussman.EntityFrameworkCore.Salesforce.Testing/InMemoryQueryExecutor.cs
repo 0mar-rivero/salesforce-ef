@@ -176,9 +176,11 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 // As the provider sends orderings: nulls first ascending (Salesforce's default), and last descending (sent
                 // with NULLS LAST for values that can be null; Salesforce's default puts them first, checked in an org).
                 // A picklist mapped to an enum sorts in the enum's order, as Salesforce sorts a picklist in its values'
-                // order (checked in an org); one mapped to a string, whose order the model doesn't know, sorts as text.
-                var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : -1 : b == null ? 1 : CompareOrderValues(a, b));
-                var picklist = ordering.Field is { Function: null, IsAggregate: false } field ? SalesforcePicklist.OrderedEnumType(field.Property) : null;
+                // order (checked in an org), with values no member matches after them both ways; one mapped to a string,
+                // whose order the model doesn't know, sorts as text.
+                var ascending = ordering.IsAscending;
+                var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : -1 : b == null ? 1 : CompareOrderValues(a, b, ascending));
+                var picklist = ordering.Field is { Function: null, IsAggregate: false } field ? OrderedEnumType(field.Property) : null;
                 object? Key((Record? Row, List<Record>? Group) r)
                     => Value(ordering.Field, soql, r.Row, r.Group) is var value && picklist != null && value is string text
                         ? SalesforcePicklist.TryFromValue(picklist, text) ?? value
@@ -746,15 +748,30 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 StringComparison.OrdinalIgnoreCase);
         }
 
-        // An ordering's values: an enum picklist's members in the enum's order, before values that match no member.
-        private static int CompareOrderValues(object left, object right)
+        // An ordering's values: an enum picklist's members in the enum's order, and values that match no member after
+        // them in either direction (descending reverses the comparison).
+        private static int CompareOrderValues(object left, object right, bool ascending)
             => (left, right) switch
             {
                 (Enum l, Enum r) => Comparer<object>.Default.Compare(l, r),
-                (Enum, _) => -1,
-                (_, Enum) => 1,
+                (Enum, _) => ascending ? -1 : 1,
+                (_, Enum) => ascending ? 1 : -1,
                 _ => CompareValues(left, right)
             };
+
+        /// <summary>
+        /// The enum a field's property maps to when the field is taken for a picklist, whose order is the picklist's as
+        /// far as the model knows it: a non-[Flags] enum read as its picklist values (without a value converter; one with
+        /// HasConversion&lt;string&gt;() stores the member names, sorted as text). The model can't tell a picklist from a text
+        /// field for an enum (the scaffolder maps only picklists to enums), so an enum mapped to a text field sorts in
+        /// the enum's order here, where Salesforce sorts it as text.
+        /// </summary>
+        private static Type? OrderedEnumType(IReadOnlyProperty? property)
+            => property != null && property.GetValueConverter() == null && property.GetProviderClrType() == null
+               && (Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType) is { IsEnum: true } type
+               && !type.IsDefined(typeof(FlagsAttribute), false)
+                ? type
+                : null;
 
         private static bool IsNumber(object value)
             => value is byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal;
