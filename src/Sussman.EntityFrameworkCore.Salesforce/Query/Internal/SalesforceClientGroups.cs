@@ -43,11 +43,13 @@ public static class SalesforceClientGroups
     /// <summary>
     /// <c>OrderBy</c>, <c>ThenBy</c> (or descending) of the groups by <paramref name="key"/>: text ordinally ignoring case,
     /// as the keys are grouped and as the in-memory evaluators order it (Salesforce orders by the org's collation, which may
-    /// differ for punctuation and accents), and the same on every machine (not by the current culture).
+    /// differ for punctuation and accents), and the same on every machine (not by the current culture); or with the
+    /// comparison <c>CompareTextOnClient</c> sets.
     /// </summary>
-    public static Expression Ordering(string method, Expression source, LambdaExpression key)
+    public static Expression Ordering(string method, Expression source, LambdaExpression key, StringComparison? textComparison = null)
         => key.ReturnType == typeof(string)
-            ? Call(method, source, key, Expression.Constant(StringComparer.OrdinalIgnoreCase, typeof(IComparer<string>)))
+            ? Call(method, source, key, Expression.Constant(
+                StringComparer.FromComparison(textComparison ?? StringComparison.OrdinalIgnoreCase), typeof(IComparer<string>)))
             : Call(method, source, key);
 
     /// <summary>A single value as a sequence of it, the result of <c>Count</c>, <c>Any</c> or <c>All</c> of the groups.</summary>
@@ -57,12 +59,13 @@ public static class SalesforceClientGroups
     /// The lambda of an operator over the groups, for LINQ to Objects: text compared with <c>==</c>, <c>!=</c> or
     /// <c>Equals</c> ignoring case, as Salesforce compares it and as the groups' keys were (so <c>g.Key == "Acme"</c>
     /// matches the group of <c>ACME</c>), and <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c> of text ignoring case
-    /// and false for a null (as SOQL's LIKE, in a group filter), ordinally (not by the org's collation). Null, with the reason, for what LINQ to Objects can't evaluate over the
+    /// and false for a null (as SOQL's LIKE, in a group filter), ordinally (not by the org's collation), or with the
+    /// comparison <c>CompareTextOnClient</c> sets. Null, with the reason, for what LINQ to Objects can't evaluate over the
     /// materialized rows: a query, a function only translated to SOQL, a navigation (not loaded with the rows).
     /// </summary>
-    public static LambdaExpression? Prepare(LambdaExpression lambda, IModel model, out string? problem)
+    public static LambdaExpression? Prepare(LambdaExpression lambda, IModel model, out string? problem, StringComparison? textComparison = null)
     {
-        var rewriter = new LambdaRewriter(model);
+        var rewriter = new LambdaRewriter(model, textComparison ?? StringComparison.OrdinalIgnoreCase);
         var rewritten = (LambdaExpression)rewriter.Visit(lambda);
         problem = rewriter.Problem;
         return problem == null ? rewritten : null;
@@ -107,7 +110,7 @@ public static class SalesforceClientGroups
         }
     }
 
-    private sealed class LambdaRewriter(IModel model) : ExpressionVisitor
+    private sealed class LambdaRewriter(IModel model, StringComparison comparison) : ExpressionVisitor
     {
         private static readonly MethodInfo EqualsIgnoringCase =
             typeof(string).GetMethod(nameof(string.Equals), [typeof(string), typeof(string), typeof(StringComparison)])!;
@@ -153,7 +156,7 @@ public static class SalesforceClientGroups
                     Expression.AndAlso(
                         Expression.NotEqual(value, Expression.Constant(null, typeof(string))),
                         Expression.NotEqual(argument, Expression.Constant(null, typeof(string)))),
-                    Expression.Call(value, ignoringCase, argument, Expression.Constant(StringComparison.OrdinalIgnoreCase)));
+                    Expression.Call(value, ignoringCase, argument, Expression.Constant(comparison)));
             }
 
             var declaringType = node.Method.DeclaringType;
@@ -248,7 +251,7 @@ public static class SalesforceClientGroups
             return definition.FullName + "[" + string.Join(",", type.GetGenericArguments().Select(a => TypeName(a, fromQueryable))) + "]";
         }
 
-        private static Expression IgnoringCase(Expression left, Expression right)
-            => Expression.Call(EqualsIgnoringCase, left, right, Expression.Constant(StringComparison.OrdinalIgnoreCase));
+        private Expression IgnoringCase(Expression left, Expression right)
+            => Expression.Call(EqualsIgnoringCase, left, right, Expression.Constant(comparison));
     }
 }

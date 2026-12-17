@@ -3,6 +3,7 @@ using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
+using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 
@@ -22,7 +23,9 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 /// whole numbers, dates and date/times, and null checks), as LINQ to Objects evaluates it: text (Salesforce compares it
 /// case-insensitively, by the org's collation), fractional numbers (currency fields compare converted amounts in
 /// multi-currency orgs), picklists and values with a converter are refused, and so is an ordering by the enclosing
-/// row's field.
+/// row's field. With <c>CompareTextOnClient</c>, text and picklists are compared too, with <c>==</c>, <c>!=</c>,
+/// <c>Equals</c>, <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c>, as <see cref="SalesforceClientText"/> does
+/// (not their ranges).
 /// </remarks>
 internal static class SoqlCorrelatedChildren
 {
@@ -53,7 +56,9 @@ internal static class SoqlCorrelatedChildren
     /// <param name="node">The terminal operator over the child query.</param>
     /// <param name="enclosing">The enclosing query's entity type.</param>
     /// <param name="startsFromChildObject">Whether a query starts from an object of one of the enclosing object's child relationships.</param>
-    public static Result? Rewrite(MethodCallExpression node, IEntityType enclosing, Func<Expression, bool> startsFromChildObject)
+    /// <param name="textComparison">How text is compared on the client (<c>CompareTextOnClient</c>), or null: it isn't.</param>
+    public static Result? Rewrite(
+        MethodCallExpression node, IEntityType enclosing, Func<Expression, bool> startsFromChildObject, StringComparison? textComparison = null)
     {
         var name = node.Method.Name;
         var isSequence = name is nameof(Enumerable.ToList) or nameof(Enumerable.ToArray) or nameof(Enumerable.AsEnumerable)
@@ -95,7 +100,7 @@ internal static class SoqlCorrelatedChildren
             .FirstOrDefault(n => n != null) is { } navigation
             ? navigation.GetSalesforceChildRelationshipName()
             : root.EntityType.DisplayName();
-        var context = new Context(model, enclosing, root.EntityType, relationship);
+        var context = new Context(model, enclosing, root.EntityType, relationship, textComparison);
 
         Expression server = root;
         var client = new List<(string Method, Expression[] Arguments)>();
@@ -140,7 +145,7 @@ internal static class SoqlCorrelatedChildren
                         return new Result(null, refused);
                     }
 
-                    client.Add((nameof(Enumerable.Where), [clientPredicate]));
+                    client.Add((nameof(Enumerable.Where), [context.CompareText(clientPredicate)]));
                 }
 
                 continue;
@@ -194,7 +199,7 @@ internal static class SoqlCorrelatedChildren
                 return new Result(null, refused);
             }
 
-            client.Add((nameof(Enumerable.All), [allPredicate]));
+            client.Add((nameof(Enumerable.All), [context.CompareText(allPredicate)]));
             terminalArguments = [];
         }
         else if (terminalArguments is [var selectorArgument] && Lambda(selectorArgument) is { Parameters.Count: 1 } valueSelector && !HasQuery(valueSelector.Body))
@@ -672,9 +677,15 @@ internal static class SoqlCorrelatedChildren
     }
 
     /// <summary>The checks of what's evaluated on the client, and the messages of what isn't.</summary>
-    private sealed class Context(IModel model, IEntityType enclosing, IEntityType child, string relationship)
+    private sealed class Context(IModel model, IEntityType enclosing, IEntityType child, string relationship, StringComparison? textComparison)
     {
-        private const string Exact = "Ids, checkboxes, whole numbers, dates and date/times";
+        private string Exact => textComparison == null
+            ? "Ids, checkboxes, whole numbers, dates and date/times"
+            : "Ids, checkboxes, whole numbers, dates and date/times, and text and picklists with CompareTextOnClient()";
+
+        private const string TurnOn =
+            "CompareTextOnClient() (UseSalesforce(..., o => o.CompareTextOnClient())) compares text and picklists on the client with ==, "
+            + "!=, Equals, StartsWith, EndsWith and Contains, ignoring case: an approximation of Salesforce's comparison";
 
         public IModel Model => model;
 
@@ -711,6 +722,13 @@ internal static class SoqlCorrelatedChildren
                     return CheckComparison(left, right, equality: true);
                 case MethodCallExpression { Method.Name: nameof(Equals), Arguments: [var argument], Object: { } instance }:
                     return CheckComparison(instance, argument, equality: true);
+                case MethodCallExpression { Object: { } text } like when IsLike(like):
+                    return textComparison == null
+                        ? $"The children of {relationship} are filtered with the enclosing {enclosing.DisplayName()} row's fields, which SOQL "
+                          + "can't do in a child subquery (it compares a field only with a value), so the provider evaluates that condition on "
+                          + $"the client, which it does for text only with CompareTextOnClient(), not '{condition}': Salesforce compares text "
+                          + $"case-insensitively and by the org's collation. {TurnOn}. {Suggestions(null)}"
+                        : CheckComparison(text, like.Arguments[0], equality: true);
                 case ConstantExpression:
                     return null;
                 case var value when value.Type == typeof(bool) && ParameterValueExpression.IsQueryIndependent(value):
@@ -768,7 +786,7 @@ internal static class SoqlCorrelatedChildren
             var enclosingField = EnclosingProperty(left) ?? EnclosingProperty(right);
             var field = enclosingField == null ? null : $"{enclosing.DisplayName()}.{enclosingField.Name}";
             var why = types.Concat([left.Type, right.Type]).Select(t => Nullable.GetUnderlyingType(t) ?? t).Distinct()
-                .Select(type => Why(type, equality, leftProperty, rightProperty)).FirstOrDefault(w => w != null);
+                .Select(type => Why(type, equality, leftProperty, rightProperty, textComparison)).FirstOrDefault(w => w != null);
 
             return why == null
                 ? null
@@ -777,23 +795,95 @@ internal static class SoqlCorrelatedChildren
                   + $"comparison on the client, which it does only for {Exact}: {why}. {Suggestions(enclosingField?.Name)}";
         }
 
-        private static string? Why(Type type, bool equality, IProperty? leftProperty, IProperty? rightProperty)
+        private static string? Why(Type type, bool equality, IProperty? leftProperty, IProperty? rightProperty, StringComparison? textComparison)
             => type switch
             {
                 _ when type == typeof(bool) => equality ? null : "checkboxes are compared only with == and !=",
                 _ when type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte) || type == typeof(sbyte)
                        || type == typeof(ushort) || type == typeof(uint) => null,
                 _ when type == typeof(DateOnly) || type == typeof(DateTime) || type == typeof(DateTimeOffset) => null,
-                _ when type == typeof(string) => equality && IsId(leftProperty) && IsId(rightProperty)
+                _ when type == typeof(string) => equality && (textComparison != null || (IsId(leftProperty) && IsId(rightProperty)))
                     ? null
-                    : "Salesforce compares text case-insensitively and by the org's collation, so a comparison on the client could keep "
-                      + "other children than Salesforce would (only Ids, compared with Ids, are compared exactly)",
+                    : equality
+                        ? "Salesforce compares text case-insensitively and by the org's collation, so a comparison on the client could keep "
+                          + $"other children than Salesforce would (only Ids, compared with Ids, are compared exactly). {TurnOn}"
+                        : "Salesforce compares text case-insensitively and orders it by the org's collation, so a range of text isn't "
+                          + "compared on the client (not even with CompareTextOnClient(), which compares text only with ==, !=, Equals, "
+                          + "StartsWith, EndsWith and Contains)",
                 _ when type == typeof(decimal) || type == typeof(double) || type == typeof(float)
                     => "a fractional number may be a currency field, which Salesforce compares converted to the org's currency in multi-currency orgs",
-                _ when type.IsEnum => "a picklist isn't compared on the client as Salesforce compares it",
+                _ when type.IsEnum && SalesforceMultiSelect.IsFlagsEnum(type) => "a multi-select picklist isn't compared on the client as Salesforce compares it",
+                _ when type.IsEnum => equality && textComparison != null
+                    ? null
+                    : equality
+                        ? $"a picklist isn't compared on the client as Salesforce compares it (ignoring case). {TurnOn}"
+                        : "a picklist isn't compared on the client as Salesforce compares it (Salesforce orders picklist values as text)",
                 _ when type == typeof(object) => null,
                 _ => $"values of type {type.Name} aren't compared on the client as Salesforce compares them"
             };
+
+        /// <summary>
+        /// The condition with its text comparisons made as Salesforce's are approximated on the client (see
+        /// <see cref="SalesforceClientText"/>), when text is compared there (<c>CompareTextOnClient</c>).
+        /// </summary>
+        public LambdaExpression CompareText(LambdaExpression condition)
+            => textComparison is { } comparison ? (LambdaExpression)new TextComparer(this, comparison).Visit(condition) : condition;
+
+        /// <summary><c>StartsWith</c>, <c>EndsWith</c> or <c>Contains</c> of text (with a comparison ignoring case, written in the query).</summary>
+        public static bool IsLike(MethodCallExpression call)
+            => call.Method.DeclaringType == typeof(string)
+               && call.Method.Name is nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
+               && call is { Object: not null, Arguments: [{ Type: var patternType }, ..] }
+               && patternType == typeof(string)
+               && call.Arguments.Skip(1).All(a => a is ConstantExpression
+               {
+                   Value: StringComparison.OrdinalIgnoreCase or StringComparison.InvariantCultureIgnoreCase or StringComparison.CurrentCultureIgnoreCase
+               });
+
+        private sealed class TextComparer(Context context, StringComparison comparison) : ExpressionVisitor
+        {
+            protected override Expression VisitBinary(BinaryExpression node)
+                => node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual
+                   && node.Left.Type == typeof(string) && node.Right.Type == typeof(string)
+                   && Equal(node.Left, node.Right) is { } equal
+                    ? node.NodeType == ExpressionType.Equal ? equal : Expression.Not(equal)
+                    : base.VisitBinary(node);
+
+            protected override Expression VisitMethodCall(MethodCallExpression node)
+            {
+                if (node.Method.DeclaringType == typeof(string) && node.Method.Name == nameof(string.Equals)
+                    && (node is { Object: { } instance, Arguments: [{ Type: var argumentType } argument] } && argumentType == typeof(string)
+                        ? Equal(instance, argument)
+                        : node is { Object: null, Arguments: [{ Type: var firstType } first, { Type: var secondType } second] }
+                          && firstType == typeof(string) && secondType == typeof(string)
+                            ? Equal(first, second)
+                            : null) is { } equal)
+                {
+                    return equal;
+                }
+
+                if (node is { Object: { } text } && IsLike(node))
+                {
+                    var kind = node.Method.Name switch
+                    {
+                        nameof(string.StartsWith) => Expressions.SoqlLikeKind.StartsWith,
+                        nameof(string.EndsWith) => Expressions.SoqlLikeKind.EndsWith,
+                        _ => Expressions.SoqlLikeKind.Contains
+                    };
+                    return Expression.Call(SalesforceClientText.IsLikeMethod, text, node.Arguments[0], Expression.Constant(kind), Expression.Constant(comparison));
+                }
+
+                return base.VisitMethodCall(node);
+            }
+
+            // Null checks stay as they are; Ids are compared as Ids.
+            private Expression? Equal(Expression left, Expression right)
+                => StripConvert(left) is ConstantExpression { Value: null } || StripConvert(right) is ConstantExpression { Value: null }
+                    ? null
+                    : IsId(context.Property(left)) || IsId(context.Property(right))
+                        ? Expression.Call(SalesforceClientText.AreSameIdMethod, left, right)
+                        : Expression.Call(SalesforceClientText.AreEqualMethod, left, right, Expression.Constant(comparison));
+        }
 
         private string Unsupported(Expression operand)
             => $"The children of {relationship} are filtered with the enclosing {enclosing.DisplayName()} row's fields, which SOQL can't do "
@@ -810,7 +900,7 @@ internal static class SoqlCorrelatedChildren
         private static bool IsId(IProperty? property) => property != null && (property.IsPrimaryKey() || property.IsForeignKey());
 
         // A field of the enclosing row or of a child (or of its parent, joined for c.Account.Name).
-        private IProperty? Property(Expression expression)
+        public IProperty? Property(Expression expression)
         {
             expression = StripConvert(expression);
             if (EnclosingProperty(expression) is { } enclosingProperty)

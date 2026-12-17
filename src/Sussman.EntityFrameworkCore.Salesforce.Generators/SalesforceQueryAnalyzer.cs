@@ -1040,7 +1040,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 { Name: "DateTimeOffset" or "DateOnly", ContainingNamespace.Name: "System" } => null,
                 { SpecialType: SpecialType.System_String } => equality && IsIdProperty(left) && IsIdProperty(right)
                     ? null
-                    : "Salesforce compares text case-insensitively and by the org's collation, which the client doesn't",
+                    : "Salesforce compares text case-insensitively and by the org's collation, which the client doesn't unless the context turns on CompareTextOnClient() (then == and != are evaluated there, an approximation)",
                 { SpecialType: SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single }
                     => "a fractional number may be a currency field, which Salesforce compares converted to the org's currency",
                 { TypeKind: TypeKind.Enum } => "a picklist isn't compared on the client as Salesforce compares it",

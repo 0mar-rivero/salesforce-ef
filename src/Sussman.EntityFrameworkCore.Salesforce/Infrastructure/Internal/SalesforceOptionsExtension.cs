@@ -44,7 +44,21 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         ConnectionKey = copyFrom.ConnectionKey;
         ConnectionKeySelector = copyFrom.ConnectionKeySelector;
         PicklistCacheLifetime = copyFrom.PicklistCacheLifetime;
+        ClientTextComparison = copyFrom.ClientTextComparison;
     }
+
+    /// <summary>
+    /// How the client compares text where only Salesforce could otherwise (<c>CompareTextOnClient</c>); null: such queries
+    /// are refused.
+    /// </summary>
+    public StringComparison? ClientTextComparison { get; private set; }
+
+    public SalesforceOptionsExtension WithClientTextComparison(StringComparison? comparison)
+        => new SalesforceOptionsExtension(this) { ClientTextComparison = comparison };
+
+    /// <summary>The <see cref="ClientTextComparison"/> of the options a query is compiled with.</summary>
+    public static StringComparison? ClientTextComparisonOf(IDbContextOptions options)
+        => options.FindExtension<SalesforceOptionsExtension>()?.ClientTextComparison;
 
     /// <summary>How long picklist values read by <c>GetPicklistAsync</c> are kept (<c>CachePicklists</c>); null: not cached.</summary>
     public TimeSpan? PicklistCacheLifetime { get; private set; }
@@ -330,19 +344,24 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
         public override string LogFragment
             => Extension.Config != null ? $"DomainUrl={Extension.Config.DomainUrl} " : "";
 
-        // The explicit client is resolved per context, so only the config affects the service provider. The other
-        // settings (e.g. the picklist cache's lifetime: the cache is the connection's, registered either way) are read per
-        // call, so contexts that differ only in them share one.
+        // The explicit client is resolved per context, so only the config affects the service provider, and the client
+        // text comparison, which queries are compiled with (they're cached by the service provider). The other settings
+        // (e.g. the picklist cache's lifetime: the cache is the connection's, registered either way) are read per call, so
+        // contexts that differ only in them share one.
         public override int GetServiceProviderHashCode()
-            => Extension.Config?.GetHashCode() ?? 0;
+            => HashCode.Combine(Extension.Config?.GetHashCode() ?? 0, Extension.ClientTextComparison);
 
         public override bool ShouldUseSameServiceProvider(DbContextOptionsExtensionInfo other)
-            => other is ExtensionInfo otherInfo && Equals(Extension.Config, otherInfo.Extension.Config);
+            => other is ExtensionInfo otherInfo && Equals(Extension.Config, otherInfo.Extension.Config)
+                                                && Extension.ClientTextComparison == otherInfo.Extension.ClientTextComparison;
 
         public override void PopulateDebugInfo(IDictionary<string, string> debugInfo)
-            => debugInfo["Salesforce:DomainUrl"] = Extension.Config?.DomainUrl
+        {
+            debugInfo["Salesforce:ClientTextComparison"] = Extension.ClientTextComparison?.ToString() ?? "(off)";
+            debugInfo["Salesforce:DomainUrl"] = Extension.Config?.DomainUrl
                                                    ?? (Extension.ConnectionKey != null ? $"(application connection '{Extension.ConnectionKey}')"
                                                        : Extension.ConnectionKeySelector != null ? "(application connection picked per scope)"
                                                        : "(application services)");
+        }
     }
 }

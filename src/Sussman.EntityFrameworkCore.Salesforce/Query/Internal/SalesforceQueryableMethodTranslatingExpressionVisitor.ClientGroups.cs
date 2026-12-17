@@ -50,9 +50,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
             {
                 nameof(Queryable.Where) => SalesforceClientGroups.Call(nameof(Enumerable.Where), result, lambda),
                 nameof(Queryable.OrderBy) => SalesforceClientGroups.Ordering(
-                    operation.Ascending ? nameof(Enumerable.OrderBy) : nameof(Enumerable.OrderByDescending), result, lambda),
+                    operation.Ascending ? nameof(Enumerable.OrderBy) : nameof(Enumerable.OrderByDescending), result, lambda, ClientTextComparison),
                 _ => SalesforceClientGroups.Ordering(
-                    operation.Ascending ? nameof(Enumerable.ThenBy) : nameof(Enumerable.ThenByDescending), result, lambda)
+                    operation.Ascending ? nameof(Enumerable.ThenBy) : nameof(Enumerable.ThenByDescending), result, lambda, ClientTextComparison)
             };
         }
 
@@ -65,7 +65,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     /// <summary>An operator's lambda over the groups, for LINQ to Objects, or null (with why) when it can't be evaluated there.</summary>
     private LambdaExpression? PrepareGroupsLambda(string method, LambdaExpression lambda)
     {
-        if (SalesforceClientGroups.Prepare(lambda, QueryCompilationContext.Model, out var problem) is { } prepared)
+        if (SalesforceClientGroups.Prepare(lambda, QueryCompilationContext.Model, out var problem, ClientTextComparison) is { } prepared)
         {
             return prepared;
         }
@@ -90,7 +90,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     private ShapedQueryExpression? ComposeOnGroups(ShapedQueryExpression source, string method, LambdaExpression lambda)
         => PrepareGroupsLambda(method, lambda) is { } prepared
             ? ComposeOnGroups(source, result => method.StartsWith("OrderBy", StringComparison.Ordinal) || method.StartsWith("ThenBy", StringComparison.Ordinal)
-                ? SalesforceClientGroups.Ordering(method, result, prepared)
+                ? SalesforceClientGroups.Ordering(method, result, prepared, ClientTextComparison)
                 : SalesforceClientGroups.Call(method, result, prepared))
             : null;
 
