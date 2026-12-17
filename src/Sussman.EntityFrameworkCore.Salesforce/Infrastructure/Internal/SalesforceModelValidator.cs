@@ -167,6 +167,16 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
             attributes.Add("[SalesforcePicklist]");
         }
 
+        if (Attribute.IsDefined(member, typeof(SalesforceGroupableAttribute)))
+        {
+            attributes.Add("[SalesforceGroupable]");
+        }
+
+        if (Attribute.IsDefined(member, typeof(SalesforceReferenceAttribute)))
+        {
+            attributes.Add("[SalesforceReference]");
+        }
+
         return attributes;
     }
 
@@ -309,6 +319,42 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
                 + "IsSalesforcePicklist()), but it isn't stored as text. Only a string property mapped to a picklist field needs the marker "
                 + "(an enum picklist's ranges are refused anyway): remove it.");
         }
+
+        // IsSalesforceReference() ([SalesforceReference]) says how text is compared: Ids or text.
+        foreach (var property in entityType.GetFlattenedProperties())
+        {
+            if (property.FindAnnotation(SalesforceAnnotationNames.Reference)?.Value is not bool reference)
+            {
+                continue;
+            }
+
+            var stored = property.GetTypeMapping().Converter?.ProviderClrType ?? property.ClrType;
+            if ((Nullable.GetUnderlyingType(stored) ?? stored) != typeof(string))
+            {
+                throw new InvalidOperationException(
+                    $"The property '{name}.{MemberPath(property)}' is marked as {(reference ? "" : "not ")}a lookup ([SalesforceReference] or "
+                    + "IsSalesforceReference()), but it isn't stored as text. Lookup fields hold record Ids, read as strings: remove the marker.");
+            }
+
+            if (!reference && (property.IsPrimaryKey() || property.IsForeignKey()))
+            {
+                throw new InvalidOperationException(
+                    $"The property '{name}.{MemberPath(property)}' is marked as not a lookup ([SalesforceReference(false)] or IsSalesforceReference(false)), "
+                    + $"but it's {(property.IsPrimaryKey() ? "the key" : "a foreign key")}, whose values are record Ids: remove the marker.");
+            }
+        }
+    }
+
+    // A complex type's member as Address.City; a property as its name.
+    private static string MemberPath(IReadOnlyProperty property)
+    {
+        var path = property.Name;
+        for (var type = property.DeclaringType; type is IReadOnlyComplexType complex; type = complex.ComplexProperty.DeclaringType)
+        {
+            path = complex.ComplexProperty.Name + "." + path;
+        }
+
+        return path;
     }
 
     protected virtual void ValidateExternalId(IEntityType entityType)

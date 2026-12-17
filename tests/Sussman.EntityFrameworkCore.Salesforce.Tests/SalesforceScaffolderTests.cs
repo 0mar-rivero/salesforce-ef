@@ -17,8 +17,8 @@ public class SalesforceScaffolderTests
 
     private static readonly SalesforceFieldDescription[] SystemFields =
     [
-        new("CreatedDate", "datetime", Nillable: false, Createable: false, Updateable: false),
-        new("LastModifiedDate", "datetime", Nillable: false, Createable: false, Updateable: false),
+        new("CreatedDate", "datetime", Nillable: false, Createable: false, Updateable: false, Groupable: false),
+        new("LastModifiedDate", "datetime", Nillable: false, Createable: false, Updateable: false, Groupable: false),
         new("IsDeleted", "boolean", Nillable: false, Createable: false, Updateable: false)
     ];
 
@@ -27,7 +27,9 @@ public class SalesforceScaffolderTests
         IdField, .. SystemFields,
         new("Name", "string", Nillable: false, Label: "Account Name"),
         new("Type", "picklist", PicklistValues: [new("Customer - Direct"), new("Partner"), new("Old", Active: false)]),
-        new("AnnualRevenue", "currency"),
+        new("AnnualRevenue", "currency", Groupable: false),
+        new("Description", "textarea", Groupable: false),
+        new("JigsawCompanyId", "string", Createable: false, Updateable: false),
         new("Regions__c", "multipicklist", PicklistValues: [new("EMEA"), new("North America"), new("Old", Active: false)]),
         new("NumberOfEmployees", "int"),
         new("BillingAddress", "address", Createable: false, Updateable: false),
@@ -35,8 +37,9 @@ public class SalesforceScaffolderTests
         new("Logo__c", "base64"),
         new("Anything__c", "anyType"),
         new("External_Key__c", "string", ExternalId: true, Custom: true),
-        new("Score__c", "double", Createable: false, Updateable: false, Calculated: true, Custom: true),
+        new("Score__c", "double", Createable: false, Updateable: false, Calculated: true, Custom: true, Groupable: false),
         new("Parent__c", "reference", RelationshipName: "Parent__r", ReferenceTo: ["Account"], Custom: true),
+        new("Manager__c", "reference", RelationshipName: "Manager__r", ReferenceTo: ["User"], Custom: true),
         new("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"]),
         new("RecordTypeId", "reference", RelationshipName: "RecordType", ReferenceTo: ["RecordType"])
     ],
@@ -64,7 +67,7 @@ public class SalesforceScaffolderTests
         new("MailingAddress", "address", Createable: false, Updateable: false, Label: "Mailing Address"),
         new("MailingStreet", "textarea", CompoundFieldName: "MailingAddress"),
         new("MailingCity", "string", CompoundFieldName: "MailingAddress"),
-        new("MailingLatitude", "double", CompoundFieldName: "MailingAddress"),
+        new("MailingLatitude", "double", CompoundFieldName: "MailingAddress", Groupable: false),
         new("MailingGeocodeAccuracy", "picklist", Createable: false, Updateable: false, CompoundFieldName: "MailingAddress"),
         new("Home_Address__c", "address", Createable: false, Updateable: false, Custom: true),
         new("Home_Address__Street__s", "textarea", CompoundFieldName: "Home_Address__c", Custom: true),
@@ -76,7 +79,7 @@ public class SalesforceScaffolderTests
     [
         IdField, .. SystemFields,
         new("Name", "string", Nillable: false),
-        new("Amount", "currency"),
+        new("Amount", "currency", Groupable: false),
         new("CloseDate", "date", Nillable: false),
         new("AccountId", "reference", RelationshipName: "Account", ReferenceTo: ["Account"])
     ],
@@ -732,7 +735,7 @@ public class SalesforceScaffolderTests
         Assert.Contains("b.ToSalesforceObject(\"Task\");", context);
         Assert.Contains("b.Property(e => e.LastModifiedDate).IsConcurrencyToken();", context);
         Assert.Contains("b.Property(e => e.ExternalKey).HasSalesforceFieldName(\"External_Key__c\").IsSalesforceExternalId();", context);
-        Assert.Contains("b.Property(e => e.Score).HasSalesforceFieldName(\"Score__c\").ValueGeneratedOnAddOrUpdate();", context);
+        Assert.Contains("b.Property(e => e.Score).HasSalesforceFieldName(\"Score__c\").ValueGeneratedOnAddOrUpdate().IsSalesforceGroupable(false);", context);
         Assert.Contains("b.Property(e => e.IsDeleted).ValueGeneratedOnAddOrUpdate();", context);
 
         // Picklists as strings are marked, so that their text ranges (which Salesforce evaluates inconsistently) are refused.
@@ -749,6 +752,90 @@ public class SalesforceScaffolderTests
         Assert.Contains("b.HasMany(e => e.Tasks).WithOne().HasForeignKey(e => e.WhatId);", context);
         Assert.Contains("b.HasMany(e => e.Tasks).WithOne().HasForeignKey(e => e.WhoId);", context);
         Assert.DoesNotContain("WhatAccount", context);
+    }
+
+    [Fact]
+    public async Task Marks_fields_Salesforce_can_t_group_by_and_lookups_their_names_don_t_tell()
+    {
+        var context = (await ScaffoldAsync()).Single(f => f.FileName == "CrmContext.cs").Content;
+
+        // As the describe says (groupable: false): numbers with decimals, currencies, long text areas, an address's latitude.
+        Assert.Contains("b.Property(e => e.AnnualRevenue).IsSalesforceGroupable(false);", context);
+        Assert.Contains("b.Property(e => e.Description).IsSalesforceGroupable(false);", context);
+        Assert.Contains("b.Property(e => e.Amount).IsSalesforceGroupable(false);", context);
+        Assert.Contains("c.Property(a => a.Latitude).IsSalesforceGroupable(false);", context);
+        // CreatedDate and LastModifiedDate are marked by convention, as the system fields' other settings are.
+        Assert.DoesNotContain("e.CreatedDate)", context);
+        Assert.DoesNotContain("b.Property(e => e.Name)", context);
+
+        // A lookup to an object that isn't scaffolded, not named as lookups are, and text named as they are.
+        Assert.Contains("b.Property(e => e.ManagerId).HasSalesforceFieldName(\"Manager__c\").IsSalesforceReference();", context);
+        Assert.Contains("b.Property(e => e.JigsawCompanyId).ValueGeneratedOnAddOrUpdate().IsSalesforceReference(false);", context);
+        Assert.DoesNotContain("e.OwnerId).IsSalesforceReference", context);
+        Assert.DoesNotContain("e.ParentId).HasSalesforceFieldName(\"Parent__c\").IsSalesforceReference", context);
+
+        await using var compiled = CreateContext(Compile(await ScaffoldAsync()), "Crm.Models.CrmContext");
+        var account = compiled.Model.GetEntityTypes().Single(t => t.ClrType.Name == "Account");
+        Assert.False(account.FindProperty("AnnualRevenue")!.IsSalesforceGroupable());
+        Assert.False(account.FindProperty("CreatedDate")!.IsSalesforceGroupable());
+        Assert.True(account.FindProperty("Name")!.IsSalesforceGroupable());
+        Assert.True(account.FindProperty("ManagerId")!.IsSalesforceReference());
+        Assert.True(account.FindProperty("OwnerId")!.IsSalesforceReference());
+        Assert.False(account.FindProperty("JigsawCompanyId")!.IsSalesforceReference());
+        Assert.False(account.FindComplexProperty("BillingAddress")!.ComplexType.FindProperty("City")!.IsSalesforceReference());
+    }
+
+    [Fact]
+    public async Task A_polymorphic_lookup_without_child_relationships_is_a_lookup_too()
+    {
+        // Regarding__c points to Account or Opportunity, neither of which lists it as a child relationship.
+        var files = SalesforceScaffolder.Generate(
+        [
+            new SalesforceObjectDescription("Account", [IdField, new("Name", "string")]),
+            new SalesforceObjectDescription("Opportunity", [IdField, new("Name", "string")]),
+            new SalesforceObjectDescription("Note__c",
+            [
+                IdField,
+                new("Regarding__c", "reference", RelationshipName: "Regarding__r", ReferenceTo: ["Account", "Opportunity"], Custom: true),
+                new("Single__c", "reference", RelationshipName: "Single__r", ReferenceTo: ["Account"], Custom: true)
+            ])
+        ], new SalesforceScaffoldingOptions { Objects = [], Namespace = "Notes", ContextName = "NotesContext" });
+
+        await using var context = CreateContext(Compile(files), "Notes.NotesContext");
+        var note = context.Model.GetEntityTypes().Single(t => t.ClrType.Name == "Note");
+        foreach (var name in new[] { "RegardingId", "SingleId" })
+        {
+            var property = note.FindProperty(name)!;
+            Assert.True(property.IsForeignKey(), name);
+            Assert.True(property.IsSalesforceReference(), name);
+        }
+    }
+
+    [Fact]
+    public async Task Data_annotations_mark_fields_Salesforce_can_t_group_by_and_lookups_on_the_properties()
+    {
+        var files = await ScaffoldAsync(dataAnnotations: true);
+        var account = files.Single(f => f.FileName == "Account.cs").Content;
+        var context = files.Single(f => f.FileName == "CrmContext.cs").Content;
+
+        Assert.Contains("""
+                [SalesforceGroupable(false)]
+                public decimal? AnnualRevenue { get; set; }
+            """.ReplaceLineEndings(), account);
+        Assert.Contains("""
+                [SalesforceField("Manager__c")]
+                [SalesforceReference]
+                public string? ManagerId { get; set; }
+            """.ReplaceLineEndings(), account);
+        Assert.Contains("""
+                [DatabaseGenerated(DatabaseGeneratedOption.Computed)]
+                [SalesforceReference(false)]
+                public string? JigsawCompanyId { get; set; }
+            """.ReplaceLineEndings(), account);
+        Assert.DoesNotContain("IsSalesforceGroupable(false);", context.Replace("c.Property(a => a.Latitude).IsSalesforceGroupable(false);", ""));
+        Assert.DoesNotContain("IsSalesforceReference", context);
+        // An address's members stay configured in the context: the address type is shared.
+        Assert.Contains("c.Property(a => a.Latitude).IsSalesforceGroupable(false);", context);
     }
 
     [Fact]

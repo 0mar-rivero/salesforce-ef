@@ -1164,10 +1164,14 @@ public class SoqlTranslator(
         }
 
         // Checked in an org: picklist ranges compare the values as text, and don't treat nulls consistently.
+        // An enum mapped to a text field (IsSalesforcePicklist(false)) is compared as text too, consistently (checked in an
+        // org), but still not in the enum's order, as LINQ compares enums.
         if (op is "<" or "<=" or ">" or ">=" && new[] { left?.Field, right?.Field }.FirstOrDefault(IsPicklistEnum) is { } picklist)
         {
             reportError?.Invoke(
-                $"SOQL compares the picklist '{picklist.Name}' as text ('High' < 'Low'), not in the enum's order, and not consistently for nulls: "
+                (picklist.Property!.IsSalesforceTextEnum()
+                    ? $"SOQL compares the text field '{picklist.Name}' as text ('High' < 'Low'), not in the enum's order: "
+                    : $"SOQL compares the picklist '{picklist.Name}' as text ('High' < 'Low'), not in the enum's order, and not consistently for nulls: ")
                 + $"list the values instead, e.g. new[] {{ {Unwrap(picklist.Property!.ClrType).Name}.A, {Unwrap(picklist.Property.ClrType).Name}.B }}.Contains(x.{picklist.Property.Name}).");
             return null;
         }

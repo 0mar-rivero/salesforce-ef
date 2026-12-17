@@ -14,7 +14,8 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
     {
         var conventionSet = base.CreateConventionSet();
 
-        // [SalesforceObject], [SalesforceField], [SalesforceExternalId], [SalesforcePicklist].
+        // [SalesforceObject], [SalesforceField], [SalesforceExternalId], [SalesforcePicklist], [SalesforceGroupable],
+        // [SalesforceReference].
         conventionSet.EntityTypeAddedConventions.Add(new SalesforceObjectAttributeConvention(Dependencies));
         var fieldAttributes = new SalesforceFieldAttributeConvention(Dependencies);
         conventionSet.PropertyAddedConventions.Add(fieldAttributes);
@@ -25,6 +26,12 @@ public class SalesforceConventionSetBuilder(ProviderConventionSetBuilderDependen
         var picklistAttributes = new SalesforcePicklistAttributeConvention(Dependencies);
         conventionSet.PropertyAddedConventions.Add(picklistAttributes);
         conventionSet.PropertyFieldChangedConventions.Add(picklistAttributes);
+        var groupableAttributes = new SalesforceGroupableAttributeConvention(Dependencies);
+        conventionSet.PropertyAddedConventions.Add(groupableAttributes);
+        conventionSet.PropertyFieldChangedConventions.Add(groupableAttributes);
+        var referenceAttributes = new SalesforceReferenceAttributeConvention(Dependencies);
+        conventionSet.PropertyAddedConventions.Add(referenceAttributes);
+        conventionSet.PropertyFieldChangedConventions.Add(referenceAttributes);
 
         conventionSet.ModelFinalizingConventions.Add(new SalesforceIdConvention());
         conventionSet.ModelFinalizingConventions.Add(new SalesforceSystemFieldConvention());
@@ -72,6 +79,24 @@ public class SalesforcePicklistAttributeConvention(ProviderConventionSetBuilderD
     protected override void ProcessPropertyAdded(
         IConventionPropertyBuilder propertyBuilder, SalesforcePicklistAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
         => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.Picklist, true, fromDataAnnotation: true);
+}
+
+/// <summary>Marks properties (and complex types' members) with <see cref="SalesforceGroupableAttribute"/> as groupable or not.</summary>
+public class SalesforceGroupableAttributeConvention(ProviderConventionSetBuilderDependencies dependencies)
+    : PropertyAttributeConventionBase<SalesforceGroupableAttribute>(dependencies)
+{
+    protected override void ProcessPropertyAdded(
+        IConventionPropertyBuilder propertyBuilder, SalesforceGroupableAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
+        => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.Groupable, attribute.Groupable, fromDataAnnotation: true);
+}
+
+/// <summary>Marks properties with <see cref="SalesforceReferenceAttribute"/> as lookups or not.</summary>
+public class SalesforceReferenceAttributeConvention(ProviderConventionSetBuilderDependencies dependencies)
+    : PropertyAttributeConventionBase<SalesforceReferenceAttribute>(dependencies)
+{
+    protected override void ProcessPropertyAdded(
+        IConventionPropertyBuilder propertyBuilder, SalesforceReferenceAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
+        => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.Reference, attribute.Reference, fromDataAnnotation: true);
 }
 
 /// <summary>
@@ -127,7 +152,9 @@ public class SalesforceIdConvention : IModelFinalizingConvention
 
 /// <summary>
 /// Salesforce maintains its audit fields itself and rejects writes to them. Properties mapped to them are configured
-/// as store-generated (unless configured explicitly), so they are never sent and are refreshed after saving.
+/// as store-generated (unless configured explicitly), so they are never sent and are refreshed after saving. Those that
+/// are date/times (<c>CreatedDate</c>, <c>LastModifiedDate</c>, <c>SystemModstamp</c>), which Salesforce can't group by,
+/// are marked as not groupable (<c>IsSalesforceGroupable(false)</c>, unless configured otherwise).
 /// </summary>
 public class SalesforceSystemFieldConvention : IModelFinalizingConvention
 {
@@ -136,6 +163,10 @@ public class SalesforceSystemFieldConvention : IModelFinalizingConvention
     private static readonly HashSet<string> SetOnEveryChange =
         new(StringComparer.OrdinalIgnoreCase) { "LastModifiedDate", "LastModifiedById", "SystemModstamp" };
 
+    // Date/times: "field 'CreatedDate' can not be grouped in a query call" (checked in an org).
+    private static readonly HashSet<string> NotGroupable =
+        new(StringComparer.OrdinalIgnoreCase) { "CreatedDate", "LastModifiedDate", "SystemModstamp" };
+
     public void ProcessModelFinalizing(IConventionModelBuilder modelBuilder, IConventionContext<IConventionModelBuilder> context)
     {
         foreach (var entityType in modelBuilder.Metadata.GetEntityTypes())
@@ -143,6 +174,12 @@ public class SalesforceSystemFieldConvention : IModelFinalizingConvention
             foreach (var property in entityType.GetDeclaredProperties())
             {
                 var fieldName = property.GetSalesforceFieldName();
+
+                // Also a parent's (Owner.CreatedDate).
+                if (NotGroupable.Contains(fieldName[(fieldName.LastIndexOf('.') + 1)..]))
+                {
+                    property.Builder.HasAnnotation(SalesforceAnnotationNames.Groupable, false);
+                }
 
                 if (SetOnCreate.Contains(fieldName))
                 {

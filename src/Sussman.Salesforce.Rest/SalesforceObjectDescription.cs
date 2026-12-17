@@ -26,6 +26,10 @@ public sealed record SalesforceObjectSummary(
 
 /// <summary>Metadata of a field.</summary>
 /// <param name="Type">The field's SOAP type name, e.g. <c>string</c>, <c>picklist</c>, <c>currency</c>, <c>reference</c>.</param>
+/// <param name="Groupable">
+/// Whether SOQL can group by the field (<c>GROUP BY</c>); date/times, numbers with decimals, currencies, percents and long
+/// text areas can't be.
+/// </param>
 public sealed record SalesforceFieldDescription(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("type")] string Type,
@@ -42,7 +46,8 @@ public sealed record SalesforceFieldDescription(
     [property: JsonPropertyName("picklistValues")] IReadOnlyList<SalesforcePicklistValue>? PicklistValues = null,
     [property: JsonPropertyName("restrictedPicklist")] bool RestrictedPicklist = false,
     [property: JsonPropertyName("compoundFieldName")] string? CompoundFieldName = null,
-    [property: JsonPropertyName("deprecatedAndHidden")] bool DeprecatedAndHidden = false);
+    [property: JsonPropertyName("deprecatedAndHidden")] bool DeprecatedAndHidden = false,
+    [property: JsonPropertyName("groupable")] bool Groupable = true);
 
 /// <summary>A value of a picklist field.</summary>
 public sealed record SalesforcePicklistValue(

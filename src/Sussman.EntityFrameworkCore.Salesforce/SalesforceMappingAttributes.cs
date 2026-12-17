@@ -32,3 +32,26 @@ public sealed class SalesforceExternalIdAttribute : Attribute;
 /// </summary>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
 public sealed class SalesforcePicklistAttribute : Attribute;
+
+/// <summary>
+/// With <c>false</c>, marks a property (or a complex type's member) as mapped to a field Salesforce can't group by (a
+/// date/time, a number with decimals, a long text area, ...), so that queries needing a <c>GROUP BY</c> of it are refused
+/// up front: the attribute form of <c>IsSalesforceGroupable</c>, e.g. <c>[SalesforceGroupable(false)]</c>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
+public sealed class SalesforceGroupableAttribute(bool groupable = true) : Attribute
+{
+    /// <summary>Whether SOQL can group by the field.</summary>
+    public bool Groupable { get; } = groupable;
+}
+
+/// <summary>
+/// Marks a <c>string</c> property as mapped to a lookup field, whose values are record Ids (with <c>false</c>, to a text
+/// field though its name ends in <c>Id</c>): the attribute form of <c>IsSalesforceReference</c>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
+public sealed class SalesforceReferenceAttribute(bool reference = true) : Attribute
+{
+    /// <summary>Whether the field is a lookup.</summary>
+    public bool Reference { get; } = reference;
+}

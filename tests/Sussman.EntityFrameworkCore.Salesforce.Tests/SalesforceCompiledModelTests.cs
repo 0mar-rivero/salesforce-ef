@@ -106,6 +106,10 @@ public class SalesforceCompiledModelTests
         Assert.True(model.FindEntityType(typeof(Account))!.FindProperty(nameof(Account.Rating))!.IsSalesforcePicklist());
         Assert.Contains("picklist 'Rating'",
             Assert.Throws<InvalidOperationException>(() => compiled.Accounts.Where(a => string.Compare(a.Rating, "M") < 0).ToQueryString()).Message);
+        // So is LastModifiedDate's IsSalesforceGroupable(false), set by convention: its GROUP BY is refused.
+        Assert.False(model.FindEntityType(typeof(Account))!.FindProperty(nameof(Account.LastModifiedDate))!.IsSalesforceGroupable());
+        Assert.Contains("can't group by the field 'LastModifiedDate'",
+            Assert.Throws<InvalidOperationException>(() => compiled.Accounts.Select(a => a.LastModifiedDate).Distinct().ToQueryString()).Message);
 
         var task = await compiled.Tasks.Include(t => t.What).SingleAsync();
         Assert.Same(account, task.What.Value); // identity resolution: the record already tracked

@@ -250,6 +250,31 @@ public class SalesforceClientTextComparisonTests
     }
 
     [Fact]
+    public void Lookups_and_text_are_told_apart_by_their_markers_before_their_names()
+    {
+        var owner = Id18("005Ab000000XyZq");
+        var account = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Owned", ["OwnerId"] = owner });
+        // Partner__c, a lookup its name doesn't tell ([SalesforceReference]); LegacyId, text named as a lookup (IsSalesforceReference(false)).
+        foreach (var (name, value) in new[] { ("A", owner[..15]), ("B", owner.ToLowerInvariant()), ("C", owner[..15]) })
+        {
+            _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = name, ["AccountId"] = account, ["Partner__c"] = value, ["LegacyId"] = value });
+        }
+
+        using var context = CreateContext();
+
+        var row = context.Accounts.Where(a => a.Id == account).Select(a => new
+        {
+            All = a.Contacts.Count(),
+            Partner = a.Contacts.Count(c => c.Partner == owner),
+            Legacy = a.Contacts.Count(c => c.LegacyId == owner),
+            PartnerByRow = a.Contacts.Count(c => c.Partner == a.OwnerId),
+        }).Single();
+
+        // As Ids, the 15 characters match and the lowercase 18 don't; as text, only the 18 match, ignoring case.
+        Assert.Equal((3, 2, 1, 2), (row.All, row.Partner, row.Legacy, row.PartnerByRow));
+    }
+
+    [Fact]
     public void Starts_with_on_the_client_takes_only_the_clients_comparison()
     {
         using var context = CreateContext();
@@ -331,6 +356,9 @@ public class SalesforceClientTextComparisonTests
     {
         public DbSet<Account> Accounts => Set<Account>();
         public DbSet<Contact> Contacts => Set<Contact>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Contact>().Property(c => c.LegacyId).IsSalesforceReference(false);
     }
 
     private class Account
@@ -350,6 +378,9 @@ public class SalesforceClientTextComparisonTests
         public string? AccountId { get; set; }
         public Level? Level { get; set; }
         public string? OwnerId { get; set; }
+        [SalesforceField("Partner__c"), SalesforceReference]
+        public string? Partner { get; set; }
+        public string? LegacyId { get; set; }
         public Account? Account { get; set; }
     }
 }

@@ -152,7 +152,9 @@ public class SalesforceProviderTests
     [Fact]
     public async Task Many_contexts_with_different_clients_share_one_service_provider()
     {
-        // Would throw ManyServiceProvidersCreatedWarning if each client created its own internal service provider.
+        // The same internal service provider (its singletons) for every client; the test contexts ignore
+        // ManyServiceProvidersCreatedWarning (see TestContextOptions), which would otherwise have said so.
+        Microsoft.EntityFrameworkCore.Infrastructure.IModelSource? shared = null;
         for (var i = 0; i < 25; i++)
         {
             var client = Substitute.For<ISalesforceClient>();
@@ -162,6 +164,8 @@ public class SalesforceProviderTests
             await using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>().UseSalesforce(client).Options);
             await context.Accounts.ToListAsync();
             await client.Received(1).ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+            var modelSource = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<Microsoft.EntityFrameworkCore.Infrastructure.IModelSource>(context);
+            Assert.Same(shared ??= modelSource, modelSource);
         }
     }
 

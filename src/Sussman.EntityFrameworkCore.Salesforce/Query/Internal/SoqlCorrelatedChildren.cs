@@ -917,9 +917,9 @@ internal static class SoqlCorrelatedChildren
 
         private static bool IsId(IProperty? property) => property != null && (property.IsPrimaryKey() || property.IsForeignKey());
 
-        // An Id, or a field named as Salesforce's reference fields are (OwnerId, RecordTypeId), maybe not a foreign key in the model.
-        private static bool IsIdField(IProperty? property)
-            => IsId(property) || property?.GetSalesforceFieldName() is { } field && field.EndsWith("Id", StringComparison.Ordinal);
+        // A lookup (IsSalesforceReference): a key, a foreign key, a marked property, or, unmarked, one named as Salesforce's
+        // lookups are (OwnerId, RecordTypeId), maybe not a foreign key in the model.
+        private static bool IsIdField(IProperty? property) => property?.IsSalesforceReference() == true;
 
         // A field of the enclosing row or of a child (or of its parent, joined for c.Account.Name).
         public IProperty? Property(Expression expression)

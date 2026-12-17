@@ -342,8 +342,14 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 ? new List<(string, object)> { ("externalId", "true"), ("unique", "true") }
                 : [];
 
-            // An enum stored as text is a picklist; one converted to a number is a number.
+            // An enum stored as text is a picklist (a text field when marked IsSalesforcePicklist(false)); one converted to
+            // a number is a number.
             var storedType = Nullable.GetUnderlyingType(providerType) ?? providerType;
+            if (type.IsEnum && (storedType == typeof(string) || storedType.IsEnum) && property.IsSalesforceTextEnum() && !SalesforceMultiSelect.IsFlagsEnum(type))
+            {
+                return [("type", "Text"), ("length", Math.Min(property.GetMaxLength() ?? 255, 255).ToString(CultureInfo.InvariantCulture)), .. external];
+            }
+
             if (type.IsEnum && (storedType == typeof(string) || storedType.IsEnum))
             {
                 var multiSelect = SalesforceMultiSelect.IsFlagsEnum(type);
