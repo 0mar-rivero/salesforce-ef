@@ -35,13 +35,15 @@ public class DifferentialInMemoryTests(ITestOutputHelper output)
         }).ToList()));
 
         var soql = new List<string>();
-        await using var context = new DifferentialContext(new DbContextOptionsBuilder<DifferentialContext>()
-            .UseSalesforceInMemory(org)
+        DifferentialContext Context(bool compareTextOnClient) => new(new DbContextOptionsBuilder<DifferentialContext>()
+            .UseSalesforceInMemory(org, o => o.CompareTextOnClient(compareTextOnClient))
             .EnableSensitiveDataLogging()
             .LogTo(m => soql.Add(DifferentialHarness.Soql(m, marker)), [SalesforceEventId.ExecutedQuery], LogLevel.Debug, DbContextLoggerOptions.None)
             .Options);
+        await using var context = Context(false);
+        await using var textOnClient = Context(true);
 
-        var results = DifferentialHarness.Run(context, marker, soql);
+        var results = DifferentialHarness.Run(context, textOnClient, marker, soql);
         var report = DifferentialRunner.Report(results, TimeSpan.Zero);
         output.WriteLine(report);
         Assert.False(results.Any(r => r.Failed), report);

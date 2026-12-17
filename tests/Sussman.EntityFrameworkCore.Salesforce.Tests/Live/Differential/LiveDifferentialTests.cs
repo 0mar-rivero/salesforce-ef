@@ -48,13 +48,15 @@ public class LiveDifferentialTests(ITestOutputHelper output)
             var seeded = stopwatch.Elapsed;
 
             var soql = new List<string>();
-            await using var context = new DifferentialContext(new DbContextOptionsBuilder<DifferentialContext>()
-                .UseSalesforce(LiveSettings.CreateConfig())
+            DifferentialContext Context(bool compareTextOnClient) => new(new DbContextOptionsBuilder<DifferentialContext>()
+                .UseSalesforce(LiveSettings.CreateConfig(), o => o.CompareTextOnClient(compareTextOnClient))
                 .EnableSensitiveDataLogging()
                 .LogTo(m => soql.Add(DifferentialHarness.Soql(m, marker)), [SalesforceEventId.ExecutedQuery], LogLevel.Debug, DbContextLoggerOptions.None)
                 .Options);
+            await using var context = Context(false);
+            await using var textOnClient = Context(true);
 
-            var results = DifferentialHarness.Run(context, marker, soql);
+            var results = DifferentialHarness.Run(context, textOnClient, marker, soql);
             output.WriteLine($"Seeded in {seeded.TotalSeconds:0.0}s.");
             var report = DifferentialRunner.Report(results, stopwatch.Elapsed);
             output.WriteLine(report);
@@ -102,20 +104,26 @@ public class LiveDifferentialTests(ITestOutputHelper output)
 /// <summary>Runs the catalogue against a context whose org has the seeded records.</summary>
 public static class DifferentialHarness
 {
-    public static IReadOnlyList<DiffResult> Run(DifferentialContext context, string marker, List<string> soqlLog)
+    /// <summary>
+    /// Runs the catalogue: through <paramref name="context"/>, and the cases marked <c>CompareTextOnClient</c> through
+    /// <paramref name="textOnClient"/>, a context of the same org with that option.
+    /// </summary>
+    public static IReadOnlyList<DiffResult> Run(DifferentialContext context, DifferentialContext textOnClient, string marker, List<string> soqlLog)
     {
         var rows = DifferentialData.Read(context, marker);
-        var provider = new DiffSource(
-            context.Accounts.AsNoTracking().Where(a => a.Name.StartsWith(marker)),
-            context.Contacts.AsNoTracking().Where(c => c.LastName.StartsWith(marker)),
-            context.Opportunities.AsNoTracking().Where(o => o.Name.StartsWith(marker)),
+        DiffSource Source(DifferentialContext c) => new(
+            c.Accounts.AsNoTracking().Where(a => a.Name.StartsWith(marker)),
+            c.Contacts.AsNoTracking().Where(x => x.LastName.StartsWith(marker)),
+            c.Opportunities.AsNoTracking().Where(o => o.Name.StartsWith(marker)),
             marker);
+        var provider = Source(context);
+        var providerTextOnClient = Source(textOnClient);
         var memory = new DiffSource(
             new SalesforceSemanticsQueryable<DiffAccount>(rows.Accounts),
             new SalesforceSemanticsQueryable<DiffContact>(rows.Contacts),
             new SalesforceSemanticsQueryable<DiffOpportunity>(rows.Opportunities),
             marker);
-        return DifferentialCatalogue.All.Select(c => DifferentialRunner.Run(c, provider, memory, soqlLog)).ToList();
+        return DifferentialCatalogue.All.Select(c => DifferentialRunner.Run(c, c.CompareTextOnClient ? providerTextOnClient : provider, memory, soqlLog)).ToList();
     }
 
     /// <summary>The SOQL of an "Executed SOQL query (12ms): ..." message, with the marker shortened.</summary>

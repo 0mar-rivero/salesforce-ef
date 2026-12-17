@@ -75,5 +75,6 @@ yield return new("Contacts: OrderBy Birthdate, LastName", s => s.Contacts.OrderB
 - **`IgnoreCase`**: compare text ignoring case, for a group's key, which Salesforce takes from one of the group's rows.
 - **`KnownDifference`**: a documented difference, with why: reported, not failed.
 - **`Refused`**: the documented reason the provider refuses the query; the test fails if it translates.
+- **`CompareTextOnClient`**: run the query through a context with `CompareTextOnClient()`, which compares text on the client where the provider otherwise refuses to.
 
 `DifferentialInMemoryTests` runs the same catalogue against the in-memory org in the unit tests, which checks the cases and the harness without an org. To seed more data, add rows to `DifferentialData` (and keep the in-memory test passing).

@@ -169,7 +169,7 @@ public static class DifferentialCatalogue
         yield return new("Accounts: Distinct NumberOfEmployees Take 3 Any(> 5)", s => s.Accounts.Select(a => a.NumberOfEmployees).Distinct().OrderBy(n => n).Take(3).Any(n => n > 5));
         yield return new("Contacts: Distinct Department Take 3 Any(== \"sales\")", s => s.Contacts.Select(c => c.Department).Distinct().Take(3).Any(d => d == "sales"))
         {
-            Refused = "A text condition over a page of distinct values is refused: the client would need Salesforce's collation (docs/querying.md)."
+            Refused = "Without CompareTextOnClient(), a text condition over a page of distinct values is refused: the client would need Salesforce's collation (docs/querying.md)."
         };
 
         // Aggregates.
@@ -309,8 +309,22 @@ public static class DifferentialCatalogue
         yield return new("Accounts: Contacts with the account's name", s => s.Accounts.Select(a => new { a.Name, Contacts = a.Contacts.Select(c => new { c.LastName, Account = a.Name }).ToList() }));
         yield return new("Accounts: Contacts.Count(LastName == account Name)", s => s.Accounts.Select(a => a.Contacts.Count(c => c.LastName == a.Name)))
         {
-            Refused = "A child compared with the enclosing row's text is refused: the client would compare it ordinally, Salesforce by its collation (docs/querying.md)."
+            Refused = "Without CompareTextOnClient(), a child compared with the enclosing row's text is refused: the client would compare it ordinally, Salesforce by its collation (docs/querying.md)."
         };
+
+        // Text compared on the client with CompareTextOnClient() (ignoring case): what's refused without it.
+        yield return new("Accounts: merged child reads filtering text (CompareTextOnClient)", s => s.Accounts.Select(a => new
+        {
+            a.Name,
+            All = a.Contacts.Count(),
+            Zeds = a.Contacts.Count(c => c.Title == "zed"),
+            Sales = a.Contacts.Count(c => c.Department == "SALES" || c.Department == null),
+            NotA = a.Contacts.Count(c => !c.FirstName!.StartsWith("a"))
+        })) { CompareTextOnClient = true };
+        yield return new("Accounts: Contacts compared with the account's text (CompareTextOnClient)",
+            s => s.Accounts.Select(a => new { a.Name, Count = a.Contacts.Count(c => c.Title == a.Site || c.Department == a.Industry) })) { CompareTextOnClient = true };
+        yield return new("Contacts: Distinct Department OrderBy Take 3 Any(== \"sales\") (CompareTextOnClient)",
+            s => s.Contacts.Select(c => c.Department).Distinct().OrderBy(d => d).Take(3).Any(d => d == "sales")) { CompareTextOnClient = true };
 
         // DefaultIfEmpty.
         yield return new("Contacts: DefaultIfEmpty of none", s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty());

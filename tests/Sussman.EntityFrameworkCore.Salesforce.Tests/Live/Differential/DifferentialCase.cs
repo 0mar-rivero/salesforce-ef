@@ -36,6 +36,9 @@ public sealed record DiffCase(string Name, Func<DiffSource, object?> Query)
     /// </summary>
     public string? KnownDifference { get; init; }
 
+    /// <summary>Run through a context with <c>CompareTextOnClient()</c> (text compared on the client, ignoring case).</summary>
+    public bool CompareTextOnClient { get; init; }
+
     /// <summary>Why the provider refuses this query, as documented: it must fail translation, and the test fails if it translates.</summary>
     public string? Refused { get; init; }
 }
