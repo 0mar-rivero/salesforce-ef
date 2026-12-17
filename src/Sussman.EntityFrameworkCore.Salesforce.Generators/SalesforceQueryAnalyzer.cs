@@ -377,9 +377,10 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
             // Back to the set: one Select of a field (or a parent's), and only filters and orderings around it.
             var selected = false;
-            for (var current = Unwrap(invocation.Arguments[0].Value);
+            var walk = new HelperWalk();
+            for (var current = walk.Through(Unwrap(invocation.Arguments[0].Value));
                  current is IInvocationOperation { Arguments.Length: > 0 } call;
-                 current = Unwrap(call.Arguments[0].Value))
+                 current = walk.Through(Unwrap(call.Arguments[0].Value)))
             {
                 switch (call.TargetMethod.Name)
                 {
@@ -417,9 +418,15 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             }
 
             var selected = false;
-            var current = Unwrap(invocation.Arguments[0].Value);
-            for (var locals = 0; ;)
+            var walk = new HelperWalk();
+            IOperation? current = Unwrap(invocation.Arguments[0].Value);
+            while (true)
             {
+                if (walk.TryFollow(ref current))
+                {
+                    continue;
+                }
+
                 if (current is IInvocationOperation { Arguments.Length: > 0 } call && call.TargetMethod.Name != "Set")
                 {
                     switch (call.TargetMethod.Name)
@@ -436,7 +443,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
                     current = Unwrap(call.Arguments[0].Value);
                 }
-                else if (current is ILocalReferenceOperation reference && locals++ < MaxLocals
+                else if (current is ILocalReferenceOperation reference && walk.Followed++ < MaxLocals
                          && TryFollow(reference, out var definition, out var updates) && updates.Count == 0)
                 {
                     // var contacts = context.Contacts.Where(...); ... contacts.Select(c => c.AccountId).Contains(a.Id)
@@ -493,8 +500,9 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         private static bool PageTranslates(IInvocationOperation count, bool condition)
         {
             var calls = new List<IInvocationOperation>();
-            IOperation? current = count.Arguments.Length > 0 ? Unwrap(count.Arguments[0].Value) : null;
-            for (; current is IInvocationOperation { Arguments.Length: > 0 } call; current = Unwrap(call.Arguments[0].Value))
+            var walk = new HelperWalk();
+            IOperation? current = count.Arguments.Length > 0 ? walk.Through(Unwrap(count.Arguments[0].Value)) : null;
+            for (; current is IInvocationOperation { Arguments.Length: > 0 } call; current = walk.Through(Unwrap(call.Arguments[0].Value)))
             {
                 calls.Add(call);
             }
@@ -661,9 +669,10 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         /// </summary>
         private static HashSet<string>? PageFields(IInvocationOperation count)
         {
-            for (var current = count.Arguments.Length > 0 ? Unwrap(count.Arguments[0].Value) : null;
+            var walk = new HelperWalk();
+            for (var current = count.Arguments.Length > 0 ? walk.Through(Unwrap(count.Arguments[0].Value)) : null;
                  current is IInvocationOperation { Arguments.Length: > 0 } call;
-                 current = Unwrap(call.Arguments[0].Value))
+                 current = walk.Through(Unwrap(call.Arguments[0].Value)))
             {
                 if (call.TargetMethod.Name != "Select" || call.Arguments.Length < 2
                     || call.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is not { } selector
@@ -717,9 +726,10 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         /// <summary>Whether Skip or Take comes before <paramref name="invocation"/> in its chain of operators.</summary>
         private static bool Paged(IInvocationOperation invocation)
         {
-            for (var current = invocation.Arguments.Length > 0 ? Unwrap(invocation.Arguments[0].Value) : null;
+            var walk = new HelperWalk();
+            for (var current = invocation.Arguments.Length > 0 ? walk.Through(Unwrap(invocation.Arguments[0].Value)) : null;
                  current is IInvocationOperation { Arguments.Length: > 0 } call;
-                 current = Unwrap(call.Arguments[0].Value))
+                 current = walk.Through(Unwrap(call.Arguments[0].Value)))
             {
                 if (call.TargetMethod.Name is "Skip" or "Take")
                 {
@@ -1259,7 +1269,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
             var row = projection.Symbol.Parameters[0];
 
-            for (var current = Unwrap(count.Arguments[0].Value); current is IInvocationOperation { Arguments.Length: > 0 } call; current = Unwrap(call.Arguments[0].Value))
+            var walk = new HelperWalk();
+            for (var current = walk.Through(Unwrap(count.Arguments[0].Value)); current is IInvocationOperation { Arguments.Length: > 0 } call; current = walk.Through(Unwrap(call.Arguments[0].Value)))
             {
                 if (call is { TargetMethod.Name: "Where", Arguments.Length: 2 }
                     && call.Arguments[1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault() is { Symbol.Parameters.Length: 1 } filter
@@ -1306,11 +1317,11 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         private INamedTypeSymbol? Root(IInvocationOperation invocation)
         {
             IOperation? current = invocation;
-            Stack<IInvocationOperation>? helpers = null;
-            for (var locals = 0; ;)
+            var walk = new HelperWalk();
+            while (true)
             {
                 // A helper (an extension of IQueryable too) is followed into, before its call is taken for a query's operator.
-                if (TryFollowHelper(ref current, ref helpers, ref locals))
+                if (walk.TryFollow(ref current))
                 {
                     continue;
                 }
@@ -1319,7 +1330,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 {
                     current = Unwrap(call.Arguments[0].Value);
                 }
-                else if (current is ILocalReferenceOperation reference && locals++ < MaxLocals && TryFollow(reference, out var definition, out _))
+                else if (current is ILocalReferenceOperation reference && walk.Followed++ < MaxLocals && TryFollow(reference, out var definition, out _))
                 {
                     current = Unwrap(definition);
                 }
@@ -1353,13 +1364,12 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
         {
             var limited = false;
             var maybeLimited = false;
-            var locals = 0;
-            Stack<IInvocationOperation>? helpers = null;
+            var walk = new HelperWalk();
             IOperation? current = invocation.Arguments.Length > 0 ? Unwrap(invocation.Arguments[0].Value) : null;
             while (true)
             {
                 // A helper (an extension of IQueryable too) is followed into: its orderings and pages are the query's.
-                if (TryFollowHelper(ref current, ref helpers, ref locals))
+                if (walk.TryFollow(ref current))
                 {
                     continue;
                 }
@@ -1386,12 +1396,13 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     limited |= call.TargetMethod.Name is "Skip" or "Take";
                     current = Unwrap(call.Arguments[0].Value);
                 }
-                else if (current is ILocalReferenceOperation reference && locals++ < MaxLocals && TryFollow(reference, out var definition, out var updates))
+                else if (current is ILocalReferenceOperation reference && walk.Followed++ < MaxLocals && TryFollow(reference, out var definition, out var updates))
                 {
-                    // Operators added by updates (q = q.Where(...)) may or may not have run.
+                    // Operators added by updates (q = q.Where(...), q = q.Ordered()) may or may not have run.
                     foreach (var update in updates)
                     {
-                        for (var step = Unwrap(update); step is IInvocationOperation added && added.Arguments.Length > 0; step = Unwrap(added.Arguments[0].Value))
+                        var updateWalk = new HelperWalk();
+                        for (var step = updateWalk.Through(Unwrap(update)); step is IInvocationOperation added && added.Arguments.Length > 0; step = updateWalk.Through(Unwrap(added.Arguments[0].Value)))
                         {
                             if (Orderings.Contains(added.TargetMethod.Name))
                             {
@@ -1418,38 +1429,57 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                && !Reads(key.Body, key.Symbol.Parameters[0]);
 
         /// <summary>
-        /// One step back through a helper method that returns a query (<c>Active(context.Accounts)</c>, with
-        /// <c>static IQueryable&lt;Account&gt; Active(IQueryable&lt;Account&gt; q) =&gt; q.Where(...)</c>): from its call into the
-        /// query it returns, or from its parameter back out to the call's argument. <paramref name="calls"/> holds the calls
-        /// followed into (innermost last); <paramref name="followed"/> counts them with the locals followed (at most
-        /// <see cref="MaxLocals"/>, which ends recursive helpers). False when <paramref name="current"/> is neither, or not one
-        /// that can be followed.
+        /// A walk back along a query's chain of operators through helper methods that return a query
+        /// (<c>Active(context.Accounts)</c>, with <c>static IQueryable&lt;Account&gt; Active(IQueryable&lt;Account&gt; q) =&gt;
+        /// q.Where(...)</c>): from a helper's call into the query it returns, and from its parameter back out to the call's
+        /// argument. Every walk of a chain goes through it, so a helper's operators are the query's wherever it's checked.
         /// </summary>
-        private static bool TryFollowHelper(ref IOperation? current, ref Stack<IInvocationOperation>? calls, ref int followed)
+        private sealed class HelperWalk
         {
-            if (current is IParameterReferenceOperation { Parameter: var parameter } && calls is { Count: > 0 }
-                && SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, calls.Peek().TargetMethod.OriginalDefinition))
+            // The calls followed into (innermost on top).
+            private Stack<IInvocationOperation>? _calls;
+
+            /// <summary>Helpers (and, in walks that follow them, locals) followed: at most <see cref="MaxLocals"/>, which ends recursive helpers.</summary>
+            public int Followed;
+
+            /// <summary>The operation the chain continues with at <paramref name="current"/>: the helpers it is followed.</summary>
+            public IOperation? Through(IOperation? current)
             {
-                // Out of the helper: the argument the call passed (written, not a default value or params array).
-                var call = calls.Pop();
-                if (call.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == parameter.Ordinal) is not { ArgumentKind: ArgumentKind.Explicit } argument)
+                while (TryFollow(ref current))
                 {
-                    return false;
                 }
 
-                current = Unwrap(argument.Value);
-                return true;
+                return current;
             }
 
-            if (current is IInvocationOperation helper && followed < MaxLocals && Returned(helper) is { } returned)
+            /// <summary>One step into a helper or out of one; false when <paramref name="current"/> is neither, or can't be followed.</summary>
+            public bool TryFollow(ref IOperation? current)
             {
-                followed++;
-                (calls ??= new Stack<IInvocationOperation>()).Push(helper);
-                current = Unwrap(returned);
-                return true;
-            }
+                if (current is IParameterReferenceOperation { Parameter: var parameter } && _calls is { Count: > 0 }
+                    && SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, _calls.Peek().TargetMethod.OriginalDefinition))
+                {
+                    // Out of the helper: the argument the call passed (written, not a default value or params array). Otherwise
+                    // the walk stops at the parameter, with the call still on the stack.
+                    if (_calls.Peek().Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == parameter.Ordinal) is not { ArgumentKind: ArgumentKind.Explicit } argument)
+                    {
+                        return false;
+                    }
 
-            return false;
+                    _calls.Pop();
+                    current = Unwrap(argument.Value);
+                    return true;
+                }
+
+                if (current is IInvocationOperation helper && Followed < MaxLocals && Returned(helper) is { } returned)
+                {
+                    Followed++;
+                    (_calls ??= new Stack<IInvocationOperation>()).Push(helper);
+                    current = Unwrap(returned);
+                    return true;
+                }
+
+                return false;
+            }
         }
 
         /// <summary>
@@ -1642,7 +1672,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             }
 
             var chain = new List<string>();
-            for (var current = Unwrap(groupBy.Arguments[0].Value); current is IInvocationOperation { Arguments.Length: > 0 } call; current = Unwrap(call.Arguments[0].Value))
+            var walk = new HelperWalk();
+            for (var current = walk.Through(Unwrap(groupBy.Arguments[0].Value)); current is IInvocationOperation { Arguments.Length: > 0 } call; current = walk.Through(Unwrap(call.Arguments[0].Value)))
             {
                 chain.Add(call.TargetMethod.Name);
             }

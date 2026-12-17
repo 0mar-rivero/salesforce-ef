@@ -57,24 +57,21 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
                 continue;
             }
 
-            // AsEnumerable() where the query is enumerated synchronously, AsAsyncEnumerable() where it's awaited (one compiles, not both).
-            if (await FixAsync(context.Document, diagnostic, async: false, context.CancellationToken).ConfigureAwait(false) is { } fixedDocument)
+            // AsEnumerable() where the query is enumerated synchronously, AsAsyncEnumerable() where it's awaited.
+            if (await FixAsync(context.Document, diagnostic, context.CancellationToken).ConfigureAwait(false) is ({ } fixedDocument, var async))
             {
-                context.RegisterCodeFix(CodeAction.Create(Title, _ => Task.FromResult(fixedDocument), equivalenceKey: Title), diagnostic);
-            }
-            else if (await FixAsync(context.Document, diagnostic, async: true, context.CancellationToken).ConfigureAwait(false) is { } fixedAsync)
-            {
-                context.RegisterCodeFix(CodeAction.Create(AsyncTitle, _ => Task.FromResult(fixedAsync), equivalenceKey: AsyncTitle), diagnostic);
+                var title = async ? AsyncTitle : Title;
+                context.RegisterCodeFix(CodeAction.Create(title, _ => Task.FromResult(fixedDocument), equivalenceKey: title), diagnostic);
             }
         }
     }
 
-    private static async Task<Document?> FixAsync(Document document, Diagnostic diagnostic, bool async, CancellationToken cancellationToken)
+    private static async Task<(Document? Document, bool Async)> FixAsync(Document document, Diagnostic diagnostic, CancellationToken cancellationToken)
     {
         if (await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false) is not { } root
             || await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false) is not { } model)
         {
-            return null;
+            return default;
         }
 
         // The operator's name (SFEF102 carries it as its additional location), in receiver.Operator(...).
@@ -83,7 +80,7 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
             || name.Parent is not MemberAccessExpressionSyntax { RawKind: (int)SyntaxKind.SimpleMemberAccessExpression, Parent: InvocationExpressionSyntax invocation } access
             || access.Name != name)
         {
-            return null;
+            return default;
         }
 
         // Inside another query's lambda (an expression tree), AsEnumerable would change what's translated.
@@ -91,7 +88,7 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
                 || n is AnonymousFunctionExpressionSyntax && model.GetTypeInfo(n, cancellationToken).ConvertedType is INamedTypeSymbol { Name: "Expression" } expression
                 && InNamespace(expression, "System", "Linq", "Expressions")))
         {
-            return null;
+            return default;
         }
 
         // The whole fluent chain from the operator on (receiver.Operator(...).ToList()...).
@@ -101,9 +98,14 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
             outer = next;
         }
 
+        // Awaited (also through ConfigureAwait, or in await foreach): async LINQ. Not when the task is blocked on
+        // (.GetAwaiter().GetResult()) or held, as AsyncEnumerable's ValueTask can't be.
+        var async = outer.Parent is AwaitExpressionSyntax || outer.Parent is ForEachStatementSyntax loop && loop.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword);
+
         // What moves to the client: the filter's arguments (SFEF102), and those of the operators after it not already Enumerable's.
         // Async, EF Core's aggregates of a selector (SumAsync(a => a.Amount)) become a Select and the aggregate (AsyncEnumerable
-        // has no selector overloads), their cancellation tokens may need their name (ContainsAsync(item, comparer, token)), and
+        // has no selector overloads), their cancellation tokens are named where AsyncEnumerable takes a comparer before them
+        // (ContainsAsync(item, comparer, token), and Min/Max, ToDictionary, ToHashSet), and
         // an AsAsyncEnumerable() already there (await foreach) goes, as the query now ends before the operator.
         var selectorAggregates = new List<InvocationExpressionSyntax>();
         var tokens = new List<ArgumentSyntax>();
@@ -117,14 +119,14 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
 
             if (model.GetOperation(call, cancellationToken) is not IInvocationOperation operation)
             {
-                return null;
+                return default;
             }
 
             if (call == invocation ? diagnostic.Id == "SFEF102" : !IsEnumerable(operation.TargetMethod) && !IsAsyncEnumerable(operation.TargetMethod))
             {
                 if (operation.Arguments.Skip(operation.TargetMethod.IsExtensionMethod ? 1 : 0).Any(a => !SameOnTheClient(a.Value)))
                 {
-                    return null;
+                    return default;
                 }
             }
 
@@ -140,9 +142,12 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
                     selectorAggregates.Add(call);
                 }
 
-                tokens.AddRange(operation.Arguments
-                    .Where(a => a is { ArgumentKind: ArgumentKind.Explicit, Parameter.Type.Name: "CancellationToken" } && a.Syntax is ArgumentSyntax { NameColon: null })
-                    .Select(a => (ArgumentSyntax)a.Syntax));
+                if (operation.TargetMethod.Name is "ContainsAsync" or "MinAsync" or "MaxAsync" or "ToDictionaryAsync" or "ToHashSetAsync")
+                {
+                    tokens.AddRange(operation.Arguments
+                        .Where(a => a is { ArgumentKind: ArgumentKind.Explicit, Parameter.Type.Name: "CancellationToken" } && a.Syntax is ArgumentSyntax { NameColon: null })
+                        .Select(a => (ArgumentSyntax)a.Syntax));
+                }
             }
         }
 
@@ -153,18 +158,9 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
         var oldType = outer.Parent is ForEachStatementSyntax ? null : model.GetTypeInfo(typed, cancellationToken).Type;
         var oldErrors = model.GetDiagnostics(scope.Span, cancellationToken).Count(d => d.Severity == DiagnosticSeverity.Error);
 
-        // Positional tokens first (as written), then named if that doesn't bind.
-        foreach (var nameTokens in tokens.Count > 0 ? new[] { false, true } : new[] { false })
-        {
-            if (await RewriteAsync(nameTokens).ConfigureAwait(false) is { } fixedDocument)
-            {
-                return fixedDocument;
-            }
-        }
+        return (await RewriteAsync().ConfigureAwait(false), async);
 
-        return null;
-
-        async Task<Document?> RewriteAsync(bool nameTokens)
+        async Task<Document?> RewriteAsync()
         {
             // receiver.Operator(...) -> receiver.AsEnumerable().Operator(...), the receiver's trailing trivia (a line break) kept after it.
             var operatorAnnotation = new SyntaxAnnotation();
@@ -180,7 +176,7 @@ public sealed class SalesforceClientEvaluationCodeFix : CodeFixProvider
                     (scope, scopeAnnotation), (typed, typedAnnotation), (outer, outerAnnotation), (invocation, operatorAnnotation)
                 }
                 .Concat(selectorAggregates.Select(a => (Node: (SyntaxNode)a, Annotation: aggregateAnnotation)))
-                .Concat(nameTokens ? tokens.Select(t => (Node: (SyntaxNode)t, Annotation: tokenAnnotation)) : [])
+                .Concat(tokens.Select(t => (Node: (SyntaxNode)t, Annotation: tokenAnnotation)))
                 .Concat(asAsyncEnumerables.Select(a => (Node: (SyntaxNode)a, Annotation: removedAnnotation)))
                 .ToList();
             var marked = root.ReplaceNodes(annotations.Select(p => p.Node).Distinct(), (original, rewritten) => rewritten.WithAdditionalAnnotations(
