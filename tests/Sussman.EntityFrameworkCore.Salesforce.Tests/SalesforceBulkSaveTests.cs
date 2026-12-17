@@ -170,6 +170,86 @@ public class SalesforceBulkSaveTests
         Assert.All(tracked, c => Assert.Equal(EntityState.Detached, context.Entry(c).State));
     }
 
+    /// <summary>
+    /// Values as Salesforce echoes them in a job's results, in another form than sent (checked in an org): numbers
+    /// (0 as 0.0, 1 as 1.0, -2.010 as -2.01, also a number field written as text, and large doubles in exponent form),
+    /// date/times (here as an offset rather than Z), checkboxes (TRUE), line breaks (\r\n as \n).
+    /// </summary>
+    private static IReadOnlyDictionary<string, string> EchoNumbersAsSalesforce(IReadOnlyDictionary<string, string> fields)
+        => fields.ToDictionary(f => f.Key, f => f.Key switch
+        {
+            "Score" or "Quantity" or "Rank" when decimal.TryParse(f.Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var number)
+                => number.ToString("G29", System.Globalization.CultureInfo.InvariantCulture) is var text && text.Contains('.') ? text : text + ".0",
+            "Big" when double.TryParse(f.Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var big)
+                => big.ToString("0.0###E+0", System.Globalization.CultureInfo.InvariantCulture),
+            "Bounced" when DateTimeOffset.TryParse(f.Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var instant)
+                => instant.ToOffset(TimeSpan.FromHours(2)).ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", System.Globalization.CultureInfo.InvariantCulture),
+            "DoNotCall" => f.Value.ToUpperInvariant(),
+            _ => f.Value.Replace("\r\n", "\n")
+        });
+
+    [Fact]
+    public async Task Inserts_match_their_results_whatever_form_Salesforce_echoes_numbers_in()
+    {
+        _echo = EchoNumbersAsSalesforce;
+        await using var context = CreateContext();
+        var contacts = new[]
+        {
+            new Contact { LastName = "a", Score = -2.010m, Quantity = 0, Rank = 3, Big = 1e30, DoNotCall = true, Bounced = new DateTimeOffset(2030, 1, 15, 10, 20, 30, 999, TimeSpan.FromHours(5.5)) },
+            new Contact { LastName = "a\r\nb", Score = 1.5m, Quantity = 1, Rank = 3, Big = 2e30, DoNotCall = false, Bounced = new DateTimeOffset(2030, 1, 15, 10, 20, 30, 123, TimeSpan.Zero) },
+            new Contact { LastName = "a", Score = 0m, Quantity = 0.25, Rank = 30, Big = 1e30, DoNotCall = true, Bounced = new DateTimeOffset(2030, 1, 15, 10, 20, 30, TimeSpan.Zero) }
+        };
+        context.Contacts.AddRange(contacts);
+
+        Assert.Equal(3, await context.SaveChangesAsync());
+
+        Assert.All(contacts, c => Assert.Equal(EntityState.Unchanged, context.Entry(c).State));
+        Assert.Equal(3, contacts.Select(c => c.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task BulkInsertAsync_matches_its_results_whatever_form_Salesforce_echoes_numbers_in()
+    {
+        _echo = EchoNumbersAsSalesforce;
+        await using var context = CreateContext();
+        var contacts = new[]
+        {
+            new Contact { LastName = "a", Score = -2.010m, Quantity = 0, Rank = 1, Big = 1e30, DoNotCall = true, Bounced = new DateTimeOffset(2030, 1, 15, 10, 20, 30, 999, TimeSpan.FromHours(-3)) },
+            new Contact { LastName = "a\r\nb", Score = 3m, Quantity = 1, Rank = 10, Big = -1e30, Bounced = new DateTimeOffset(2030, 1, 15, 10, 20, 30, TimeSpan.Zero) }
+        };
+
+        Assert.Equal(2, await context.Contacts.BulkInsertAsync(contacts));
+
+        Assert.All(contacts, c => Assert.StartsWith("003", c.Id));
+    }
+
+    [Fact]
+    public async Task BulkInsertAsync_reports_results_it_can_t_match_to_their_entities()
+    {
+        // Echoed in a form that matches no entity: the records are inserted, the entities get no Id.
+        _echo = f => f.ToDictionary(p => p.Key, p => p.Key == "LastName" ? p.Value + "?" : p.Value);
+        await using var context = CreateContext();
+        var contacts = new[] { new Contact { LastName = "a" }, new Contact { LastName = "b" } };
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.Contacts.BulkInsertAsync(contacts));
+
+        Assert.Contains("all 2 were inserted, but 2 of the results couldn't be matched", exception.Message);
+        Assert.All(contacts, c => Assert.Null(c.Id));
+    }
+
+    [Fact]
+    public async Task BulkInsertAsync_reports_unmatched_results_also_when_other_records_failed()
+    {
+        _echo = f => f.ToDictionary(p => p.Key, p => p.Key == "LastName" ? p.Value + "?" : p.Value);
+        _fail = (_, record, _) => record["LastName"] is "bad" ? "REQUIRED_FIELD_MISSING:missing:--" : null;
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() =>
+            context.Contacts.BulkInsertAsync([new Contact { LastName = "a" }, new Contact { LastName = "b" }, new Contact { LastName = "bad" }]));
+
+        Assert.Contains("The other 2 were inserted and have their Ids, except 2 whose results couldn't be matched", exception.Message);
+    }
+
     [Fact]
     public async Task A_job_that_cant_be_created_is_a_DbUpdateException()
     {
@@ -249,6 +329,7 @@ public class SalesforceBulkSaveTests
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.Entity<Account>().HasMany(a => a.Contacts).WithOne().HasForeignKey(c => c.AccountId);
+            modelBuilder.Entity<Contact>().Property(c => c.Rank).HasConversion<string>();
             modelBuilder.Entity<Account>().Property(a => a.Code).HasSalesforceFieldName("Code__c").IsSalesforceExternalId();
             modelBuilder.Entity<Opportunity>().Property(o => o.LastModifiedDate).IsConcurrencyToken();
         }
@@ -267,6 +348,12 @@ public class SalesforceBulkSaveTests
         public string Id { get; set; } = null!;
         public string? LastName { get; set; }
         public string? AccountId { get; set; }
+        public decimal? Score { get; set; }
+        public double? Quantity { get; set; }
+        public int? Rank { get; set; }
+        public double? Big { get; set; }
+        public bool DoNotCall { get; set; }
+        public DateTimeOffset? Bounced { get; set; }
     }
 
     private class Opportunity

@@ -20,6 +20,17 @@ Store-generated values are read back afterwards, 200 records per request. Upsert
 
 Removing an entity and adding a new instance with the same `Id` updates the record, replacing every writable field.
 
+## What Salesforce changes in saved values
+
+Salesforce stores some values differently from how they were sent. The provider reads back only store-generated fields (`LastModifiedDate`, ...), so a tracked entity keeps the values as you set them: reload it (`context.Entry(entity).ReloadAsync()`) to see the stored ones. Checked in a developer org (API v67) by the [differential tests of saves](testing.md#differential-tests-of-saves), through REST requests and the Bulk API alike:
+
+- **Text** loses its leading and trailing whitespace (spaces, tabs, line breaks), in long text areas too. Line breaks inside a long text area stay as sent (`\r\n` included, except through the Bulk API, which saves it as `\n`); in a single-line text field (`Site`, `Title`, `NextStep`) each becomes a space. Blank text (`""`, `"   "`) is saved as null.
+- **Date/times** are stored to the second: milliseconds are dropped, not rounded (`23:59:59.999` is `23:59:59`). They read back in UTC (`DateTime` of kind `Utc`, `DateTimeOffset` with offset zero); a `DateTime` of kind `Local` is sent converted to UTC, and one of kind `Unspecified` as UTC. Dates round-trip across Salesforce's range (1700-01-01 to 4000-12-31).
+- **Numbers** are stored as sent, also beyond the field's decimal places (`AnnualRevenue`, with none, keeps `1000.505`; `Amount`, with two, keeps `-0.001`); Salesforce rounds them only for display. Doubles round-trip as doubles.
+- **Multi-select picklists** read back in the order of the field's values in its definition, duplicates kept: `["Phone", "Email", "Phone"]` reads as `["Email", "Phone", "Phone"]`. An empty collection is saved as null, so an insert leaves it out and the field's default applies; to save it blank over a default, update it to empty after the insert.
+- **Ids** read back in 18 characters, also a lookup set to a 15-character Id.
+- **Other fields** may change with a save, by Salesforce's own logic or the org's automation (an opportunity's `Probability` follows its `StageName`), and children may be deleted with their parent ([model](model.md)): they aren't read back.
+
 ## Partial saves
 
 `SaveChanges` is all or nothing for each request. For imports and sync jobs, where one bad record shouldn't hold back the rest, save what Salesforce accepts and get the rest back:

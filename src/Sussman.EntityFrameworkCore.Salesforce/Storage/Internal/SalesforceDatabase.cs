@@ -388,6 +388,15 @@ public class SalesforceDatabase(
             }
         }
 
+        // The foreign key of the entry that references a new parent a partial save refused, if any.
+        IProperty? FailedParentReference(IUpdateEntry entry)
+            => failedKeys.Count == 0
+                ? null
+                : entry.EntityType.GetFlattenedProperties().FirstOrDefault(p => p.IsForeignKey() && entry.GetCurrentValue(p) is string key && failedKeys.Contains(key));
+
+        static SalesforceError ParentNotSaved(IProperty reference)
+            => new("PARENT_NOT_SAVED", $"The new record its '{reference.Name}' references wasn't saved (see its failure).");
+
         // A partial save's results: the refused records recorded, the others returned to be completed.
         List<SaveOperation> KeepSucceeded(List<SaveOperation> batch, Dictionary<string, SalesforceCompositeSubresponse> resultsById)
         {
@@ -398,6 +407,14 @@ public class SalesforceDatabase(
                 if (result is { IsSuccess: true })
                 {
                     succeeded.Add(operation);
+                    continue;
+                }
+
+                if (FailedParentReference(operation.Entry) is { } parentReference)
+                {
+                    // It referenced a new parent refused earlier in the request: Salesforce halts it (PROCESSING_HALTED), and
+                    // the reason is the parent's failure, as when the parent is refused in an earlier request.
+                    RecordFailure(operation.Entry, [ParentNotSaved(parentReference)], conflict: false);
                     continue;
                 }
 
@@ -500,12 +517,10 @@ public class SalesforceDatabase(
             var batch = new List<SaveOperation>();
             foreach (var entry in batchEntries)
             {
-                if (partial != null && failedKeys.Count > 0
-                    && entry.EntityType.GetFlattenedProperties().FirstOrDefault(p => p.IsForeignKey() && entry.GetCurrentValue(p) is string key && failedKeys.Contains(key)) is { } reference)
+                if (partial != null && FailedParentReference(entry) is { } reference)
                 {
                     // A new parent it references was refused: it isn't sent.
-                    RecordFailure(entry, [new SalesforceError("PARENT_NOT_SAVED",
-                        $"The new record its '{reference.Name}' references wasn't saved (see its failure).")], conflict: false);
+                    RecordFailure(entry, [ParentNotSaved(reference)], conflict: false);
                     continue;
                 }
 
@@ -728,11 +743,11 @@ public class SalesforceDatabase(
             var unmatchedSuccesses = 0;
             if (operation == SalesforceBulkOperation.Insert)
             {
-                var columns = records.SelectMany(r => r.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+                var signatures = new SalesforceBulkSignature(records, batch.Select(o => o.Entry.EntityType));
                 var pending = new Dictionary<string, Queue<SaveOperation>>(StringComparer.Ordinal);
                 foreach (var (o, record) in batch.Zip(records))
                 {
-                    var signature = Signature(columns, c => record.FirstOrDefault(f => string.Equals(f.Key, c, StringComparison.OrdinalIgnoreCase)).Value);
+                    var signature = signatures.Of(record);
                     if (!pending.TryGetValue(signature, out var queue))
                     {
                         pending[signature] = queue = new Queue<SaveOperation>();
@@ -743,7 +758,7 @@ public class SalesforceDatabase(
 
                 foreach (var (record, success) in result.Successful.Select(r => (r, true)).Concat(result.Failed.Select(r => (r, false))))
                 {
-                    var signature = Signature(columns, c => record.Fields.TryGetValue(c, out var value) ? value : null);
+                    var signature = signatures.Of(record.Fields);
                     if (pending.TryGetValue(signature, out var queue) && queue.TryDequeue(out var o))
                     {
                         outcomes[o] = new SalesforceRecordResult(record.Id, success, success ? [] : [BulkError(record.Error)]);
@@ -818,10 +833,6 @@ public class SalesforceDatabase(
                     outcomeTracker.MarkUnknown(entry, jobs);
                 }
             }
-
-            // Line endings may come back changed in the CSV results.
-            static string Signature(IReadOnlyList<string> columns, Func<string, object?> value)
-                => string.Join("\u001f", columns.Select(c => SalesforceBulkFormat.Format(value(c)).Replace("\r\n", "\n", StringComparison.Ordinal)));
 
             // Bulk errors read "STATUS_CODE:message:fields".
             static SalesforceError BulkError(string? error)
