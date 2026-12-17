@@ -242,9 +242,13 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         /// <summary>Navigations named after the API names (<see cref="SalesforceScaffoldingOptions.UseApiNames"/>).</summary>
         public bool UseApiNames { get; private set; }
 
+        /// <summary>Attributes rather than fluent calls where there are some (<see cref="SalesforceScaffoldingOptions.UseDataAnnotations"/>).</summary>
+        public bool UseDataAnnotations { get; private set; }
+
         public void PlanProperties(SalesforceScaffoldingOptions options, AddressPlan? address)
         {
             UseApiNames = options.UseApiNames;
+            UseDataAnnotations = options.UseDataAnnotations;
             MemberNames.Add(ClassName);
 
             // Compound address fields: one complex property each, whose members are the component fields.
@@ -332,14 +336,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 foreach (var call in Configure(field, property, isKey, externalIds, options))
                 {
                     // With data annotations, what has an attribute goes on the property.
-                    if (options.UseDataAnnotations && AttributeFor(call) is { } attribute)
-                    {
-                        property.Attributes.Add(attribute);
-                    }
-                    else
-                    {
-                        property.Configuration.Add(call);
-                    }
+                    property.Add(call, options.UseDataAnnotations);
                 }
 
                 Properties.Add(property);
@@ -347,7 +344,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         }
 
         /// <summary>The attribute for a fluent call, if there's one.</summary>
-        private static string? AttributeFor(string call)
+        public static string? AttributeFor(string call)
             => call switch
             {
                 _ when call.StartsWith(".HasSalesforceFieldName(", StringComparison.Ordinal) => "[SalesforceField(" + call[".HasSalesforceFieldName(".Length..^1] + ")]",
@@ -355,6 +352,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 ".ValueGeneratedOnAddOrUpdate()" => "[DatabaseGenerated(DatabaseGeneratedOption.Computed)]",
                 ".IsSalesforceExternalId()" => "[SalesforceExternalId]",
                 ".IsSalesforcePicklist()" => "[SalesforcePicklist]",
+                ".IsSalesforceGroupable(false)" => "[SalesforceGroupable(false)]",
+                ".IsSalesforceReference()" => "[SalesforceReference]",
+                ".IsSalesforceReference(false)" => "[SalesforceReference(false)]",
                 _ => null
             };
 
@@ -445,6 +445,18 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 yield return ".IsSalesforcePicklist()";
             }
 
+            // GROUP BY of it fails in Salesforce (date/times, numbers with decimals, long text areas, ...): refused up front.
+            if (!field.Groupable)
+            {
+                yield return ".IsSalesforceGroupable(false)";
+            }
+
+            // Text named as lookups are (JigsawContactId), which the provider would take for a lookup: compared as text.
+            if (field.Type is not ("reference" or "id") && property.Type == "string?" && field.Name.EndsWith("Id", StringComparison.Ordinal))
+            {
+                yield return ".IsSalesforceReference(false)";
+            }
+
             // Changed later, but never set when creating (e.g. Lead.EmailBouncedDate): not sent on inserts.
             if (!field.Createable && field.Updateable)
             {
@@ -461,6 +473,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
         public void PlanRelationships(Dictionary<string, EntityPlan> byObject)
         {
+            var foreignKeys = new HashSet<PropertyPlan>();
             foreach (var property in Properties.Where(p => p.Field.Type == "reference" && p.Field.RelationshipName != null))
             {
                 var field = property.Field;
@@ -473,6 +486,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                     continue;
                 }
 
+                foreignKeys.Add(property);
                 var isPolymorphic = field.ReferenceTo!.Count > 1;
                 var relationship = UseApiNames ? CSharpNames.Identifier(field.RelationshipName!) : CSharpNames.Pascal(CSharpNames.StripSuffix(field.RelationshipName!));
 
@@ -523,6 +537,14 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                     }
                 }
             }
+
+            // A lookup that isn't a foreign key in the model (its object isn't scaffolded) and isn't named as lookups are
+            // (OwnerId), e.g. Partner__c: its values are compared as Ids on the client (CompareTextOnClient).
+            foreach (var property in Properties.Where(p => p.Field.Type == "reference" && !foreignKeys.Contains(p) && p.Type == "string?"
+                                                           && !p.Field.Name.EndsWith("Id", StringComparison.Ordinal)))
+            {
+                property.Add(".IsSalesforceReference()", UseDataAnnotations);
+            }
         }
     }
 
@@ -538,6 +560,22 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
 
         /// <summary>Attributes on the property (with data annotations).</summary>
         public List<string> Attributes { get; } = [];
+
+        /// <summary>
+        /// Adds a call, or with data annotations, its attribute when it has one, before the calls that must stay last
+        /// (<c>.Metadata.Set...</c>, which return void).
+        /// </summary>
+        public void Add(string call, bool dataAnnotations)
+        {
+            if (dataAnnotations && EntityPlan.AttributeFor(call) is { } attribute)
+            {
+                Attributes.Add(attribute);
+                return;
+            }
+
+            var last = Configuration.FindIndex(c => c.StartsWith(".Metadata.", StringComparison.Ordinal));
+            Configuration.Insert(last < 0 ? Configuration.Count : last, call);
+        }
     }
 
     /// <summary>A polymorphic lookup property (<c>What</c>) of a union type (<c>SalesforceTaskWhat</c>) of its scaffolded targets.</summary>
@@ -929,9 +967,11 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                     : !part.Createable ? ".Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore)"
                     : !part.Updateable ? ".Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore)"
                     : null;
-                if (behavior != null)
+                // Numbers with decimals, which Salesforce can't group by.
+                var groupable = part.Groupable ? null : ".IsSalesforceGroupable(false)";
+                if (behavior != null || groupable != null)
                 {
-                    lines.Add($"c.Property(g => g.{member}){behavior};");
+                    lines.Add($"c.Property(g => g.{member}){groupable}{behavior};");
                 }
             }
 
@@ -969,6 +1009,12 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 if (field.Type == "picklist")
                 {
                     configuration.Add(".IsSalesforcePicklist()");
+                }
+
+                // Latitude and Longitude, which Salesforce can't group by.
+                if (!field.Groupable)
+                {
+                    configuration.Add(".IsSalesforceGroupable(false)");
                 }
 
                 if (!field.Createable && !field.Updateable)

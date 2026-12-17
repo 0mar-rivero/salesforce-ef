@@ -47,7 +47,7 @@ public class SalesforceSchemaCreationTests
         Assert.Equal(
             ["Account.Erp_Key__c", "Account.Score__c", "Invoice__c.Account__c", "Invoice__c.Amount__c", "Invoice__c.Bill_To__c", "Invoice__c.Due_Date__c",
              "Invoice__c.Location__c", "Invoice__c.Notes__c", "Invoice__c.Paid__c", "Invoice__c.Priority__c", "Invoice__c.Rate__c", "Invoice__c.Ratio__c",
-             "Invoice__c.Ref__c", "Invoice__c.Sent_At__c", "Invoice__c.Ship_To__c", "Invoice__c.Status__c", "Invoice__c.Tags__c"],
+             "Invoice__c.Ref__c", "Invoice__c.Sent_At__c", "Invoice__c.Ship_To__c", "Invoice__c.Stage__c", "Invoice__c.Status__c", "Invoice__c.Tags__c"],
             result.CreatedFields.Order());
 
         var files = _tooling.Deployed!;
@@ -98,6 +98,8 @@ public class SalesforceSchemaCreationTests
         // Numbers get a valid precision and scale; an external Id stays one; an enum stored as a number is a number.
         Assert.Contains("<fullName>Rate__c</fullName><label>Rate</label><precision>18</precision><required>false</required><scale>17</scale><type>Number</type>", Squash(invoice));
         Assert.Contains("<fullName>Ratio__c</fullName><label>Ratio</label><precision>1</precision><required>false</required><scale>0</scale><type>Number</type>", Squash(invoice));
+        // An enum marked as a text field (IsSalesforcePicklist(false)) is one.
+        Assert.Contains("<fullName>Stage__c</fullName><label>Stage</label><length>255</length><required>false</required><type>Text</type>", Squash(invoice));
         Assert.Contains("<fullName>Ref__c</fullName><externalId>true</externalId>", Squash(invoice));
         Assert.Contains("<fullName>Priority__c</fullName><label>Priority</label><precision>18</precision><required>false</required><scale>0</scale><type>Number</type>", Squash(invoice));
 
@@ -269,6 +271,7 @@ public class SalesforceSchemaCreationTests
                 b.Property(i => i.Ratio).HasSalesforceFieldName("Ratio__c").HasPrecision(1);
                 b.Property(i => i.Ref).HasSalesforceFieldName("Ref__c").IsSalesforceExternalId();
                 b.Property(i => i.Priority).HasSalesforceFieldName("Priority__c").HasConversion<int>();
+                b.Property(i => i.Stage).HasSalesforceFieldName("Stage__c").IsSalesforcePicklist(false);
                 b.Property(i => i.BillToId).HasSalesforceFieldName("Bill_To__c");
                 b.Property(i => i.ShipToId).HasSalesforceFieldName("Ship_To__c");
                 b.HasOne<Account>().WithMany().HasForeignKey(i => i.BillToId);
@@ -311,6 +314,7 @@ public class SalesforceSchemaCreationTests
         public decimal? Ratio { get; set; }
         public decimal? Ref { get; set; }
         public InvoiceStatus? Priority { get; set; }
+        public InvoiceStatus? Stage { get; set; }
         public string? BillToId { get; set; }
         public string? ShipToId { get; set; }
     }

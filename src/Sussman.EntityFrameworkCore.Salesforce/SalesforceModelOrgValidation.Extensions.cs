@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore;
+using Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 using Sussman.EntityFrameworkCore.Salesforce;
 using Sussman.Salesforce.Bulk;
@@ -24,6 +25,8 @@ public static partial class SalesforceDatabaseFacadeExtensions
     {
         var client = database.GetService<ISalesforceClient>();
         var model = database.GetService<ICurrentDbContext>().Context.Model;
+        // Whether lookups and text are told apart: only where text is compared on the client (CompareTextOnClient).
+        var comparesTextOnClient = SalesforceOptionsExtension.ClientTextComparisonOf(database.GetService<IDbContextOptions>()) != null;
 
         var descriptions = new Dictionary<string, SalesforceObjectDescription?>(StringComparer.OrdinalIgnoreCase);
         var issues = new List<SalesforceModelIssue>();
@@ -61,9 +64,21 @@ public static partial class SalesforceDatabaseFacadeExtensions
 
             // A derived type (record type) of a hierarchy: only what it adds, its base type checks the rest.
             var isDerived = entityType.BaseType != null;
+            var ungroupable = new List<(string Member, string Text)>();
             foreach (var property in isDerived ? entityType.GetFlattenedDeclaredProperties() : entityType.GetFlattenedProperties())
             {
-                CheckProperty(entityType, property, description, issues);
+                CheckProperty(entityType, property, description, issues, comparesTextOnClient, ungroupable);
+            }
+
+            // One issue for all of them: unmarked date/times and currencies are many in a hand-written model.
+            if (ungroupable.Count > 0)
+            {
+                issues.Add(Warning(entityType, ungroupable.Count == 1 ? ungroupable[0].Member : null,
+                    $"Salesforce can't group by {string.Join(", ", ungroupable.Select(u => u.Text))} "
+                    + "(not groupable in the describe), so a GroupBy with aggregates or a Distinct of "
+                    + (ungroupable.Count == 1 ? "it" : "them") + " fails in Salesforce (\"can not be grouped in a query call\"). Mark "
+                    + (ungroupable.Count == 1 ? "it" : "them") + " with IsSalesforceGroupable(false) or [SalesforceGroupable(false)], so that the "
+                    + "provider (and the in-memory org) refuses such queries up front, saying what to write instead."));
             }
 
             if (entityType.GetSalesforceRecordType() is { } recordType)
@@ -104,7 +119,8 @@ public static partial class SalesforceDatabaseFacadeExtensions
     }
 
     private static void CheckProperty(
-        IEntityType entityType, IProperty property, SalesforceObjectDescription description, List<SalesforceModelIssue> issues)
+        IEntityType entityType, IProperty property, SalesforceObjectDescription description, List<SalesforceModelIssue> issues,
+        bool comparesTextOnClient, List<(string Member, string Text)> ungroupable)
     {
         var fieldName = property.GetSalesforceFieldName();
 
@@ -163,6 +179,48 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 "The property is marked as a picklist ([SalesforcePicklist] or IsSalesforcePicklist()), but the field "
                 + $"'{field.Name}' is of Salesforce type '{field.Type}', "
                 + "not a picklist, so its range comparisons are refused needlessly. Remove the marker."));
+        }
+
+        // An enum (not converted to a number) is taken for a picklist, which Salesforce sorts in its values' order (as the
+        // in-memory org sorts the enum); one mapped to a text field sorts as text, and is marked as such.
+        if (clrType.IsEnum && !SalesforceMultiSelect.IsFlagsEnum(clrType) && field.Type is "string" or "textarea" && !property.IsSalesforceTextEnum())
+        {
+            issues.Add(Warning(entityType, property.Name,
+                $"The enum is mapped to '{field.Name}', a text field (Salesforce type '{field.Type}'), not a picklist: Salesforce sorts it as text, "
+                + "but the in-memory org (UseSalesforceInMemory) sorts it in the enum's order, as Salesforce sorts a picklist. Mark the property "
+                + "with IsSalesforcePicklist(false), which says it's a text field."));
+        }
+        else if (property.IsSalesforceTextEnum() && field.Type == "picklist")
+        {
+            issues.Add(Warning(entityType, property.Name,
+                $"The enum is marked as mapped to a text field (IsSalesforcePicklist(false)), but '{field.Name}' is a picklist, which Salesforce "
+                + "sorts in its values' order, as the in-memory org sorts the enum without the marker. Remove IsSalesforcePicklist(false)."));
+        }
+
+        if (!field.Groupable && property.IsSalesforceGroupable())
+        {
+            var path = MemberPath(property);
+            ungroupable.Add((property.Name, path == field.Name ? path : $"{path} ('{field.Name}')"));
+        }
+        else if (field.Groupable && !property.IsSalesforceGroupable())
+        {
+            issues.Add(Warning(entityType, property.Name,
+                $"The property is marked as not groupable (IsSalesforceGroupable(false) or [SalesforceGroupable(false)]), but Salesforce can "
+                + $"group by '{field.Name}', so the GroupBy and Distinct of it are refused needlessly. Remove the marker."));
+        }
+
+        // Lookups' values are compared as Ids on the client, and text ignoring case (CompareTextOnClient): a string the model
+        // takes for the other kind (IsSalesforceReference: unmarked, by its name) is compared differently from Salesforce.
+        var isReferenceField = field.Type is "reference" or "id";
+        if (comparesTextOnClient && clrType == typeof(string) && property.IsSalesforceReference() != isReferenceField
+            && (isReferenceField || field.Type is "string" or "textarea" or "email" or "phone" or "url" or "picklist" or "combobox" or "encryptedstring"))
+        {
+            issues.Add(Warning(entityType, property.Name, isReferenceField
+                ? $"'{field.Name}' is a lookup, whose values are record Ids, but the property is compared as text on the client "
+                  + "(CompareTextOnClient), so a 15-character Id doesn't match its 18-character form there as it does in Salesforce. Mark it "
+                  + "with IsSalesforceReference() or [SalesforceReference]."
+                : $"'{field.Name}' is a text field (Salesforce type '{field.Type}'), but the property is compared as a record Id on the client "
+                  + "(CompareTextOnClient), as its name ends in 'Id'. Mark it with IsSalesforceReference(false) or [SalesforceReference(false)]."));
         }
 
         // A blank multi-select picklist reads as a [Flags] enum's 0.
@@ -246,6 +304,18 @@ public static partial class SalesforceDatabaseFacadeExtensions
             actual?.RelationshipName is { } name
                 ? $"The child relationship is named '{name}', not '{expected}'. Configure it with HasSalesforceRelationshipName(\"{name}\")."
                 : $"'{description.Name}' has no child relationship named '{expected}'."));
+    }
+
+    // A complex type's member as Address.City; a property as its name.
+    private static string MemberPath(IReadOnlyProperty property)
+    {
+        var path = property.Name;
+        for (var type = property.DeclaringType; type is IReadOnlyComplexType complex; type = complex.ComplexProperty.DeclaringType)
+        {
+            path = complex.ComplexProperty.Name + "." + path;
+        }
+
+        return path;
     }
 
     private static bool IsCompatible(string salesforceType, Type clrType)

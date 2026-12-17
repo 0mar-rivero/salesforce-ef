@@ -250,6 +250,26 @@ public class InMemoryOrgTests
     }
 
     [Fact]
+    public async Task An_enum_marked_as_a_text_field_sorts_as_text_as_Salesforce_sorts_a_text_field()
+    {
+        foreach (var (name, rating) in new[] { ("x", "Hot"), ("y", "Cold"), ("z", null), ("w", "Warm") })
+        {
+            _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = name, ["Rating__c"] = rating });
+        }
+
+        await using var context = CreateContext();
+
+        // IsSalesforcePicklist(false): Cold, Hot, Warm as text, not Hot, Warm, Cold as the enum declares them.
+        Assert.Equal(["z", "y", "x", "w"], await context.Leads.OrderBy(l => l.Rating).Select(l => l.LastName).ToListAsync());
+        Assert.Equal(["w", "x", "y", "z"], await context.Leads.OrderByDescending(l => l.Rating).Select(l => l.LastName).ToListAsync());
+
+        // Its ranges are still refused: SOQL compares the text, not the enum's order, which LINQ compares.
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Leads.Where(l => l.Rating > LeadRating.Hot).ToListAsync());
+        Assert.Contains("SOQL compares the text field 'Rating__c' as text", exception.Message);
+        Assert.DoesNotContain("nulls", exception.Message);
+    }
+
+    [Fact]
     public async Task What_the_org_doesn_t_model_fails_clearly()
     {
         await using var context = CreateContext();
@@ -278,6 +298,7 @@ public class InMemoryOrgTests
             modelBuilder.Entity<Contact>().Property(c => c.Interests).HasSalesforceFieldName("Interests__c");
             modelBuilder.Entity<Opportunity>().Property(o => o.Stage).HasSalesforceFieldName("StageName");
             modelBuilder.Entity<Lead>().Property(l => l.Status).HasConversion<string>();
+            modelBuilder.Entity<Lead>().Property(l => l.Rating).HasSalesforceFieldName("Rating__c").IsSalesforcePicklist(false);
         }
     }
 
@@ -317,6 +338,14 @@ public class InMemoryOrgTests
         public string Id { get; set; } = null!;
         public string? LastName { get; set; }
         public LeadStatus? Status { get; set; }
+        public LeadRating? Rating { get; set; }
+    }
+
+    private enum LeadRating
+    {
+        Hot,
+        Warm,
+        Cold
     }
 
     private enum LeadStatus

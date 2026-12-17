@@ -167,6 +167,16 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
             attributes.Add("[SalesforcePicklist]");
         }
 
+        if (Attribute.IsDefined(member, typeof(SalesforceGroupableAttribute)))
+        {
+            attributes.Add("[SalesforceGroupable]");
+        }
+
+        if (Attribute.IsDefined(member, typeof(SalesforceReferenceAttribute)))
+        {
+            attributes.Add("[SalesforceReference]");
+        }
+
         return attributes;
     }
 
@@ -308,6 +318,30 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
                 $"The property '{picklist.DeclaringType.DisplayName()}.{picklist.Name}' is marked as a picklist ([SalesforcePicklist] or "
                 + "IsSalesforcePicklist()), but it isn't stored as text. Only a string property mapped to a picklist field needs the marker "
                 + "(an enum picklist's ranges are refused anyway): remove it.");
+        }
+
+        // IsSalesforceReference() ([SalesforceReference]) says how text is compared: Ids or text.
+        foreach (var property in entityType.GetDeclaredProperties())
+        {
+            if (property.FindAnnotation(SalesforceAnnotationNames.Reference)?.Value is not bool reference)
+            {
+                continue;
+            }
+
+            var stored = property.GetTypeMapping().Converter?.ProviderClrType ?? property.ClrType;
+            if ((Nullable.GetUnderlyingType(stored) ?? stored) != typeof(string))
+            {
+                throw new InvalidOperationException(
+                    $"The property '{name}.{property.Name}' is marked as {(reference ? "" : "not ")}a lookup ([SalesforceReference] or "
+                    + "IsSalesforceReference()), but it isn't stored as text. Lookup fields hold record Ids, read as strings: remove the marker.");
+            }
+
+            if (!reference && (property.IsPrimaryKey() || property.IsForeignKey()))
+            {
+                throw new InvalidOperationException(
+                    $"The property '{name}.{property.Name}' is marked as not a lookup ([SalesforceReference(false)] or IsSalesforceReference(false)), "
+                    + $"but it's {(property.IsPrimaryKey() ? "the key" : "a foreign key")}, whose values are record Ids: remove the marker.");
+            }
         }
     }
 

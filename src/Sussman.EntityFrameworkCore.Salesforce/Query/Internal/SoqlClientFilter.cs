@@ -179,9 +179,10 @@ public sealed class SoqlClientFilter(SoqlNode condition, StringComparison? textC
         => Kind(field.ProviderClrType) is not ValueKind.None and var kind
             ? kind
             : textComparison != null && IsText(field.ProviderClrType)
-                // A key or foreign key, or a field named as Salesforce's reference fields are (OwnerId, RecordTypeId).
+                // A lookup (IsSalesforceReference: a key, a foreign key, a marked property, or one named as Salesforce's
+                // lookups are, OwnerId), or, without a property (a parent's field), a field named as they are.
                 ? Unwrap(field.ProviderClrType) == typeof(string)
-                  && (field.Property is { } property && (property.IsPrimaryKey() || property.IsForeignKey()) || field.Name.EndsWith("Id", StringComparison.Ordinal))
+                  && (field.Property is { } property ? property.IsSalesforceReference() : field.Name.EndsWith("Id", StringComparison.Ordinal))
                     ? ValueKind.Id
                     : ValueKind.Text
                 : ValueKind.None;

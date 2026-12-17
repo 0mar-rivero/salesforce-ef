@@ -1652,6 +1652,16 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return false;
         }
 
+        // A final GroupBy still groups on the client (it reads the rows), where this is only said if it fails.
+        if (NotGroupable(reference.Field, "GroupBy by it") is { } notGroupable)
+        {
+            var type = Nullable.GetUnderlyingType(reference.Field.ProviderClrType) ?? reference.Field.ProviderClrType;
+            translator.Report(notGroupable
+                              + (type == typeof(DateTime) || type == typeof(DateTimeOffset) ? " Group by a part of it (.Date, sent as DAY_ONLY, or .Year), return" : " Return")
+                              + " the groups (a final GroupBy, grouped on the client), or group on the client after AsEnumerable().");
+            return false;
+        }
+
         // Once per field, as SOQL groups by it (and ROLLUP's levels are counted).
         if (!fields.Any(f => string.Equals(f.Expression, reference.Field.Expression, StringComparison.OrdinalIgnoreCase)))
         {
@@ -1659,6 +1669,23 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Why SOQL can't <c>GROUP BY</c> <paramref name="field"/>, which <paramref name="operation"/> needs: a field marked as
+    /// not groupable (<c>IsSalesforceGroupable(false)</c>; functions of it, such as <c>CALENDAR_YEAR</c>, group); null when
+    /// it can.
+    /// </summary>
+    private static string? NotGroupable(SoqlField field, string operation)
+    {
+        if (field is not { Function: null, IsAggregate: false, Property: { } property } || property.IsSalesforceGroupable())
+        {
+            return null;
+        }
+
+        return $"Salesforce can't group by the field '{field.Name}' (marked with IsSalesforceGroupable(false), as the org describes it: "
+               + "date/times, numbers with decimals, currencies, percents and long text areas can't be grouped), and "
+               + $"{operation} is sent as SOQL's GROUP BY {field.Name}, which fails with \"field '{field.Name}' can not be grouped in a query call\".";
     }
 
     /// <summary>
@@ -2157,6 +2184,12 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             AddTranslationErrorDetails(
                 $"SOQL can't make values of the polymorphic relationship '{polymorphicKey.PolymorphicPath}' distinct (TYPEOF isn't allowed in GROUP BY). "
                 + "Call Distinct on the client after AsEnumerable().");
+            return null;
+        }
+
+        if (reads.Indexes.Select(i => NotGroupable(soql.Projection[i], "Distinct of it")).FirstOrDefault(m => m != null) is { } notGroupable)
+        {
+            AddTranslationErrorDetails(notGroupable + " Call Distinct on the client after AsEnumerable().");
             return null;
         }
 

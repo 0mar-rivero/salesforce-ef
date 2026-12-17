@@ -118,6 +118,89 @@ public static class SalesforceModelExtensions
         => property.FindAnnotation(SalesforceAnnotationNames.Picklist)?.Value is true;
 
     /// <summary>
+    /// Whether an enum property is marked with <c>IsSalesforcePicklist(false)</c>: mapped to a text field, which Salesforce
+    /// sorts as text, not to a picklist, which it sorts in the values' order.
+    /// </summary>
+    internal static bool IsSalesforceTextEnum(this IReadOnlyProperty property)
+        => property.FindAnnotation(SalesforceAnnotationNames.Picklist)?.Value is false
+           && (Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType).IsEnum;
+
+    /// <summary>
+    /// Marks the property as mapped to a field Salesforce can't group by (<c>groupable</c> is false in the describe): a
+    /// date/time, a number with decimals, a currency, a percent, a long text area, an auto-number. SOQL's <c>GROUP BY</c>
+    /// of it fails in Salesforce ("field can not be grouped"), so the provider refuses the queries that need one up front:
+    /// a <c>GroupBy</c> by it with a <c>Select</c> of aggregates, <c>Distinct</c> of it, <c>Rollup</c>/<c>Cube</c>.
+    /// Functions of it still group (<c>o.CreatedDate.Year</c>), and a final <c>GroupBy</c> (returning the groups) groups
+    /// on the client. The scaffolder marks the fields the org describes as not groupable, properties mapped to
+    /// <c>CreatedDate</c>, <c>LastModifiedDate</c> and <c>SystemModstamp</c> are marked by convention, and
+    /// <c>ValidateSalesforceModelAsync</c> reports unmarked ones. <see cref="SalesforceGroupableAttribute"/>
+    /// (<c>[SalesforceGroupable(false)]</c>) is the attribute form.
+    /// </summary>
+    public static PropertyBuilder IsSalesforceGroupable(this PropertyBuilder builder, bool groupable = true)
+    {
+        builder.HasAnnotation(SalesforceAnnotationNames.Groupable, groupable);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforceGroupable(PropertyBuilder, bool)" />
+    public static PropertyBuilder<TProperty> IsSalesforceGroupable<TProperty>(this PropertyBuilder<TProperty> builder, bool groupable = true)
+        => (PropertyBuilder<TProperty>)IsSalesforceGroupable((PropertyBuilder)builder, groupable);
+
+    /// <summary>
+    /// Marks a complex type's member as mapped to a field Salesforce can't group by, e.g. an address's <c>Latitude</c>. See
+    /// <see cref="IsSalesforceGroupable(PropertyBuilder, bool)"/>.
+    /// </summary>
+    public static ComplexTypePropertyBuilder IsSalesforceGroupable(this ComplexTypePropertyBuilder builder, bool groupable = true)
+    {
+        builder.HasAnnotation(SalesforceAnnotationNames.Groupable, groupable);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforceGroupable(ComplexTypePropertyBuilder, bool)" />
+    public static ComplexTypePropertyBuilder<TProperty> IsSalesforceGroupable<TProperty>(this ComplexTypePropertyBuilder<TProperty> builder, bool groupable = true)
+        => (ComplexTypePropertyBuilder<TProperty>)IsSalesforceGroupable((ComplexTypePropertyBuilder)builder, groupable);
+
+    /// <summary>
+    /// Whether SOQL can group by the property's field: true unless it's marked with <c>IsSalesforceGroupable(false)</c> or
+    /// <c>[SalesforceGroupable(false)]</c> (or by convention).
+    /// </summary>
+    public static bool IsSalesforceGroupable(this IReadOnlyProperty property)
+        => property.FindAnnotation(SalesforceAnnotationNames.Groupable)?.Value is not false;
+
+    /// <summary>
+    /// Marks a <c>string</c> property as mapped to a lookup field (<c>reference</c> in the describe), whose values are
+    /// record Ids, e.g. a custom lookup without a relationship in the model (<c>Partner__c</c>); with <c>false</c>, as
+    /// mapped to a text field though its name ends in <c>Id</c> (<c>JigsawContactId</c>). Where text is compared on the
+    /// client (<c>CompareTextOnClient()</c>), a lookup's values are compared as Salesforce compares Ids (a 15-character Id
+    /// matches its 18-character form), and text's ignoring case. Unmarked, the key and foreign keys are lookups, and so are
+    /// fields whose names end in <c>Id</c> (<c>OwnerId</c>). The scaffolder marks the fields that rule gets wrong, and
+    /// <c>ValidateSalesforceModelAsync</c> reports them in a context that compares text on the client.
+    /// <see cref="SalesforceReferenceAttribute"/> (<c>[SalesforceReference]</c>) is the attribute form.
+    /// </summary>
+    public static PropertyBuilder IsSalesforceReference(this PropertyBuilder builder, bool reference = true)
+    {
+        builder.HasAnnotation(SalesforceAnnotationNames.Reference, reference);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforceReference(PropertyBuilder, bool)" />
+    public static PropertyBuilder<TProperty> IsSalesforceReference<TProperty>(this PropertyBuilder<TProperty> builder, bool reference = true)
+        => (PropertyBuilder<TProperty>)IsSalesforceReference((PropertyBuilder)builder, reference);
+
+    /// <summary>
+    /// Whether the property's values are record Ids, compared as Salesforce compares Ids: a key or foreign key stored as
+    /// text, a property marked with <c>IsSalesforceReference()</c> or <c>[SalesforceReference]</c>, or, unmarked, one stored
+    /// as text and mapped to a field whose name ends in <c>Id</c> (<c>OwnerId</c>).
+    /// </summary>
+    public static bool IsSalesforceReference(this IReadOnlyProperty property)
+        => (property.GetValueConverter()?.ProviderClrType ?? property.GetProviderClrType() ?? property.ClrType) is var stored
+           && (Nullable.GetUnderlyingType(stored) ?? stored) == typeof(string)
+           && (property.IsPrimaryKey() || property.IsForeignKey()
+               || (property.FindAnnotation(SalesforceAnnotationNames.Reference)?.Value is bool reference
+                   ? reference
+                   : property.GetSalesforceFieldName().EndsWith("Id", StringComparison.Ordinal)));
+
+    /// <summary>
     /// Marks the property as the Salesforce external Id field used by <c>DbSet.Upsert(...)</c> to match existing
     /// records, e.g. <c>Account_Number__c</c>. The field must be an External ID field in Salesforce.
     /// </summary>

@@ -51,6 +51,22 @@ public class SalesforceOrgValidationTests
             new SalesforceFieldDescription("Interests__c", "multipicklist")
         ]));
 
+        Describe(new SalesforceObjectDescription("Opportunity",
+        [
+            new SalesforceFieldDescription("Id", "id", Nillable: false, Createable: false, Updateable: false),
+            new SalesforceFieldDescription("Name", "string", Nillable: false),
+            new SalesforceFieldDescription("CreatedDate", "datetime", Nillable: false, Createable: false, Updateable: false, Groupable: false),
+            new SalesforceFieldDescription("CloseDate", "date"),
+            new SalesforceFieldDescription("Amount", "currency", Groupable: false),
+            new SalesforceFieldDescription("Probability", "percent", Groupable: false),
+            new SalesforceFieldDescription("TotalOpportunityQuantity", "double", Groupable: false),
+            new SalesforceFieldDescription("Stage__c", "string"),
+            new SalesforceFieldDescription("Priority__c", "picklist"),
+            new SalesforceFieldDescription("Partner__c", "reference", RelationshipName: "Partner__r", ReferenceTo: ["Account"]),
+            new SalesforceFieldDescription("LegacyId", "string"),
+            new SalesforceFieldDescription("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"])
+        ]));
+
         _client.DescribeAsync("Nope__c", Arg.Any<CancellationToken>())
             .ThrowsAsync(new SalesforceApiException(HttpStatusCode.NotFound,
                 [new SalesforceError("NOT_FOUND", "The requested resource does not exist")], null));
@@ -122,6 +138,100 @@ public class SalesforceOrgValidationTests
                                      && i.Contains("IsSalesforcePicklist()") && i.Contains("enum"));
         Assert.Contains(issues, i => i.StartsWith("Warning: Lead.Company:") && i.Contains("type 'string', not a picklist")
                                      && i.Contains("Remove the marker"));
+    }
+
+    [Fact]
+    public async Task Fields_Salesforce_can_t_group_by_and_enums_on_text_fields_are_warnings()
+    {
+        await using var context = new FieldMetadataContext(new DbContextOptionsBuilder<FieldMetadataContext>().UseSalesforce(_client).Options);
+
+        var result = await context.Database.ValidateSalesforceModelAsync();
+        var issues = result.Issues.Select(i => i.ToString()).ToList();
+
+        // One warning for the entity's unmarked fields that can't be grouped (CreatedDate is marked by convention,
+        // Probability by hand); Name is marked but groupable. Lookups and text aren't told apart without CompareTextOnClient.
+        Assert.False(result.HasErrors);
+        Assert.Equal(4, issues.Count);
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity: Salesforce can't group by Amount, Quantity ('TotalOpportunityQuantity') ")
+                                     && i.Contains("IsSalesforceGroupable(false)"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Name:") && i.Contains("refused needlessly"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Stage:") && i.Contains("a text field") && i.Contains("IsSalesforcePicklist(false)"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Priority:") && i.Contains("is a picklist") && i.Contains("Remove IsSalesforcePicklist(false)"));
+    }
+
+    [Fact]
+    public async Task With_text_compared_on_the_client_lookups_and_text_the_model_mistakes_are_warnings()
+    {
+        await using var context = new FieldMetadataContext(
+            new DbContextOptionsBuilder<FieldMetadataContext>().UseSalesforce(_client, o => o.CompareTextOnClient()).Options);
+
+        var issues = (await context.Database.ValidateSalesforceModelAsync()).Issues.Select(i => i.ToString()).ToList();
+
+        // Partner__c is a lookup the name doesn't tell; LegacyId text named as one; OwnerId is told by its name.
+        Assert.Equal(6, issues.Count);
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Partner:") && i.Contains("is a lookup") && i.Contains("IsSalesforceReference()"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.LegacyId:") && i.Contains("is a text field") && i.Contains("IsSalesforceReference(false)"));
+    }
+
+    [Fact]
+    public async Task Marked_fields_match_the_org()
+    {
+        await using var context = new MarkedFieldMetadataContext(
+            new DbContextOptionsBuilder<MarkedFieldMetadataContext>().UseSalesforce(_client, o => o.CompareTextOnClient()).Options);
+
+        Assert.Empty((await context.Database.ValidateSalesforceModelAsync()).Issues);
+    }
+
+    // Models are cached per context type: one with the markers, one without.
+    private class MarkedFieldMetadataContext(DbContextOptions options) : FieldMetadataContext(options)
+    {
+        protected override bool Marked => true;
+    }
+
+    private class FieldMetadataContext(DbContextOptions options) : DbContext(options)
+    {
+        protected virtual bool Marked => false;
+
+        public DbSet<Opportunity> Opportunities => Set<Opportunity>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Opportunity>(b =>
+            {
+                b.Property(o => o.Probability).IsSalesforceGroupable(false);
+                b.Property(o => o.Quantity).HasSalesforceFieldName("TotalOpportunityQuantity");
+                b.Property(o => o.Stage).HasSalesforceFieldName("Stage__c");
+                b.Property(o => o.Priority).HasSalesforceFieldName("Priority__c");
+                b.Property(o => o.Partner).HasSalesforceFieldName("Partner__c");
+                if (Marked)
+                {
+                    b.Property(o => o.Amount).IsSalesforceGroupable(false);
+                    b.Property(o => o.Quantity).IsSalesforceGroupable(false);
+                    b.Property(o => o.Stage).IsSalesforcePicklist(false);
+                    b.Property(o => o.Partner).IsSalesforceReference();
+                    b.Property(o => o.LegacyId).IsSalesforceReference(false);
+                }
+                else
+                {
+                    b.Property(o => o.Name).IsSalesforceGroupable(false);
+                    b.Property(o => o.Priority).IsSalesforcePicklist(false);
+                }
+            });
+    }
+
+    private class Opportunity
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public DateTime CreatedDate { get; set; }
+        public DateOnly? CloseDate { get; set; }
+        public decimal? Amount { get; set; }
+        public decimal? Probability { get; set; }
+        public double? Quantity { get; set; }
+        public LeadSource? Stage { get; set; }
+        public LeadSource? Priority { get; set; }
+        public string? Partner { get; set; }
+        public string? LegacyId { get; set; }
+        public string OwnerId { get; set; } = null!;
     }
 
     private class PicklistContext(DbContextOptions options) : DbContext(options)
