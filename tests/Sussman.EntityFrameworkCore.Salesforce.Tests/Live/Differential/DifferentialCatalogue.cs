@@ -1,0 +1,320 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live.Differential;
+
+/// <summary>
+/// The differential cases: LINQ queries over the seeded records (<see cref="DifferentialData"/>), each run through the
+/// provider against the org and as LINQ to objects over the same rows. To add one, append a <see cref="DiffCase"/> to the
+/// list: a name, the query (over <see cref="DiffSource"/>), <c>Ordered = true</c> when it orders the rows totally (with a
+/// tie-breaker), and <c>KnownDifference</c>/<c>Refused</c> with the documented reason when the provider departs from LINQ
+/// on purpose. See docs/testing.md.
+/// </summary>
+public static class DifferentialCatalogue
+{
+    private const string Collation = "Salesforce orders and compares text by the org's collation (accents and punctuation can sort "
+                                     + "differently); the provider sends text comparisons and orderings as written and documents them as "
+                                     + "ignoring case (docs/querying.md), which LINQ approximates with OrdinalIgnoreCase.";
+
+    private const string PicklistOrder = "Salesforce sorts a picklist by the order of its values in the field's definition, not "
+                                         + "alphabetically; the provider sends the ordering as written (docs/querying.md, ROADMAP.md).";
+
+    public static IReadOnlyList<DiffCase> All { get; } = Build().ToList();
+
+    private static IEnumerable<DiffCase> Build()
+    {
+        var born1990 = new DateOnly(1990, 1, 1);
+        var born2000 = new DateOnly(2000, 1, 1);
+        var close = new DateOnly(2030, 1, 15);
+
+        // Filters: nulls, negations and ranges of each type.
+        yield return new("Contacts: Title == null", s => s.Contacts.Where(c => c.Title == null).Select(c => c.LastName));
+        yield return new("Contacts: Title != null", s => s.Contacts.Where(c => c.Title != null).Select(c => c.LastName));
+        yield return new("Contacts: Title == \"abe\" (case)", s => s.Contacts.Where(c => c.Title == "abe").Select(c => c.LastName));
+        yield return new("Contacts: Title != \"Abe\"", s => s.Contacts.Where(c => c.Title != "Abe").Select(c => c.LastName));
+        yield return new("Contacts: !(Title == \"Abe\")", s => s.Contacts.Where(c => !(c.Title == "Abe")).Select(c => c.LastName));
+        yield return new("Contacts: Title.Equals(\"zed\")", s => s.Contacts.Where(c => c.Title!.Equals("zed")).Select(c => c.LastName));
+        yield return new("Contacts: FirstName == \"alvaro\" (accent)", s => s.Contacts.Where(c => c.FirstName == "alvaro").Select(c => c.LastName));
+        yield return new("Contacts: FirstName == \"ZOË\" (accent, case)", s => s.Contacts.Where(c => c.FirstName == "ZOË").Select(c => c.LastName));
+        yield return new("Opportunities: IsPrivate", s => s.Opportunities.Where(o => o.IsPrivate).Select(o => o.Name));
+        yield return new("Opportunities: !IsPrivate", s => s.Opportunities.Where(o => !o.IsPrivate).Select(o => o.Name));
+        yield return new("Opportunities: IsPrivate != IsClosed", s => s.Opportunities.Where(o => o.IsPrivate != o.IsClosed).Select(o => o.Name));
+        yield return new("Opportunities: IsWon == (Amount > 0)", s => s.Opportunities.Where(o => o.IsWon == (o.Amount > 0)).Select(o => o.Name));
+        yield return new("Contacts: Birthdate == null", s => s.Contacts.Where(c => c.Birthdate == null).Select(c => c.LastName));
+        yield return new("Contacts: Birthdate > 1990", s => s.Contacts.Where(c => c.Birthdate > born1990).Select(c => c.LastName));
+        yield return new("Contacts: !(Birthdate > 1990)", s => s.Contacts.Where(c => !(c.Birthdate > born1990)).Select(c => c.LastName));
+        yield return new("Contacts: Birthdate in [1990, 2000)", s => s.Contacts.Where(c => c.Birthdate >= born1990 && c.Birthdate < born2000).Select(c => c.LastName));
+        yield return new("Contacts: !(Birthdate in [1990, 2000))", s => s.Contacts.Where(c => !(c.Birthdate >= born1990 && c.Birthdate < born2000)).Select(c => c.LastName));
+        yield return new("Contacts: Birthdate != 1990-05-17", s => s.Contacts.Where(c => c.Birthdate != new DateOnly(1990, 5, 17)).Select(c => c.LastName));
+        yield return new("Opportunities: CloseDate > d ? IsPrivate : IsClosed", s => s.Opportunities.Where(o => o.CloseDate > close ? o.IsPrivate : o.IsClosed).Select(o => o.Name));
+        yield return new("Accounts: NumberOfEmployees > 0", s => s.Accounts.Where(a => a.NumberOfEmployees > 0).Select(a => a.Name));
+        yield return new("Accounts: !(NumberOfEmployees > 0)", s => s.Accounts.Where(a => !(a.NumberOfEmployees > 0)).Select(a => a.Name));
+        yield return new("Accounts: NumberOfEmployees <= 0", s => s.Accounts.Where(a => a.NumberOfEmployees <= 0).Select(a => a.Name));
+        yield return new("Accounts: NumberOfEmployees == null", s => s.Accounts.Where(a => a.NumberOfEmployees == null).Select(a => a.Name));
+        yield return new("Accounts: NumberOfEmployees != 100", s => s.Accounts.Where(a => a.NumberOfEmployees != 100).Select(a => a.Name));
+        yield return new("Accounts: AnnualRevenue < 0", s => s.Accounts.Where(a => a.AnnualRevenue < 0).Select(a => a.Name));
+        yield return new("Accounts: AnnualRevenue >= 99.99", s => s.Accounts.Where(a => a.AnnualRevenue >= 99.99m).Select(a => a.Name));
+        yield return new("Accounts: !(AnnualRevenue >= 99.99)", s => s.Accounts.Where(a => !(a.AnnualRevenue >= 99.99m)).Select(a => a.Name));
+        yield return new("Accounts: AnnualRevenue == 0", s => s.Accounts.Where(a => a.AnnualRevenue == 0).Select(a => a.Name));
+        yield return new("Accounts: Industry == \"energy\" (picklist, case)", s => s.Accounts.Where(a => a.Industry == "energy").Select(a => a.Name));
+        yield return new("Accounts: Industry != \"Energy\"", s => s.Accounts.Where(a => a.Industry != "Energy").Select(a => a.Name));
+        yield return new("Opportunities: Quantity > 1.5", s => s.Opportunities.Where(o => o.Quantity > 1.5).Select(o => o.Name));
+        yield return new("Opportunities: !(Quantity > 1.5)", s => s.Opportunities.Where(o => !(o.Quantity > 1.5)).Select(o => o.Name));
+        yield return new("Opportunities: Amount == null || Amount < 0", s => s.Opportunities.Where(o => o.Amount == null || o.Amount < 0).Select(o => o.Name));
+        yield return new("Opportunities: CloseDate < 2030-01-15", s => s.Opportunities.Where(o => o.CloseDate < close).Select(o => o.Name));
+        yield return new("Opportunities: CloseDate == 2030-01-15", s => s.Opportunities.Where(o => o.CloseDate == close).Select(o => o.Name));
+        yield return new("Opportunities: IsPrivate && Amount > 0", s => s.Opportunities.Where(o => o.IsPrivate && o.Amount > 0).Select(o => o.Name));
+        yield return new("Opportunities: Probability >= 50", s => s.Opportunities.Where(o => o.Probability >= 50).Select(o => o.Name));
+        yield return new("Opportunities: StageName == \"closed won\"", s => s.Opportunities.Where(o => o.StageName == "closed won").Select(o => o.Name));
+
+        // Parents' fields, missing parents.
+        yield return new("Contacts: Account.Industry == \"Technology\"", s => s.Contacts.Where(c => c.Account!.Industry == "Technology").Select(c => c.LastName));
+        yield return new("Contacts: Account.Industry != \"Technology\"", s => s.Contacts.Where(c => c.Account!.Industry != "Technology").Select(c => c.LastName));
+        yield return new("Contacts: Account == null", s => s.Contacts.Where(c => c.Account == null).Select(c => c.LastName));
+        yield return new("Contacts: AccountId != null", s => s.Contacts.Where(c => c.AccountId != null).Select(c => c.LastName));
+        yield return new("Contacts: Account.NumberOfEmployees > 5", s => s.Contacts.Where(c => c.Account!.NumberOfEmployees > 5).Select(c => c.LastName));
+        yield return new("Contacts: !(Account.NumberOfEmployees > 5)", s => s.Contacts.Where(c => !(c.Account!.NumberOfEmployees > 5)).Select(c => c.LastName));
+        yield return new("Contacts: ReportsTo.Title == null", s => s.Contacts.Where(c => c.ReportsTo!.Title == null).Select(c => c.LastName));
+        yield return new("Contacts: ReportsTo.Account.Site == \"ACME\"", s => s.Contacts.Where(c => c.ReportsTo!.Account!.Site == "ACME").Select(c => c.LastName));
+        yield return new("Opportunities: Account.AnnualRevenue < 100", s => s.Opportunities.Where(o => o.Account!.AnnualRevenue < 100).Select(o => o.Name));
+
+        // Text methods, LIKE, text ranges.
+        yield return new("Contacts: FirstName.StartsWith(\"a\")", s => s.Contacts.Where(c => c.FirstName!.StartsWith("a")).Select(c => c.LastName));
+        yield return new("Contacts: !FirstName.StartsWith(\"a\")", s => s.Contacts.Where(c => !c.FirstName!.StartsWith("a")).Select(c => c.LastName));
+        yield return new("Contacts: FirstName.Contains(\"O\")", s => s.Contacts.Where(c => c.FirstName!.Contains("O")).Select(c => c.LastName));
+        yield return new("Contacts: FirstName.EndsWith(\"E\")", s => s.Contacts.Where(c => c.FirstName!.EndsWith("E")).Select(c => c.LastName));
+        yield return new("Contacts: FirstName.Contains(\"'\")", s => s.Contacts.Where(c => c.FirstName!.Contains("'")).Select(c => c.LastName));
+        yield return new("Contacts: FirstName.Contains(\" \")", s => s.Contacts.Where(c => c.FirstName!.Contains(" ")).Select(c => c.LastName));
+        yield return new("Contacts: FirstName.StartsWith(\"a\", OrdinalIgnoreCase)",
+            s => s.Contacts.Where(c => c.FirstName!.StartsWith("a", StringComparison.OrdinalIgnoreCase)).Select(c => c.LastName));
+        yield return new("Accounts: Site.Contains(\"%\")", s => s.Accounts.Where(a => a.Site!.Contains("%")).Select(a => a.Name));
+        yield return new("Accounts: Site.StartsWith(\"_\")", s => s.Accounts.Where(a => a.Site!.StartsWith("_")).Select(a => a.Name));
+        yield return new("Accounts: Site.StartsWith(\"acme\")", s => s.Accounts.Where(a => a.Site!.StartsWith("acme")).Select(a => a.Name));
+        yield return new("Contacts: Like(FirstName, \"_n%\")", s => s.Contacts.Where(c => EF.Functions.Like(c.FirstName, "_n%")).Select(c => c.LastName));
+        yield return new("Accounts: Like(Site, \"%co.\")", s => s.Accounts.Where(a => EF.Functions.Like(a.Site, "%co.")).Select(a => a.Name));
+        yield return new("Accounts: !Like(Site, \"a%\")", s => s.Accounts.Where(a => !EF.Functions.Like(a.Site, "a%")).Select(a => a.Name));
+        yield return new("Accounts: Like(Site, \"\\_%\")", s => s.Accounts.Where(a => EF.Functions.Like(a.Site, "\\_%")).Select(a => a.Name));
+        yield return new("Contacts: string.Compare(Title, \"M\") < 0", s => s.Contacts.Where(c => string.Compare(c.Title, "M") < 0).Select(c => c.LastName));
+        yield return new("Contacts: !(string.Compare(Title, \"M\") > 0)", s => s.Contacts.Where(c => !(string.Compare(c.Title, "M") > 0)).Select(c => c.LastName));
+        yield return new("Contacts: FirstName.CompareTo(\"b\") >= 0 (accents)", s => s.Contacts.Where(c => c.FirstName!.CompareTo("b") >= 0).Select(c => c.LastName)) { KnownDifference = Collation };
+        yield return new("Contacts: Department in [\"sales\", \"OPS\"]", s => s.Contacts.Where(c => new[] { "sales", "OPS" }.Contains(c.Department)).Select(c => c.LastName));
+        yield return new("Contacts: Department not in [\"sales\"]", s => s.Contacts.Where(c => !new[] { "sales" }.Contains(c.Department)).Select(c => c.LastName));
+        yield return new("Contacts: Department in [null, \"Ops\"]", s => s.Contacts.Where(c => new[] { null, "Ops" }.Contains(c.Department)).Select(c => c.LastName));
+        yield return new("Contacts: FirstName.ToUpper() in a projection", s => s.Contacts.OrderBy(c => c.LastName).Select(c => new { c.LastName, Upper = c.FirstName!.ToUpper() })) { Ordered = true };
+        yield return new("Contacts: (int?)FirstName.Length in a projection", s => s.Contacts.Select(c => new { c.LastName, Length = (int?)c.FirstName!.Length }));
+        yield return new("Contacts: Where FirstName.ToUpper() == \"ANA\"", s => s.Contacts.Where(c => c.FirstName!.ToUpper() == "ANA").Select(c => c.LastName))
+        {
+            Refused = "SOQL has no UPPER: a method without a SOQL equivalent fails translation (docs/querying.md)."
+        };
+
+        // Orderings, ascending and descending, multi-key, nullable and parents' fields.
+        yield return new("Contacts: OrderBy Birthdate, LastName", s => s.Contacts.OrderBy(c => c.Birthdate).ThenBy(c => c.LastName).Select(c => c.LastName)) { Ordered = true };
+        yield return new("Contacts: OrderByDescending Birthdate, LastName", s => s.Contacts.OrderByDescending(c => c.Birthdate).ThenBy(c => c.LastName).Select(c => c.LastName)) { Ordered = true };
+        yield return new("Contacts: OrderBy Title, LastName (case ties)", s => s.Contacts.OrderBy(c => c.Title).ThenBy(c => c.LastName).Select(c => new { c.LastName, c.Title })) { Ordered = true };
+        yield return new("Contacts: OrderByDescending Title, LastName desc", s => s.Contacts.OrderByDescending(c => c.Title).ThenByDescending(c => c.LastName).Select(c => new { c.LastName, c.Title }))
+        {
+            Ordered = true
+        };
+        yield return new("Opportunities: OrderBy IsClosed, CloseDate desc, Name",
+            s => s.Opportunities.OrderBy(o => o.IsClosed).ThenByDescending(o => o.CloseDate).ThenBy(o => o.Name).Select(o => o.Name)) { Ordered = true };
+        yield return new("Contacts: OrderBy Account.Name, LastName", s => s.Contacts.OrderBy(c => c.Account!.Name).ThenBy(c => c.LastName).Select(c => c.LastName)) { Ordered = true };
+        yield return new("Contacts: OrderByDescending Account.NumberOfEmployees, LastName",
+            s => s.Contacts.OrderByDescending(c => c.Account!.NumberOfEmployees).ThenBy(c => c.LastName).Select(c => c.LastName)) { Ordered = true };
+        yield return new("Contacts: OrderByDescending ReportsTo.Birthdate, LastName",
+            s => s.Contacts.OrderByDescending(c => c.ReportsTo!.Birthdate).ThenBy(c => c.LastName).Select(c => c.LastName)) { Ordered = true };
+        yield return new("Opportunities: OrderBy Amount, Name", s => s.Opportunities.OrderBy(o => o.Amount).ThenBy(o => o.Name).Select(o => new { o.Name, o.Amount })) { Ordered = true };
+        yield return new("Opportunities: OrderByDescending Amount, Name", s => s.Opportunities.OrderByDescending(o => o.Amount).ThenBy(o => o.Name).Select(o => new { o.Name, o.Amount })) { Ordered = true };
+        yield return new("Opportunities: OrderByDescending Quantity, Name", s => s.Opportunities.OrderByDescending(o => o.Quantity).ThenBy(o => o.Name).Select(o => o.Name)) { Ordered = true };
+        yield return new("Opportunities: OrderBy CloseDate, Amount desc, Name",
+            s => s.Opportunities.OrderBy(o => o.CloseDate).ThenByDescending(o => o.Amount).ThenBy(o => o.Name).Select(o => o.Name)) { Ordered = true };
+        yield return new("Opportunities: OrderBy IsPrivate desc, Name", s => s.Opportunities.OrderByDescending(o => o.IsPrivate).ThenBy(o => o.Name).Select(o => o.Name)) { Ordered = true };
+        yield return new("Opportunities: OrderBy NextStep, Name (accents, case)", s => s.Opportunities.OrderBy(o => o.NextStep).ThenBy(o => o.Name).Select(o => new { o.Name, o.NextStep }))
+        {
+            Ordered = true, KnownDifference = Collation
+        };
+        yield return new("Accounts: OrderBy Site, Name (accents, punctuation)", s => s.Accounts.OrderBy(a => a.Site).ThenBy(a => a.Name).Select(a => a.Site)) { Ordered = true, KnownDifference = Collation };
+        yield return new("Accounts: OrderByDescending Site, Name", s => s.Accounts.OrderByDescending(a => a.Site).ThenBy(a => a.Name).Select(a => a.Site)) { Ordered = true, KnownDifference = Collation };
+        yield return new("Contacts: OrderBy FirstName, LastName (accents)", s => s.Contacts.OrderBy(c => c.FirstName).ThenBy(c => c.LastName).Select(c => c.FirstName)) { Ordered = true, KnownDifference = Collation };
+        // Industry's standard values are defined alphabetically, so it sorts as LINQ does.
+        yield return new("Accounts: OrderBy Industry (picklist), Name", s => s.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name).Select(a => new { a.Name, a.Industry })) { Ordered = true };
+        yield return new("Opportunities: OrderBy StageName (picklist), Name", s => s.Opportunities.OrderBy(o => o.StageName).ThenBy(o => o.Name).Select(o => new { o.Name, o.StageName }))
+        {
+            Ordered = true, KnownDifference = PicklistOrder
+        };
+
+        // Paging and single rows.
+        yield return new("Contacts: OrderBy LastName Skip 2 Take 3", s => s.Contacts.OrderBy(c => c.LastName).Skip(2).Take(3).Select(c => c.LastName)) { Ordered = true };
+        yield return new("Contacts: OrderByDescending Birthdate Take 4", s => s.Contacts.OrderByDescending(c => c.Birthdate).ThenBy(c => c.LastName).Take(4).Select(c => c.LastName)) { Ordered = true };
+        yield return new("Contacts: OrderBy Title, LastName First", s => s.Contacts.OrderBy(c => c.Title).ThenBy(c => c.LastName).Select(c => c.LastName).First());
+        yield return new("Contacts: OrderBy Birthdate, LastName Last", s => s.Contacts.OrderBy(c => c.Birthdate).ThenBy(c => c.LastName).Select(c => c.LastName).Last());
+        yield return new("Contacts: OrderByDescending Birthdate, LastName First", s => s.Contacts.OrderByDescending(c => c.Birthdate).ThenBy(c => c.LastName).First());
+        yield return new("Opportunities: OrderBy Amount, Name LastOrDefault", s => s.Opportunities.OrderBy(o => o.Amount).ThenBy(o => o.Name).Select(o => o.Name).LastOrDefault());
+        yield return new("Contacts: OrderBy Birthdate, LastName ElementAt 2", s => s.Contacts.OrderBy(c => c.Birthdate).ThenBy(c => c.LastName).Select(c => c.LastName).ElementAt(2));
+        yield return new("Contacts: Single by LastName", s => s.Contacts.Single(c => c.LastName == s.Marker + "c03"));
+        yield return new("Contacts: SingleOrDefault of none", s => s.Contacts.SingleOrDefault(c => c.FirstName == "nobody"));
+        yield return new("Contacts: Single of several throws", s => s.Contacts.Single(c => c.Title == "zed"));
+        yield return new("Contacts: FirstOrDefault Title == \"ZED\" by LastName", s => s.Contacts.OrderBy(c => c.LastName).Where(c => c.Title == "ZED").Select(c => c.LastName).FirstOrDefault());
+        yield return new("Contacts: First of none throws", s => s.Contacts.First(c => c.Title == "nope"));
+        yield return new("Contacts: Count after Skip/Take", s => s.Contacts.OrderBy(c => c.LastName).Skip(2).Take(5).Count());
+        yield return new("Contacts: Any(Birthdate == null) after Skip/Take", s => s.Contacts.OrderBy(c => c.LastName).Skip(9).Take(5).Any(c => c.Birthdate == null));
+        yield return new("Contacts: All(Birthdate != null) after Take", s => s.Contacts.OrderBy(c => c.LastName).Take(2).All(c => c.Birthdate != null));
+        yield return new("Contacts: Count(Title == \"zed\") after Take", s => s.Contacts.OrderBy(c => c.LastName).Take(6).Count(c => c.Title == "zed"));
+
+        // Distinct.
+        yield return new("Contacts: Distinct Department (case)", s => s.Contacts.Select(c => c.Department).Distinct())
+        {
+            IgnoreCase = true // Salesforce groups text ignoring case and returns one row's spelling.
+        };
+        yield return new("Opportunities: Distinct StageName", s => s.Opportunities.Select(o => o.StageName).Distinct());
+        yield return new("Opportunities: Distinct IsPrivate Count", s => s.Opportunities.Select(o => o.IsPrivate).Distinct().Count());
+        yield return new("Accounts: Distinct NumberOfEmployees Take 3 Any(> 5)", s => s.Accounts.Select(a => a.NumberOfEmployees).Distinct().OrderBy(n => n).Take(3).Any(n => n > 5));
+        yield return new("Contacts: Distinct Department Take 3 Any(== \"sales\")", s => s.Contacts.Select(c => c.Department).Distinct().Take(3).Any(d => d == "sales"))
+        {
+            Refused = "A text condition over a page of distinct values is refused: the client would need Salesforce's collation (docs/querying.md)."
+        };
+
+        // Aggregates.
+        yield return new("Contacts: Count", s => s.Contacts.Count());
+        yield return new("Contacts: Count(Title == null)", s => s.Contacts.Count(c => c.Title == null));
+        yield return new("Opportunities: Sum Amount", s => s.Opportunities.Sum(o => o.Amount));
+        yield return new("Opportunities: Min/Max/Average Amount", s => new[] { s.Opportunities.Min(o => o.Amount), s.Opportunities.Max(o => o.Amount), s.Opportunities.Average(o => o.Amount) });
+        yield return new("Opportunities: Average Quantity", s => s.Opportunities.Average(o => o.Quantity));
+        yield return new("Opportunities: Sum Amount of none", s => s.Opportunities.Where(o => o.Name == "none").Sum(o => o.Amount));
+        yield return new("Opportunities: Max Amount of none", s => s.Opportunities.Where(o => o.Name == "none").Max(o => o.Amount));
+        yield return new("Contacts: Max Birthdate", s => s.Contacts.Max(c => c.Birthdate));
+        yield return new("Accounts: Sum NumberOfEmployees", s => s.Accounts.Sum(a => a.NumberOfEmployees));
+        yield return new("Contacts: Any(Title == \"zed\")", s => s.Contacts.Any(c => c.Title == "zed"));
+        yield return new("Opportunities: All(Amount > -100)", s => s.Opportunities.All(o => o.Amount > -100));
+        yield return new("Contacts: Select(LastName).Contains", s => s.Contacts.Select(c => c.LastName).Contains(s.Marker + "C05"));
+
+        // GROUP BY, HAVING, ROLLUP.
+        yield return new("Contacts: GroupBy Department Count (case)", s => s.Contacts.GroupBy(c => c.Department).Select(g => new { g.Key, Count = g.Count() })) { IgnoreCase = true };
+        yield return new("Opportunities: GroupBy StageName aggregates", s => s.Opportunities.GroupBy(o => o.StageName).Select(g => new
+        {
+            g.Key, Count = g.Count(), Sum = g.Sum(o => o.Amount), Max = g.Max(o => o.Quantity), Average = g.Average(o => o.Amount), Min = g.Min(o => o.CloseDate)
+        }));
+        yield return new("Opportunities: GroupBy StageName HAVING Count > 1", s => s.Opportunities.GroupBy(o => o.StageName).Where(g => g.Count() > 1).Select(g => g.Key));
+        yield return new("Opportunities: GroupBy StageName HAVING Sum < 100", s => s.Opportunities.GroupBy(o => o.StageName).Where(g => g.Sum(o => o.Amount) < 100).Select(g => g.Key));
+        yield return new("Opportunities: GroupBy StageName HAVING !(Max(Amount) > 0)", s => s.Opportunities.GroupBy(o => o.StageName).Where(g => !(g.Max(o => o.Amount) > 0)).Select(g => g.Key));
+        yield return new("Opportunities: GroupBy StageName OrderBy Key", s => s.Opportunities.GroupBy(o => o.StageName).OrderBy(g => g.Key).Select(g => new { g.Key, Count = g.Count() }))
+        {
+            Ordered = true, KnownDifference = PicklistOrder
+        };
+        yield return new("Opportunities: GroupBy StageName OrderByDescending Max(Quantity), Key",
+            s => s.Opportunities.GroupBy(o => o.StageName).OrderByDescending(g => g.Max(o => o.Quantity)).ThenBy(g => g.Key).Select(g => g.Key)) { Ordered = true };
+        yield return new("Opportunities: GroupBy StageName OrderBy Sum(Amount), Key (negative sums)",
+            s => s.Opportunities.GroupBy(o => o.StageName).OrderBy(g => g.Sum(o => o.Amount)).ThenBy(g => g.Key).Select(g => new { g.Key, Sum = g.Sum(o => o.Amount) }))
+        {
+            Ordered = true,
+            KnownDifference = "Ordered by a Sum with negative sums, the groups whose amounts are all null (Sum 0 in LINQ, null in Salesforce) sort first, "
+                              + "before the negative sums, where LINQ puts them at 0 (docs/querying.md)."
+        };
+        yield return new("Opportunities: GroupBy AccountId Count", s => s.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Count = g.Count() }));
+        yield return new("Contacts: GroupBy Account.Industry Count", s => s.Contacts.GroupBy(c => c.Account!.Industry).Select(g => new { g.Key, Count = g.Count() }));
+        yield return new("Opportunities: GroupBy (IsPrivate, IsClosed)",
+            s => s.Opportunities.GroupBy(o => new { o.IsPrivate, o.IsClosed }).Select(g => new { g.Key.IsPrivate, g.Key.IsClosed, Count = g.Count(), Sum = g.Sum(o => o.Amount) }));
+        yield return new("Contacts: GroupBy Birthdate.Year", s => s.Contacts.GroupBy(c => (int?)c.Birthdate!.Value.Year).Select(g => new { Year = g.Key, Count = g.Count() }))
+        {
+            Expected = s => s.Contacts.AsEnumerable().GroupBy(c => c.Birthdate?.Year).Select(g => new { Year = g.Key, Count = g.Count() })
+        };
+        yield return new("Opportunities: GroupBy Count", s => s.Opportunities.GroupBy(o => o.StageName).Count());
+        yield return new("Opportunities: Rollup StageName", s => s.Opportunities.GroupBy(o => EF.Functions.Rollup(o.StageName))
+            .Select(g => new { g.Key, Subtotal = EF.Functions.Grouping(g.Key), Count = g.Count(), Sum = g.Sum(o => o.Amount) }))
+        {
+            Expected = s => s.Opportunities.AsEnumerable().GroupBy(o => o.StageName).Select(g => new { Key = (string?)g.Key, Subtotal = false, Count = g.Count(), Sum = g.Sum(o => o.Amount) })
+                .Append(new { Key = (string?)null, Subtotal = true, Count = s.Opportunities.Count(), Sum = s.Opportunities.Sum(o => o.Amount) })
+        };
+
+        // Groups returned or composed further, on the client (#118).
+        yield return new("Contacts: GroupBy Department ToList", s => s.Contacts.GroupBy(c => c.Department)) { IgnoreCase = true };
+        yield return new("Contacts: GroupBy Department Where Count > 1 OrderBy Key Select",
+            s => s.Contacts.GroupBy(c => c.Department).Where(g => g.Count() > 1).OrderBy(g => g.Key)
+                .Select(g => new { g.Key, Count = g.Count(), Names = g.Select(c => c.LastName).OrderBy(n => n).ToList() })) { Ordered = true, IgnoreCase = true };
+        yield return new("Contacts: GroupBy Title Where Key == \"zed\"", s => s.Contacts.GroupBy(c => c.Title).Where(g => g.Key == "zed").Select(g => g.Count()));
+        yield return new("Contacts: GroupBy AccountId OrderBy Key Take 2", s => s.Contacts.GroupBy(c => c.AccountId).OrderBy(g => g.Key).Take(2).Select(g => g.Count())) { Ordered = true };
+        yield return new("Opportunities: GroupBy StageName OrderByDescending Count First",
+            s => s.Opportunities.GroupBy(o => o.StageName).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => g.Key).First());
+        yield return new("Contacts: GroupBy Title Any(Count > 2)", s => s.Contacts.GroupBy(c => c.Title).Any(g => g.Count() > 2));
+
+        // Child relationships in projections.
+        yield return new("Accounts: Contacts' names", s => s.Accounts.OrderBy(a => a.Name).Select(a => new { a.Name, Contacts = a.Contacts.OrderBy(c => c.LastName).Select(c => c.LastName).ToList() }))
+        {
+            Ordered = true
+        };
+        yield return new("Accounts: Contacts where Title == \"abe\"", s => s.Accounts.Select(a => new { a.Name, Abes = a.Contacts.Where(c => c.Title == "abe").Select(c => c.LastName).ToList() }));
+        yield return new("Accounts: Contacts OrderByDescending Title", s => s.Accounts.OrderBy(a => a.Name)
+            .Select(a => new { a.Name, Titles = a.Contacts.OrderByDescending(c => c.Title).ThenBy(c => c.LastName).Select(c => c.Title).ToList() })) { Ordered = true };
+        yield return new("Accounts: child aggregates", s => s.Accounts.Select(a => new
+        {
+            a.Name,
+            Contacts = a.Contacts.Count(),
+            Sum = a.Opportunities.Sum(o => o.Amount),
+            Max = a.Opportunities.Max(o => o.Amount),
+            Average = a.Opportunities.Average(o => o.Quantity)
+        }));
+        yield return new("Accounts: child Any/All", s => s.Accounts.Select(a => new
+        {
+            a.Name, Any = a.Contacts.Any(), Public = a.Opportunities.Any(o => !o.IsPrivate), AllBorn = a.Contacts.All(c => c.Birthdate > born1990)
+        }));
+        yield return new("Accounts: first and last contact by Title", s => s.Accounts.Select(a => new
+        {
+            a.Name,
+            First = a.Contacts.OrderBy(c => c.Title).ThenBy(c => c.LastName).Select(c => c.LastName).FirstOrDefault(),
+            Last = a.Contacts.OrderBy(c => c.Title).ThenBy(c => c.LastName).Select(c => c.LastName).LastOrDefault()
+        }));
+        yield return new("Accounts: youngest contact's name", s => s.Accounts.Select(a => new { a.Name, Youngest = a.Contacts.OrderByDescending(c => c.Birthdate).ThenBy(c => c.LastName).FirstOrDefault()!.LastName }));
+        yield return new("Accounts: merged child reads", s => s.Accounts.Select(a => new
+        {
+            a.Name,
+            Count = a.Contacts.Count(),
+            Titled = a.Contacts.Count(c => c.Title != null),
+            Born = a.Contacts.Count(c => c.Birthdate >= born1990),
+            Oldest = a.Contacts.OrderBy(c => c.Birthdate).ThenBy(c => c.LastName).Select(c => c.LastName).FirstOrDefault()
+        }));
+        yield return new("Accounts: Contacts Skip 1 Take 1", s => s.Accounts.Select(a => new { a.Name, Second = a.Contacts.OrderBy(c => c.LastName).Skip(1).Take(1).Select(c => c.LastName).ToList() }));
+        yield return new("Accounts: Contacts ElementAt 1", s => s.Accounts.Select(a => new { a.Name, Second = a.Contacts.OrderBy(c => c.LastName).Select(c => c.LastName).ElementAtOrDefault(1) }));
+        yield return new("Accounts (Technology): SelectMany Contacts", s => s.Accounts.Where(a => a.Industry == "Technology").SelectMany(a => a.Contacts).Select(c => c.LastName));
+
+        // Semi-joins.
+        yield return new("Accounts: Contacts.Any()", s => s.Accounts.Where(a => a.Contacts.Any()).Select(a => a.Name));
+        yield return new("Accounts: !Contacts.Any()", s => s.Accounts.Where(a => !a.Contacts.Any()).Select(a => a.Name));
+        yield return new("Accounts: Opportunities.Any(IsPrivate)", s => s.Accounts.Where(a => a.Opportunities.Any(o => o.IsPrivate)).Select(a => a.Name));
+        yield return new("Accounts: Opportunities.All(IsPrivate)", s => s.Accounts.Where(a => a.Opportunities.All(o => o.IsPrivate)).Select(a => a.Name));
+        yield return new("Accounts: Contacts.Any(Title == \"zed\")", s => s.Accounts.Where(a => a.Contacts.Any(c => c.Title == "zed")).Select(a => a.Name));
+        yield return new("Contacts: AccountId in (Energy accounts)", s =>
+        {
+            var energy = s.Accounts.Where(a => a.Industry == "Energy").Select(a => a.Id);
+            return s.Contacts.Where(c => energy.Contains(c.AccountId!)).Select(c => c.LastName);
+        });
+        yield return new("Accounts: Where Contacts.Count() > 2", s => s.Accounts.Where(a => a.Contacts.Count() > 2).Select(a => a.Name))
+        {
+            Refused = "SOQL has no count in a filter: use Any(...) or a roll-up summary field (docs/querying.md)."
+        };
+
+        // Children compared with the enclosing row's fields, on the client (#119).
+        yield return new("Accounts: Contacts whose manager is on the account", s => s.Accounts.Select(a => new { a.Name, Count = a.Contacts.Count(c => c.ReportsTo!.AccountId == a.Id) }))
+        {
+            Refused = "Another lookup of the children compared with the row's Id: a subquery is matched to the row by one lookup (docs/querying.md)."
+        };
+        yield return new("Accounts: Contacts whose manager was created before the account",
+            s => s.Accounts.Select(a => new { a.Name, Count = a.Contacts.Count(c => (DateTime?)c.ReportsTo!.CreatedDate <= a.CreatedDate) }));
+        yield return new("Accounts: filtered Contacts with the account's NumberOfEmployees", s => s.Accounts.Select(a => new
+        {
+            a.Name, Names = a.Contacts.Where(c => c.Title == null || c.Birthdate == null).OrderBy(c => c.LastName).Select(c => new { c.LastName, a.NumberOfEmployees }).ToList()
+        }));
+        yield return new("Accounts: Contacts created after the account", s => s.Accounts.Select(a => new { a.Name, Count = a.Contacts.Count(c => c.CreatedDate >= a.CreatedDate) }));
+        yield return new("Accounts: Contacts with the account's owner", s => s.Accounts.Select(a => new
+        {
+            a.Name, Names = a.Contacts.Where(c => c.OwnerId == a.OwnerId && c.Birthdate != null).Select(c => c.LastName).ToList()
+        }));
+        yield return new("Accounts: Contacts with the account's name", s => s.Accounts.Select(a => new { a.Name, Contacts = a.Contacts.Select(c => new { c.LastName, Account = a.Name }).ToList() }));
+        yield return new("Accounts: Contacts.Count(LastName == account Name)", s => s.Accounts.Select(a => a.Contacts.Count(c => c.LastName == a.Name)))
+        {
+            Refused = "A child compared with the enclosing row's text is refused: the client would compare it ordinally, Salesforce by its collation (docs/querying.md)."
+        };
+
+        // DefaultIfEmpty.
+        yield return new("Contacts: DefaultIfEmpty of none", s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty());
+        yield return new("Contacts: DefaultIfEmpty of some", s => s.Contacts.Where(c => c.Title == "Zed").DefaultIfEmpty());
+        yield return new("Contacts: DefaultIfEmpty Select constant", s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty().Select(_ => "none"));
+    }
+}

@@ -293,6 +293,16 @@ public class SalesforceClientOperationTests
         Assert.Equal("Tech", Assert.Single(large).Key);
         Assert.Equal(["Acme", "Beta"], large[0].Select(a => a.Name).OrderBy(n => n));
 
+        // And a Select reading the elements after them, which GROUP BY can't compute (it failed translation; found by the
+        // live differential tests).
+        var named = Assert.Single(await context.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() > 1).OrderBy(g => g.Key)
+            .Select(g => new { g.Key, Count = g.Count(), Names = g.Select(a => a.Name).OrderBy(n => n).ToList() }).ToListAsync());
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Equal(("Tech", 2), (named.Key, named.Count));
+        Assert.Equal(["Acme", "Beta"], named.Names);
+        Assert.Equal(["Retail", "Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key != null).OrderBy(g => g.Key)
+            .Select(g => g.First().Industry).ToList());
+
         // A page of groups, in LINQ's order (null first).
         Assert.Equal([null, "Retail"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(2).Select(g => g.Key).ToList());
         Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Skip(2).Take(5).AsEnumerable().Select(g => g.Key));
