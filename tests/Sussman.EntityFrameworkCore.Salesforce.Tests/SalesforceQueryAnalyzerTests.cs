@@ -271,6 +271,15 @@ public class SalesforceQueryAnalyzerTests
         => Assert.Empty(await AnalyzeAsync(Query(query)));
 
     [Fact]
+    public async Task Last_of_a_page_of_groups_in_a_subquery_needs_its_order_before_the_page()
+    {
+        // Only a top-level query's groups are paged on the client: a child relationship's aren't.
+        var diagnostics = await AnalyzeAsync(Query("context.Accounts.Select(a => a.Contacts.GroupBy(c => c.LastName).OrderBy(g => g.Key).Take(3).Last()).ToList();"));
+
+        Assert.Contains(diagnostics, d => d.Id == "SFEF103" && d.GetMessage().Contains("after Skip or Take"));
+    }
+
+    [Fact]
     public async Task With_another_provider_only_contexts_configured_for_Salesforce_are_checked()
     {
         // OtherContext isn't configured here: with an in-memory (or SQL Server, ...) provider referenced, it could be theirs.

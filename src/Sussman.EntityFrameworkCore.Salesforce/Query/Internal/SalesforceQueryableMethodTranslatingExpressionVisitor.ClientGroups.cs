@@ -109,7 +109,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     /// </summary>
     private ShapedQueryExpression? FilterRowsByKey(ShapedQueryExpression rows, SoqlGroupingExpression grouping, LambdaExpression predicate)
     {
-        if (!SalesforceClientGroups.ReadsOnlyKey(predicate, grouping.Type))
+        if (!SalesforceClientGroups.ReadsOnlyKey(predicate, grouping.Type) || !SalesforceClientGroups.SameInSoql(predicate))
         {
             return null;
         }
@@ -193,7 +193,10 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
         var groups = (SoqlClientGroupsExpression)source.ShaperExpression;
         if (SalesforceClientGroups.Aggregate(method, groups.Result.Body, prepared, resultType) == null)
         {
-            AddTranslationErrorDetails($"{method} of the groups of a final GroupBy is computed on the client, which has no {method} of {(prepared?.ReturnType ?? groups.Type).Name}: aggregate a number.");
+            AddTranslationErrorDetails(
+                $"{method} of the groups of a final GroupBy is computed on the client, which can't compute it of "
+                + $"{SalesforceClientGroups.DisplayName(prepared?.ReturnType ?? groups.Type)}: pass a selector of a number, date or text "
+                + $"({method}(g => g.Count()), {method}(g => g.Key)).");
             return null;
         }
 

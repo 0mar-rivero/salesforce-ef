@@ -812,8 +812,9 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 yield break;
             }
 
-            // Of groups, a page is taken on the client, and its last group there.
-            if (LastMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is { } order && (!order.Ordered || (order.Limited && !OfGroups(invocation))))
+            // Of a top-level query's groups, a page is taken on the client, and its last group there (not in a subquery).
+            if (LastMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is { } order
+                && (!order.Ordered || (order.Limited && !(OfGroups(invocation) && !InQueryLambda(invocation)))))
             {
                 yield return (NeedsOrder, location, [method.Name, order.Ordered
                     ? "after Skip or Take, SOQL has no last row of the page. Use First with the order reversed, before Skip or Take"
@@ -867,8 +868,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             // (a filter, an ordering) one child isn't translated, ordered or not.
             if ((LastMethods.Contains(method.Name) || ElementAtMethods.Contains(method.Name)) && TopLevelProjection(invocation) != null)
             {
-                // Of groups, a page is taken on the client, and its last group there.
-            if (LastMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is { } order && (!order.Ordered || (order.Limited && !OfGroups(invocation))))
+                if (LastMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is { } order && (!order.Ordered || order.Limited))
                 {
                     yield return (NeedsOrder, location, [method.Name, order.Ordered
                         ? "after Skip or Take, SOQL has no last child of the page. Select the page (...Take(n).ToList()) and take its last child after the query"

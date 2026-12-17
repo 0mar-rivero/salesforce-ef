@@ -261,6 +261,14 @@ public class SalesforceClientOperationTests
         Assert.Equal("SELECT MAX(Amount) a0 FROM Opportunity WHERE (Name = 'None')", Queries()[^1]);
         Assert.Equal(0m, context.Opportunities.Where(o => o.Name == "None").DefaultIfEmpty().Sum(o => o!.Amount));
 
+        // DefaultIfEmpty() of values projected before it: the default is the value's default, and a Select is applied to it.
+        Assert.Equal([1], context.Opportunities.Where(o => o.Name == "None").Select(o => (int)o.Probability!).DefaultIfEmpty().Select(x => x + 1).ToList());
+        Assert.Equal([null], context.Opportunities.Where(o => o.Name == "None").Select(o => o.Probability).DefaultIfEmpty().Select(x => x * 2).ToList());
+        Assert.Equal([20, 100], context.Opportunities.Select(o => o.Probability).DefaultIfEmpty().Select(x => x * 2).ToList().Order());
+        // Of a reference type, null: refused (LINQ's selector would read a member of null).
+        Assert.Contains("whose default is null", Assert.Throws<InvalidOperationException>(
+            () => context.Opportunities.Where(o => o.Name == "None").Select(o => new { o.Name, One = 1 }).DefaultIfEmpty().Select(a => a!.One).ToList()).Message);
+
         // After a value that doesn't depend on the row, or a page: refused.
         Assert.Contains("aggregate after DefaultIfEmpty()",
             Assert.Throws<InvalidOperationException>(() => context.Opportunities.DefaultIfEmpty().Select(o => 5).Max()).Message);
@@ -397,6 +405,18 @@ public class SalesforceClientOperationTests
         Assert.Contains("needs an order", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Last()).Message);
         Assert.Contains("needs an order", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).ElementAt(1)).Message);
 
+        // A negative index throws for ElementAt and is no group for ElementAtOrDefault, as in LINQ (not the first group). EF Core
+        // makes the index a parameter, so it's checked when the query runs (Queryable.ElementAt refuses a literal itself).
+        Assert.Throws<ArgumentOutOfRangeException>(() => context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAt(-1));
+        Assert.Null(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAtOrDefault(-1));
+        var negative = -1;
+        Assert.Throws<ArgumentOutOfRangeException>(() => context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAt(negative));
+        Assert.Null(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAtOrDefault(negative));
+
+        // Min or Max of the groups themselves, which can't be compared: refused, saying to pass a selector.
+        Assert.Contains("pass a selector", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Take(5).Max()).Message);
+        Assert.Contains("IGrouping<String, Account>", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Min()).Message);
+
         // Aggregates of the groups.
         Assert.Equal(2, context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(5).Max(g => g.Count()));
         Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
@@ -445,6 +465,9 @@ public class SalesforceClientOperationTests
         Assert.Equal(60, context.Opportunities.Select(o => o.Probability).Distinct().Sum());
         Assert.Equal("SELECT Probability g0 FROM Opportunity GROUP BY Probability", Queries()[^1]);
 
+        // Of a page's rows, which can't be compared: refused, saying to pass a selector.
+        Assert.Contains("pass a selector", Assert.Throws<InvalidOperationException>(() => context.Opportunities.Take(2).Max()).Message);
+
         // Not paged: SOQL's aggregate.
         Assert.Equal(8m, context.Opportunities.Sum(o => o.Amount));
         Assert.Equal("SELECT SUM(Amount) a0 FROM Opportunity", Queries()[^1]);
@@ -471,6 +494,14 @@ public class SalesforceClientOperationTests
         // By a parent's key.
         Assert.Equal(["Acme"], context.Contacts.GroupBy(c => c.Account).Where(g => g.Key!.Name == "Acme").AsEnumerable().Select(g => g.Key!.Name));
         Assert.Contains("WHERE (Account.Name = 'Acme')", Queries()[^1]);
+
+        // Text ranges stay on the client (Salesforce orders text by the org's collation, the client ordinally); number ranges don't.
+        Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key != null && g.Key.CompareTo("S") > 0).AsEnumerable().Select(g => g.Key));
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => string.Compare(g.Key, "S") > 0).AsEnumerable().Select(g => g.Key));
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Empty(context.Opportunities.GroupBy(o => o.Probability).Where(g => g.Key > 20).ToList());
+        Assert.Equal("SELECT Id, Amount, CloseDate, IsWon, Name, Probability FROM Opportunity WHERE (Probability > 20)", Queries()[^1]);
 
         // After a page of groups, or reading the elements: on the client.
         Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(5).Where(g => g.Key == "Tech").Select(g => g.Key).ToList());

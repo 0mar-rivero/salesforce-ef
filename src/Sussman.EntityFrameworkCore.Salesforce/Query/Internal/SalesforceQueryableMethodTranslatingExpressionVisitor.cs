@@ -456,6 +456,30 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return null!;
         }
 
+        // DefaultIfEmpty() of values projected before it (Select(o => o.Amount + 1).DefaultIfEmpty()): the default row is the
+        // values' default, not a row of nulls, so the selector is applied to it: a value type's (x * 2 of 0, of a null int?
+        // null), and a reference type's null is refused (LINQ's selector would read a member of null).
+        if (defaultIfEmpty is { DefaultRow: DefaultExpression defaultValue } && source.ShaperExpression is not StructuralTypeShaperExpression)
+        {
+            if (!defaultValue.Type.IsValueType)
+            {
+                AddTranslationErrorDetails(
+                    "After a Select and DefaultIfEmpty(), whose default is null, another Select can't project it: project once, after "
+                    + "DefaultIfEmpty() (.DefaultIfEmpty().Select(o => new { o.Name })), or call AsEnumerable() first.");
+                return null!;
+            }
+
+            var valuesRewriter = new ProjectionRewriter(this, soql);
+            var valuesBody = valuesRewriter.Visit(Body(selector, source.ShaperExpression))!;
+            if (valuesRewriter.Failed || HasSubquery(valuesBody))
+            {
+                return null!;
+            }
+
+            return source.UpdateQueryExpression(valuesRewriter.Soql.WithClientOperation(defaultIfEmpty with { DefaultRow = Body(selector, defaultValue) }))
+                .UpdateShaperExpression(valuesBody);
+        }
+
         var shaper = defaultIfEmpty != null ? new NullableEntities().Visit(source.ShaperExpression) : source.ShaperExpression;
         var rewriter = new ProjectionRewriter(this, soql);
         var body = rewriter.Visit(Body(selector, shaper))!;
@@ -1994,15 +2018,20 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return null;
         }
 
+        var name = EnumerableAggregate(function);
         if (source is not { QueryExpression: SoqlExpression { ClientOperation: null } soql, ShaperExpression: var values }
             || values is StructuralTypeShaperExpression or SoqlGroupingExpression)
         {
+            AddTranslationErrorDetails($"{name} of a page or of a GROUP BY's values is computed on the client, of a value of each row: pass a selector ({name}(o => o.Amount)).");
             return null;
         }
 
         var rows = Expression.Parameter(typeof(IEnumerable<>).MakeGenericType(values.Type), "rows");
-        if (SalesforceClientGroups.Aggregate(EnumerableAggregate(function), rows, null, resultType) is not { } result)
+        if (SalesforceClientGroups.Aggregate(name, rows, null, resultType) is not { } result)
         {
+            AddTranslationErrorDetails(
+                $"{name} of a page or of a GROUP BY's values is computed on the client, which can't compute it of {SalesforceClientGroups.DisplayName(values.Type)}: "
+                + "aggregate a number, date or text.");
             return null;
         }
 
@@ -2732,10 +2761,25 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 return null;
             }
 
-            return IsValue(index)
-                ? ComposeSingleOnGroups(
-                    ComposeOnGroups(groups, result => SalesforceClientGroups.Call(nameof(Enumerable.Skip), result, index)), null, returnDefaultOnEmpty, limit: 1)
-                : null;
+            if (!IsValue(index))
+            {
+                AddTranslationErrorDetails("ElementAt of the groups of a final GroupBy is applied on the client, with an index that's a constant or a variable, not computed in the query.");
+                return null;
+            }
+
+            if (index is ConstantExpression { Value: int and < 0 })
+            {
+                AddTranslationErrorDetails("ElementAt's index can't be negative.");
+                return null;
+            }
+
+            // A negative variable throws (ElementAt) or is no group (ElementAtOrDefault) when the query runs, as in LINQ.
+            return ComposeOnGroups(
+                groups,
+                result => Expression.Call(
+                    SalesforceClientGroups.AtMethod.MakeGenericMethod(SalesforceClientGroups.ElementType(result.Type)),
+                    result, index, Expression.Constant(returnDefaultOnEmpty)),
+                returnDefaultOnEmpty ? ResultCardinality.SingleOrDefault : ResultCardinality.Single);
         }
 
         if (TryGetComposable(source, out var soql))
