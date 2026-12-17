@@ -231,9 +231,43 @@ public sealed class SalesforceGroupRow<TKey, TElement>(object?[] keyValues, TKey
     public TElement Element { get; } = element;
 }
 
-/// <summary><c>DefaultIfEmpty()</c>: the rows, or one default row when there are none.</summary>
+/// <summary>
+/// What's computed from a query's rows on the client (<c>Take(10).Sum(o =&gt; o.Amount)</c>), with LINQ to Objects (see
+/// <see cref="SoqlClientOperationKind.Aggregate"/>).
+/// </summary>
+public sealed class SalesforceClientRowsEnumerable<TRow, TResult>(
+    SalesforceQueryContext queryContext,
+    SalesforceQueryingEnumerable<TRow> rows,
+    Func<QueryContext, IEnumerable<TRow>, IEnumerable<TResult>> compute)
+    : IEnumerable<TResult>, IAsyncEnumerable<TResult>, IQueryingEnumerable
+{
+    public IEnumerator<TResult> GetEnumerator() => compute(queryContext, rows.ToList()).GetEnumerator();
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public async IAsyncEnumerator<TResult> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+    {
+        var read = new List<TRow>();
+        await foreach (var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            read.Add(row);
+        }
+
+        foreach (var result in compute(queryContext, read))
+        {
+            yield return result;
+        }
+    }
+
+    public string ToQueryString() => rows.ToQueryString();
+}
+
+/// <summary>
+/// <c>DefaultIfEmpty()</c>: the rows, or one default row when there are none: <paramref name="defaultRow"/> over
+/// <paramref name="defaultValues"/> (no values, or nulls for a projection of the row's fields).
+/// </summary>
 public sealed class SalesforceDefaultIfEmptyEnumerable<T>(
-    SalesforceQueryContext queryContext, SalesforceQueryingEnumerable<T> rows, Func<QueryContext, ValueBuffer, T> defaultRow)
+    SalesforceQueryContext queryContext, SalesforceQueryingEnumerable<T> rows, Func<QueryContext, ValueBuffer, T> defaultRow, ValueBuffer defaultValues)
     : IEnumerable<T>, IAsyncEnumerable<T>, IQueryingEnumerable
 {
     public IEnumerator<T> GetEnumerator()
@@ -247,7 +281,7 @@ public sealed class SalesforceDefaultIfEmptyEnumerable<T>(
 
         if (!any)
         {
-            yield return defaultRow(queryContext, ValueBuffer.Empty);
+            yield return defaultRow(queryContext, defaultValues);
         }
     }
 
@@ -264,7 +298,7 @@ public sealed class SalesforceDefaultIfEmptyEnumerable<T>(
 
         if (!any)
         {
-            yield return defaultRow(queryContext, ValueBuffer.Empty);
+            yield return defaultRow(queryContext, defaultValues);
         }
     }
 

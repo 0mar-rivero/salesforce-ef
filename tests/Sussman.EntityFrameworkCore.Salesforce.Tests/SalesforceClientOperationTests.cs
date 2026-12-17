@@ -220,10 +220,65 @@ public class SalesforceClientOperationTests
         Assert.Equal("SELECT Id FROM Account WHERE (Name = 'None')", Queries()[^1]);
         Assert.Equal(["Foo", "Foo"], context.Accounts.Where(a => a.Industry == "Tech").DefaultIfEmpty().Select(a => "Foo").ToList());
 
-        Assert.Contains("After DefaultIfEmpty()",
-            Assert.Throws<InvalidOperationException>(() => context.Accounts.DefaultIfEmpty().Select(a => a!.Name).ToList()).Message);
         Assert.Throws<InvalidOperationException>(() => context.Accounts.DefaultIfEmpty().Where(a => a!.Name == "x").ToList());
         Assert.Throws<InvalidOperationException>(() => context.Accounts.DefaultIfEmpty(new Account()).ToList());
+    }
+
+    [Fact]
+    public async Task A_projection_or_aggregate_after_DefaultIfEmpty_reads_the_default_row_as_nulls()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // A member of the default row is null, as on relational providers (a value type's default).
+        Assert.Equal([null], await context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Select(a => a!.Name).ToListAsync());
+        Assert.Equal("SELECT Name FROM Account WHERE (Name = 'None')", Queries()[^1]);
+        Assert.Equal(["Acme", "Beta"], context.Accounts.Where(a => a.Industry == "Tech").DefaultIfEmpty().Select(a => a!.Name).ToList().Order());
+        Assert.Equal(
+            [new { Name = (string?)null, Industry = (string?)null }],
+            context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Select(a => new { a!.Name, a.Industry }).ToList());
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Select(a => new { Account = a }).ToList().Select(r => r.Account));
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Select(a => a!.Name).Select(n => n).ToList());
+
+        // Aggregates: SOQL's, or the default row's value when there are no rows.
+        await using (var seed = CreateContext())
+        {
+            seed.Opportunities.AddRange(
+                new Opportunity { Name = "A", Probability = 10, Amount = 1.5m },
+                new Opportunity { Name = "B", Probability = 50, Amount = 2.5m });
+            await seed.SaveChangesAsync();
+        }
+
+        Assert.Equal(50, context.Opportunities.Select(o => (int)o.Probability!).DefaultIfEmpty().Max());
+        Assert.Equal("SELECT MAX(Probability) a0 FROM Opportunity", Queries()[^1]);
+        Assert.Equal(0, context.Opportunities.Where(o => o.Name == "None").Select(o => (int)o.Probability!).DefaultIfEmpty().Max());
+        Assert.Equal(0, await context.Opportunities.Where(o => o.Name == "None").Select(o => (int)o.Probability!).DefaultIfEmpty().MinAsync());
+        Assert.Equal(0.0, context.Opportunities.Where(o => o.Name == "None").Select(o => (int)o.Probability!).DefaultIfEmpty().Average());
+        Assert.Null(context.Opportunities.Where(o => o.Name == "None").Select(o => o.Amount).DefaultIfEmpty().Max());
+        Assert.Equal(4m, context.Opportunities.DefaultIfEmpty().Sum(o => o!.Amount));
+        Assert.Null(context.Opportunities.Where(o => o.Name == "None").DefaultIfEmpty().Max(o => o!.Amount));
+        Assert.Null(context.Opportunities.Where(o => o.Name == "None").DefaultIfEmpty().Select(o => o!.Amount).Max());
+        Assert.Equal("SELECT MAX(Amount) a0 FROM Opportunity WHERE (Name = 'None')", Queries()[^1]);
+        Assert.Equal(0m, context.Opportunities.Where(o => o.Name == "None").DefaultIfEmpty().Sum(o => o!.Amount));
+
+        // DefaultIfEmpty() of values projected before it: the default is the value's default, and a Select is applied to it.
+        Assert.Equal([1], context.Opportunities.Where(o => o.Name == "None").Select(o => (int)o.Probability!).DefaultIfEmpty().Select(x => x + 1).ToList());
+        Assert.Equal([null], context.Opportunities.Where(o => o.Name == "None").Select(o => o.Probability).DefaultIfEmpty().Select(x => x * 2).ToList());
+        Assert.Equal([20, 100], context.Opportunities.Select(o => o.Probability).DefaultIfEmpty().Select(x => x * 2).ToList().Order());
+        // Of a reference type, null: refused (LINQ's selector would read a member of null).
+        Assert.Contains("whose default is null", Assert.Throws<InvalidOperationException>(
+            () => context.Opportunities.Where(o => o.Name == "None").Select(o => new { o.Name, One = 1 }).DefaultIfEmpty().Select(a => a!.One).ToList()).Message);
+
+        // After a value that doesn't depend on the row, or a page: refused.
+        Assert.Contains("aggregate after DefaultIfEmpty()",
+            Assert.Throws<InvalidOperationException>(() => context.Opportunities.DefaultIfEmpty().Select(o => 5).Max()).Message);
+        Assert.Throws<InvalidOperationException>(() => context.Opportunities.Take(1).Select(o => o.Amount).DefaultIfEmpty().Max());
+        // A child relationship: none for the default row (its count 0).
+        Assert.Equal([0], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Select(a => a!.Contacts.Count).ToList());
+        Assert.Equal([2], context.Accounts.Where(a => a.Name == "Acme").DefaultIfEmpty().Select(a => a!.Contacts.Count).ToList());
+        var children = Assert.Single(context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Select(a => a!.Contacts.Select(c => c.LastName).ToList()).ToList());
+        Assert.Empty(children);
+        Assert.Equal("SELECT (SELECT LastName FROM Contacts) FROM Account WHERE (Name = 'None')", Queries()[^1]);
     }
 
     [Fact]
@@ -255,7 +310,7 @@ public class SalesforceClientOperationTests
             [new { Key = (string?)"Retail", Count = 1 }, new { Key = (string?)"Tech", Count = 2 }],
             await context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key != null).OrderBy(g => g.Key).Skip(0)
                 .Select(g => new { g.Key, Count = g.Count() }).ToListAsync());
-        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE (Industry != null)", Queries()[^1]);
 
         // First, Single and their defaults.
         Assert.Equal("Tech", (await context.Accounts.GroupBy(a => a.Industry).OrderByDescending(g => g.Count()).FirstAsync()).Key);
@@ -320,9 +375,139 @@ public class SalesforceClientOperationTests
         // What the client can't evaluate over the rows read.
         Assert.Contains("isn't loaded with the rows",
             Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.AccountId).Take(1).Where(g => g.Any(c => c.Account!.Name == "Acme")).ToList()).Message);
-        Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Take(1).Distinct().ToList());
-        Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Take(1).Max(g => g.Count()));
         Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.Account).Select(g => g.Count()).ToList());
+    }
+
+    [Fact]
+    public async Task Distinct_Last_ElementAt_and_aggregates_of_a_final_GroupBy_s_groups_run_on_the_client()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // Distinct of groups: each has its own key, so it changes nothing.
+        Assert.Equal([null, "Retail", "Tech"], context.Accounts.GroupBy(a => a.Industry).Distinct().OrderBy(g => g.Key).Select(g => g.Key).ToList());
+        Assert.Single(await context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(1).Distinct().ToListAsync());
+        Assert.Equal(3, context.Accounts.GroupBy(a => a.Industry).Distinct().Count());
+
+        // Last and ElementAt, in the groups' order (null first ascending).
+        Assert.Equal("Tech", (await context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).LastAsync()).Key);
+        Assert.Equal("Retail", context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(2).Last().Key);
+        Assert.Equal("Retail", context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Last(g => g.Count() == 1).Key);
+        Assert.Null(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).LastOrDefault(g => g.Count() > 5));
+        Assert.Equal("Retail", context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAt(1).Key);
+        var index = 2;
+        Assert.Equal("Tech", (await context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAtAsync(index)).Key);
+        Assert.Null(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAtOrDefault(5));
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAt(5));
+        // The rows' order is the groups' (in which their keys first appear).
+        Assert.Equal("Retail", context.Accounts.OrderBy(a => a.Name).GroupBy(a => a.Industry).Last().Key);
+        // Without an order, as for rows: SOQL returns the rows in no particular order.
+        Assert.Contains("needs an order", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Last()).Message);
+        Assert.Contains("needs an order", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).ElementAt(1)).Message);
+
+        // A negative index throws for ElementAt and is no group for ElementAtOrDefault, as in LINQ (not the first group). EF Core
+        // makes the index a parameter, so it's checked when the query runs (Queryable.ElementAt refuses a literal itself).
+        Assert.Throws<ArgumentOutOfRangeException>(() => context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAt(-1));
+        Assert.Null(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAtOrDefault(-1));
+        var negative = -1;
+        Assert.Throws<ArgumentOutOfRangeException>(() => context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAt(negative));
+        Assert.Null(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).ElementAtOrDefault(negative));
+
+        // Min or Max of the groups themselves, which can't be compared: refused, saying to pass a selector.
+        Assert.Contains("pass a selector", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Take(5).Max()).Message);
+        Assert.Contains("IGrouping<String, Account>", Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Min()).Message);
+
+        // Aggregates of the groups.
+        Assert.Equal(2, context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(5).Max(g => g.Count()));
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Equal(1, await context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key != null).Take(5).MinAsync(g => g.Count()));
+        Assert.Equal(4, context.Accounts.GroupBy(a => a.Industry).Skip(0).Sum(g => g.Count()));
+        Assert.Equal(4 / 3.0, context.Accounts.GroupBy(a => a.Industry).Take(5).Average(g => g.Count()), 10);
+        Assert.Equal(2, context.Accounts.GroupBy(a => a.Industry).Take(5).Select(g => g.Count()).Max());
+        Assert.Equal("Tech", context.Accounts.GroupBy(a => a.Industry).Take(5).Max(g => g.Key));
+        Assert.Equal(3, context.Contacts.GroupBy(c => c.Account).Sum(g => g.Count(c => c.LastName != null)));
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() > 5).Take(5).Max(g => g.Count()));
+        Assert.Null(context.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() > 5).Take(5).Max(g => (int?)g.Count()));
+
+        // Without paging: SOQL's GROUP BY, aggregated on the client (SOQL can't aggregate aggregates).
+        Assert.Equal(2, context.Accounts.GroupBy(a => a.Industry).Select(g => g.Count()).Max());
+        Assert.Equal("SELECT COUNT(Id) a0 FROM Account GROUP BY Industry", Queries()[^1]);
+        Assert.Equal(1, await context.Accounts.GroupBy(a => a.Industry).MinAsync(g => g.Count()));
+        Assert.Equal("SELECT COUNT(Id) a0 FROM Account GROUP BY Industry", Queries()[^1]);
+        Assert.Equal(3, context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key != null).Select(g => new { g.Key, Count = g.Count() }).Sum(g => g.Count));
+        Assert.Contains("HAVING", Queries()[^1]);
+    }
+
+    [Fact]
+    public async Task Aggregates_of_a_page_or_of_distinct_values_are_computed_on_the_client()
+    {
+        await using (var seed = CreateContext())
+        {
+            seed.Opportunities.AddRange(
+                new Opportunity { Name = "A", Probability = 10, Amount = 1.5m },
+                new Opportunity { Name = "B", Probability = 50, Amount = 2.5m },
+                new Opportunity { Name = "C", Probability = 50, Amount = null },
+                new Opportunity { Name = "D", Probability = null, Amount = 4m });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var context = CreateContext();
+
+        // SOQL's SUM ignores the LIMIT: the page's values, summed on the client.
+        Assert.Equal(4m, await context.Opportunities.OrderBy(o => o.Name).Take(3).SumAsync(o => o.Amount));
+        Assert.Equal("SELECT Amount FROM Opportunity ORDER BY Name ASC LIMIT ?", Queries()[^1]);
+        Assert.Equal(50, context.Opportunities.OrderBy(o => o.Name).Skip(1).Max(o => o.Probability));
+        Assert.Equal(30.0, context.Opportunities.OrderBy(o => o.Name).Take(2).Select(o => o.Probability).Average());
+        Assert.Null(context.Opportunities.OrderBy(o => o.Name).Skip(10).Min(o => o.Amount));
+        Assert.Equal("A", context.Opportunities.OrderBy(o => o.Name).Take(2).Min(o => o.Name));
+
+        // Of distinct values: each once.
+        Assert.Equal(60, context.Opportunities.Select(o => o.Probability).Distinct().Sum());
+        Assert.Equal("SELECT Probability g0 FROM Opportunity GROUP BY Probability", Queries()[^1]);
+
+        // Of a page's rows, which can't be compared: refused, saying to pass a selector.
+        Assert.Contains("pass a selector", Assert.Throws<InvalidOperationException>(() => context.Opportunities.Take(2).Max()).Message);
+
+        // Not paged: SOQL's aggregate.
+        Assert.Equal(8m, context.Opportunities.Sum(o => o.Amount));
+        Assert.Equal("SELECT SUM(Amount) a0 FROM Opportunity", Queries()[^1]);
+    }
+
+    [Fact]
+    public async Task A_filter_of_a_final_GroupBy_s_groups_on_their_key_filters_the_rows_in_SOQL()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        var tech = await context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key == "tech").ToListAsync();
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE (Industry = 'tech')", Queries()[^1]);
+        Assert.Equal(["Acme", "Beta"], Assert.Single(tech).Select(a => a.Name).OrderBy(n => n));
+
+        // With other filters and orderings of the groups, before them or after; the others on the client.
+        Assert.Equal(["Retail"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() == 1).OrderBy(g => g.Key).Where(g => g.Key != null)
+            .AsEnumerable().Select(g => g.Key));
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE (Industry != null)", Queries()[^1]);
+        Assert.Equal(2, context.Accounts.GroupBy(a => a.Industry).Count(g => g.Key != null));
+        Assert.Equal("Retail", context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).First(g => g.Key!.StartsWith("re")).Key);
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE Industry LIKE 're%'", Queries()[^1]);
+
+        // By a parent's key.
+        Assert.Equal(["Acme"], context.Contacts.GroupBy(c => c.Account).Where(g => g.Key!.Name == "Acme").AsEnumerable().Select(g => g.Key!.Name));
+        Assert.Contains("WHERE (Account.Name = 'Acme')", Queries()[^1]);
+
+        // Text ranges stay on the client (Salesforce orders text by the org's collation, the client ordinally); number ranges don't.
+        Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key != null && g.Key.CompareTo("S") > 0).AsEnumerable().Select(g => g.Key));
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => string.Compare(g.Key, "S") > 0).AsEnumerable().Select(g => g.Key));
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Empty(context.Opportunities.GroupBy(o => o.Probability).Where(g => g.Key > 20).ToList());
+        Assert.Equal("SELECT Id, Amount, CloseDate, IsWon, Name, Probability FROM Opportunity WHERE (Probability > 20)", Queries()[^1]);
+
+        // After a page of groups, or reading the elements: on the client.
+        Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(5).Where(g => g.Key == "Tech").Select(g => g.Key).ToList());
+        Assert.Equal("SELECT Industry FROM Account", Queries()[^1]);
+        Assert.Single(context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key == "Tech" && g.Count() > 1).ToList());
+        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
     }
 
     [Fact]

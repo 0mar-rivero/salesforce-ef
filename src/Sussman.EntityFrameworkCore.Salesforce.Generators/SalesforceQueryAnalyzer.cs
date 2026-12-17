@@ -137,7 +137,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
     private static readonly HashSet<string> Materializing =
     [
         "ToList", "ToArray", "ToListAsync", "ToArrayAsync", "AsEnumerable", "AsAsyncEnumerable", "First", "FirstOrDefault", "Single", "SingleOrDefault",
-        "FirstAsync", "FirstOrDefaultAsync", "SingleAsync", "SingleOrDefaultAsync", "ToDictionary", "ToDictionaryAsync", "ToLookup", "ToHashSet", "ToHashSetAsync"
+        "FirstAsync", "FirstOrDefaultAsync", "SingleAsync", "SingleOrDefaultAsync", "ToDictionary", "ToDictionaryAsync", "ToLookup", "ToHashSet", "ToHashSetAsync",
+        "Last", "LastOrDefault", "LastAsync", "LastOrDefaultAsync", "ElementAt", "ElementAtOrDefault", "ElementAtAsync", "ElementAtOrDefaultAsync"
     ];
 
     // Operators groups pass through (still groups after them).
@@ -811,7 +812,9 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 yield break;
             }
 
-            if (LastMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is { } order && (!order.Ordered || order.Limited))
+            // Of a top-level query's groups, a page is taken on the client, and its last group there (not in a subquery).
+            if (LastMethods.Contains(method.Name) && OrderBeforeLimit(invocation) is { } order
+                && (!order.Ordered || (order.Limited && !(OfGroups(invocation) && !InQueryLambda(invocation)))))
             {
                 yield return (NeedsOrder, location, [method.Name, order.Ordered
                     ? "after Skip or Take, SOQL has no last row of the page. Use First with the order reversed, before Skip or Take"
@@ -825,7 +828,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
             if (method.Name == "GroupBy" && method.ReturnType is INamedTypeSymbol { TypeArguments.Length: 1 } groups
                 && groups.TypeArguments[0] is INamedTypeSymbol { Name: "IGrouping" }
-                && (InQueryLambda(invocation) || !FinalGroupByTranslates(invocation) ? GroupsReturned(invocation, out _) : GroupsReturned(invocation, out var composed) && composed))
+                && (InQueryLambda(invocation) || !FinalGroupByTranslates(invocation))
+                && GroupsReturned(invocation))
             {
                 yield return (UnsupportedOperator, location, ["GroupBy",
                     "SOQL can't return groups of records. Follow GroupBy with a Select of the key and aggregates, e.g. .Select(g => new { g.Key, Count = g.Count() })"], false);
@@ -1568,12 +1572,11 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
 
         /// <summary>
         /// Whether a GroupBy's groups reach the client as such: materialized or enumerated, through operators that keep them
-        /// groups. <paramref name="composed"/>: through Distinct, which the client doesn't apply to groups: a query's final
-        /// GroupBy is grouped on the client, and Where, OrderBy, Skip, Take, First and Single applied there.
+        /// groups (a query's final GroupBy is grouped on the client, and Where, OrderBy, Skip, Take, Distinct, First, Single,
+        /// Last and ElementAt applied there).
         /// </summary>
-        private static bool GroupsReturned(IOperation groupBy, out bool composed)
+        private static bool GroupsReturned(IOperation groupBy)
         {
-            composed = false;
             var current = groupBy;
             while (true)
             {
@@ -1596,8 +1599,6 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                             return false;
                         }
 
-                        composed |= consumer.TargetMethod.Name == "Distinct";
-
                         current = consumer;
                         continue;
                     case IForEachLoopOperation:
@@ -1607,6 +1608,12 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 }
             }
         }
+
+        /// <summary>Whether a query operator is applied to groups (its source's elements are IGrouping).</summary>
+        private static bool OfGroups(IInvocationOperation invocation)
+            => invocation.TargetMethod is { IsGenericMethod: true } method
+               && method.TypeArguments.Length > 0
+               && method.TypeArguments[0] is INamedTypeSymbol { Name: "IGrouping" };
 
         private static IOperation Unwrap(IOperation operation)
         {

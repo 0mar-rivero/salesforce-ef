@@ -28,7 +28,7 @@ public class SalesforceQueryTranslationPreprocessor(
     /// </summary>
     public override Expression Process(Expression query)
     {
-        query = new CountOrderingRemover().Visit(new PolymorphicIncludeRewriter().Visit(query));
+        query = new GroupsDistinctRemover().Visit(new CountOrderingRemover().Visit(new PolymorphicIncludeRewriter().Visit(query)));
 
         // GroupBy(...).Where(g => ...).Take(5): EF Core's navigation expansion rejects operators returning groups after a
         // GroupBy, so the GroupBy is processed as a final one and they're added back, evaluated over its groups on the
@@ -55,12 +55,15 @@ public class SalesforceQueryTranslationPreprocessor(
 
     private static readonly HashSet<string> GroupOperators =
     [
-        nameof(Queryable.First), nameof(Queryable.FirstOrDefault), nameof(Queryable.Single), nameof(Queryable.SingleOrDefault)
+        nameof(Queryable.First), nameof(Queryable.FirstOrDefault), nameof(Queryable.Single), nameof(Queryable.SingleOrDefault),
+        nameof(Queryable.Last), nameof(Queryable.LastOrDefault), nameof(Queryable.ElementAt), nameof(Queryable.ElementAtOrDefault),
+        nameof(Queryable.Sum), nameof(Queryable.Average), nameof(Queryable.Min), nameof(Queryable.Max)
     ];
 
     /// <summary>
     /// A query ending with operators of a GroupBy's groups that return groups (<c>Where</c>, <c>OrderBy</c>, <c>Skip</c>,
-    /// <c>Take</c>, and last <c>First</c> or <c>Single</c>): the GroupBy (of a key and optionally an element selector),
+    /// <c>Take</c>, and last <c>First</c>, <c>Single</c>, <c>Last</c>, <c>ElementAt</c> or an aggregate of the groups,
+    /// <c>Max(g =&gt; g.Count())</c>): the GroupBy (of a key and optionally an element selector),
     /// the operators, innermost first, and the query options among them (<c>AsNoTracking</c>, <c>TagWith</c>, ...),
     /// innermost first. Null for anything else.
     /// </summary>
@@ -112,6 +115,21 @@ public class SalesforceQueryTranslationPreprocessor(
                or nameof(EntityFrameworkQueryableExtensions.IgnoreQueryFilters)
                or nameof(EntityFrameworkQueryableExtensions.IgnoreAutoIncludes) }
            && call.Type == call.Arguments[0].Type;
+
+    /// <summary>
+    /// <c>GroupBy(...).Distinct()</c>: each group has its own key, so groups are distinct (by their keys, and as objects, as
+    /// in LINQ to Objects), and Distinct of them is dropped.
+    /// </summary>
+    private sealed class GroupsDistinctRemover : ExpressionVisitor
+    {
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+            => node is { Method.Name: nameof(Queryable.Distinct), Arguments: [var source] }
+               && node.Method.DeclaringType == typeof(Queryable)
+               && node.Method.GetGenericArguments()[0] is { IsGenericType: true } element
+               && element.GetGenericTypeDefinition() == typeof(IGrouping<,>)
+                ? Visit(source)
+                : base.VisitMethodCall(node);
+    }
 
     /// <summary>
     /// <c>Take(5).OrderBy(o =&gt; o.Date).Count()</c>: an ordering doesn't change how many rows there are (nor whether any

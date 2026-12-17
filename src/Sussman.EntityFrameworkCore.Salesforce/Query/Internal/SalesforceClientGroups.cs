@@ -54,6 +54,188 @@ public static class SalesforceClientGroups
     public static Expression Single(Expression value) => Expression.NewArrayInit(value.Type, value);
 
     /// <summary>
+    /// <c>Sum</c>, <c>Average</c>, <c>Min</c> or <c>Max</c> (<paramref name="name"/>) of <paramref name="source"/>, of
+    /// <paramref name="selector"/>'s values or its own, as a sequence of the one result converted to
+    /// <paramref name="resultType"/>; LINQ to Objects' semantics (<c>Max</c> of no values throws unless the type is
+    /// nullable). Text's <c>Min</c> and <c>Max</c> compare ordinally ignoring case, as the groups are ordered. Null when
+    /// <c>Enumerable</c> has no such aggregate of the values' type.
+    /// </summary>
+    public static Expression? Aggregate(string name, Expression source, LambdaExpression? selector, Type resultType)
+    {
+        if ((selector?.ReturnType ?? ElementType(source.Type)) == typeof(string) && name is nameof(Enumerable.Min) or nameof(Enumerable.Max))
+        {
+            var texts = selector == null ? source : Call(nameof(Enumerable.Select), source, selector);
+            var withComparer = Methods(name, 2).Single(m => m.IsGenericMethodDefinition
+                                                           && m.GetParameters()[1].ParameterType.IsGenericType
+                                                           && m.GetParameters()[1].ParameterType.GetGenericTypeDefinition() == typeof(IComparer<>));
+            return Result(Expression.Call(
+                withComparer.MakeGenericMethod(typeof(string)), texts, Expression.Constant(StringComparer.OrdinalIgnoreCase, typeof(IComparer<string>))));
+        }
+
+        var element = ElementType(source.Type);
+        MethodInfo? method;
+        if (selector == null)
+        {
+            // Max(IEnumerable<int>), else Max<T>(IEnumerable<T>).
+            method = Methods(name, 1).FirstOrDefault(m => !m.IsGenericMethodDefinition && m.GetParameters()[0].ParameterType == typeof(IEnumerable<>).MakeGenericType(element))
+                     ?? (name is nameof(Enumerable.Min) or nameof(Enumerable.Max) && Comparable(element)
+                         ? Methods(name, 1).Single(m => m.IsGenericMethodDefinition).MakeGenericMethod(element)
+                         : null);
+            return method == null ? null : Result(Expression.Call(method, source));
+        }
+
+        // Max<T>(IEnumerable<T>, Func<T, int>), else Max<T, TResult>(IEnumerable<T>, Func<T, TResult>).
+        var selectors = Methods(name, 2).Where(m => m.IsGenericMethodDefinition
+                                                    && m.GetParameters()[1].ParameterType is { IsGenericType: true } func
+                                                    && func.GetGenericTypeDefinition() == typeof(Func<,>)).ToList();
+        method = selectors.FirstOrDefault(m => m.GetGenericArguments().Length == 1 && m.GetParameters()[1].ParameterType.GetGenericArguments()[1] == selector.ReturnType)
+                     ?.MakeGenericMethod(element)
+                 ?? (name is nameof(Enumerable.Min) or nameof(Enumerable.Max) && Comparable(selector.ReturnType)
+                     ? selectors.Single(m => m.GetGenericArguments().Length == 2).MakeGenericMethod(element, selector.ReturnType)
+                     : null);
+        return method == null ? null : Result(Expression.Call(method, source, selector));
+
+        Expression Result(Expression value) => Single(value.Type == resultType ? value : Expression.Convert(value, resultType));
+
+        // Min and Max compare the values: they must be comparable (not groups, entities or anonymous objects).
+        static bool Comparable(Type type)
+        {
+            var value = Nullable.GetUnderlyingType(type) ?? type;
+            return typeof(IComparable).IsAssignableFrom(value) || typeof(IComparable<>).MakeGenericType(value).IsAssignableFrom(value);
+        }
+
+        static IEnumerable<MethodInfo> Methods(string name, int parameters)
+            => typeof(Enumerable).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == name && m.GetParameters().Length == parameters);
+    }
+
+    /// <summary>A type as C# writes it (<c>IGrouping&lt;string, Account&gt;</c>), for messages.</summary>
+    public static string DisplayName(Type type)
+    {
+        if (Nullable.GetUnderlyingType(type) is { } underlying)
+        {
+            return DisplayName(underlying) + "?";
+        }
+
+        if (type.IsGenericType && !type.Name.StartsWith("<>", StringComparison.Ordinal))
+        {
+            return type.Name[..type.Name.IndexOf('`')] + "<" + string.Join(", ", type.GetGenericArguments().Select(DisplayName)) + ">";
+        }
+
+        return type.Name.StartsWith("<>", StringComparison.Ordinal) ? "an anonymous type" : type.Name;
+    }
+
+    /// <summary>
+    /// <c>ElementAt(index)</c>/<c>ElementAtOrDefault(index)</c> of the groups, as the one group at <paramref name="index"/>
+    /// or none: a negative index throws for <c>ElementAt</c> as LINQ's does, and is none for <c>ElementAtOrDefault</c>.
+    /// </summary>
+    public static IEnumerable<T> At<T>(IEnumerable<T> source, int index, bool orDefault)
+        => index >= 0 ? source.Skip(index).Take(1)
+            : orDefault ? []
+            : throw new ArgumentOutOfRangeException(nameof(index), index, "ElementAt's index can't be negative.");
+
+    /// <summary><see cref="At{T}"/>.</summary>
+    public static readonly MethodInfo AtMethod = typeof(SalesforceClientGroups).GetMethod(nameof(At))!;
+
+    /// <summary>
+    /// Whether a condition on a group's key evaluates over the rows in SOQL as the client evaluates it over the groups:
+    /// <c>==</c>, <c>!=</c> and <c>Equals</c> (text ignoring case both ways), <c>StartsWith</c>/<c>EndsWith</c>/<c>Contains</c>
+    /// of text (ignoring case, false for a null), null checks, ranges of numbers, dates and checkboxes, with <c>&amp;&amp;</c>,
+    /// <c>||</c> and <c>!</c>. Not text or picklist ranges (<c>CompareTo</c>, <c>string.Compare</c>: Salesforce orders text by
+    /// the org's collation, the client ordinally) nor other methods, which stay on the client.
+    /// </summary>
+    public static bool SameInSoql(LambdaExpression predicate)
+    {
+        var checker = new SoqlSemanticsChecker();
+        checker.Visit(predicate.Body);
+        return checker.Same;
+    }
+
+    private sealed class SoqlSemanticsChecker : ExpressionVisitor
+    {
+        public bool Same { get; private set; } = true;
+
+        public override Expression? Visit(Expression? node)
+        {
+            if (!Same || node == null)
+            {
+                return node;
+            }
+
+            switch (node)
+            {
+                case BinaryExpression { NodeType: ExpressionType.AndAlso or ExpressionType.OrElse or ExpressionType.Equal or ExpressionType.NotEqual }:
+                case UnaryExpression { NodeType: ExpressionType.Not or ExpressionType.Convert or ExpressionType.ConvertChecked }:
+                case MemberExpression or ParameterExpression or ConstantExpression or QueryParameterExpression:
+                    break;
+                case BinaryExpression { NodeType: ExpressionType.LessThan or ExpressionType.LessThanOrEqual or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual } range:
+                    Same = Ranged(range.Left.Type) && Ranged(range.Right.Type);
+                    break;
+                case MethodCallExpression { Method: { DeclaringType: var type, Name: var name } } call when type == typeof(string):
+                    Same = name switch
+                    {
+                        nameof(string.Equals) => call.Arguments.All(a => a.Type == typeof(string)),
+                        nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
+                            => call is { Object: not null, Arguments: [{ Type: var argument }] } && argument == typeof(string),
+                        _ => false
+                    };
+                    break;
+                default:
+                    Same = false;
+                    break;
+            }
+
+            return Same ? base.Visit(node) : node;
+        }
+
+        protected override Expression VisitExtension(Expression node) => node;
+
+        // Numbers, dates, times and checkboxes order the same in SOQL and LINQ; text and enums (picklists) don't.
+        private static bool Ranged(Type type)
+        {
+            var value = Nullable.GetUnderlyingType(type) ?? type;
+            return value != typeof(string) && !value.IsEnum && (value.IsPrimitive || value == typeof(decimal) || value == typeof(DateTime)
+                || value == typeof(DateTimeOffset) || value == typeof(DateOnly) || value == typeof(TimeOnly));
+        }
+    }
+
+    /// <summary>Whether <paramref name="result"/> (over the groups) only filters and orders them: a key filter can then run before them.</summary>
+    public static bool OnlyFiltersAndOrders(LambdaExpression result)
+    {
+        var current = result.Body;
+        while (current is MethodCallExpression { Method.DeclaringType: var type, Method.Name: var name, Arguments: [var source, ..] }
+               && type == typeof(Enumerable)
+               && name is nameof(Enumerable.Where) or nameof(Enumerable.OrderBy) or nameof(Enumerable.OrderByDescending)
+                   or nameof(Enumerable.ThenBy) or nameof(Enumerable.ThenByDescending))
+        {
+            current = source;
+        }
+
+        return current == result.Parameters[0];
+    }
+
+    /// <summary>Whether <paramref name="result"/> (over the groups) orders them (<c>OrderBy</c>, <c>OrderByDescending</c>).</summary>
+    public static bool Orders(LambdaExpression result)
+    {
+        for (var current = result.Body; current is MethodCallExpression call && call.Arguments.Count > 0; current = call.Arguments[0])
+        {
+            if (call.Method.DeclaringType == typeof(Enumerable) && call.Method.Name is nameof(Enumerable.OrderBy) or nameof(Enumerable.OrderByDescending))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="lambda"/>, over a group, reads only its key (<c>g =&gt; g.Key == "Tech"</c>).</summary>
+    public static bool ReadsOnlyKey(LambdaExpression lambda, Type groupingType)
+    {
+        var finder = new ElementReadFinder(groupingType);
+        finder.Visit(lambda.Body);
+        return !finder.Found;
+    }
+
+    /// <summary>
     /// The lambda of an operator over the groups, for LINQ to Objects: text compared with <c>==</c>, <c>!=</c> or
     /// <c>Equals</c> ignoring case, as Salesforce compares it and as the groups' keys were (so <c>g.Key == "Acme"</c>
     /// matches the group of <c>ACME</c>), and <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c> of text ignoring case
@@ -82,6 +264,16 @@ public static class SalesforceClientGroups
         var finder = new ElementReadFinder(groupingType);
         finder.Visit(result.Body);
         return finder.Found;
+    }
+
+    /// <summary>The body of <paramref name="lambda"/>, over a group, with its key (<c>g.Key</c>) replaced by <paramref name="key"/>.</summary>
+    public static Expression ReplaceKey(LambdaExpression lambda, Expression key)
+        => new KeyReplacer(lambda.Parameters[0], key).Visit(lambda.Body);
+
+    private sealed class KeyReplacer(ParameterExpression group, Expression key) : ExpressionVisitor
+    {
+        protected override Expression VisitMember(MemberExpression node)
+            => node is { Member.Name: nameof(IGrouping<object, object>.Key) } && node.Expression == group ? key : base.VisitMember(node);
     }
 
     private sealed class ElementReadFinder(Type groupingType) : ExpressionVisitor

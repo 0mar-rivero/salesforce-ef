@@ -41,6 +41,13 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
         Expression result = groups;
         foreach (var operation in grouping.Operations)
         {
+            // A filter on the key alone filters the rows in SOQL, before they're grouped.
+            if (operation.Method == nameof(Queryable.Where) && FilterRowsByKey(rows, grouping, operation.Lambda) is { } filtered)
+            {
+                rows = filtered;
+                continue;
+            }
+
             if (PrepareGroupsLambda(operation.Method, operation.Lambda) is not { } lambda)
             {
                 return null;
@@ -94,6 +101,108 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
                 : SalesforceClientGroups.Call(method, result, prepared))
             : null;
 
+    /// <summary>
+    /// The rows of a final GroupBy filtered by a condition on the groups' key alone (<c>g =&gt; g.Key == "Tech"</c>), in
+    /// SOQL: the condition over the key selector (<c>a.Industry == "Tech"</c>), when it translates (as a filter of the rows
+    /// it has SOQL's semantics, with which the client compares the keys: text ignoring case). Null otherwise, without an
+    /// error: the groups are then filtered on the client.
+    /// </summary>
+    private ShapedQueryExpression? FilterRowsByKey(ShapedQueryExpression rows, SoqlGroupingExpression grouping, LambdaExpression predicate)
+    {
+        if (!SalesforceClientGroups.ReadsOnlyKey(predicate, grouping.Type) || !SalesforceClientGroups.SameInSoql(predicate))
+        {
+            return null;
+        }
+
+        var body = SalesforceClientGroups.ReplaceKey(predicate, grouping.KeySelector);
+        _quiet++;
+        try
+        {
+            // The condition is already over the rows' shaper, so the lambda's parameter isn't used.
+            return TranslateWhere(rows, Expression.Lambda(body, Expression.Parameter(rows.ShaperExpression.Type)));
+        }
+        finally
+        {
+            _quiet--;
+        }
+    }
+
+    /// <summary>
+    /// <c>Where</c> of the client groups: on the key alone, before anything but other filters and orderings of the groups,
+    /// a filter of the rows in SOQL (see <see cref="FilterRowsByKey"/>); otherwise on the client.
+    /// </summary>
+    private ShapedQueryExpression? FilterGroups(ShapedQueryExpression source, LambdaExpression predicate)
+    {
+        var groups = (SoqlClientGroupsExpression)source.ShaperExpression;
+        if (SalesforceClientGroups.OnlyFiltersAndOrders(groups.Result)
+            && FilterRowsByKey(groups.Rows, groups.Grouping, predicate) is { QueryExpression: SoqlExpression soql } filtered)
+        {
+            var grouping = new SoqlGroupingExpression(
+                groups.Grouping.KeySelector, groups.Grouping.ElementSelector, groups.Grouping.Type, rows: filtered, isClientOnly: groups.Grouping.IsClientOnly);
+            return new ShapedQueryExpression(
+                    soql.WithClientOperation(((SoqlExpression)source.QueryExpression).ClientOperation),
+                    new SoqlClientGroupsExpression(filtered, grouping, groups.Result))
+                .UpdateResultCardinality(source.ResultCardinality);
+        }
+
+        return ComposeOnGroups(source, nameof(Enumerable.Where), predicate);
+    }
+
+    /// <summary>Whether the client groups are in an order: ordered themselves, or their rows (in which order their keys first appear).</summary>
+    private static bool GroupsOrdered(ShapedQueryExpression source)
+        => source.ShaperExpression is SoqlClientGroupsExpression groups
+           && (SalesforceClientGroups.Orders(groups.Result) || groups.Rows.QueryExpression is SoqlExpression { Orderings.Count: > 0 });
+
+    /// <summary>
+    /// <c>Last</c>/<c>LastOrDefault</c> of the client groups: the last one (of those matching the predicate). Like
+    /// <c>Last</c> of rows, it needs an order.
+    /// </summary>
+    private ShapedQueryExpression? ComposeLastOnGroups(ShapedQueryExpression source, LambdaExpression? predicate, bool returnDefaultOnEmpty)
+    {
+        if (!GroupsOrdered(source))
+        {
+            AddTranslationErrorDetails(
+                "Last of the groups of a final GroupBy needs an order: they're in the order their keys first appear in the rows, which "
+                + "SOQL returns in no particular order. Order the groups (OrderBy(g => g.Key)) or the rows before GroupBy.");
+            return null;
+        }
+
+        if (predicate != null && (source = FilterGroups(source, predicate)!) == null)
+        {
+            return null;
+        }
+
+        return ComposeOnGroups(
+            source,
+            result => SalesforceClientGroups.Call(nameof(Enumerable.TakeLast), result, Expression.Constant(1)),
+            returnDefaultOnEmpty ? ResultCardinality.SingleOrDefault : ResultCardinality.Single);
+    }
+
+    /// <summary>
+    /// <c>Sum</c>, <c>Average</c>, <c>Min</c> or <c>Max</c> of the client groups (<c>Take(5).Max(g =&gt; g.Count())</c>):
+    /// one value, with LINQ to Objects' semantics.
+    /// </summary>
+    private ShapedQueryExpression? ComposeAggregateOnGroups(ShapedQueryExpression source, string method, LambdaExpression? selector, Type resultType)
+    {
+        LambdaExpression? prepared = null;
+        if (selector != null && (prepared = PrepareGroupsLambda(method, selector)) == null)
+        {
+            return null;
+        }
+
+        var groups = (SoqlClientGroupsExpression)source.ShaperExpression;
+        if (SalesforceClientGroups.Aggregate(method, groups.Result.Body, prepared, resultType) == null)
+        {
+            AddTranslationErrorDetails(
+                $"{method} of the groups of a final GroupBy is computed on the client, which can't compute it of "
+                + $"{SalesforceClientGroups.DisplayName(prepared?.ReturnType ?? groups.Type)}: pass a selector of a number, date or text "
+                + $"({method}(g => g.Count()), {method}(g => g.Key)).");
+            return null;
+        }
+
+        return ComposeOnGroups(source, result => SalesforceClientGroups.Aggregate(method, result, prepared, resultType)!, ResultCardinality.Single);
+    }
+
     /// <summary><c>Count</c>, <c>LongCount</c>, <c>Any</c> or <c>All</c> of the client groups: one value.</summary>
     private ShapedQueryExpression? ComposeScalarOnGroups(ShapedQueryExpression source, string method, LambdaExpression? predicate)
     {
@@ -117,7 +226,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     /// </summary>
     private ShapedQueryExpression? ComposeSingleOnGroups(ShapedQueryExpression source, LambdaExpression? predicate, bool returnDefaultOnEmpty, int limit)
     {
-        if (predicate != null && (source = ComposeOnGroups(source, nameof(Enumerable.Where), predicate)!) == null)
+        if (predicate != null && (source = FilterGroups(source, predicate)!) == null)
         {
             return null;
         }

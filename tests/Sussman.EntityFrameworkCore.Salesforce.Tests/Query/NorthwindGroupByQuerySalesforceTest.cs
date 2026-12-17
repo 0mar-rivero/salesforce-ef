@@ -41,4 +41,21 @@ public class NorthwindGroupByQuerySalesforceTest : NorthwindGroupByQueryTestBase
             ss => ss.Set<Customer>().GroupBy(c => c.City).OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase),
             elementAsserter: (e, a) => AssertGrouping(e, a),
             assertOrder: true);
+
+    // Distinct of groups changes nothing (each has its own key), so it's dropped: relational providers refuse it.
+    public override Task GroupBy_Distinct(bool async)
+        => AssertQuery(
+            async,
+            ss => from g in ss.Set<Order>().GroupBy(o => o.CustomerID).Distinct()
+                  select g.Key);
+
+    // The page of groups is taken on the client (text keys ordered ordinally ignoring case), Distinct of it dropped.
+    public override Task GroupBy_with_orderby_take_skip_distinct_followed_by_group_key_projection(bool async)
+        => AssertQuery(
+            async,
+            ss => from g in ss.Set<Order>().GroupBy(o => o.CustomerID).OrderBy(g => g.Key).Take(5).Skip(3).Distinct()
+                  select g.Key,
+            ss => from g in ss.Set<Order>().GroupBy(o => o.CustomerID).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase).Take(5).Skip(3)
+                  select g.Key,
+            assertOrder: true);
 }
