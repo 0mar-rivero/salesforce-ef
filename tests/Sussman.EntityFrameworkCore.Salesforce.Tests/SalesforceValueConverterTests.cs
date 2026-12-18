@@ -18,7 +18,7 @@ public class SalesforceValueConverterTests
 
     private CrmContext CreateContext() => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org).Options);
 
-    private string AddLead(string name, string? rating = "Cold", string? status = "Working", string grade = "Warm", string? hot = "1", int? tier = 2, string? addressRating = "Hot")
+    private string AddLead(string name, string? rating = "Cold", string? status = "Working", string? grade = "Warm", string? hot = "1", int? tier = 2, string? addressRating = "Hot")
         => _org.Add("Lead", new Dictionary<string, object?>
         {
             ["LastName"] = name, ["Rating__c"] = rating, ["Status"] = status, ["Grade__c"] = grade, ["Hot__c"] = hot, ["Tier__c"] = tier,
@@ -40,7 +40,7 @@ public class SalesforceValueConverterTests
 
         // Tracked: nothing changed.
         Assert.False(context.ChangeTracker.HasChanges());
-        // No tracking, and parents of a child.
+        // No tracking.
         Assert.Equal(Rating.Cold, (await context.Leads.AsNoTracking().SingleAsync(l => l.LastName == "a")).Rating);
     }
 
@@ -152,6 +152,119 @@ public class SalesforceValueConverterTests
         var contact = await context.Contacts.SingleAsync(c => c.Id == new ContactId(id));
         Assert.Equal((new ContactId(id), "a"), (contact.Id, contact.LastName));
         Assert.Equal([new ContactId(id)], await context.Contacts.Select(c => c.Id).ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_blank_field_of_a_non_nullable_converted_property_fails_naming_it()
+    {
+        AddLead("a", grade: null!);
+        await using var context = CreateContext();
+
+        // As for a property without a converter: not the enum's default (Hot), tracked as the record's value.
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Leads.ToListAsync());
+        Assert.Equal(
+            "Salesforce returned null for field 'Lead.Grade__c', but property 'Lead.Grade' is of non-nullable type 'Rating'. "
+            + "Make the property nullable to read records where this field is blank.", exception.Message);
+        // A projection of it, as LINQ's cast of a null to the enum.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => context.Leads.Select(l => l.Grade).ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_converter_of_nulls_reads_a_blank_field_in_entities_and_projections_alike()
+    {
+        AddLead("a");
+        _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = "b", ["Grade__c"] = "Cold", ["Mood__c"] = "Hot" });
+        await using var context = new NullsContext(new DbContextOptionsBuilder<NullsContext>().UseSalesforceInMemory(_org).Options);
+
+        // The blank Mood__c is the converter's Warm, whether the entity or the property is read.
+        Assert.Equal([("a", Rating.Warm), ("b", Rating.Hot)], (await context.Leads.OrderBy(l => l.LastName).ToListAsync()).Select(l => (l.LastName, l.Mood)));
+        Assert.Equal([Rating.Warm, Rating.Hot], await context.Leads.OrderBy(l => l.LastName).Select(l => l.Mood).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Parents_and_children_are_read_through_their_converters()
+    {
+        var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["Rating__c"] = "Cold", ["Tier__c"] = "Warm" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Bare", ["Rating__c"] = null, ["Tier__c"] = null });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = acme, ["Rating__c"] = "Hot" });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Roe", ["Rating__c"] = null });
+        await using var context = new FamilyContext(new DbContextOptionsBuilder<FamilyContext>().UseSalesforceInMemory(_org).Options);
+
+        // A parent (with Include, and through a navigation in a projection), none for Roe.
+        var contacts = await context.Contacts.Where(c => c.LastName == "Doe" || c.LastName == "Roe").Include(c => c.Account).OrderBy(c => c.LastName).ToListAsync();
+        Assert.Equal([("Doe", Rating.Hot, Rating.Cold), ("Roe", null, null)], contacts.Select(c => (c.LastName, c.Rating, c.Account?.Rating)));
+        Assert.Equal(Rating.Warm, contacts[0].Account!.Tier);
+        Assert.Equal([Rating.Cold, null], await context.Contacts.OrderBy(c => c.LastName).Select(c => c.Account!.Rating).ToListAsync());
+
+        // Children, with Include and as a projected collection.
+        var account = await context.Accounts.Include(a => a.Contacts).SingleAsync(a => a.Name == "Acme");
+        Assert.Equal([Rating.Hot], account.Contacts.Select(c => c.Rating));
+        Assert.Equal([Rating.Hot], (await context.Accounts.Where(a => a.Name == "Acme").Select(a => a.Contacts.ToList()).SingleAsync()).Select(c => c.Rating));
+
+        // A parent's blank field of a non-nullable converted property fails as the record's own does.
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Poe", ["AccountId"] = _org.Records("Account").Single(a => (string?)a["Name"] == "Bare")["Id"] });
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Contacts.Include(c => c.Account).SingleAsync(c => c.LastName == "Poe"));
+        Assert.StartsWith("Salesforce returned null for field 'Account.Tier__c', but property 'FamilyAccount.Tier' is of non-nullable type 'Rating'.", exception.Message);
+    }
+
+    private class NullsContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<MoodLead> Leads => Set<MoodLead>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<MoodLead>(b =>
+            {
+                b.ToSalesforceObject("Lead");
+                b.Property(l => l.Mood).HasSalesforceFieldName("Mood__c").IsSalesforcePicklist(false).HasConversion(new ValueConverter<Rating, string?>(
+                    r => r.ToString(), s => s == null ? Rating.Warm : Enum.Parse<Rating>(s), convertsNulls: true));
+            });
+    }
+
+    private class MoodLead
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public Rating Mood { get; set; }
+    }
+
+    private class FamilyContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<FamilyAccount> Accounts => Set<FamilyAccount>();
+        public DbSet<FamilyContact> Contacts => Set<FamilyContact>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<FamilyAccount>(b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.Property(a => a.Rating).HasSalesforceFieldName("Rating__c").HasConversion<string>().IsSalesforcePicklist(false);
+                b.Property(a => a.Tier).HasSalesforceFieldName("Tier__c").HasConversion<string>().IsSalesforcePicklist(false);
+            });
+            modelBuilder.Entity<FamilyContact>(b =>
+            {
+                b.ToSalesforceObject("Contact");
+                b.Property(c => c.Rating).HasSalesforceFieldName("Rating__c").HasConversion<string>().IsSalesforcePicklist(false);
+                b.HasOne(c => c.Account).WithMany(a => a.Contacts).HasForeignKey(c => c.AccountId);
+            });
+        }
+    }
+
+    private class FamilyAccount
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
+        public Rating? Rating { get; set; }
+        public Rating Tier { get; set; }
+        public List<FamilyContact> Contacts { get; set; } = [];
+    }
+
+    private class FamilyContact
+    {
+        public string Id { get; set; } = null!;
+        public string? LastName { get; set; }
+        public Rating? Rating { get; set; }
+        public string? AccountId { get; set; }
+        public FamilyAccount? Account { get; set; }
     }
 
     private class IdContext(DbContextOptions options) : DbContext(options)

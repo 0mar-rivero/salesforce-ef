@@ -1,7 +1,10 @@
+using System.Linq.Expressions;
 using System.Reflection;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 
@@ -25,6 +28,51 @@ public static class SalesforceShaperMethods
     public static readonly MethodInfo CheckPositionMethod = GetMethod(nameof(CheckPosition));
     public static readonly MethodInfo FilterRowsMethod = GetMethod(nameof(FilterRows));
     public static readonly MethodInfo ReverseRowsMethod = GetMethod(nameof(ReverseRows));
+    public static readonly MethodInfo NullForNonNullableMethod = GetMethod(nameof(NullForNonNullable));
+
+    /// <summary>
+    /// Applies <paramref name="converter"/> to <paramref name="providerValue"/>, a value read from a row (null when the
+    /// field is blank), as <paramref name="resultType"/>. A null is the converter's when it converts nulls
+    /// (<see cref="ValueConverter.ConvertsNulls"/>); otherwise it's null when <paramref name="resultType"/> can hold one,
+    /// and fails naming <paramref name="property"/> when it can't (a non-nullable property read from a blank field).
+    /// </summary>
+    internal static Expression FromProvider(Expression providerValue, ValueConverter converter, Type resultType, IPropertyBase? property)
+    {
+        var fromProvider = converter.ConvertFromProviderExpression;
+        var parameterType = fromProvider.Parameters[0].Type;
+        var converted = ReplacingExpressionVisitor.Replace(
+            fromProvider.Parameters[0], providerValue.Type == parameterType ? providerValue : Expression.Convert(providerValue, parameterType), fromProvider.Body);
+        converted = converted.Type == resultType ? converted : Expression.Convert(converted, resultType);
+
+        // A converter of nulls takes one only where its parameter can hold it.
+        if (converter.ConvertsNulls && CanBeNull(parameterType))
+        {
+            return converted;
+        }
+
+        return Expression.Condition(
+            Expression.Equal(providerValue, Expression.Constant(null, providerValue.Type)),
+            CanBeNull(resultType)
+                ? Expression.Default(resultType)
+                : Expression.Throw(Expression.Call(NullForNonNullableMethod, Expression.Constant(property, typeof(IPropertyBase))), resultType),
+            converted);
+    }
+
+    // Object.Field, as the rows' reader names it (a complex type's member: its own field).
+    private static string FieldName(IPropertyBase property)
+        => property is IProperty p
+            ? (p.DeclaringType.ContainingEntityType is { } entityType ? entityType.GetSalesforceObjectName() + "." : "") + p.GetSalesforceFieldName()
+            : property.Name;
+
+    private static bool CanBeNull(Type type) => !type.IsValueType || Nullable.GetUnderlyingType(type) != null;
+
+    /// <summary>The error for a blank field read into a non-nullable property, as the rows' reader reports it.</summary>
+    public static Exception NullForNonNullable(IPropertyBase? property)
+        => new InvalidOperationException(property == null
+            ? "Salesforce returned null for a field read into a non-nullable value. Make it nullable to read records where the field is blank."
+            : $"Salesforce returned null for field '{FieldName(property)}', but property "
+              + $"'{property.DeclaringType.DisplayName()}.{property.Name}' is of non-nullable type '{property.ClrType.Name}'. "
+              + "Make the property nullable to read records where this field is blank.");
 
     /// <summary>
     /// The rows a child subquery reads for the window <c>Skip(offset).Take(limit)</c>: <c>offset + limit</c>, with a

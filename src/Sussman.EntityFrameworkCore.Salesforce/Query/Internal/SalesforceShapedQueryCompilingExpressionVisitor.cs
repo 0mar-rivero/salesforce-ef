@@ -856,19 +856,14 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     : converter.ProviderClrType;
                 var providerRead = Expression.Call(method.GetGenericMethodDefinition().MakeGenericMethod(providerType), node.Arguments);
 
-                // providerValue == null ? default : (T)convert(providerValue)
-                var fromProvider = converter.ConvertFromProviderExpression;
+                // As a projection reads it (CreateRead): a null is null, the converter's when it converts nulls, or an error
+                // naming the property when it's non-nullable (a parent's blank field; the rows' reader checks the others).
                 var providerValue = Expression.Variable(providerType, "providerValue");
-                var converted = ReplacingExpressionVisitor.Replace(
-                    fromProvider.Parameters[0], Expression.Convert(providerValue, fromProvider.Parameters[0].Type), fromProvider.Body);
                 return Expression.Block(
                     node.Type,
                     [providerValue],
                     Expression.Assign(providerValue, providerRead),
-                    Expression.Condition(
-                        Expression.Equal(providerValue, Expression.Constant(null, providerType)),
-                        Expression.Default(node.Type),
-                        converted.Type == node.Type ? converted : Expression.Convert(converted, node.Type)));
+                    SalesforceShaperMethods.FromProvider(providerValue, converter, node.Type, property));
             }
 
             return base.VisitMethodCall(node);
