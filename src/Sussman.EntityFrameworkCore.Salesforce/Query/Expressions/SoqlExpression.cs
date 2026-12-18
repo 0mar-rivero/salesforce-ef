@@ -599,7 +599,15 @@ public enum SoqlClientOperationKind
     /// <c>Sum</c>, <c>Average</c>, <c>Min</c> or <c>Max</c> of values SOQL can't aggregate (a page's, a <c>GROUP BY</c>'s):
     /// the values, aggregated on the client (<see cref="SoqlClientOperation.RowsResult"/>).
     /// </summary>
-    Aggregate
+    Aggregate,
+
+    /// <summary>
+    /// The rows filtered or ordered by aggregates of their children (<c>Where(a =&gt; a.Contacts.Count &gt; 2)</c>,
+    /// <c>OrderByDescending(a =&gt; a.Contacts.Count)</c>), which SOQL can't: read with their children's subqueries and
+    /// filtered and sorted on the client (<see cref="SoqlClientOperation.RowFilters"/>, <see cref="SoqlClientOperation.RowOrderings"/>)
+    /// before they're shaped. Only <c>Where</c>, <c>OrderBy</c>/<c>ThenBy</c> and <c>Select</c> can follow.
+    /// </summary>
+    ChildAggregates
 }
 
 /// <summary>See <see cref="SoqlExpression.ClientOperation"/>.</summary>
@@ -647,6 +655,21 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
     /// rows (with the default row) on the client (<c>rows =&gt; new[] { rows.Max() }</c>), a sequence of one value.
     /// </summary>
     public LambdaExpression? RowsResult { get; init; }
+
+    /// <summary>
+    /// For <c>ChildAggregates</c>: the conditions of the rows (over the value buffer, as a shaper reads it) they're filtered
+    /// by on the client, computed from their children's subqueries (<c>a.Contacts.Count() &gt; 2</c>).
+    /// </summary>
+    public IReadOnlyList<Expression> RowFilters { get; init; } = [];
+
+    /// <summary>
+    /// For <c>ChildAggregates</c>: the keys (over the value buffer) the rows are sorted by on the client, first, with a
+    /// stable sort over the rows read in the query's own <c>ORDER BY</c> (the orderings written after them).
+    /// </summary>
+    public IReadOnlyList<(Expression Key, bool Ascending)> RowOrderings { get; init; } = [];
+
+    /// <summary>For <c>ChildAggregates</c>: a <c>ThenBy</c> of a field (sent as SOQL's <c>ORDER BY</c>) follows <see cref="RowOrderings"/>.</summary>
+    public bool FieldOrderingsFollow { get; init; }
 }
 
 /// <summary>

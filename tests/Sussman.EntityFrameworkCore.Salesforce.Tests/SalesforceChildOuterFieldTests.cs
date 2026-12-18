@@ -343,13 +343,17 @@ public class SalesforceChildOuterFieldTests
     }
 
     [Fact]
-    public void Filtering_the_parents_by_a_count_of_their_children_says_why_it_is_refused()
+    public void Filtering_the_parents_by_a_count_of_their_children_compared_with_0_is_a_semi_join()
     {
         using var context = CreateContext();
 
-        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(a => a.Contacts.Count(c => c.LastName == "Smith") > 0).ToList());
+        Assert.Equal(
+            "SELECT Id FROM Account WHERE Id IN (SELECT AccountId FROM Contact WHERE (LastName = 'Smith'))",
+            context.Accounts.Where(a => a.Contacts.Count(c => c.LastName == "Smith") > 0).Select(a => a.Id).ToQueryString());
 
-        Assert.Contains("SOQL can't filter rows by a count of their children or of another query's records: for Count(...) > 0 use Any(...)", error.Message);
+        // Other counts are computed on the client, as in a projection: the children's owners compared with the row's.
+        Assert.Equal(["Acme"], context.Accounts.Where(a => a.Contacts.Count(c => c.OwnerId != a.OwnerId) > 1).Select(a => a.Name).ToList());
+        Assert.Equal("SELECT Name, OwnerId, (SELECT OwnerId FROM Contacts) FROM Account", _executedSoql[^1]);
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

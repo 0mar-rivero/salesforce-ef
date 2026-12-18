@@ -192,8 +192,13 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         => ReplacingExpressionVisitor.Replace(lambda.Parameters[0], shaper, lambda.Body);
 
     /// <summary>A query whose rows are entities or projections, onto which filters and orderings can be composed.</summary>
-    private static bool TryGetComposable(ShapedQueryExpression source, out SoqlExpression soql)
+    private bool TryGetComposable(ShapedQueryExpression source, out SoqlExpression soql)
     {
+        if (ChildAggregatesOf(source) != null)
+        {
+            ReportAfterChildAggregates();
+        }
+
         if (source.QueryExpression is SoqlExpression { IsCount: false, IsRaw: false, ClientOperation: null } soqlExpression
             && source.ShaperExpression is not SoqlGroupingExpression
             && (soqlExpression.GroupBy.Count > 0 || !soqlExpression.IsAggregate))
@@ -251,6 +256,16 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (source.QueryExpression is SoqlExpression { ClientOperation.Kind: SoqlClientOperationKind.DefaultIfEmpty })
         {
             return FilterDefaultIfEmpty(source, predicate);
+        }
+
+        // a.Contacts.Count > 0: Any, a semi-join. Other aggregates of the children: on the client.
+        if (!_isSubquery && source.ShaperExpression is not (SoqlGroupingExpression or SoqlClientGroupsExpression))
+        {
+            predicate = Expression.Lambda(CountsAsAny(predicate.Body, predicate.Parameters[0]), predicate.Parameters);
+            if (TryFilterByChildAggregates(source, predicate, out var filteredOnClient))
+            {
+                return filteredOnClient;
+            }
         }
 
         // FromSoql: combined with the SOQL's own WHERE.
@@ -423,6 +438,13 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (DeferGroupOperation(source, new SoqlGroupOperation(thenBy ? nameof(Queryable.ThenBy) : nameof(Queryable.OrderBy), keySelector, ascending)) is { } deferred)
         {
             return deferred;
+        }
+
+        // OrderByDescending(a => a.Contacts.Count): sorted on the client.
+        if (!_isSubquery && source.ShaperExpression is not SoqlGroupingExpression
+            && TryOrderByChildAggregates(source, keySelector, ascending, thenBy, out var orderedOnClient))
+        {
+            return orderedOnClient;
         }
 
         SoqlExpression soql;

@@ -380,9 +380,18 @@ public static class DifferentialCatalogue
             var energy = s.Accounts.Where(a => a.Industry == "Energy").Select(a => a.Id);
             return s.Contacts.Where(c => energy.Contains(c.AccountId!)).Select(c => c.LastName);
         });
-        yield return new("Accounts: Where Contacts.Count() > 2", s => s.Accounts.Where(a => a.Contacts.Count() > 2).Select(a => a.Name))
+        // Filters and orderings by the children's aggregates: on the client (a count compared with 0 or 1 is a semi-join).
+        yield return new("Accounts: Where Contacts.Count() > 2", s => s.Accounts.Where(a => a.Contacts.Count() > 2).Select(a => a.Name));
+        yield return new("Accounts: Where Contacts.Count() >= 2 && Industry != null",
+            s => s.Accounts.Where(a => a.Contacts.Count() >= 2 && a.Industry != null).Select(a => a.Name));
+        yield return new("Accounts: Where Contacts.Count(Title != null) == 1", s => s.Accounts.Where(a => a.Contacts.Count(c => c.Title != null) == 1).Select(a => a.Name));
+        yield return new("Accounts: Where Contacts.Count() == 0 (semi-join)", s => s.Accounts.Where(a => a.Contacts.Count() == 0).Select(a => a.Name));
+        yield return new("Accounts: Where Opportunities.Sum(Amount) < 0", s => s.Accounts.Where(a => a.Opportunities.Sum(o => o.Amount) < 0).Select(a => a.Name));
+        yield return new("Accounts: OrderByDescending Contacts.Count(), ThenBy Name",
+            s => s.Accounts.OrderByDescending(a => a.Contacts.Count()).ThenBy(a => a.Name).Select(a => new { a.Name, Contacts = a.Contacts.Count() })) { Ordered = true };
+        yield return new("Accounts: Where Contacts.Count() > 1, Take(2)", s => s.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Take(2).Select(a => a.Name))
         {
-            Refused = "SOQL has no count in a filter: use Any(...) or a roll-up summary field (docs/querying.md)."
+            Refused = "Filtered by the children's count on the client, after reading every row: nothing can page the rows after it (docs/querying.md)."
         };
 
         // Children compared with the enclosing row's fields, on the client (#119).

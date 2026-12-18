@@ -368,3 +368,101 @@ public sealed class SalesforceClientSortedEnumerable<T>(SalesforceQueryingEnumer
 
     public string ToQueryString() => rows.ToQueryString();
 }
+
+/// <summary>
+/// Rows filtered or ordered by aggregates of their children (see <see cref="SoqlClientOperationKind.ChildAggregates"/>):
+/// the value buffers read (with the children's subqueries, all their pages), those matching every filter, sorted by the
+/// keys (a stable sort, over the rows in the query's own <c>ORDER BY</c>), then shaped, so the rows filtered out aren't
+/// materialized nor tracked. Without orderings, the rows are shaped as they're read.
+/// </summary>
+public sealed class SalesforceChildAggregateRowsEnumerable<T>(
+    SalesforceQueryContext queryContext,
+    SalesforceQueryingEnumerable<ValueBuffer> rows,
+    Func<QueryContext, ValueBuffer, T> shaper,
+    Func<QueryContext, ValueBuffer, bool>[] filters,
+    Func<QueryContext, ValueBuffer, object?>[] keys,
+    bool[] ascending)
+    : IEnumerable<T>, IAsyncEnumerable<T>, IQueryingEnumerable
+{
+    public IEnumerator<T> GetEnumerator()
+    {
+        if (keys.Length == 0)
+        {
+            foreach (var row in rows)
+            {
+                if (Matches(queryContext, row))
+                {
+                    yield return shaper(queryContext, row);
+                }
+            }
+
+            yield break;
+        }
+
+        foreach (var row in Sort(queryContext, Enumerable.Where(rows, r => Matches(queryContext, r)).ToList()))
+        {
+            yield return shaper(queryContext, row);
+        }
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public async IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+    {
+        var read = new List<ValueBuffer>();
+        await foreach (var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            if (!Matches(queryContext, row))
+            {
+                continue;
+            }
+
+            if (keys.Length == 0)
+            {
+                yield return shaper(queryContext, row);
+            }
+            else
+            {
+                read.Add(row);
+            }
+        }
+
+        foreach (var row in keys.Length == 0 ? [] : Sort(queryContext, read))
+        {
+            yield return shaper(queryContext, row);
+        }
+    }
+
+    private bool Matches(QueryContext queryContext, ValueBuffer row)
+    {
+        foreach (var filter in filters)
+        {
+            if (!filter(queryContext, row))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private IEnumerable<ValueBuffer> Sort(QueryContext queryContext, List<ValueBuffer> read)
+    {
+        // Each row's keys, computed once; null first ascending, as LINQ orders a nullable value.
+        var rowKeys = read.Select(r => keys.Select(k => k(queryContext, r)).ToArray()).ToList();
+        IOrderedEnumerable<int> order = ascending[0]
+            ? Enumerable.Range(0, read.Count).OrderBy(i => rowKeys[i][0], Comparer<object?>.Default)
+            : Enumerable.Range(0, read.Count).OrderByDescending(i => rowKeys[i][0], Comparer<object?>.Default);
+        for (var k = 1; k < keys.Length; k++)
+        {
+            var key = k;
+            order = ascending[key]
+                ? order.ThenBy(i => rowKeys[i][key], Comparer<object?>.Default)
+                : order.ThenByDescending(i => rowKeys[i][key], Comparer<object?>.Default);
+        }
+
+        return order.Select(i => read[i]);
+    }
+
+    public string ToQueryString() => rows.ToQueryString();
+}

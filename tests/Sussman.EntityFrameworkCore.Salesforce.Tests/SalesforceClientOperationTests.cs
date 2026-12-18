@@ -711,17 +711,16 @@ public class SalesforceClientOperationTests
     }
 
     [Fact]
-    public async Task Ordering_by_a_count_of_children_is_refused_saying_what_to_write()
+    public async Task Ordering_by_a_count_of_children_sorts_on_the_client()
     {
         Seed();
         await using var context = CreateContext();
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => context.Accounts.OrderByDescending(a => a.Contacts.Count).Select(a => a.Name).ToListAsync());
+        var names = await context.Accounts.OrderByDescending(a => a.Contacts.Count).ThenBy(a => a.Name).Select(a => a.Name).ToListAsync();
 
-        Assert.Contains("SOQL can't order rows by an aggregate of their children", exception.Message);
+        Assert.Equal(["Acme", "Beta", "Delta", "Gamma"], names);
 
-        // What it suggests instead translates.
+        // Grouping the children counts them in SOQL.
         var counts = await context.Contacts.Where(c => c.AccountId != null).GroupBy(c => c.AccountId)
             .Select(g => new { g.Key, Count = g.Count() }).OrderByDescending(x => x.Count).ToListAsync();
         Assert.Equal([2, 1], counts.Select(c => c.Count));
