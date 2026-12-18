@@ -84,7 +84,13 @@ public class SalesforcePicklistAttributeConvention(ProviderConventionSetBuilderD
 {
     protected override void ProcessPropertyAdded(
         IConventionPropertyBuilder propertyBuilder, SalesforcePicklistAttribute attribute, System.Reflection.MemberInfo clrMember, IConventionContext context)
-        => propertyBuilder.HasAnnotation(SalesforceAnnotationNames.Picklist, true, fromDataAnnotation: true);
+    {
+        if (propertyBuilder.HasAnnotation(SalesforceAnnotationNames.Picklist, true, fromDataAnnotation: true) is { } builder
+            && attribute.Values.Count > 0)
+        {
+            builder.HasAnnotation(SalesforceAnnotationNames.PicklistValues, attribute.Values.ToArray(), fromDataAnnotation: true);
+        }
+    }
 }
 
 /// <summary>Marks properties (and complex types' members) with <see cref="SalesforceGroupableAttribute"/> as groupable or not.</summary>

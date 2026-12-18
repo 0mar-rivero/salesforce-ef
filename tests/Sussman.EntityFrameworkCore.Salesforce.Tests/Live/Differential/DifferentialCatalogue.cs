@@ -12,8 +12,9 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live.Differential;
 public static class DifferentialCatalogue
 {
     private const string PicklistOrder = "Salesforce sorts a picklist by the order of its values in the field's definition (Industry's "
-                                         + "Other is last), not alphabetically; mapped to a string, the model doesn't know that order, so "
-                                         + "LINQ sorts it as text (docs/querying.md). An enum declared in the field's order sorts as the org does.";
+                                         + "Other is last), not alphabetically; mapped to a string, LINQ to objects sorts it as text (the "
+                                         + "provider's client and in-memory orderings follow the values a model lists, docs/querying.md). An "
+                                         + "enum declared in the field's order sorts as the org does.";
 
     public static IReadOnlyList<DiffCase> All { get; } = Build().ToList();
 

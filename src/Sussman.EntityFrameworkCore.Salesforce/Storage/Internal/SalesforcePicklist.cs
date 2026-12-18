@@ -139,3 +139,45 @@ public static class SalesforcePicklist
         bool IsFlags,
         IReadOnlyList<(ulong Bits, string Name)> Flags);
 }
+
+/// <summary>
+/// The order of a <c>string</c> picklist whose values the model lists (<c>IsSalesforcePicklist("Hot", "Warm", "Cold")</c>),
+/// as Salesforce sorts it (checked in an org): the listed values in their order, matched as SOQL's <c>=</c> matches text
+/// (<see cref="Query.Internal.SalesforceCaseMapping"/>, so a value equal to a listed one sorts as that one), then the
+/// values the list doesn't have, as Salesforce orders text (<see cref="Query.Internal.SalesforceCollation"/>); a null
+/// first. Descending is the reverse (Salesforce puts values its picklist doesn't have first descending, after a null
+/// unless NULLS LAST).
+/// </summary>
+public sealed class SalesforcePicklistOrder : IComparer<string?>
+{
+    private readonly Dictionary<string, int> _positions = new(Query.Internal.SalesforceCaseMapping.Comparer);
+
+    /// <summary>The order of <paramref name="values"/>, the picklist's values in the field's order.</summary>
+    public SalesforcePicklistOrder(IEnumerable<string> values)
+    {
+        foreach (var value in values)
+        {
+            _positions.TryAdd(value, _positions.Count);
+        }
+    }
+
+    /// <summary>A value's position in the list, or null when the list doesn't have it.</summary>
+    public int? Position(string value) => _positions.TryGetValue(value, out var position) ? position : null;
+
+    /// <inheritdoc />
+    public int Compare(string? x, string? y)
+    {
+        if (x == null || y == null)
+        {
+            return x == null ? y == null ? 0 : -1 : 1;
+        }
+
+        return (Position(x), Position(y)) switch
+        {
+            ({ } l, { } r) => l.CompareTo(r),
+            (not null, null) => -1,
+            (null, not null) => 1,
+            _ => Query.Internal.SalesforceCollation.Compare(x, y)
+        };
+    }
+}

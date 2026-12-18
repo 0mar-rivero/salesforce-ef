@@ -218,11 +218,11 @@ public class SalesforceScaffolderTests
         Assert.Contains("using System.ComponentModel.DataAnnotations.Schema;", account);
         Assert.Contains("[SalesforceObject(\"Task\")]", task);
         Assert.Contains("""
-                [SalesforcePicklist]
+                [SalesforcePicklist("Not Started", "In Progress", "Completed")]
                 public string? Status { get; set; }
             """.ReplaceLineEndings(), task);
         Assert.Contains("""
-                [SalesforcePicklist]
+                [SalesforcePicklist("Customer - Direct", "Partner")]
                 public string? Type { get; set; }
             """.ReplaceLineEndings(), account);
 
@@ -577,6 +577,96 @@ public class SalesforceScaffolderTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task String_picklists_list_their_active_values_in_the_field_s_order_and_merging_appends_new_ones(bool dataAnnotations)
+    {
+        // Salesforce sorts a picklist in its values' order (the describe's), which the in-memory org and client-side
+        // orderings follow when the model lists them. Merging (--merge) writes the marker's values in the field's order.
+        IReadOnlyList<ScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
+            [new SalesforceObjectDescription("Opportunity",
+            [
+                IdField,
+                new("StageName", "picklist", PicklistValues: [.. values.Select(v => new SalesforcePicklistValue(v)), new("Retired", Active: false)]),
+                // Values that repeat (as StateCode's across countries): no list orders it.
+                new("Region__c", "picklist", Custom: true, PicklistValues: [new("AL"), new("AK"), new("AL")])
+            ])],
+            new SalesforceScaffoldingOptions { Objects = [], ContextName = "SalesContext", Namespace = "Sales", UseDataAnnotations = dataAnnotations });
+        string Code(IReadOnlyList<ScaffoldedFile> files) => files.Single(f => f.FileName == (dataAnnotations ? "Opportunity.cs" : "SalesContext.cs")).Content;
+
+        var generated = Code(Generate("Prospecting", "Needs Analysis", "Closed Won"));
+        Assert.Contains(dataAnnotations
+            ? "[SalesforcePicklist(\"Prospecting\", \"Needs Analysis\", \"Closed Won\")]"
+            : "b.Property(e => e.StageName).IsSalesforcePicklist(\"Prospecting\", \"Needs Analysis\", \"Closed Won\");", generated);
+        Assert.Contains(dataAnnotations ? "[SalesforcePicklist]" : ".IsSalesforcePicklist();", generated);
+        Assert.DoesNotContain("Retired", generated);
+
+        var directory = Path.Combine(Path.GetTempPath(), "efcore-scaffold-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            await SalesforceScaffoldedFiles.WriteAsync(Generate("Prospecting", "Closed Won"), directory);
+            var path = Path.Combine(directory, dataAnnotations ? "Opportunity.cs" : "SalesContext.cs");
+            // An edit: a value of the user's own.
+            await File.WriteAllTextAsync(path, (await File.ReadAllTextAsync(path)).Replace("\"Closed Won\")", "\"Closed Won\", \"Mine\")") + "// mine" + Environment.NewLine);
+            string Marker(params string[] values)
+                => (dataAnnotations ? "[SalesforcePicklist(" : "IsSalesforcePicklist(") + string.Join(", ", values.Select(v => $"\"{v}\"")) + ")";
+            IReadOnlyList<string> Added(IReadOnlyList<ScaffoldedFileResult> results)
+                => results.Single(r => r.Path.EndsWith(Path.GetFileName(path), StringComparison.Ordinal)).Added;
+
+            // The org added values before and between the existing ones: the list is written in the field's order, the order
+            // it sorts in (an enum's new members are appended instead, so that the others keep their values), with the
+            // values the org doesn't have after them.
+            var results = await SalesforceScaffoldedFiles.WriteWithDetailsAsync(
+                Generate("Lead", "Prospecting", "Needs Analysis", "Closed Won"), directory, false, false, merge: true, CancellationToken.None);
+
+            var merged = await File.ReadAllTextAsync(path);
+            Assert.Contains("// mine", merged);
+            Assert.Contains(Marker("Lead", "Prospecting", "Needs Analysis", "Closed Won", "Mine"), merged);
+            Assert.Contains("Opportunity.StageName picklist value \"Lead\"", Added(results));
+
+            // The org reordered them: so is the list.
+            results = await SalesforceScaffoldedFiles.WriteWithDetailsAsync(
+                Generate("Closed Won", "Lead", "Prospecting", "Needs Analysis"), directory, false, false, merge: true, CancellationToken.None);
+            Assert.Contains(Marker("Closed Won", "Lead", "Prospecting", "Needs Analysis", "Mine"), await File.ReadAllTextAsync(path));
+            Assert.Equal(["Opportunity.StageName picklist values in the field's order"], Added(results));
+            // Nothing changed: nothing merged.
+            results = await SalesforceScaffoldedFiles.WriteWithDetailsAsync(
+                Generate("Closed Won", "Lead", "Prospecting", "Needs Analysis"), directory, false, false, merge: true, CancellationToken.None);
+            Assert.Empty(Added(results));
+
+            // A marker written without values (by an earlier version) gets them all.
+            merged = await File.ReadAllTextAsync(path);
+            await File.WriteAllTextAsync(path, merged.Replace(Marker("Closed Won", "Lead", "Prospecting", "Needs Analysis", "Mine"),
+                dataAnnotations ? "[SalesforcePicklist" : "IsSalesforcePicklist()"));
+            Assert.Contains(dataAnnotations ? "[SalesforcePicklist]" : "IsSalesforcePicklist();", await File.ReadAllTextAsync(path));
+            await SalesforceScaffoldedFiles.WriteAsync(Generate("Prospecting", "Closed Won"), directory, false, false, merge: true);
+            Assert.Contains(Marker("Prospecting", "Closed Won"), await File.ReadAllTextAsync(path));
+
+            if (!dataAnnotations)
+            {
+                // The marker in a later line configuring the same property.
+                await File.WriteAllTextAsync(path, (await File.ReadAllTextAsync(path)).Replace(
+                    "b.Property(e => e.StageName).IsSalesforcePicklist(\"Prospecting\", \"Closed Won\");",
+                    "b.Property(e => e.StageName).HasMaxLength(255);" + Environment.NewLine + "            b.Property(e => e.StageName).IsSalesforcePicklist(\"Prospecting\");"));
+                await SalesforceScaffoldedFiles.WriteAsync(Generate("Prospecting", "Closed Won"), directory, false, false, merge: true);
+                var split = await File.ReadAllTextAsync(path);
+                Assert.Contains("b.Property(e => e.StageName).HasMaxLength(255);", split);
+                Assert.Contains("b.Property(e => e.StageName).IsSalesforcePicklist(\"Prospecting\", \"Closed Won\");", split);
+            }
+
+            // Still a model that builds.
+            var files = Directory.GetFiles(directory).Select(f => new ScaffoldedFile(Path.GetFileName(f), File.ReadAllText(f))).ToList();
+            await using var compiled = CreateContext(Compile(files), "Sales.SalesContext");
+            Assert.Equal(["Prospecting", "Closed Won"],
+                compiled.Model.GetEntityTypes().Single().FindProperty("StageName")!.GetSalesforcePicklistValues());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Merging_configures_what_the_context_doesn_t_yet_and_keeps_edited_lines()
     {
@@ -740,9 +830,10 @@ public class SalesforceScaffolderTests
         Assert.Contains("b.Property(e => e.Score).HasSalesforceFieldName(\"Score__c\").ValueGeneratedOnAddOrUpdate().IsSalesforceGroupable(false);", context);
         Assert.Contains("b.Property(e => e.IsDeleted).ValueGeneratedOnAddOrUpdate();", context);
 
-        // Picklists as strings are marked, so that their text ranges (which Salesforce evaluates inconsistently) are refused.
-        Assert.Contains("b.Property(e => e.Type).IsSalesforcePicklist();", context);
-        Assert.Contains("b.Property(e => e.Status).IsSalesforcePicklist();", context);
+        // Picklists as strings are marked, so that their text ranges (which Salesforce evaluates inconsistently) are refused,
+        // with their active values in the field's order, which orders them on the client and in the in-memory org.
+        Assert.Contains("b.Property(e => e.Type).IsSalesforcePicklist(\"Customer - Direct\", \"Partner\");", context);
+        Assert.Contains("b.Property(e => e.Status).IsSalesforcePicklist(\"Not Started\", \"In Progress\", \"Completed\");", context);
         Assert.DoesNotContain("[SalesforcePicklist]", (await ScaffoldAsync()).Single(f => f.FileName == "SalesforceTask.cs").Content);
         Assert.Contains("b.Property(e => e.LegacyCode).HasSalesforceFieldName(\"Legacy_Code__c\").Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);", context);
         Assert.Contains("b.HasOne(e => e.Parent).WithMany(p => p.Children).HasForeignKey(e => e.ParentId);", context);

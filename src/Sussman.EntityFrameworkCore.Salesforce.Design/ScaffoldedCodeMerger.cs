@@ -177,20 +177,23 @@ internal static partial class ScaffoldedCodeMerger
 
     private sealed class Merger(string text, string newLine, IReadOnlyDictionary<string, IReadOnlySet<string>> declaredElsewhere)
     {
-        private readonly List<(int Position, int Order, string Text)> _insertions = [];
+        private readonly List<(int Position, int Length, int Order, string Text)> _insertions = [];
 
         public string NewLine { get; } = newLine;
         public List<string> Added { get; } = [];
         public List<string> NotRegenerated { get; } = [];
 
-        public void Insert(int position, string code) => _insertions.Add((position, _insertions.Count, code));
+        public void Insert(int position, string code) => _insertions.Add((position, 0, _insertions.Count, code));
+
+        /// <summary>Replaces the text at <paramref name="span"/> (which no insertion falls inside) with <paramref name="code"/>.</summary>
+        public void Replace(Microsoft.CodeAnalysis.Text.TextSpan span, string code) => _insertions.Add((span.Start, span.Length, _insertions.Count, code));
 
         public string Apply()
         {
             var builder = new StringBuilder(text);
-            foreach (var (position, _, code) in _insertions.OrderByDescending(i => i.Position).ThenByDescending(i => i.Order))
+            foreach (var (position, length, _, code) in _insertions.OrderByDescending(i => i.Position).ThenByDescending(i => i.Order))
             {
-                builder.Insert(position, Normalize(code));
+                builder.Remove(position, length).Insert(position, Normalize(code));
             }
 
             return builder.ToString();
@@ -244,6 +247,9 @@ internal static partial class ScaffoldedCodeMerger
                         case (MethodDeclarationSyntax { Identifier.ValueText: "OnModelCreating", Body: { } existingBody },
                             MethodDeclarationSyntax { Body: { } generatedBody }):
                             Configuration(existingBody, generatedBody);
+                            break;
+                        case (PropertyDeclarationSyntax existingProperty, PropertyDeclarationSyntax generatedProperty):
+                            PicklistValues(existingProperty.AttributeLists, generatedProperty.AttributeLists, $"{label}.{existingProperty.Identifier.ValueText}");
                             break;
                     }
 
@@ -352,15 +358,103 @@ internal static partial class ScaffoldedCodeMerger
                     : null;
 
             var configured = existing.Statements.Select(Configures).OfType<string>().ToHashSet(StringComparer.Ordinal);
+            // Every line configuring a member (b.Property(e => e.Rating).HasSalesforceFieldName(...); then
+            // b.Property(e => e.Rating).IsSalesforcePicklist(...);): the picklist's values are merged into the one with the marker.
+            var existingByWhat = existing.Statements.Select(s => (What: Configures(s), Statement: s)).Where(s => s.What != null)
+                .GroupBy(s => s.What!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Select(s => s.Statement).ToList(), StringComparer.Ordinal);
             foreach (var statement in generated.Statements)
             {
-                if (Configures(statement) is { } what && configured.Add(what)
-                    && ConfiguredMemberPattern().Match(statement.ToString()) is { Success: true } match)
+                if (Configures(statement) is not { } what || ConfiguredMemberPattern().Match(statement.ToString()) is not { Success: true } match)
+                {
+                    continue;
+                }
+
+                if (configured.Add(what))
                 {
                     Insert(existing.CloseBraceToken.FullSpan.Start, Block(statement.ToFullString(), NewLine));
                     Added.Add($"{entity}.{match.Groups["member"].Value} configuration");
                 }
+                else if (existingByWhat.TryGetValue(what, out var counterparts)
+                         && counterparts.FirstOrDefault(c => Marker(c) != null) is { } counterpart)
+                {
+                    PicklistValues(counterpart, statement, $"{entity}.{match.Groups["member"].Value}");
+                }
             }
+        }
+
+        /// <summary>
+        /// A string picklist's values (<c>[SalesforcePicklist("A", ...)]</c> or <c>.IsSalesforcePicklist("A", ...)</c>): the
+        /// existing marker gets the generated values in the field's order, which is the order they sort in (unlike an enum's
+        /// members, whose values must stay, nothing depends on their positions), followed by the values it lists that the
+        /// org's active ones don't have (an inactive value, one you added), in their order. A marker without values gets them
+        /// all. A marker the file doesn't have, or one with other arguments (<c>false</c>, an array), is left alone.
+        /// </summary>
+        private void PicklistValues(SyntaxNode existing, SyntaxNode generated, string label)
+            => PicklistValues(Marker(existing), Marker(generated), label);
+
+        private void PicklistValues(SyntaxList<AttributeListSyntax> existing, SyntaxList<AttributeListSyntax> generated, string label)
+            => PicklistValues(existing.Select(Marker).FirstOrDefault(m => m != null), generated.Select(Marker).FirstOrDefault(m => m != null), label);
+
+        private void PicklistValues(
+            (SyntaxNode Node, IReadOnlyList<ExpressionSyntax> Arguments, SyntaxToken? CloseParen)? existing,
+            (SyntaxNode Node, IReadOnlyList<ExpressionSyntax> Arguments, SyntaxToken? CloseParen)? generated, string label)
+        {
+            if (existing is not { } file || generated is not { Arguments.Count: > 0 } regenerated
+                || !file.Arguments.All(IsString) || !regenerated.Arguments.All(IsString))
+            {
+                return;
+            }
+
+            static bool IsString(ExpressionSyntax argument) => argument is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.StringLiteralExpression };
+            static string Value(ExpressionSyntax argument) => ((LiteralExpressionSyntax)argument).Token.ValueText;
+
+            // Matched ignoring case, as Salesforce matches picklist values; a value the file lists keeps its spelling.
+            var listed = file.Arguments.GroupBy(Value, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            var orgValues = regenerated.Arguments.Select(Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var merged = regenerated.Arguments.Select(a => listed.TryGetValue(Value(a), out var kept) ? kept : a)
+                .Concat(file.Arguments.Where(a => !orgValues.Contains(Value(a))))
+                .ToList();
+            var missing = regenerated.Arguments.Where(a => !listed.ContainsKey(Value(a))).ToList();
+            if (merged.Select(a => a.ToString()).SequenceEqual(file.Arguments.Select(a => a.ToString()), StringComparer.Ordinal))
+            {
+                return;
+            }
+
+            var values = string.Join(", ", merged.Select(m => m.ToString()));
+            if (file.CloseParen is not { } closeParen)
+            {
+                Insert(file.Node.Span.End, "(" + values + ")"); // [SalesforcePicklist]
+            }
+            else if (file.Arguments.Count == 0)
+            {
+                Insert(closeParen.SpanStart, values);
+            }
+            else
+            {
+                Replace(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(file.Arguments[0].SpanStart, file.Arguments[^1].Span.End), values);
+            }
+
+            Added.AddRange(missing.Select(m => $"{label} picklist value {m}"));
+            if (missing.Count == 0 || file.Arguments.Count > 0
+                && !merged.Where(a => listed.ContainsKey(Value(a))).Select(Value).SequenceEqual(file.Arguments.Select(Value)))
+            {
+                Added.Add($"{label} picklist values in the field's order");
+            }
+        }
+
+        // [SalesforcePicklist(...)] in an attribute list, or .IsSalesforcePicklist(...) in a statement: its arguments.
+        private static (SyntaxNode Node, IReadOnlyList<ExpressionSyntax> Arguments, SyntaxToken? CloseParen)? Marker(SyntaxNode node)
+        {
+            if (node.DescendantNodesAndSelf().OfType<AttributeSyntax>()
+                    .FirstOrDefault(a => a.Name.ToString().Split('.').Last() is "SalesforcePicklist" or "SalesforcePicklistAttribute") is { } attribute)
+            {
+                return (attribute, attribute.ArgumentList?.Arguments.Select(a => a.Expression).ToList() ?? [], attribute.ArgumentList?.CloseParenToken);
+            }
+
+            return node.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()
+                    .FirstOrDefault(i => i.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "IsSalesforcePicklist" }) is { } call
+                ? (call, call.ArgumentList.Arguments.Select(a => a.Expression).ToList(), call.ArgumentList.CloseParenToken)
+                : null;
         }
     }
 }

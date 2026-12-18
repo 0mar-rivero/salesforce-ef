@@ -60,9 +60,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
             {
                 nameof(Queryable.Where) => SalesforceClientGroups.Call(nameof(Enumerable.Where), result, lambda),
                 nameof(Queryable.OrderBy) => SalesforceClientGroups.Ordering(
-                    operation.Ascending ? nameof(Enumerable.OrderBy) : nameof(Enumerable.OrderByDescending), result, OrderingOfGroups(lambda, grouping, rows)),
+                    operation.Ascending ? nameof(Enumerable.OrderBy) : nameof(Enumerable.OrderByDescending), result, OrderingOfGroups(lambda, grouping, rows, out var picklist), picklist),
                 _ => SalesforceClientGroups.Ordering(
-                    operation.Ascending ? nameof(Enumerable.ThenBy) : nameof(Enumerable.ThenByDescending), result, OrderingOfGroups(lambda, grouping, rows))
+                    operation.Ascending ? nameof(Enumerable.ThenBy) : nameof(Enumerable.ThenByDescending), result, OrderingOfGroups(lambda, grouping, rows, out var picklist), picklist)
             };
         }
 
@@ -107,8 +107,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
         if (method.StartsWith("OrderBy", StringComparison.Ordinal) || method.StartsWith("ThenBy", StringComparison.Ordinal))
         {
             var groups = (SoqlClientGroupsExpression)source.ShaperExpression;
-            var key = OrderingOfGroups(prepared, groups.Grouping, groups.Rows);
-            return ComposeOnGroups(source, result => SalesforceClientGroups.Ordering(method, result, key));
+            var key = OrderingOfGroups(prepared, groups.Grouping, groups.Rows, out var picklist);
+            return ComposeOnGroups(source, result => SalesforceClientGroups.Ordering(method, result, key, picklist));
         }
 
         return ComposeOnGroups(source, result => SalesforceClientGroups.Call(method, result, prepared));
@@ -117,14 +117,29 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     /// <summary>
     /// An ordering of the groups (<paramref name="key"/>, prepared for LINQ to Objects): by an enum key mapped to a text
     /// field (<see cref="StoredAsTextKey"/>), the text stored for it (<see cref="SalesforceClientGroups.StoredText"/>), as
-    /// Salesforce orders the field, not the enum's order; any other key as it is.
+    /// Salesforce orders the field, not the enum's order; any other key as it is, with <paramref name="picklist"/> the
+    /// order of a string picklist key whose values the model lists (<see cref="PicklistOrderOfKey"/>).
     /// </summary>
-    private LambdaExpression OrderingOfGroups(LambdaExpression key, SoqlGroupingExpression grouping, ShapedQueryExpression rows)
-        => StoredAsTextKey(key, grouping, rows, out var converter)
+    private LambdaExpression OrderingOfGroups(
+        LambdaExpression key, SoqlGroupingExpression grouping, ShapedQueryExpression rows, out IComparer<string?>? picklist)
+    {
+        picklist = PicklistOrderOfKey(key, grouping, rows);
+        return StoredAsTextKey(key, grouping, rows, out var converter)
             ? Expression.Lambda(
                 Expression.Call(SalesforceClientGroups.StoredTextMethod, Expression.Convert(key.Body, typeof(object)), Expression.Constant(converter, typeof(ValueConverter))),
                 key.Parameters)
             : key;
+    }
+
+    /// <summary>
+    /// The order of a string picklist whose values the model lists (<c>IsSalesforcePicklist("Hot", ...)</c>) that
+    /// <paramref name="selector"/> (over the groups) reads as a key (<see cref="GroupKeyProperty"/>), as Salesforce sorts
+    /// it; null for anything else.
+    /// </summary>
+    private Storage.Internal.SalesforcePicklistOrder? PicklistOrderOfKey(LambdaExpression selector, SoqlGroupingExpression grouping, ShapedQueryExpression rows)
+        => selector.ReturnType == typeof(string) && GroupKeyProperty(selector, grouping, rows)?.GetSalesforcePicklistValues() is { } values
+            ? new Storage.Internal.SalesforcePicklistOrder(values)
+            : null;
 
     /// <summary>
     /// Whether <paramref name="selector"/> (over the groups) reads an enum key mapped to a text field
@@ -221,8 +236,19 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
             {
                 NewExpression { Members: { } members } @new => members.Select((m, i) => (m, i)).Where(x => x.m.Name == name).Select(x => @new.Arguments[x.i]).FirstOrDefault(),
                 MemberInitExpression init => init.Bindings.OfType<MemberAssignment>().FirstOrDefault(b => b.Member.Name == name)?.Expression,
+                // A tuple's ItemN (not past the seventh, in Rest): new ValueTuple<...>(...) or ValueTuple.Create(...).
+                NewExpression { Members: null } @new when IsTuple(@new.Type) => TupleItem(@new.Arguments, name),
+                MethodCallExpression { Method: { Name: nameof(ValueTuple.Create), DeclaringType: var declaring } } create when declaring == typeof(ValueTuple)
+                    => TupleItem(create.Arguments, name),
                 _ => null
             };
+
+        static bool IsTuple(Type type) => type.IsGenericType && type.FullName!.StartsWith("System.ValueTuple`", StringComparison.Ordinal);
+
+        static Expression? TupleItem(IReadOnlyList<Expression> arguments, string name)
+            => name.StartsWith("Item", StringComparison.Ordinal) && int.TryParse(name.AsSpan(4), out var item) && item >= 1 && item <= Math.Min(7, arguments.Count)
+                ? arguments[item - 1]
+                : null;
     }
 
     /// <summary>

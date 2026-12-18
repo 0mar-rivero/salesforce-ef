@@ -44,11 +44,13 @@ public static class SalesforceClientGroups
 
     /// <summary>
     /// <c>OrderBy</c>, <c>ThenBy</c> (or descending) of the groups by <paramref name="key"/>: text as Salesforce orders it
-    /// (<see cref="SalesforceCollation"/>), the same on every machine (not by the current culture).
+    /// (<see cref="SalesforceCollation"/>), the same on every machine (not by the current culture); a string picklist whose
+    /// values the model lists in <paramref name="picklist"/>'s order (<see cref="Storage.Internal.SalesforcePicklistOrder"/>),
+    /// as Salesforce sorts it.
     /// </summary>
-    public static Expression Ordering(string method, Expression source, LambdaExpression key)
+    public static Expression Ordering(string method, Expression source, LambdaExpression key, IComparer<string?>? picklist = null)
         => key.ReturnType == typeof(string)
-            ? Call(method, source, key, Expression.Constant(SalesforceCollation.Comparer, typeof(IComparer<string>)))
+            ? Call(method, source, key, Expression.Constant(picklist ?? SalesforceCollation.Comparer, typeof(IComparer<string>)))
             : Call(method, source, key);
 
     /// <summary>
