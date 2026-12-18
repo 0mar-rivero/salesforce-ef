@@ -2,7 +2,7 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
-## Unreleased
+## 0.1.0-preview.8
 
 - After a top-level `DefaultIfEmpty()`, a `Where` translates (`.DefaultIfEmpty().Where(c => c.Title == null)`): the rows are filtered in SOQL, and the default row, a null entity, is filtered as relational providers filter their `LEFT JOIN`'s row of nulls, as a record whose fields are all null with the provider's null rules (`c.Title == null` and `!(c.Amount > 5)` hold, `c.Title != null` and `StartsWith` don't). As in LINQ, it's returned only when the query has no rows at all: when none match and the condition holds for it, a second query (`SELECT Id ... LIMIT 1`) reads whether there were any. Text and picklist ranges, functions of fields, `INCLUDES`, subqueries, navigations and conditions of the row that are always true or false (`c is Contact`) there are refused. It failed translation.
 - After a top-level `DefaultIfEmpty()`, `Sum`/`Average`/`Min`/`Max` of what SOQL can't aggregate (a computed value, `Select(o => o.Amount ?? 0).DefaultIfEmpty().Max()`; a page, `Take(5).DefaultIfEmpty().Max(o => o.Amount)`; distinct values; a value that doesn't depend on the row; the rows after a `Where`) are computed on the client over the values read, with the default row's. They failed translation.
