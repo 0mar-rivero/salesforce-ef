@@ -241,8 +241,141 @@ public class SalesforceClientOperationTests
         Assert.Equal("SELECT Id FROM Account WHERE (Name = 'None')", Queries()[^1]);
         Assert.Equal(["Foo", "Foo"], context.Accounts.Where(a => a.Industry == "Tech").DefaultIfEmpty().Select(a => "Foo").ToList());
 
-        Assert.Throws<InvalidOperationException>(() => context.Accounts.DefaultIfEmpty().Where(a => a!.Name == "x").ToList());
         Assert.Throws<InvalidOperationException>(() => context.Accounts.DefaultIfEmpty(new Account()).ToList());
+    }
+
+    [Fact]
+    public async Task A_Where_after_DefaultIfEmpty_filters_the_rows_in_SOQL_and_the_default_row_as_a_row_of_nulls()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // Rows: filtered in SOQL; none match, but there are rows before the condition: no default row (as in LINQ).
+        Assert.Equal(["Acme", "Beta"], (await context.Accounts.DefaultIfEmpty().Where(a => a!.Industry == "Tech").ToListAsync()).Select(a => a!.Name).Order());
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE (Industry = 'Tech')", Queries()[^1]);
+        Assert.Empty(context.Accounts.Where(a => a.Industry == "Tech").DefaultIfEmpty().Where(a => a!.Name == null).ToList());
+        Assert.Equal("SELECT Id FROM Account WHERE (Industry = 'Tech') LIMIT 1", Queries()[^1]);
+        Assert.Empty(await context.Accounts.Where(a => a.Industry == "Tech").DefaultIfEmpty().Where(a => a!.Name == null).ToListAsync());
+
+        // No rows: the default row, when the condition holds for a row of nulls (as relational providers filter their row of nulls).
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => a!.Industry == null).ToList());
+        Assert.Equal([null], await context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => a!.Industry != "Tech").ToListAsync());
+        Assert.Equal(
+            ["SELECT Id, Industry, Name FROM Account WHERE ((Name = 'None') AND (Industry != 'Tech'))", "SELECT Id FROM Account WHERE (Name = 'None') LIMIT 1"],
+            Queries().TakeLast(2));
+        Assert.Empty(context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => a!.Industry != null).ToList());
+        Assert.Empty(context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => a!.Name.StartsWith("A")).ToList());
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => !a!.Name.StartsWith("A")).ToList());
+        // A range of a null number doesn't hold, and its negation does, as in LINQ (sent as (Amount <= 5) OR (Amount = null));
+        // with a variable, decided when the query runs.
+        Assert.Empty(context.Opportunities.Where(o => o.Name == "None").DefaultIfEmpty().Where(o => o!.Amount > 5).ToList());
+        Assert.Equal([null], context.Opportunities.Where(o => o.Name == "None").DefaultIfEmpty().Where(o => !(o!.Amount > 5)).ToList());
+        string? industry = null;
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => a!.Industry == industry).ToList());
+        industry = "Tech";
+        Assert.Empty(context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => a!.Industry == industry).ToList());
+        // Several Wheres combine; a navigation (a join of the default row) is refused.
+        Assert.Equal([null], context.Contacts.Where(c => c.LastName == "None").DefaultIfEmpty().Where(c => c!.AccountId == null).Where(c => c!.LastName == null).ToList());
+        Assert.Throws<InvalidOperationException>(() => context.Contacts.DefaultIfEmpty().Where(c => c!.Account!.Name == null).ToList());
+
+        // A Select can follow it.
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => a!.Industry == null).Select(a => a!.Name).ToList());
+        Assert.Equal(["Delta"], context.Accounts.DefaultIfEmpty().Where(a => a!.Industry == null).Select(a => a!.Name).ToList());
+
+        // Text ranges: refused (null sorts first in Salesforce's text order, which the provider doesn't evaluate).
+        Assert.Contains("all null", Assert.Throws<InvalidOperationException>(
+            () => context.Accounts.DefaultIfEmpty().Where(a => string.Compare(a!.Name, "M") > 0).ToList()).Message);
+        // After a Select or a page: refused.
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Name).DefaultIfEmpty().Where(n => n != null).ToList());
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.Take(2).DefaultIfEmpty().Where(a => a!.Name != null).ToList());
+    }
+
+    [Fact]
+    public async Task Groups_ordered_by_a_sum_are_ordered_on_the_client_as_LINQ_orders_them_unless_paged()
+    {
+        await using (var seed = CreateContext())
+        {
+            seed.Opportunities.AddRange(
+                new Opportunity { Name = "neg", Amount = -5 },
+                new Opportunity { Name = "nulls" },
+                new Opportunity { Name = "nulls" },
+                new Opportunity { Name = "zero", Amount = 2 },
+                new Opportunity { Name = "zero", Amount = -2 },
+                new Opportunity { Name = "pos", Amount = 3 },
+                new Opportunity { Name = "a-nulls" },
+                new Opportunity { Name = "z-zero", Amount = 0 });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var context = CreateContext();
+        var rows = await context.Opportunities.AsNoTracking().ToListAsync();
+        var groups = rows.GroupBy(o => o.Name);
+
+        // The groups whose amounts are all null (a null SUM in Salesforce) are 0, between the negative and positive sums, and
+        // ordered by a following ThenBy among the sums of 0.
+        Assert.Equal(
+            groups.OrderBy(g => g.Sum(o => o.Amount)).ThenBy(g => g.Key).Select(g => g.Key),
+            await context.Opportunities.GroupBy(o => o.Name).OrderBy(g => g.Sum(o => o.Amount)).ThenBy(g => g.Key).Select(g => g.Key).ToListAsync());
+        Assert.Equal("SELECT Name g0, SUM(Amount) a1 FROM Opportunity GROUP BY Name ORDER BY Name ASC", Queries()[^1]);
+        Assert.Equal(
+            groups.OrderByDescending(g => g.Sum(o => o.Amount)).ThenByDescending(g => g.Key).Select(g => new { g.Key, Sum = g.Sum(o => o.Amount) }),
+            context.Opportunities.GroupBy(o => o.Name).Select(g => new { g.Key, Sum = g.Sum(o => o.Amount) })
+                .OrderByDescending(g => g.Sum).ThenByDescending(g => g.Key).ToList());
+        Assert.Equal("SELECT Name g0, SUM(Amount) a1 FROM Opportunity GROUP BY Name ORDER BY Name DESC NULLS LAST", Queries()[^1]);
+        // Two sums.
+        Assert.Equal(
+            groups.OrderBy(g => g.Sum(o => o.Amount)).ThenByDescending(g => g.Sum(o => o.Probability)).ThenBy(g => g.Key).Select(g => g.Key),
+            context.Opportunities.GroupBy(o => o.Name).OrderBy(g => g.Sum(o => o.Amount)).ThenByDescending(g => g.Sum(o => o.Probability)).ThenBy(g => g.Key)
+                .Select(g => g.Key).ToList());
+
+        // Paged, or after another ordering: SOQL's ordering, as written (a page of groups is taken by Salesforce), so the
+        // groups of nulls are first.
+        Assert.Equal(["a-nulls", "nulls"],
+            context.Opportunities.GroupBy(o => o.Name).OrderBy(g => g.Sum(o => o.Amount)).ThenBy(g => g.Key).Select(g => g.Key).Take(2).ToList());
+        Assert.EndsWith("GROUP BY Name ORDER BY SUM(Amount) ASC, Name ASC LIMIT ?", Queries()[^1]);
+        context.Opportunities.GroupBy(o => o.Name).OrderBy(g => g.Key).ThenBy(g => g.Sum(o => o.Amount)).Select(g => g.Key).ToList();
+        Assert.EndsWith("GROUP BY Name ORDER BY Name ASC, SUM(Amount) ASC", Queries()[^1]);
+    }
+
+    [Fact]
+    public async Task An_aggregate_after_DefaultIfEmpty_that_SOQL_can_t_compute_is_computed_on_the_client()
+    {
+        Seed();
+        await using (var seed = CreateContext())
+        {
+            seed.Opportunities.AddRange(
+                new Opportunity { Name = "A", Probability = 10, Amount = 1.5m },
+                new Opportunity { Name = "B", Probability = 50, Amount = -2.5m },
+                new Opportunity { Name = "C", Probability = 20 });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var context = CreateContext();
+
+        // Of a computed value: the values read, or the default row's.
+        Assert.Equal(1.5m, context.Opportunities.Select(o => o.Amount ?? 0).DefaultIfEmpty().Max());
+        Assert.Equal("SELECT Amount FROM Opportunity", Queries()[^1]);
+        Assert.Equal(0m, await context.Opportunities.Where(o => o.Name == "None").Select(o => o.Amount ?? 0).DefaultIfEmpty().MinAsync());
+        Assert.Equal(-1m, context.Opportunities.DefaultIfEmpty().Sum(o => o!.Amount ?? 0));
+        Assert.Equal(0m, context.Opportunities.Where(o => o.Name == "None").DefaultIfEmpty().Max(o => o!.Amount ?? 0));
+        Assert.Equal(5, context.Opportunities.DefaultIfEmpty().Select(o => 5).Max());
+
+        // After Skip/Take: the page's values.
+        Assert.Equal(1.5m, context.Opportunities.OrderBy(o => o.Name).Take(2).DefaultIfEmpty().Max(o => o!.Amount));
+        Assert.Equal("SELECT Amount FROM Opportunity ORDER BY Name ASC LIMIT ?", Queries()[^1]);
+        Assert.Equal(-2.5m, context.Opportunities.OrderBy(o => o.Name).Take(2).Select(o => o.Amount).DefaultIfEmpty().Min());
+        Assert.Null(context.Opportunities.OrderBy(o => o.Name).Skip(5).Select(o => o.Amount).DefaultIfEmpty().Max());
+        Assert.Equal(0, context.Opportunities.OrderBy(o => o.Name).Skip(5).Select(o => (int)o.Probability!).DefaultIfEmpty().Max());
+
+        // Of distinct values.
+        Assert.Equal(80, context.Opportunities.Select(o => (int)o.Probability!).Distinct().DefaultIfEmpty().Sum());
+
+        // After a Where: the rows matching it, or the default row's value.
+        Assert.Equal(1.5m, context.Opportunities.DefaultIfEmpty().Where(o => o!.Amount > 0).Max(o => o!.Amount));
+        Assert.Equal(0, context.Opportunities.Where(o => o.Name == "None").DefaultIfEmpty().Where(o => o!.Amount == null).Max(o => o!.Probability ?? 0));
+        // None match, but there are rows: LINQ's Max of no values (null for a nullable type, a failure otherwise).
+        Assert.Null(context.Opportunities.DefaultIfEmpty().Where(o => o!.Amount > 100).Max(o => o!.Amount));
+        Assert.Throws<InvalidOperationException>(() => context.Opportunities.DefaultIfEmpty().Where(o => o!.Amount > 100).Max(o => (int)o!.Probability!));
     }
 
     [Fact]
@@ -290,10 +423,6 @@ public class SalesforceClientOperationTests
         Assert.Contains("whose default is null", Assert.Throws<InvalidOperationException>(
             () => context.Opportunities.Where(o => o.Name == "None").Select(o => new { o.Name, One = 1 }).DefaultIfEmpty().Select(a => a!.One).ToList()).Message);
 
-        // After a value that doesn't depend on the row, or a page: refused.
-        Assert.Contains("aggregate after DefaultIfEmpty()",
-            Assert.Throws<InvalidOperationException>(() => context.Opportunities.DefaultIfEmpty().Select(o => 5).Max()).Message);
-        Assert.Throws<InvalidOperationException>(() => context.Opportunities.Take(1).Select(o => o.Amount).DefaultIfEmpty().Max());
         // A child relationship: none for the default row (its count 0).
         Assert.Equal([0], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Select(a => a!.Contacts.Count).ToList());
         Assert.Equal([2], context.Accounts.Where(a => a.Name == "Acme").DefaultIfEmpty().Select(a => a!.Contacts.Count).ToList());

@@ -670,7 +670,7 @@ public class SoqlTranslator(
         };
 
     /// <summary>Types whose range comparisons Salesforce evaluates as unknown for a null: numbers, dates, date/times, times.</summary>
-    private static bool HasUnknownRanges(SoqlField field)
+    internal static bool HasUnknownRanges(SoqlField field)
         => Unwrap(field.ProviderClrType) is var type
            && (type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte) || type == typeof(sbyte)
                || type == typeof(uint) || type == typeof(ulong) || type == typeof(ushort)

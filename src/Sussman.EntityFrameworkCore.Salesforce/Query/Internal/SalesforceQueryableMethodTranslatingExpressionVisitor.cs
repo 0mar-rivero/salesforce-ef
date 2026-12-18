@@ -222,6 +222,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return deferred;
         }
 
+        if (source.QueryExpression is SoqlExpression { ClientOperation.Kind: SoqlClientOperationKind.DefaultIfEmpty })
+        {
+            return FilterDefaultIfEmpty(source, predicate);
+        }
+
         // FromSoql: combined with the SOQL's own WHERE.
         if (source.QueryExpression is SoqlExpression { IsRaw: true })
         {
@@ -292,6 +297,59 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             _ when soql.GroupBy.Count > 0 => source.UpdateQueryExpression(soql.WithHaving(translated)),
             _ => source.UpdateQueryExpression(soql.WithPredicate(translated))
         };
+    }
+
+    /// <summary>
+    /// A <c>Where</c> after a top-level <c>DefaultIfEmpty()</c> (<c>.DefaultIfEmpty().Where(c =&gt; c.Title != null)</c>):
+    /// the rows filtered in SOQL, or, when the query has no rows, the default row (a null entity) when the condition
+    /// holds for it. As on EF Core's relational providers, which filter the row of nulls their <c>LEFT JOIN</c> makes,
+    /// the condition is tested as on a record whose fields are all null (<see cref="SoqlClientFilter.HoldsForNulls"/>:
+    /// <c>c.Title == null</c> holds, <c>c.Title != null</c> doesn't), where LINQ to Objects would read a member of null.
+    /// Whether the query has rows is read only when none match and the condition holds for the default row: a second
+    /// query, of the rows before the condition (<c>SELECT Id ... LIMIT 1</c>).
+    /// </summary>
+    private ShapedQueryExpression? FilterDefaultIfEmpty(ShapedQueryExpression source, LambdaExpression predicate)
+    {
+        var soql = (SoqlExpression)source.QueryExpression;
+        var defaultIfEmpty = soql.ClientOperation!;
+        if (_isSubquery || source.ShaperExpression is not StructuralTypeShaperExpression || defaultIfEmpty is not { DefaultRow: DefaultExpression, RowsResult: null }
+            || soql.HasLimitOrOffset || soql.IsAggregate || soql.EntityType.FindPrimaryKey() is not { Properties: [var key] })
+        {
+            AddTranslationErrorDetails(
+                "After DefaultIfEmpty(), a Where can filter the rows of a query (without Skip/Take, GroupBy or Distinct) and its default row, the "
+                + "null entity, before a Select: filter before DefaultIfEmpty(), or call AsEnumerable() first.");
+            return null;
+        }
+
+        // The condition alone, then combined with the query's own.
+        var unfiltered = soql.WithClientOperation(null);
+        if (TranslateWhere(source.UpdateQueryExpression(unfiltered.ReplacePredicate(null)), predicate) is not { QueryExpression: SoqlExpression filtered })
+        {
+            return null;
+        }
+
+        if (filtered.Predicate is not { } condition)
+        {
+            return source;
+        }
+
+        if (SoqlClientFilter.NullsBlocker(condition) != null)
+        {
+            AddTranslationErrorDetails(
+                "After DefaultIfEmpty(), a Where is tested on the default row as on a record whose fields are all null, as relational providers "
+                + "test their row of nulls, which the provider does for null checks, ==, !=, Contains of a list, StartsWith/EndsWith/Contains and "
+                + "ranges of numbers, dates and date/times, not text or picklist ranges, functions of fields, multi-select picklists or "
+                + "subqueries: filter before DefaultIfEmpty(), or call AsEnumerable() first.");
+            return null;
+        }
+
+        var combined = defaultIfEmpty.Condition is { } previous ? new SoqlBinary("AND", previous, condition) : condition;
+        // The rows before the first condition: whether there are any.
+        var exists = defaultIfEmpty.ExistsQuery
+                     ?? unfiltered.WithProjection([SoqlExpression.CreateField(key)], []).WithOrderings([]).WithLimit(Expression.Constant(1)).WithoutBulkApi();
+        return source.UpdateQueryExpression(
+            filtered.ReplacePredicate(unfiltered.Predicate is { } own ? new SoqlBinary("AND", own, condition) : condition)
+                .WithClientOperation(defaultIfEmpty with { Condition = combined, ExistsQuery = exists }));
     }
 
     protected override ShapedQueryExpression? TranslateOrderBy(ShapedQueryExpression source, LambdaExpression keySelector, bool ascending)
@@ -2043,18 +2101,23 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     {
         if (source.QueryExpression is SoqlExpression { ClientOperation: { Kind: SoqlClientOperationKind.DefaultIfEmpty } defaultIfEmpty } withDefault)
         {
-            // The default row is null, a value type's default or a row of nulls (after a Select of its fields), whose value is
-            // the aggregate's of no rows, or that default (Max of no int values is 0 when there's a default row).
-            if (_isSubquery || defaultIfEmpty.DefaultRow is not (null or DefaultExpression) || withDefault.HasLimitOrOffset || withDefault.IsAggregate)
+            if (_isSubquery || defaultIfEmpty.RowsResult != null)
             {
-                AddTranslationErrorDetails(
-                    "An aggregate after DefaultIfEmpty() is SOQL's aggregate of the rows (or the default row's value when there are none), "
-                    + "not after Skip/Take, GroupBy or Distinct, nor of a value selected after DefaultIfEmpty() that doesn't depend on the row. "
-                    + "Aggregate before DefaultIfEmpty(), or call AsEnumerable() first.");
                 return null;
             }
 
-            return TranslateAggregate(source.UpdateQueryExpression(withDefault.WithClientOperation(null)), selector, resultType, function, defaultOnEmpty: true);
+            // The default row is null, a value type's default or a row of nulls (after a Select of its fields), whose value is
+            // the aggregate's of no rows, or that default (Max of no int values is 0 when there's a default row): SOQL's
+            // aggregate when it can compute it.
+            if (defaultIfEmpty is { DefaultRow: null or DefaultExpression, Condition: null } && !withDefault.HasLimitOrOffset && !withDefault.IsAggregate
+                && TranslateAggregate(source.UpdateQueryExpression(withDefault.WithClientOperation(null)), selector, resultType, function, defaultOnEmpty: true) is { } aggregated)
+            {
+                return aggregated;
+            }
+
+            // Otherwise (a computed value, a page, distinct values, a filter after DefaultIfEmpty()) on the client, over the
+            // values read and the default row's.
+            return TranslateClientAggregate(source, selector, resultType, function);
         }
 
         if (!_isSubquery && TryGetComposable(source, out var soql) && (soql.HasLimitOrOffset || soql.IsAggregate))
@@ -2078,10 +2141,15 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         }
 
         var name = EnumerableAggregate(function);
-        if (source is not { QueryExpression: SoqlExpression { ClientOperation: null } soql, ShaperExpression: var values }
+        if (source is not
+            {
+                QueryExpression: SoqlExpression { ClientOperation: null or { Kind: SoqlClientOperationKind.DefaultIfEmpty, RowsResult: null } } soql,
+                ShaperExpression: var values
+            }
             || values is StructuralTypeShaperExpression or SoqlGroupingExpression)
         {
-            AddTranslationErrorDetails($"{name} of a page or of a GROUP BY's values is computed on the client, of a value of each row: pass a selector ({name}(o => o.Amount)).");
+            AddTranslationErrorDetails(
+                $"{name} of a page, of a GROUP BY's values or after DefaultIfEmpty() is computed on the client, of a value of each row: pass a selector ({name}(o => o.Amount)).");
             return null;
         }
 
@@ -2089,13 +2157,14 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (SalesforceClientGroups.Aggregate(name, rows, null, resultType) is not { } result)
         {
             AddTranslationErrorDetails(
-                $"{name} of a page or of a GROUP BY's values is computed on the client, which can't compute it of {SalesforceClientGroups.DisplayName(values.Type)}: "
-                + "aggregate a number, date or text.");
+                $"{name} of a page, of a GROUP BY's values or after DefaultIfEmpty() is computed on the client, which can't compute it of "
+                + $"{SalesforceClientGroups.DisplayName(values.Type)}: aggregate a number, date or text.");
             return null;
         }
 
-        return source.UpdateQueryExpression(soql.WithClientOperation(
-                new SoqlClientOperation(SoqlClientOperationKind.Aggregate) { RowsResult = Expression.Lambda(result, rows) }))
+        // After DefaultIfEmpty(), of the rows or the default row.
+        var operation = soql.ClientOperation ?? new SoqlClientOperation(SoqlClientOperationKind.Aggregate);
+        return source.UpdateQueryExpression(soql.WithClientOperation(operation with { RowsResult = Expression.Lambda(result, rows) }))
             .UpdateResultCardinality(ResultCardinality.Single);
     }
 

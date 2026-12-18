@@ -121,6 +121,14 @@ public class LiveGroupSumTests(ITestOutputHelper output)
             Assert.Equal(positive.GroupBy(o => o.Name).OrderByDescending(g => g.Sum(o => o.Amount)).Select(g => g.Key),
                 await query.OrderByDescending(g => g.Sum(o => o.Amount)).Select(g => g.Key).ToListAsync());
 
+            // With negative sums and a sum of 0, ordered by the sums on the client (not paged): the group of nulls is at 0, and
+            // ordered by the following ThenBy among the sums of 0.
+            var all = context.Opportunities.Where(o => o.Name.StartsWith(prefix)).GroupBy(o => o.Name);
+            Assert.Equal(rows.GroupBy(o => o.Name).OrderBy(g => g.Sum(o => o.Amount)).ThenBy(g => g.Key, StringComparer.Ordinal).Select(g => g.Key),
+                await all.OrderBy(g => g.Sum(o => o.Amount)).ThenBy(g => g.Key).Select(g => g.Key).ToListAsync());
+            Assert.Equal(rows.GroupBy(o => o.Name).OrderByDescending(g => g.Sum(o => o.Amount)).ThenByDescending(g => g.Key, StringComparer.Ordinal).Select(g => g.Key),
+                await all.OrderByDescending(g => g.Sum(o => o.Amount)).ThenByDescending(g => g.Key).Select(g => g.Key).ToListAsync());
+
             var sums = await context.Opportunities.Where(o => o.Name.StartsWith(prefix)).GroupBy(o => o.Name)
                 .Select(g => new { g.Key, Total = g.Sum(o => o.Amount) }).ToListAsync();
             Assert.Equal(0, sums.Single(s => s.Key == prefix + "nulls").Total);

@@ -234,13 +234,14 @@ public sealed class SalesforceGroupRow<TKey, TElement>(object?[] keyValues, TKey
 
 /// <summary>
 /// What's computed from a query's rows on the client (<c>Take(10).Sum(o =&gt; o.Amount)</c>), with LINQ to Objects (see
-/// <see cref="SoqlClientOperationKind.Aggregate"/>).
+/// <see cref="SoqlClientOperationKind.Aggregate"/>), also after <c>DefaultIfEmpty()</c> (of the rows or the default row).
 /// </summary>
-public sealed class SalesforceClientRowsEnumerable<TRow, TResult>(
+public sealed class SalesforceClientRowsEnumerable<TRows, TRow, TResult>(
     SalesforceQueryContext queryContext,
-    SalesforceQueryingEnumerable<TRow> rows,
+    TRows rows,
     Func<QueryContext, IEnumerable<TRow>, IEnumerable<TResult>> compute)
     : IEnumerable<TResult>, IAsyncEnumerable<TResult>, IQueryingEnumerable
+    where TRows : IEnumerable<TRow>, IAsyncEnumerable<TRow>, IQueryingEnumerable
 {
     public IEnumerator<TResult> GetEnumerator() => compute(queryContext, rows.ToList()).GetEnumerator();
 
@@ -265,10 +266,18 @@ public sealed class SalesforceClientRowsEnumerable<TRow, TResult>(
 
 /// <summary>
 /// <c>DefaultIfEmpty()</c>: the rows, or one default row when there are none: <paramref name="defaultRow"/> over
-/// <paramref name="defaultValues"/> (no values, or nulls for a projection of the row's fields).
+/// <paramref name="defaultValues"/> (no values, or nulls for a projection of the row's fields). After a <c>Where</c>
+/// (<paramref name="condition"/>, which filtered the rows in SOQL), the default row when the condition holds for a record
+/// of nulls (<see cref="SoqlClientFilter.HoldsForNulls"/>) and the query has no rows before it (<paramref name="exists"/>
+/// reads none).
 /// </summary>
 public sealed class SalesforceDefaultIfEmptyEnumerable<T>(
-    SalesforceQueryContext queryContext, SalesforceQueryingEnumerable<T> rows, Func<QueryContext, ValueBuffer, T> defaultRow, ValueBuffer defaultValues)
+    SalesforceQueryContext queryContext,
+    SalesforceQueryingEnumerable<T> rows,
+    Func<QueryContext, ValueBuffer, T> defaultRow,
+    ValueBuffer defaultValues,
+    SoqlNode? condition,
+    SalesforceQueryingEnumerable<bool>? exists)
     : IEnumerable<T>, IAsyncEnumerable<T>, IQueryingEnumerable
 {
     public IEnumerator<T> GetEnumerator()
@@ -280,9 +289,13 @@ public sealed class SalesforceDefaultIfEmptyEnumerable<T>(
             yield return row;
         }
 
-        if (!any)
+        if (!any && HoldsForDefault())
         {
-            yield return defaultRow(queryContext, defaultValues);
+            using var enumerator = exists?.GetEnumerator();
+            if (enumerator == null || !enumerator.MoveNext())
+            {
+                yield return defaultRow(queryContext, defaultValues);
+            }
         }
     }
 
@@ -297,11 +310,75 @@ public sealed class SalesforceDefaultIfEmptyEnumerable<T>(
             yield return row;
         }
 
-        if (!any)
+        if (!any && HoldsForDefault())
         {
-            yield return defaultRow(queryContext, defaultValues);
+            var hasRows = false;
+            if (exists != null)
+            {
+                await using var enumerator = exists.GetAsyncEnumerator(cancellationToken);
+                hasRows = await enumerator.MoveNextAsync().ConfigureAwait(false);
+            }
+
+            if (!hasRows)
+            {
+                yield return defaultRow(queryContext, defaultValues);
+            }
+        }
+    }
+
+    /// <summary>The query, and after a <c>Where</c>, the query of whether there are rows before it.</summary>
+    public string ToQueryString()
+        => exists == null ? rows.ToQueryString() : rows.ToQueryString() + Environment.NewLine + exists.ToQueryString();
+
+    private bool HoldsForDefault() => condition == null || SoqlClientFilter.HoldsForNulls(condition, queryContext.Parameters);
+}
+
+/// <summary>A row of groups ordered on the client by their sums (see <see cref="SalesforceClientSortedEnumerable{T}"/>): the sums and the row.</summary>
+public sealed class SalesforceSortedRow<T>(object?[] keys, T value)
+{
+    public object?[] Keys { get; } = keys;
+    public T Value { get; } = value;
+}
+
+/// <summary>
+/// Groups ordered by a <c>Sum</c>, not paged: the rows, read in the following orderings, sorted here by the sums as LINQ
+/// reads them (a group whose values are all null is 0, where Salesforce's <c>SUM</c> is null), stably as LINQ sorts.
+/// </summary>
+public sealed class SalesforceClientSortedEnumerable<T>(SalesforceQueryingEnumerable<SalesforceSortedRow<T>> rows, bool[] ascending)
+    : IEnumerable<T>, IAsyncEnumerable<T>, IQueryingEnumerable
+{
+    public IEnumerator<T> GetEnumerator() => Sort(rows.ToList()).GetEnumerator();
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public async IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+    {
+        var read = new List<SalesforceSortedRow<T>>();
+        await foreach (var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            read.Add(row);
+        }
+
+        foreach (var value in Sort(read))
+        {
+            yield return value;
         }
     }
 
     public string ToQueryString() => rows.ToQueryString();
+
+    private List<T> Sort(List<SalesforceSortedRow<T>> read)
+        => read.OrderBy(r => r.Keys, Comparer<object?[]>.Create((x, y) =>
+        {
+            for (var i = 0; i < ascending.Length; i++)
+            {
+                var comparison = Comparer.Default.Compare(x[i], y[i]);
+                if (comparison != 0)
+                {
+                    return ascending[i] ? comparison : -comparison;
+                }
+            }
+
+            return 0;
+        })).Select(r => r.Value).ToList();
 }

@@ -328,8 +328,11 @@ public class SalesforceNullRangeNegationTests
         await using var context = CreateContext(evaluator);
         var ascending = context.Contacts.GroupBy(c => c.AccountId).Select(g => new { g.Key, Sum = g.Sum(c => c.Rank) }).OrderBy(g => g.Sum).ThenBy(g => g.Key);
         var descending = context.Contacts.GroupBy(c => c.AccountId).OrderByDescending(g => g.Sum(c => c.Rank)).ThenBy(g => g.Key).Select(g => g.Key);
-        Assert.Contains("ORDER BY SUM(Rank__c) ASC, AccountId ASC", ascending.ToQueryString());
-        Assert.Contains("ORDER BY SUM(Rank__c) DESC NULLS LAST, AccountId ASC", descending.ToQueryString());
+        // Not paged: ordered by the sums on the client (a null SUM as 0), over the rows read in the following orderings.
+        Assert.EndsWith("GROUP BY AccountId ORDER BY AccountId ASC", ascending.ToQueryString());
+        Assert.Equal("SELECT AccountId g0, SUM(Rank__c) a1 FROM Contact GROUP BY AccountId ORDER BY AccountId ASC", descending.ToQueryString());
+        // Paged: sent as written.
+        Assert.Contains("ORDER BY SUM(Rank__c) DESC NULLS LAST, AccountId ASC LIMIT", descending.Take(2).ToQueryString());
 
         var groups = ContactRows.GroupBy(c => c.AccountId);
         Assert.Equal(groups.OrderBy(g => g.Sum(c => c.Rank)).ThenBy(g => g.Key).Select(g => g.Key), (await ascending.ToListAsync()).Select(g => g.Key));
