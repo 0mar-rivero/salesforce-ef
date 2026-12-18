@@ -2,7 +2,7 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
-## Unreleased
+## 0.1.0-preview.9
 
 - `.Value` of a nullable property translates as the property itself, wherever the cast `(T)x` did: conditions (`Where(o => o.Amount.Value == 1m)`, `new[] { Stage.Prospecting }.Contains(o.Stage.Value)`, `c.Birthdate.Value.Year > 1990`), orderings, projections, `GroupBy` keys, aggregates and `HAVING` (`g.Sum(o => o.Amount.Value)`), child subqueries, parents' fields and `ExecuteUpdate` values, for numbers, enums (also through a value converter), dates, date/times and checkboxes. It failed translation. As on EF Core's relational providers, a condition on a null's `.Value` is evaluated as on the nullable field (`!(o.Amount.Value > 5)` is `(Amount <= 5) OR (Amount = null)`), where LINQ to objects throws; projected, it throws as in LINQ.
 - `x.HasValue` translates as `x != null`, and `x.GetValueOrDefault()`/`x.GetValueOrDefault(y)` as `x ?? default`/`x ?? y` (`Where(a => a.NumberOfEmployees.GetValueOrDefault() < 50)` is `(NumberOfEmployees < 50) OR (NumberOfEmployees = null)`); both failed translation.
