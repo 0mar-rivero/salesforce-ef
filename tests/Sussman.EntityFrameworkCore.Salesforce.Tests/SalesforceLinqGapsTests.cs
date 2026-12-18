@@ -214,8 +214,8 @@ public class SalesforceLinqGapsTests
             context.Contacts.Where(c => c.LastName == "Doe").Concat(context.Contacts.Where(c => c.LastName == "Roe")).ToList()).Message);
         Assert.Contains("SOQL has no UNION", Assert.Throws<InvalidOperationException>(() =>
             context.Contacts.Select(c => c.LastName).Union(context.Accounts.Select(a => a.Name)).ToList()).Message);
-        Assert.Contains("case-insensitively already", Assert.Throws<InvalidOperationException>(() =>
-            context.Accounts.Count(a => a.Name!.ToLower() == "acme")).Message);
+        Assert.Contains("Salesforce matches Ids with their case", Assert.Throws<InvalidOperationException>(() =>
+            context.Accounts.Count(a => a.Id.ToLower() == "001")).Message);
         Assert.Contains("Last needs an order", Assert.Throws<InvalidOperationException>(() => context.Contacts.Last()).Message);
         Assert.Contains("Last after Skip or Take", Assert.Throws<InvalidOperationException>(() => context.Contacts.OrderBy(c => c.LastName).Take(2).Last()).Message);
     }
@@ -237,11 +237,13 @@ public class SalesforceLinqGapsTests
         Assert.Contains("ElementAt after Skip or Take", Assert.Throws<InvalidOperationException>(() =>
             context.Contacts.OrderBy(c => c.LastName).Take(3).ElementAt(1)).Message);
 
-        // A conversion evaluated on the client in the projection is fine; only filters with it are refused.
+        // A conversion evaluated on the client in the projection is fine, and in a filter compared with a value (SOQL's
+        // LIKE, which ignores case), not with another field.
         Assert.Equal(["DOE", "ROE"], (await context.Contacts.Where(c => c.AccountId != null && c.LastName != "Zed").OrderBy(c => c.LastName)
             .Select(c => c.LastName!.ToUpper()).ToListAsync()));
-        Assert.Contains("case-insensitively already", Assert.Throws<InvalidOperationException>(() =>
-            context.Contacts.Where(c => c.LastName!.ToLower().StartsWith("d")).ToList()).Message);
+        Assert.Equal(["Doe"], await context.Contacts.Where(c => c.LastName!.ToLower().StartsWith("d")).Select(c => c.LastName).ToListAsync());
+        Assert.Contains("not with another field", Assert.Throws<InvalidOperationException>(() =>
+            context.Contacts.Where(c => c.LastName!.ToLower() == c.Account!.Name!.ToLower()).ToList()).Message);
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

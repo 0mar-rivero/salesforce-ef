@@ -60,6 +60,18 @@ public static partial class SalesforceClientText
     /// <summary>SOQL's <c>a = b</c> of text: null-safe.</summary>
     public static bool AreEqual(string? a, string? b) => SalesforceCaseMapping.AreEqual(a, b);
 
+    public static readonly MethodInfo IsLowercaseMethod = typeof(SalesforceClientText).GetMethod(nameof(IsLowercase))!;
+    public static readonly MethodInfo IsUppercaseMethod = typeof(SalesforceClientText).GetMethod(nameof(IsUppercase))!;
+
+    /// <summary>
+    /// Whether <paramref name="value"/> is as <c>ToLowerInvariant()</c> leaves it (a null too): what a lowered field
+    /// (<c>a.Email.ToLower() == value</c>) can equal or contain; with any other value no record matches.
+    /// </summary>
+    public static bool IsLowercase(string? value) => value == null || string.Equals(value, value.ToLowerInvariant(), StringComparison.Ordinal);
+
+    /// <summary>Whether <paramref name="value"/> is as <c>ToUpperInvariant()</c> leaves it (a null too).</summary>
+    public static bool IsUppercase(string? value) => value == null || string.Equals(value, value.ToUpperInvariant(), StringComparison.Ordinal);
+
     /// <summary>
     /// SOQL's <c>a = b</c> of Ids: an 18-character Id is its 15-character form followed by three characters encoding the
     /// case of its letters, and Salesforce matches either form (checked in an org: an 18-character Id matches its first 15

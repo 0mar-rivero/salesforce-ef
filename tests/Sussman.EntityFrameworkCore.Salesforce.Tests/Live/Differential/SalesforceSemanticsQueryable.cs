@@ -87,6 +87,14 @@ public static class SalesforceText
 
     public static bool Contains(string? text, string? value) => text != null && value != null && SalesforceCaseMapping.Contains(text, value);
 
+    // Of a case conversion (a.Name.ToLower() == "acme"): as LINQ to objects compares the converted text, ordinally (false
+    // for a null, as the provider's LIKE).
+    public static bool OrdinalStartsWith(string? text, string? value) => text != null && value != null && text.StartsWith(value, StringComparison.Ordinal);
+
+    public static bool OrdinalEndsWith(string? text, string? value) => text != null && value != null && text.EndsWith(value, StringComparison.Ordinal);
+
+    public static bool OrdinalContains(string? text, string? value) => text != null && value != null && text.Contains(value, StringComparison.Ordinal);
+
     /// <summary>
     /// SOQL's <c>LIKE</c>: <c>%</c> any text, <c>_</c> one character, <c>\</c> escapes; ignoring case as Salesforce does
     /// (both uppercased by <see cref="SalesforceCaseMapping.ToUpper"/>, <c>_</c> one character of the uppercased text);
@@ -122,6 +130,10 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
     private static readonly MethodInfo LikeMethod = typeof(DbFunctionsExtensions).GetMethod(nameof(DbFunctionsExtensions.Like), [typeof(DbFunctions), typeof(string), typeof(string)])!;
 
     private static MethodInfo Text(string name) => typeof(SalesforceText).GetMethod(name)!;
+
+    private static bool IsCaseConversion(Expression expression)
+        => expression is MethodCallExpression { Method.Name: "ToLower" or "ToUpper" or "ToLowerInvariant" or "ToUpperInvariant", Method.DeclaringType: var type }
+           && type == typeof(string);
 
     protected override Expression VisitConstant(ConstantExpression node)
     {
@@ -159,7 +171,9 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
         if (node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual && node.Left.Type == typeof(string) && node.Right.Type == typeof(string)
             && !IsNull(node.Left) && !IsNull(node.Right))
         {
-            Expression equal = Expression.Call(Text(nameof(SalesforceText.Equal)), Visit(node.Left), Visit(node.Right));
+            Expression equal = IsCaseConversion(node.Left) || IsCaseConversion(node.Right)
+                ? Expression.Equal(Visit(node.Left), Visit(node.Right))
+                : Expression.Call(Text(nameof(SalesforceText.Equal)), Visit(node.Left), Visit(node.Right));
             return node.NodeType == ExpressionType.Equal ? equal : Expression.Not(equal);
         }
 
@@ -212,6 +226,10 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
 
             switch (method.Name)
             {
+                // c.Email.ToLower().Contains("x"), without a comparison: as LINQ to objects, of the converted text.
+                case nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
+                    when instance != null && arguments.Count == 1 && arguments[0].Type == typeof(string) && IsCaseConversion(node.Object!):
+                    return Expression.Call(Text("Ordinal" + method.Name), instance, arguments[0]);
                 case nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
                     when instance != null && arguments.Count >= 1 && arguments[0].Type == typeof(string) && IgnoringCase(1):
                     return Expression.Call(Text(method.Name), instance, arguments[0]);

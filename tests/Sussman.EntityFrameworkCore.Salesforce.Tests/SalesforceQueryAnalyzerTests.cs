@@ -209,12 +209,16 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).ToList();", "SFEF102", "arithmetic")]
     [InlineData("context.Accounts.Count(a => a.Name!.Length > 3);", "SFEF102", "string length")]
     [InlineData("context.Accounts.Where(a => a.Name!.Trim() == \"x\").ToList();", "SFEF102", "string.Trim()")]
-    [InlineData("context.Accounts.Where(a => a.Name!.ToLower() == \"acme\").ToList();", "SFEF102", "case-insensitively already")]
+    [InlineData("context.Accounts.Where(a => a.Id.ToLower() == \"acme\").ToList();", "SFEF102", "Salesforce matches Ids with their case")]
+    [InlineData("context.Accounts.Where(a => a.OwnerId!.ToUpperInvariant().StartsWith(\"005\")).ToList();", "SFEF102", "ToUpperInvariant() of an Id")]
     [InlineData("context.Accounts.Where(a => Math.Abs(a.NumberOfEmployees) > 3).ToList();", "SFEF102", "math functions")]
     [InlineData("await context.Accounts.AnyAsync(a => (a.Site == null ? a.Name!.Trim() : a.Site) == \"x\");", "SFEF102", "string.Trim()")]
     [InlineData("context.Set<Account>().Where(a => a.Name == a.Site).ToList();", "SFEF102", "another field")]
     [InlineData("context.Accounts.Where(a => a.Name + \" \" + a.Site == \"x\").ToList();", "SFEF102", "concatenation")]
-    [InlineData("context.Accounts.Where(a => a.Name!.ToLower().Contains(\"acme\")).ToList();", "SFEF102", "without ToLower()")]
+    [InlineData("context.Accounts.Where(a => a.Name!.ToLower().CompareTo(\"m\") > 0).ToList();", "SFEF102", "can't be translated in a range")]
+    [InlineData("context.Accounts.Where(a => string.Compare(a.Name!.ToUpper(), \"M\") < 0).ToList();", "SFEF102", "ToUpper() of a field can't be translated in a range")]
+    [InlineData("context.Accounts.Where(a => a.Name!.Trim().ToLower() == \"x\").ToList();", "SFEF102", "string.Trim()")]
+    [InlineData("context.Accounts.Where(a => a.Name!.ToLower() == a.Site!.ToLower()).ToList();", "SFEF102", "not with another field")]
     [InlineData("context.Accounts.Where(a => a.Name!.Equals(a.Site)).ToList();", "SFEF102", "another field")]
     [InlineData("context.Accounts.Where(a => (a.Name ?? a.Site) == \"x\").ToList();", "SFEF102", "?? between fields")]
     [InlineData("context.Contacts.Where(c => c.Account!.IsPartner == (c.LastName == \"x\")).ToList();", "SFEF102", "another field")]
@@ -276,6 +280,10 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("var contacts = context.Contacts; context.Accounts.Where(a => contacts.Select(c => c.AccountId).Contains(a.Id)).ToList();")]
     [InlineData("var vips = context.Contacts.Where(c => c.LastName != null); await context.Accounts.CountAsync(a => vips.Select(c => c.AccountId).Contains(a.Id));")]
     [InlineData("context.Accounts.Count(a => a.Site != null);")]
+    // A case conversion of a field compared with a value: SOQL's = and LIKE, which ignore case.
+    [InlineData("context.Accounts.Where(a => a.Name!.ToLower() == \"acme\").ToList();")]
+    [InlineData("context.Accounts.Where(a => a.Name!.ToLower().Contains(ids[0].ToLower()) || \"X\" == a.Site!.ToUpperInvariant()).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.Name!.ToUpper().StartsWith(\"A\") && string.Equals(a.Site!.ToLower(), \"x\", StringComparison.OrdinalIgnoreCase)).ToList();")]
     [InlineData("context.Accounts.Take(5).ToList().Count();")]
     // A page's rows, counted (or tested) on the client.
     [InlineData("context.Accounts.Take(5).Count();")]
@@ -479,7 +487,7 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName).SkipWhile(c => c.LastName != \"x\").ToList()).ToList();", "SFEF101", "SkipWhile can't be translated")]
     [InlineData("context.Accounts.Select(a => a.Contacts.Where(c => c.LastName == c.Id).ToList()).ToList();", "SFEF102", "not with another field")]
     [InlineData("context.Accounts.Select(a => a.Contacts.Count(c => c.LastName!.Length > 2)).ToList();", "SFEF102", "string length")]
-    [InlineData("context.Accounts.Select(a => a.Contacts.FirstOrDefault(c => c.LastName!.ToLower() == \"x\")).ToList();", "SFEF102", "case-insensitively already")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.FirstOrDefault(c => c.AccountId!.ToLower() == \"x\")).ToList();", "SFEF102", "Salesforce matches Ids with their case")]
     [InlineData("context.Accounts.Where(a => a.Contacts.Any(c => c.LastName == c.Id)).ToList();", "SFEF102", "not with another field")]
     // In any lambda of the query's operators, and in a compiled query.
     [InlineData("context.Accounts.SelectMany(a => a.Contacts, (a, c) => a.Contacts.Count(x => x.LastName == x.Id)).ToList();", "SFEF102", "not with another field")]
@@ -635,7 +643,7 @@ public class SalesforceQueryAnalyzerTests
     // A query again after it: AsQueryable() over the client's objects (EnumerableQuery, which ToListAsync, Include, ... refuse).
     [InlineData("context.Accounts.Where(a => a.NumberOfEmployees * 2 > 10).AsQueryable().ToList();")]
     [InlineData("context.Accounts.Union(context.Accounts).AsQueryable().Where(a => a.NumberOfEmployees > 1).ToList();")]
-    // Messages that suggest a rewrite, not the client (without ToLower(), with || and == null).
+    // Messages that suggest a rewrite, not the client (comparing the Id itself, with || and == null).
     [InlineData("context.Accounts.Where(a => a.Id.ToLower() == \"acme\").ToList();")]
     [InlineData("context.Accounts.Where(a => (a.Name ?? a.Site) == \"x\").ToList();")]
     // Null fields: a.Site.Trim() throws on the client where SOQL reads null.
@@ -662,10 +670,10 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => a.Name == a.Site).ToList();", true)]
     [InlineData("context.Accounts.Where(a => a.Name!.Trim() == \"x\").ToList();", true)]
     [InlineData("context.Accounts.Union(context.Accounts).ToList();", true)]
-    [InlineData("context.Accounts.Where(a => a.Name!.ToLower() == \"acme\").ToList();", false)]
+    [InlineData("context.Accounts.Where(a => a.Id.ToLower() == \"acme\").ToList();", false)]
     [InlineData("context.Accounts.Where(a => (a.Name ?? a.Site) == \"x\").ToList();", false)]
     [InlineData("await context.Accounts.AnyAsync(a => a.Name == a.Site);", true)]
-    [InlineData("await context.Accounts.AnyAsync(a => a.Name!.ToLower() == \"acme\");", false)]
+    [InlineData("await context.Accounts.AnyAsync(a => a.Id.ToLower() == \"acme\");", false)]
     [InlineData("context.Accounts.Reverse().ToList();", false)]
     [InlineData("context.Accounts.Last();", false)]
     public async Task Only_messages_that_suggest_the_client_offer_client_evaluation(string query, bool offered)

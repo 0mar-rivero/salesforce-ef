@@ -101,7 +101,7 @@ public class SalesforceFilterTests
         Assert.Contains("string.Substring()", Error(a => a.Name!.Substring(0, 2) == "Ac"));
         Assert.Contains("no math functions", Error(a => Math.Abs(a.AnnualRevenue!.Value) > 1));
         Assert.Contains("case-sensitive string.Contains()", Error(a => a.Name!.Contains("cm", StringComparison.Ordinal)));
-        Assert.Contains("case-insensitively already", Error(a => a.Name!.ToLower() == "acme"));
+        Assert.Contains("can't be translated in a range", Error(a => string.Compare(a.Name!.ToLower(), "b") < 0));
         Assert.Contains("can't compute with fields", Error(a => 10 < a.AnnualRevenue * 2));
         var comparison = StringComparison.OrdinalIgnoreCase;
         Assert.Contains("must be written in the query", Error(a => a.Name!.StartsWith("ac", comparison)));

@@ -473,6 +473,18 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                     + "(context.Contacts.GroupBy(c => c.AccountId).Select(g => new { g.Key, Count = g.Count() }).OrderByDescending(x => x.Count)).");
             }
 
+            // OrderBy(a => a.Name.ToLower()): Salesforce orders text ignoring the case of ASCII letters already, but not of
+            // others, which it sorts by code point (checked in an org), so ordering by the field isn't ordering by it lowered.
+            if (SoqlTranslator.CaseConversion(key) is ({ } converted, _, var conversion) && translator.TranslateField(converted) is { } convertedField)
+            {
+                AddTranslationErrorDetails(
+                    $"SOQL can't order by {conversion}() of a field. Salesforce orders text ignoring the case of ASCII letters already "
+                    + $"('Acme' and 'ACME' tie): order by the field itself (ORDER BY {convertedField.Name}), which orders as {conversion}() "
+                    + "would for ASCII text, but not for other letters, which Salesforce sorts by code point with case ('É' before 'é', "
+                    + "both after 'z'); or order on the client after AsEnumerable().");
+                return null;
+            }
+
             translator.ReportUnmappedMembers(key);
             return null;
         }

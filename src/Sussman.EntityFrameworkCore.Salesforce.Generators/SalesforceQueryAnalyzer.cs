@@ -130,7 +130,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
     // String methods on a field the provider translates (prefixes, parts, comparisons).
     private static readonly HashSet<string> StringMethods = ["StartsWith", "EndsWith", "Contains", "Equals", "CompareTo", "ToString", "GetHashCode"];
 
-    // Case conversions, which SOQL doesn't need: it compares text case-insensitively (the provider refuses them).
+    // Case conversions: translated compared with a value (SOQL's = and LIKE ignore case), refused of Ids and in ranges.
     private static readonly HashSet<string> CaseConversions = ["ToUpper", "ToLower", "ToUpperInvariant", "ToLowerInvariant"];
 
     // Materializing groups (GroupBy without a Select of the key and aggregates).
@@ -1789,7 +1789,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                         }
 
                         var side = left ? comparison.LeftOperand : right ? comparison.RightOperand : null;
-                        if (side != null && Computed(Unwrap(side), parameter, Instead) is { } reason)
+                        var equality = kind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals;
+                        if (side != null && Computed(Unwrap(side), parameter, Instead, equality) is { } reason)
                         {
                             yield return (side.Syntax.GetLocation(), reason);
                         }
@@ -1798,11 +1799,11 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     }
 
                     // a.Name.Length is > 3
-                    case IIsPatternOperation pattern when Reads(pattern.Value, parameter) && Computed(Unwrap(pattern.Value), parameter, Instead) is { } reason:
+                    case IIsPatternOperation pattern when Reads(pattern.Value, parameter) && Computed(Unwrap(pattern.Value), parameter, Instead, equality: false) is { } reason:
                         yield return (pattern.Value.Syntax.GetLocation(), reason);
                         break;
 
-                    // a.Name.ToLower().Contains("x"), a.Name.Equals(a.Site), string.Equals(a.Name, a.Site)
+                    // a.Name.Trim().Contains("x"), a.Name.Equals(a.Site), string.Equals(a.Name, a.Site)
                     case IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, Name: var name } } call when StringMethods.Contains(name):
                     {
                         var operands = (call.Instance != null ? new[] { call.Instance } : []).Concat(call.Arguments.Select(a => a.Value))
@@ -1811,7 +1812,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                         {
                             yield return (call.Syntax.GetLocation(), TwoFields);
                         }
-                        else if (operands.FirstOrDefault(o => Reads(o, parameter)) is { } field && Computed(Unwrap(field), parameter, Instead) is { } reason)
+                        else if (operands.FirstOrDefault(o => Reads(o, parameter)) is { } field
+                                 && Computed(Unwrap(field), parameter, Instead, equality: name != "CompareTo") is { } reason)
                         {
                             yield return (field.Syntax.GetLocation(), reason);
                         }
@@ -1822,8 +1824,12 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        /// <summary>Why an operand that reads a field isn't a field SOQL can filter by, or null.</summary>
-        private static string? Computed(IOperation side, IParameterSymbol parameter, string instead) => side switch
+        /// <summary>
+        /// Why an operand that reads a field isn't a field SOQL can filter by, or null. <paramref name="equality"/>: it's
+        /// compared for equality (==, !=, Equals, StartsWith, EndsWith, Contains), where a case conversion of a field
+        /// (<c>a.Email.ToLower() == email.ToLower()</c>) translates.
+        /// </summary>
+        private static string? Computed(IOperation side, IParameterSymbol parameter, string instead, bool equality) => side switch
         {
             IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, Type.SpecialType: SpecialType.System_String }
                 => $"SOQL filters can't join fields' text (concatenation): {instead}",
@@ -1831,9 +1837,19 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 => $"SOQL filters can't compute with fields (arithmetic): {instead}",
             IPropertyReferenceOperation { Property.Name: "Length", Instance.Type.SpecialType: SpecialType.System_String }
                 => $"SOQL has no string length (LEN only exists in formulas): {instead}",
-            IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, IsStatic: false, Name: var conversion } }
+            IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, IsStatic: false, Name: var conversion }, Instance: { } converted }
                 when CaseConversions.Contains(conversion)
-                => $"SOQL compares text case-insensitively already: compare the field itself, without {conversion}()",
+                => IsIdProperty(Unwrap(converted))
+                    ? $"Salesforce matches Ids with their case, so {conversion}() of an Id can't be translated: compare the Id itself"
+                    : !equality
+                        ? $"SOQL compares text ranges in the order Salesforce sorts text, which ignores the case of ASCII letters already, so {conversion}() "
+                          + "of a field can't be translated in a range: compare the field itself"
+                        : Computed(Unwrap(converted), parameter, instead, equality),
+            // string.Compare(a.Name.ToLower(), "m") < 0: a range.
+            IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, IsStatic: true, Name: "Compare" } } compare
+                => compare.Arguments.Select(a => Unwrap(a.Value)).Where(a => a.Type?.SpecialType == SpecialType.System_String && Reads(a, parameter))
+                    .Select(a => a is IInvocationOperation { TargetMethod.Name: var name } && CaseConversions.Contains(name) ? Computed(a, parameter, instead, equality: false) : null)
+                    .FirstOrDefault(r => r != null),
             IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, IsStatic: false, Name: var name } }
                 when !StringMethods.Contains(name)
                 => $"SOQL can't apply string.{name}() to a field in a filter: {instead} (or, for prefixes and parts, use StartsWith, EndsWith or Contains)",
@@ -1841,7 +1857,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 => $"SOQL has no math functions in filters: {instead}",
             // A conditional translates as its branches under its condition (whose own comparisons are checked themselves).
             IConditionalOperation conditional
-                => Computed(Unwrap(conditional.WhenTrue), parameter, instead) ?? (conditional.WhenFalse is { } whenFalse ? Computed(Unwrap(whenFalse), parameter, instead) : null),
+                => Computed(Unwrap(conditional.WhenTrue), parameter, instead, equality)
+                   ?? (conditional.WhenFalse is { } whenFalse ? Computed(Unwrap(whenFalse), parameter, instead, equality) : null),
             ICoalesceOperation coalesce when Reads(coalesce.WhenNull, parameter)
                 => "SOQL can't filter by ?? between fields: write it with || and == null",
             _ => null
