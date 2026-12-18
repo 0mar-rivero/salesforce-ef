@@ -13,8 +13,23 @@ internal static class SalesforceModelMismatch
                                + "mapping (HasSalesforceFieldName, ToSalesforceObject, [SalesforceField]); "
                                + "context.Database.ValidateSalesforceModelAsync() lists every mismatch at once.";
 
+    /// <summary>
+    /// Salesforce refuses an <c>OFFSET</c> over 2,000 (<c>NUMBER_OUTSIDE_VALID_RANGE</c> "Maximum SOQL offset allowed for
+    /// apiName Account is 2000", checked in an org): a <c>Skip</c> deep into a paged list.
+    /// </summary>
+    public const string OffsetHint = "SOQL's OFFSET (Skip) can't be over 2,000 rows: page by the ordering instead (keyset paging: order by "
+                                     + "Id and filter by the previous page's last one, OrderBy(a => a.Id).Where(a => a.Id.CompareTo(lastId) > 0).Take(n); "
+                                     + "ordered by Name then Id, filter by both, Where(a => a.Name.CompareTo(last.Name) > 0 || (a.Name == last.Name "
+                                     + "&& a.Id.CompareTo(last.Id) > 0))), or narrow the query with a filter.";
+
     public static bool IsMismatch(IEnumerable<SalesforceError> errors)
         => errors.Any(e => e.ErrorCode is "INVALID_FIELD" or "INVALID_TYPE");
+
+    private static bool IsOffsetLimit(IEnumerable<SalesforceError> errors)
+        => errors.Any(e => e.ErrorCode == "NUMBER_OUTSIDE_VALID_RANGE" && e.Message?.Contains("offset", StringComparison.OrdinalIgnoreCase) == true);
+
+    /// <summary>A query's failure the provider can say more about: a mapping mistake, or an <c>OFFSET</c> over the limit.</summary>
+    public static bool HasHint(IEnumerable<SalesforceError> errors) => IsMismatch(errors) || IsOffsetLimit(errors);
 
     /// <summary>A Salesforce failure with the hint (see below); any other exception as it is.</summary>
     public static Exception WithHint(Exception exception)
@@ -22,7 +37,8 @@ internal static class SalesforceModelMismatch
 
     /// <summary>The same failure (still a <see cref="SalesforceApiException"/>), with the hint at the end of its message.</summary>
     public static SalesforceApiException WithHint(SalesforceApiException exception)
-        => IsMismatch(exception.Errors) && !exception.Message.EndsWith(Hint, StringComparison.Ordinal)
-            ? new SalesforceApiException(exception.StatusCode, exception.Errors, exception.RawBody, Hint, exception)
+        => (IsMismatch(exception.Errors) ? Hint : IsOffsetLimit(exception.Errors) ? OffsetHint : null) is { } hint
+           && !exception.Message.EndsWith(hint, StringComparison.Ordinal)
+            ? new SalesforceApiException(exception.StatusCode, exception.Errors, exception.RawBody, hint, exception)
             : exception;
 }

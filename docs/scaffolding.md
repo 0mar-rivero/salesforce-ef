@@ -17,7 +17,7 @@ salesforce-ef scaffold --objects "Account,Billing_*__c,!*__Share" --all-custom -
 
 ## With the EF Core tools
 
-Or with the EF Core tools, in a project that references `Sussman.EntityFrameworkCore.Salesforce.Design` and `Microsoft.EntityFrameworkCore.Design`: the provider is the assembly `Sussman.EntityFrameworkCore.Salesforce`, the objects are the `--table` values (patterns too), and the connection string names the org (the secret is still read from `SALESFORCE_CLIENT_SECRET`):
+Or with the EF Core tools, in a project that references the provider (`Sussman.EntityFrameworkCore.Salesforce`, which the Design package doesn't bring: without it `dotnet ef` fails with "Unable to find provider assembly 'Sussman.EntityFrameworkCore.Salesforce'"), `Sussman.EntityFrameworkCore.Salesforce.Design` and `Microsoft.EntityFrameworkCore.Design`: the provider is the assembly `Sussman.EntityFrameworkCore.Salesforce`, the objects are the `--table` values (patterns too), and the connection string names the org (the secret is still read from `SALESFORCE_CLIENT_SECRET`):
 
 ```powershell
 dotnet ef dbcontext scaffold "DomainUrl=https://acme.my.salesforce.com;ClientId=..." Sussman.EntityFrameworkCore.Salesforce `

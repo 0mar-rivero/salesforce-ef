@@ -84,6 +84,36 @@ public class SalesforceDatabase(
 
         CheckUpserts(ordered);
 
+        // Checked for concurrency without a version (attached without being loaded): refused before anything is sent, or,
+        // in a partial save, reported with what it would delete, and the rest saved.
+        foreach (var entry in ordered.Concat(cascaded.Keys).ToList())
+        {
+            if (UnsetConcurrencyToken(entry, cascaded.ContainsKey(entry)) is not { } problem)
+            {
+                continue;
+            }
+
+            if (partial == null)
+            {
+                throw new InvalidOperationException("Nothing was saved: " + problem);
+            }
+
+            RecordFailure(entry, [new SalesforceError("CONCURRENCY_TOKEN_UNSET", problem)], conflict: false);
+            var root = entry;
+            while (cascaded.TryGetValue(root, out var parent))
+            {
+                root = parent;
+            }
+
+            if (root != entry && !IsFailed(root))
+            {
+                RecordFailure(root, [new SalesforceError("CHILD_NOT_DELETED",
+                    $"A record that deleting it would delete ('{entry.EntityType.DisplayName()}') couldn't be checked: CONCURRENCY_TOKEN_UNSET: {problem}")], conflict: false);
+            }
+        }
+
+        ordered.RemoveAll(IsFailed);
+
         // A Bulk API job that timed out or was canceled may still apply these: sending them again could duplicate them.
         if (ordered.FirstOrDefault(e => outcomeTracker.IsUnknown(e, out _)) is { } uncertain)
         {
@@ -248,7 +278,7 @@ public class SalesforceDatabase(
         // They run first, so a conflict stops the save before anything is committed.
         // In a partial save, every checked delete is checked first: its guard and delete aren't one transaction there.
         IEnumerable<IUpdateEntry> firstDeletes = partial != null ? [] : groups.FirstOrDefault(g => g.Entries.Any(e => e.EntityState == EntityState.Deleted))?.Entries ?? [];
-        var preGuards = cascaded.Keys
+        var preGuards = cascaded.Keys.Where(e => !IsFailed(e))
             .Concat(ordered.Where(e => e.EntityState == EntityState.Deleted && !firstDeletes.Contains(e)))
             .Select(e => (Entry: e, Headers: GetConcurrencyHeaders(e)))
             .Where(g => g.Headers != null)
@@ -1172,6 +1202,35 @@ public class SalesforceDatabase(
         var missing = errors.Any(e => e.ErrorCode is "ENTITY_IS_DELETED" or "NOT_FOUND"
                                       || (operation.State == EntityState.Deleted && e.ErrorCode == "INVALID_CROSS_REFERENCE_KEY"));
         return new SalesforceCompositeSubresponse(referenceId, missing ? 404 : 400, System.Text.Json.JsonSerializer.SerializeToElement(errors));
+    }
+
+    /// <summary>
+    /// Updates and deletes checked for concurrency whose token has no original value (<c>default</c>, as on an entity
+    /// attached without loading it: <c>Attach(new Account { Id = id })</c>, <c>Remove(new Contact { Id = id })</c>, or
+    /// <c>Update</c> of an object built from a request without the token): <c>If-Unmodified-Since</c> of year 1 would make
+    /// Salesforce refuse every one as modified (<c>412</c>, checked in an org), reported as a conflict that reloading
+    /// doesn't explain. Rejected before anything is sent, saying what to do (the problem, or null). Children deleted by
+    /// a parent's cascade are checked too (before their parent's delete, <c>CheckBeforeDeletingAsync</c>).
+    /// </summary>
+    private static string? UnsetConcurrencyToken(IUpdateEntry entry, bool cascaded)
+    {
+        var checkedEntry = entry.EntityState is EntityState.Modified or EntityState.Deleted ? entry : entry.SharedIdentityEntry;
+        if (checkedEntry?.EntityType.GetProperties().FirstOrDefault(p => p.IsConcurrencyToken) is not { } token
+            || checkedEntry.GetOriginalValue(token) is not (DateTime { Ticks: 0 } or DateTimeOffset { Ticks: 0 }))
+        {
+            return null;
+        }
+
+        var change = entry.SharedIdentityEntry != null && entry.EntityState == EntityState.Added ? "replaced"
+            : cascaded ? "deleted with its parent"
+            : checkedEntry.EntityState == EntityState.Deleted ? "deleted" : "updated";
+        var entity = checkedEntry.EntityType.DisplayName();
+        return $"the '{entity}' being {change} is checked for concurrency by '{entity}.{token.Name}' "
+               + "(IsConcurrencyToken(), as scaffolded), but the value it was loaded with is unset (0001-01-01), as on an entity attached "
+               + "without being loaded (Attach, Update or Remove of a new instance with only its Id). Salesforce would refuse it as "
+               + "modified. Load the record before changing it, set the version it was read with "
+               + $"(context.Entry(entity).Property(e => e.{token.Name}).OriginalValue = loadedValue), or, to save it without the check, "
+               + $"remove the token in OnModelCreatingPartial (Property(e => e.{token.Name}).IsConcurrencyToken(false)).";
     }
 
     /// <summary>
