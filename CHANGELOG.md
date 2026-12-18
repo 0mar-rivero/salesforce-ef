@@ -2,6 +2,12 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
+## Unreleased
+
+- `.Value` of a nullable property translates as the property itself, wherever the cast `(T)x` did: conditions (`Where(o => o.Amount.Value == 1m)`, `new[] { Stage.Prospecting }.Contains(o.Stage.Value)`, `c.Birthdate.Value.Year > 1990`), orderings, projections, `GroupBy` keys, aggregates and `HAVING` (`g.Sum(o => o.Amount.Value)`), child subqueries, parents' fields and `ExecuteUpdate` values, for numbers, enums (also through a value converter), dates, date/times and checkboxes. It failed translation. As on EF Core's relational providers, a condition on a null's `.Value` is evaluated as on the nullable field (`!(o.Amount.Value > 5)` is `(Amount <= 5) OR (Amount = null)`), where LINQ to objects throws; projected, it throws as in LINQ.
+- `x.HasValue` translates as `x != null`, and `x.GetValueOrDefault()`/`x.GetValueOrDefault(y)` as `x ?? default`/`x ?? y` (`Where(a => a.NumberOfEmployees.GetValueOrDefault() < 50)` is `(NumberOfEmployees < 50) OR (NumberOfEmployees = null)`); both failed translation.
+- A `??` of a field compared with a value translates with `<`, `<=`, `>` and `>=` too (for numbers, dates and times), and with a parameter as the fallback or the value (`(o.Amount ?? 0) < limit`): the nulls are included when the fallback matches, decided when the query runs. `(o.Stage ?? Stage.Prospecting) == Stage.Prospecting` of an enum now includes the nulls (they were left out).
+
 ## 0.1.0-preview.8
 
 - After a top-level `DefaultIfEmpty()`, a `Where` translates (`.DefaultIfEmpty().Where(c => c.Title == null)`): the rows are filtered in SOQL, and the default row, a null entity, is filtered as relational providers filter their `LEFT JOIN`'s row of nulls, as a record whose fields are all null with the provider's null rules (`c.Title == null` and `!(c.Amount > 5)` hold, `c.Title != null` and `StartsWith` don't). As in LINQ, it's returned only when the query has no rows at all: when none match and the condition holds for it, a second query (`SELECT Id ... LIMIT 1`) reads whether there were any. Text and picklist ranges, functions of fields, `INCLUDES`, subqueries, navigations and conditions of the row that are always true or false (`c is Contact`) there are refused. It failed translation.

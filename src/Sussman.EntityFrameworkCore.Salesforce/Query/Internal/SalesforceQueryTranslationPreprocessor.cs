@@ -28,7 +28,7 @@ public class SalesforceQueryTranslationPreprocessor(
     /// </summary>
     public override Expression Process(Expression query)
     {
-        query = new GroupsDistinctRemover().Visit(new CountOrderingRemover().Visit(new PolymorphicIncludeRewriter().Visit(query)));
+        query = new GroupsDistinctRemover().Visit(new CountOrderingRemover().Visit(new PolymorphicIncludeRewriter().Visit(NullableMemberRewriter.Instance.Visit(query))));
 
         // GroupBy(...).Where(g => ...).Take(5): EF Core's navigation expansion rejects operators returning groups after a
         // GroupBy, so the GroupBy is processed as a final one and they're added back, evaluated over its groups on the
@@ -159,6 +159,49 @@ public class SalesforceQueryTranslationPreprocessor(
                 {
                     node = node.Update(node.Object, [source, ..node.Arguments.Skip(1)]);
                 }
+            }
+
+            return base.VisitMethodCall(node);
+        }
+    }
+
+    /// <summary>
+    /// The members of a nullable value, in the forms every translation path (conditions, orderings, projections, groupings,
+    /// aggregates, child subqueries, ExecuteUpdate values) already handles: <c>x.Value</c> becomes the cast <c>(T)x</c>
+    /// (the same in LINQ: both throw for a null), <c>x.HasValue</c> becomes <c>x != null</c>,
+    /// <c>x.GetValueOrDefault()</c> becomes <c>x ?? default(T)</c> and <c>x.GetValueOrDefault(y)</c> becomes <c>x ?? y</c>
+    /// (compared with a constant, a ?? translates; elsewhere it's computed on the client or fails translation, as written).
+    /// Translated, a cast of a field is the field itself, as on EF Core's relational providers: a condition on a null's
+    /// <c>.Value</c> is evaluated as on the nullable field, where LINQ to objects would throw.
+    /// </summary>
+    private sealed class NullableMemberRewriter : ExpressionVisitor
+    {
+        public static readonly NullableMemberRewriter Instance = new();
+
+        protected override Expression VisitMember(MemberExpression node)
+        {
+            if (node.Expression is { } instance && Nullable.GetUnderlyingType(instance.Type) is { } underlying)
+            {
+                switch (node.Member.Name)
+                {
+                    case nameof(Nullable<int>.Value):
+                        return Expression.Convert(Visit(instance), underlying);
+                    case nameof(Nullable<int>.HasValue):
+                        return Expression.NotEqual(Visit(instance), Expression.Constant(null, instance.Type));
+                }
+            }
+
+            return base.VisitMember(node);
+        }
+
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (node is { Object: { } instance, Method.Name: nameof(Nullable<int>.GetValueOrDefault) }
+                && Nullable.GetUnderlyingType(instance.Type) is { } underlying)
+            {
+                // The default as a constant: the translator compares a ?? of a constant (a default expression stands for
+                // a read the shaper defaults, not a value).
+                return Expression.Coalesce(Visit(instance), node.Arguments is [var value] ? Visit(value) : Expression.Constant(Activator.CreateInstance(underlying), underlying));
             }
 
             return base.VisitMethodCall(node);

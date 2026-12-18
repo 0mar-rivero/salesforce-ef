@@ -461,6 +461,10 @@ public class SoqlTranslator(
             case BinaryExpression binary when ComparisonOperator(binary.NodeType) is { } op:
                 return TranslateComparison(binary, op);
 
+            // (c.DoNotCall ?? false), c.DoNotCall.GetValueOrDefault(): as compared with true.
+            case BinaryExpression { NodeType: ExpressionType.Coalesce } boolCoalesce when boolCoalesce.Type == typeof(bool):
+                return TranslateComparison(boolCoalesce, Expression.Constant(true), "=");
+
             // p.UnitsInStock >= 20 ? false : true => NOT (UnitsInStock >= 20)
             case ConditionalExpression conditional when conditional.Type == typeof(bool) || conditional.Type == typeof(bool?):
                 return TranslateConditional(conditional.Test, conditional.IfTrue, conditional.IfFalse);
@@ -1122,37 +1126,44 @@ public class SoqlTranslator(
             return TranslateComparison(first, second, op);
         }
 
-        // (a.Industry ?? "None") == "None": Industry = 'None' OR Industry = null.
-        if (op is "=" or "!=" && StripConvert(leftExpression) is BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce
-            && StripConvert(coalesce.Right) is ConstantExpression fallback && StripConvert(rightExpression) is ConstantExpression compared
-            && Resolve(coalesce.Left) is { IsOuter: false })
+        // (a.Industry ?? "None") == "None": Industry = 'None' OR Industry = null. (o.Amount ?? 0) < limit, as
+        // o.Amount.GetValueOrDefault() < limit is written: a non-null field compared, and a null one only if the fallback
+        // matches, decided now for constants or when the query runs for parameters.
+        if (op is "=" or "!=" or "<" or "<=" or ">" or ">=" && StripConvert(leftExpression) is BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce
+            && ParameterValueExpression.IsQueryIndependent(coalesce.Right) && ParameterValueExpression.IsQueryIndependent(rightExpression)
+            && Resolve(coalesce.Left) is { IsOuter: false }
+            // Whether a null field, read as the fallback, matches. Not for text ranges, which Salesforce orders by its own
+            // collation.
+            && (op is "=" or "!=" || Unwrap(coalesce.Type) != typeof(string))
+            && FallbackComparison(ReplacingExpressionVisitor.Replace(coalesce, coalesce.Right, leftExpression), rightExpression, op) is { } fallbackComparison)
         {
-            if (fallback.Value == null)
-            {
-                return TranslateComparison(coalesce.Left, rightExpression, op);
-            }
+            var comparedConstant = StripConvert(rightExpression) as ConstantExpression;
 
             // Never null: (x ?? c) == null is false, != null true.
-            if (compared.Value == null)
+            if (comparedConstant is { Value: null } && op is "=" or "!=" && StripConvert(coalesce.Right) is ConstantExpression { Value: not null })
             {
                 return new SoqlBool(op == "!=");
             }
 
+            var fallbackMatches = TranslateValueCondition(fallbackComparison);
             var direct = TranslateComparison(coalesce.Left, rightExpression, op);
-            if (direct == null)
+            var isNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), "=");
+            var isNotNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), "!=");
+            if (fallbackMatches == null || direct == null || isNull == null || isNotNull == null)
             {
                 return null;
             }
 
-            // The fallback differs from the value: a null field reads as the fallback, so it doesn't equal the value
-            // (=: only the field matches) and differs from it (!=: SOQL's != includes nulls already).
-            if (!Equals(fallback.Value, compared.Value))
+            // Compared with a value that isn't null, SOQL leaves the nulls out of =, < and the other ranges, and keeps them
+            // in != (as LINQ's lifted operators do).
+            var comparedNotNull = comparedConstant is { Value: not null };
+            return fallbackMatches switch
             {
-                return direct;
-            }
-
-            var isNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), op == "=" ? "=" : "!=");
-            return isNull == null ? null : new SoqlBinary(op == "=" ? "OR" : "AND", direct, isNull);
+                SoqlBool { Value: var matches } when comparedNotNull && matches == (op == "!=") => direct,
+                SoqlBool { Value: true } => new SoqlBinary("OR", direct, isNull),
+                SoqlBool { Value: false } => new SoqlBinary("AND", direct, isNotNull),
+                _ => new SoqlBinary("OR", new SoqlBinary("AND", isNotNull, direct), new SoqlBinary("AND", isNull, fallbackMatches))
+            };
         }
 
         var left = Resolve(leftExpression);
@@ -2126,6 +2137,28 @@ public class SoqlTranslator(
             ExpressionType.LessThanOrEqual => "<=",
             _ => null
         };
+
+    /// <summary>The fallback compared with the value as LINQ compares them, or null for types without the operator.</summary>
+    private static Expression? FallbackComparison(Expression fallback, Expression value, string op)
+    {
+        var type = op switch
+        {
+            "=" => ExpressionType.Equal,
+            "!=" => ExpressionType.NotEqual,
+            "<" => ExpressionType.LessThan,
+            "<=" => ExpressionType.LessThanOrEqual,
+            ">" => ExpressionType.GreaterThan,
+            _ => ExpressionType.GreaterThanOrEqual
+        };
+        try
+        {
+            return Expression.MakeBinary(type, fallback, value);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
 
     private static string Mirror(string op)
         => op switch

@@ -404,5 +404,41 @@ public static class DifferentialCatalogue
         yield return new("Opportunities: OrderBy Name Take 3 DefaultIfEmpty Max Amount", s => s.Opportunities.OrderBy(o => o.Name).Take(3).DefaultIfEmpty().Max(o => o!.Amount));
         yield return new("Opportunities: OrderBy Name Skip 100 DefaultIfEmpty Max Amount ?? 0",
             s => s.Opportunities.OrderBy(o => o.Name).Skip(100).Select(o => o.Amount ?? 0).DefaultIfEmpty().Max());
+        yield return new("Opportunities: DefaultIfEmpty of none Where !(Amount.Value > 5) Select Name",
+            s => s.Opportunities.Where(o => o.Name == "none").DefaultIfEmpty().Where(o => !(o!.Amount!.Value > 5)).Select(o => o!.Name));
+
+        // Members of nullable values: .Value is the nullable field itself (where LINQ to objects throws for a null),
+        // HasValue its != null, GetValueOrDefault() its ?? default.
+        var limit = 50m;
+        var fallback = 7m;
+        yield return new("Opportunities: Amount.Value == 0", s => s.Opportunities.Where(o => o.Amount!.Value == 0).Select(o => o.Name));
+        yield return new("Opportunities: Amount.Value != 0", s => s.Opportunities.Where(o => o.Amount!.Value != 0).Select(o => o.Name));
+        yield return new("Opportunities: !(Amount.Value > 0)", s => s.Opportunities.Where(o => !(o.Amount!.Value > 0)).Select(o => o.Name));
+        yield return new("Opportunities: Amount.Value < limit (parameter)", s => s.Opportunities.Where(o => o.Amount!.Value < limit).Select(o => o.Name));
+        yield return new("Opportunities: Quantity.Value in [5, 2.5]", s => s.Opportunities.Where(o => new[] { 5, 2.5 }.Contains(o.Quantity!.Value)).Select(o => o.Name));
+        yield return new("Opportunities: Quantity.Value not in [5]", s => s.Opportunities.Where(o => !new[] { 5.0 }.Contains(o.Quantity!.Value)).Select(o => o.Name));
+        yield return new("Contacts: Birthdate.Value.Year > 1990", s => s.Contacts.Where(c => c.Birthdate!.Value.Year > 1990).Select(c => c.LastName));
+        yield return new("Contacts: Birthdate.Value < 1990", s => s.Contacts.Where(c => c.Birthdate!.Value < born1990).Select(c => c.LastName));
+        yield return new("Contacts: Account.AnnualRevenue.Value > 100 (parent)", s => s.Contacts.Where(c => c.Account!.AnnualRevenue!.Value > 100).Select(c => c.LastName));
+        yield return new("Accounts: NumberOfEmployees.HasValue", s => s.Accounts.Where(a => a.NumberOfEmployees.HasValue).Select(a => a.Name));
+        yield return new("Accounts: !AnnualRevenue.HasValue", s => s.Accounts.Where(a => !a.AnnualRevenue.HasValue).Select(a => a.Name));
+        yield return new("Accounts: NumberOfEmployees.GetValueOrDefault() < 50", s => s.Accounts.Where(a => a.NumberOfEmployees.GetValueOrDefault() < 50).Select(a => a.Name));
+        yield return new("Accounts: !(NumberOfEmployees.GetValueOrDefault() < 50)", s => s.Accounts.Where(a => !(a.NumberOfEmployees.GetValueOrDefault() < 50)).Select(a => a.Name));
+        yield return new("Accounts: NumberOfEmployees.GetValueOrDefault() == 0", s => s.Accounts.Where(a => a.NumberOfEmployees.GetValueOrDefault() == 0).Select(a => a.Name));
+        yield return new("Accounts: NumberOfEmployees.GetValueOrDefault() != 0", s => s.Accounts.Where(a => a.NumberOfEmployees.GetValueOrDefault() != 0).Select(a => a.Name));
+        yield return new("Opportunities: Amount.GetValueOrDefault() < limit (parameter)", s => s.Opportunities.Where(o => o.Amount.GetValueOrDefault() < limit).Select(o => o.Name));
+        yield return new("Opportunities: Amount.GetValueOrDefault(fallback) > 5 (parameter)", s => s.Opportunities.Where(o => o.Amount.GetValueOrDefault(fallback) > 5).Select(o => o.Name));
+        yield return new("Contacts: Birthdate.GetValueOrDefault(2000) >= 2000", s => s.Contacts.Where(c => c.Birthdate.GetValueOrDefault(born2000) >= born2000).Select(c => c.LastName));
+        yield return new("Opportunities: OrderBy Amount.Value, Name", s => s.Opportunities.OrderBy(o => o.Amount!.Value).ThenBy(o => o.Name).Select(o => o.Name)) { Ordered = true };
+        yield return new("Opportunities: OrderByDescending Amount.Value, Name", s => s.Opportunities.OrderByDescending(o => o.Amount!.Value).ThenBy(o => o.Name).Select(o => o.Name)) { Ordered = true };
+        yield return new("Opportunities: GroupBy StageName Sum Amount.Value", s => s.Opportunities.GroupBy(o => o.StageName).Select(g => new { g.Key, Sum = g.Sum(o => o.Amount!.Value) }));
+        yield return new("Opportunities: GroupBy StageName HAVING Sum Amount.Value > 0",
+            s => s.Opportunities.GroupBy(o => o.StageName).Where(g => g.Sum(o => o.Amount!.Value) > 0).Select(g => g.Key));
+        yield return new("Opportunities: Sum Amount.Value", s => s.Opportunities.Sum(o => o.Amount!.Value));
+        yield return new("Accounts: Contacts Where Birthdate.Value.Year > 1990 (child subquery)", s => s.Accounts.Select(a => new
+        {
+            a.Name, Names = a.Contacts.Where(c => c.Birthdate!.Value.Year > 1990).Select(c => c.LastName).OrderBy(n => n).ToList()
+        }));
+        yield return new("Accounts: Any Contacts Birthdate.HasValue", s => s.Accounts.Where(a => a.Contacts.Any(c => c.Birthdate.HasValue)).Select(a => a.Name));
     }
 }
