@@ -28,6 +28,15 @@ public class SalesforceQueryTranslationPreprocessor(
     /// </summary>
     public override Expression Process(Expression query)
     {
+        var processed = ProcessQuery(query);
+
+        // On the includes EF Core kept (not those of a Count or a Select, which it drops), after its own checks (a
+        // no-tracking query's include cycle has its own error).
+        return ParentChildrenIncludeFinder.Find(processed) is { } parentChildren ? throw new InvalidOperationException(parentChildren) : processed;
+    }
+
+    private Expression ProcessQuery(Expression query)
+    {
         query = new GroupsDistinctRemover().Visit(new CountOrderingRemover().Visit(new PolymorphicIncludeRewriter().Visit(NullableMemberRewriter.Instance.Visit(query))));
 
         // GroupBy(...).Where(g => ...).Take(5): EF Core's navigation expansion rejects operators returning groups after a
@@ -205,6 +214,50 @@ public class SalesforceQueryTranslationPreprocessor(
             }
 
             return base.VisitMethodCall(node);
+        }
+    }
+
+    /// <summary>
+    /// <c>Include(o =&gt; o.Account).ThenInclude(a =&gt; a.Contacts)</c> (also <c>Include("Account.Contacts")</c>, filtered or
+    /// auto-included): children of a parent, which SOQL can't select (a child subquery is only allowed on the queried
+    /// object; seen against an org as EF Core's untranslatable query error, naming neither the include nor what to write
+    /// instead). Found on EF Core's expanded includes: a collection's included under a reference's. The error, or null.
+    /// </summary>
+    private sealed class ParentChildrenIncludeFinder : ExpressionVisitor
+    {
+        private string? _message;
+        private int _underReference;
+
+        public static string? Find(Expression query)
+        {
+            var finder = new ParentChildrenIncludeFinder();
+            finder.Visit(query);
+            return finder._message;
+        }
+
+        protected override Expression VisitExtension(Expression node)
+        {
+            if (node is not IncludeExpression include || _message != null)
+            {
+                return base.VisitExtension(node);
+            }
+
+            Visit(include.EntityExpression);
+            if (include.Navigation is { IsCollection: true } children && _underReference > 0)
+            {
+                var parent = children.DeclaringEntityType.ClrType.Name;
+                _message = $"Including '{parent}.{children.Name}' through a parent (Include(...).ThenInclude(p => p.{children.Name})) isn't "
+                           + "supported: SOQL selects children (a child subquery) only of the queried object, not of a parent. Query the parent with "
+                           + $"its children instead (context.Set<{parent}>().Include(p => p.{children.Name}).Where(p => p.Id == parentId)), "
+                           + $"or load them afterwards (context.Entry(parent).Collection(p => p.{children.Name}).LoadAsync()).";
+                return node;
+            }
+
+            var reference = !include.Navigation.IsCollection;
+            _underReference += reference ? 1 : 0;
+            Visit(include.NavigationExpression);
+            _underReference -= reference ? 1 : 0;
+            return node;
         }
     }
 

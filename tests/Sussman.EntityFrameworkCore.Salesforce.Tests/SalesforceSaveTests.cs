@@ -887,6 +887,52 @@ public class SalesforceSaveTests
         Assert.Same(account, exception.Entries.Single().Entity);
     }
 
+    [Theory]
+    [InlineData("update")]
+    [InlineData("delete")]
+    [InlineData("replace")]
+    public async Task Entity_attached_without_its_concurrency_token_fails_before_sending(string change)
+    {
+        // Seen against an org: If-Unmodified-Since of year 1 fails every such save with 412, reported as a conflict.
+        await using var context = CreateContext();
+        var stub = new Account { Id = "001000000000001AAA" };
+        switch (change)
+        {
+            case "update":
+                context.Accounts.Attach(stub);
+                stub.Name = "Renamed";
+                break;
+            case "delete":
+                context.Accounts.Remove(stub);
+                break;
+            default:
+                context.Accounts.Remove(stub);
+                context.Accounts.Add(new Account { Id = stub.Id, Name = "Replacement" });
+                break;
+        }
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("Nothing was saved", exception.Message);
+        Assert.Contains("'Account.LastModifiedDate'", exception.Message);
+        Assert.Contains("IsConcurrencyToken(false)", exception.Message);
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public async Task Entity_attached_with_its_concurrency_token_is_checked()
+    {
+        await using var context = CreateContext();
+        var stub = new Account { Id = "001000000000001AAA", LastModifiedDate = new DateTime(2024, 1, 15, 10, 30, 0, DateTimeKind.Utc) };
+        context.Accounts.Attach(stub);
+        stub.Name = "Renamed";
+
+        await context.SaveChangesAsync();
+
+        var patch = _calls.Single().First(r => r.Method == "PATCH");
+        Assert.Equal("Mon, 15 Jan 2024 10:30:00 GMT", patch.Headers!["If-Unmodified-Since"]);
+    }
+
     [Fact]
     public async Task Deleted_by_someone_else_throws_DbUpdateConcurrencyException()
     {

@@ -127,7 +127,7 @@ public class Account
 | LINQ | SOQL |
 | --- | --- |
 | `c.Account.Name` in `Where`, `OrderBy` or `Select` | `Account.Name` (up to Salesforce's five levels: `Account.Owner.Name`) |
-| `Include(c => c.Account)`, `ThenInclude(...)` | parent fields in the same query |
+| `Include(c => c.Account)`, `ThenInclude(...)` | parent fields in the same query. Not a parent's children (`Include(o => o.Account).ThenInclude(a => a.Contacts)`): SOQL's child subqueries are only of the queried object, so it fails saying to query the parent with its children, or to load them with `Entry(...).Collection(...).LoadAsync()` |
 | `Include(a => a.Contacts)`, including filtered includes (`Where`, `OrderBy`, `Take`) | a child subquery: `(SELECT ... FROM Contacts WHERE ...)` |
 | `Where(a => a.Contacts.Any(c => ...))`, `!Any()`, `a.Contacts.All(c => ...)` | semi-join / anti-join: `Id IN (SELECT AccountId FROM Contact WHERE ...)`; `All` is `Id NOT IN (SELECT ... WHERE NOT ...)` |
 | `Where(a => context.Contacts.Select(c => c.AccountId).Contains(a.Id))`, `!...Contains(...)` | `Id IN (SELECT AccountId FROM Contact)` / `NOT IN`: an Id or lookup field (the key or a foreign key in the model) of each object, pointing to the same object; the inner query on another object, filtered (its order and `Distinct` are dropped), not paged. A null matches a null among the inner query's values, as in LINQ (a contact with no account is `NOT IN` a query of Ids, and `IN` the opportunities' `AccountId`s when one has no account), and the inner query's nulls don't empty a `NOT IN` as SQL's would |

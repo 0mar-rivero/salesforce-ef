@@ -72,6 +72,8 @@ Mark a `DateTime`/`DateTimeOffset` property mapped to `LastModifiedDate` (or `Sy
 
 The header has one-second precision: a competing change within the same second as the version you loaded is not detected.
 
+An entity attached without being loaded has no version to send: `Attach(new Account { Id = id })` with a property set, `Remove(new Contact { Id = id })`, or `Update` of an object built from a request that doesn't carry the token. Salesforce would refuse its `If-Unmodified-Since` (year 1) as a conflict (checked in an org), so the save fails before anything is sent, naming the token (also for a child Salesforce would delete with its parent; a partial save reports such an entity as `CONCURRENCY_TOKEN_UNSET`, with the parent whose delete would delete it, and saves the rest): load the record first, set the version it was read with (`context.Entry(account).Property(a => a.LastModifiedDate).OriginalValue = version`, e.g. round-tripped through a web form), or, for last-write-wins, remove the token in `OnModelCreatingPartial` (`modelBuilder.Entity<Account>().Property(a => a.LastModifiedDate).IsConcurrencyToken(false)`). The scaffolder marks `LastModifiedDate` as the token on every object (`--no-concurrency`, or `ConcurrencyTokens=false` with `dotnet ef`, leaves it out).
+
 ## Bulk updates and deletes
 
 `ExecuteUpdate` and `ExecuteDelete` change matching records without loading them into the context:

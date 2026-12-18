@@ -84,6 +84,28 @@ public class QueryTests
     }
 
     [Fact]
+    public async Task An_offset_over_Salesforce_s_limit_says_how_to_page_instead()
+    {
+        // Salesforce's error for OFFSET 2500, checked in an org.
+        var mockClient = Substitute.For<ISalesforceClient>();
+        mockClient.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<SalesforceQueryResult>(_ => throw new SalesforceApiException(System.Net.HttpStatusCode.BadRequest,
+                [new SalesforceError("NUMBER_OUTSIDE_VALID_RANGE", "Maximum SOQL offset allowed for apiName Account is 2000")], null));
+        var options = new DbContextOptionsBuilder<TestContext>()
+            .UseInternalServiceProvider(new ServiceCollection().AddEntityFrameworkSalesforce().AddScoped(_ => mockClient).BuildServiceProvider())
+            .UseSalesforce()
+            .Options;
+        using var context = new TestContext(options);
+
+        var exception = await Assert.ThrowsAnyAsync<SalesforceApiException>(() => context.Accounts.OrderBy(a => a.Name).Skip(2500).Take(10).ToListAsync());
+
+        Assert.Equal("NUMBER_OUTSIDE_VALID_RANGE", exception.ErrorCode);
+        Assert.Contains("Maximum SOQL offset allowed", exception.Message);
+        Assert.Contains("keyset paging", exception.Message);
+        Assert.DoesNotContain("ValidateSalesforceModelAsync()", exception.Message);
+    }
+
+    [Fact]
     public async Task Query_execution_works_with_mocked_client()
     {
         var mockClient = Substitute.For<ISalesforceClient>();

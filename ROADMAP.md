@@ -11,6 +11,13 @@ Done so far: an in-memory org for tests (`UseSalesforceInMemory`); an API budget
 ### Bulk save throughput
 Large saves use sObject Collections (200 records per request), or Bulk API jobs with `UseBulkApi(n)`; `BulkInsertAsync` and bulk `ExecuteUpdate`/`ExecuteDelete` cover loading and set-based changes. Concurrency-checked updates and deletes stay on composite requests (25 per request), since collections don't support `If-Unmodified-Since`.
 
+### Found writing a CRM app against a scaffolded model (`LiveScenarioTests`)
+What a scaffolded app's dashboards and lists wrote that still fails; each now fails translation with an error saying what to write instead (or EF Core's generic one where noted), checked in a developer org:
+- **Ordering by a coalesce** (`OrderBy(a => a.AnnualRevenue ?? 0)`): EF Core's generic "could not be translated", no hint. SOQL orders by fields only; `NULLS FIRST`/`NULLS LAST` place the nulls where the constant would sort only when it's below or above every value, which the provider can't know. Could at least say to order by the field (`OrderBy(a => a.AnnualRevenue)`, nulls first) or on the client.
+- **Conditional aggregates of a group** (`g.Count(o => o.IsWon)`, `g.Sum(o => o.IsWon ? o.Amount : 0)`): SOQL's aggregates take no condition. They could be computed by grouping by the key and the condition (`GROUP BY AccountId, IsWon`) and combining the groups on the client, when the condition is a checkbox or a comparison SOQL can group by; refused for now.
+- **Filters and orderings by children's counts** (`Where(a => a.Contacts.Count > 2)`, `OrderByDescending(a => a.Contacts.Count)`): SOQL can't; they could be evaluated on the client over a projection of the count when nothing pages the rows after them, at the cost of reading every row.
+- **`ToLower()`/`ToUpper()` around text compared with a lowered value** (`c.Email.ToLower().Contains(term.ToLower())`, the usual case-insensitive search): refused, saying SOQL ignores case already. When both sides are lowered (or the value is a lowercase constant) it's exactly SOQL's case-insensitive `LIKE`, so it could translate.
+
 ## Usability and project maturity
 
 ### Search, record type and multi-select follow-ups

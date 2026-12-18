@@ -53,7 +53,7 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
         {
             return await query().ConfigureAwait(false);
         }
-        catch (SalesforceApiException e) when (Diagnostics.Internal.SalesforceModelMismatch.IsMismatch(e.Errors))
+        catch (SalesforceApiException e) when (Diagnostics.Internal.SalesforceModelMismatch.HasHint(e.Errors))
         {
             throw Diagnostics.Internal.SalesforceModelMismatch.WithHint(e);
         }
@@ -141,7 +141,7 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
                     ? sync.ExecuteSoqlIncludingDeleted(batch.Text, cancellationToken)
                     : sync.ExecuteSoql(batch.Text, cancellationToken);
         }
-        catch (SalesforceApiException e) when (Diagnostics.Internal.SalesforceModelMismatch.IsMismatch(e.Errors))
+        catch (SalesforceApiException e) when (Diagnostics.Internal.SalesforceModelMismatch.HasHint(e.Errors))
         {
             throw Diagnostics.Internal.SalesforceModelMismatch.WithHint(e);
         }

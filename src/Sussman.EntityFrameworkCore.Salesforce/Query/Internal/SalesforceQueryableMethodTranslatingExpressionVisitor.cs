@@ -458,6 +458,21 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         // Functions (aggregates, date functions) can only be ordered by in grouped queries; DISTANCE in any.
         if (field == null || field.Subquery != null || (field.Function is not (null or "DISTANCE") && soql.GroupBy.Count == 0))
         {
+            // OrderByDescending(a => a.Contacts.Count): SOQL orders by fields only.
+            if ((key is UnaryExpression { NodeType: ExpressionType.Convert } convert ? convert.Operand : key) is MethodCallExpression
+                {
+                    Method.Name: nameof(Queryable.Count) or nameof(Queryable.LongCount) or nameof(Queryable.Sum) or nameof(Queryable.Max)
+                        or nameof(Queryable.Min) or nameof(Queryable.Average),
+                    Arguments: [var aggregated, ..]
+                } && typeof(IQueryable).IsAssignableFrom(aggregated.Type))
+            {
+                AddTranslationErrorDetails(
+                    "SOQL can't order rows by an aggregate of their children or of another query's records: add a roll-up summary field "
+                    + "(of a master-detail relationship) and order by it, project the aggregate and order on the client after AsEnumerable() "
+                    + "(Select(a => new { a.Name, Contacts = a.Contacts.Count() })), or group the children instead "
+                    + "(context.Contacts.GroupBy(c => c.AccountId).Select(g => new { g.Key, Count = g.Count() }).OrderByDescending(x => x.Count)).");
+            }
+
             translator.ReportUnmappedMembers(key);
             return null;
         }
@@ -1906,6 +1921,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                     when selector != null:
                 {
                     var element = ReplacingExpressionVisitor.Replace(selector.Parameters[0], grouping.ElementSelector, selector.Body);
+                    if (method.Name == nameof(Enumerable.Sum))
+                    {
+                        element = SumOperand(element);
+                    }
+
                     if (translator.TranslateField(element) is not { IsPlainField: true } field)
                     {
                         Failed = true;
@@ -1932,6 +1952,15 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                         function,
                         node.Type);
                 }
+
+                // g.Count(o => o.IsWon): SOQL's aggregates take no condition (nor a CASE to count with).
+                case nameof(Enumerable.Count) or nameof(Enumerable.LongCount):
+                    translator.Report(
+                        "SOQL's COUNT takes no condition, so a group's Count(predicate) can't be sent: group by the condition too "
+                        + "(GroupBy(o => new { o.AccountId, o.IsWon }) with Count()), filter the rows before GroupBy when every aggregate has "
+                        + "the same condition, or count on the client after AsEnumerable().");
+                    Failed = true;
+                    return node;
 
                 default:
                     Failed = true;
@@ -2083,6 +2112,17 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     protected override ShapedQueryExpression? TranslateMax(ShapedQueryExpression source, LambdaExpression? selector, Type resultType)
         => TranslateAggregate(source, selector, resultType, "MAX");
 
+    /// <summary>
+    /// <c>Sum(o =&gt; o.Amount ?? 0)</c>: SUM skips nulls, which is adding 0 for them (and Sum of no rows is 0 either way),
+    /// so the field's <c>SUM</c>.
+    /// </summary>
+    private static Expression SumOperand(Expression expression)
+        => expression is BinaryExpression { NodeType: ExpressionType.Coalesce, Right: ConstantExpression { Value: { } zero } } coalesce
+           && zero is int or long or short or sbyte or byte or ushort or uint or ulong or float or double or decimal
+           && zero.Equals(Activator.CreateInstance(zero.GetType()))
+            ? coalesce.Left
+            : expression;
+
     private static string EnumerableAggregate(string function)
         => function switch
         {
@@ -2195,6 +2235,12 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         }
 
         var expression = selector == null ? source.ShaperExpression : Body(selector, source.ShaperExpression);
+
+        if (function == "SUM")
+        {
+            expression = SumOperand(expression);
+        }
+
         var translator = Translator(soql);
         if (translator.TranslateField(expression) is not { IsPlainField: true } field)
         {

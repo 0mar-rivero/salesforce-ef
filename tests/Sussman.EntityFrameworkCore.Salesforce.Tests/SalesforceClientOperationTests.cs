@@ -681,6 +681,165 @@ public class SalesforceClientOperationTests
     }
 
     [Fact]
+    public async Task Sum_of_a_nullable_value_or_zero_is_SOQL_s_SUM()
+    {
+        await using var context = CreateContext();
+
+        // No rows: 0, as LINQ's.
+        Assert.Equal(0m, await context.Opportunities.SumAsync(o => o.Amount ?? 0));
+
+        context.Opportunities.AddRange(
+            new Opportunity { Name = "A", IsWon = true, Amount = 1.5m },
+            new Opportunity { Name = "B", IsWon = true, Amount = null },
+            new Opportunity { Name = "C", Amount = 4m });
+        await context.SaveChangesAsync();
+
+        // SUM skips nulls, which is adding 0 for them (written in an app's dashboard, and refused before).
+        Assert.Equal(5.5m, await context.Opportunities.SumAsync(o => o.Amount ?? 0));
+        Assert.Equal("SELECT SUM(Amount) a0 FROM Opportunity", Queries()[^1]);
+        Assert.Equal(1.5m, context.Opportunities.Where(o => o.IsWon).Sum(o => o.Amount ?? 0m));
+        Assert.Equal(0, context.Opportunities.Sum(o => o.Probability ?? 0));
+        Assert.Equal([1.5m, 4m], context.Opportunities.GroupBy(o => o.IsWon).Select(g => g.Sum(o => o.Amount ?? 0)).AsEnumerable().Order());
+
+        Assert.Equal("SELECT SUM(Amount) a0 FROM Opportunity GROUP BY IsWon", Queries()[^1]);
+
+        // Another default is added for each null, which SOQL's SUM can't.
+        Assert.Throws<InvalidOperationException>(() => context.Opportunities.Sum(o => o.Amount ?? 1));
+    }
+
+    [Fact]
+    public async Task Ordering_by_a_count_of_children_is_refused_saying_what_to_write()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => context.Accounts.OrderByDescending(a => a.Contacts.Count).Select(a => a.Name).ToListAsync());
+
+        Assert.Contains("SOQL can't order rows by an aggregate of their children", exception.Message);
+
+        // What it suggests instead translates.
+        var counts = await context.Contacts.Where(c => c.AccountId != null).GroupBy(c => c.AccountId)
+            .Select(g => new { g.Key, Count = g.Count() }).OrderByDescending(x => x.Count).ToListAsync();
+        Assert.Equal([2, 1], counts.Select(c => c.Count));
+    }
+
+    [Fact]
+    public async Task Including_a_parent_s_children_is_refused_saying_what_to_write()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => context.Contacts.Include(c => c.Account).ThenInclude(a => a!.Contacts).ToListAsync());
+
+        Assert.Contains("Including 'Account.Contacts' through a parent", exception.Message);
+        Assert.Contains("Collection(p => p.Contacts).LoadAsync()", exception.Message);
+        Assert.Contains("through a parent", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.Contacts
+            .AsNoTrackingWithIdentityResolution().Include(c => c.Account).ThenInclude(a => a!.Contacts).ToListAsync())).Message);
+
+        // Also as a string, and filtered.
+        Assert.Contains("through a parent", (await Assert.ThrowsAsync<InvalidOperationException>(
+            () => context.Contacts.Include("Account.Contacts").ToListAsync())).Message);
+        Assert.Contains("through a parent", (await Assert.ThrowsAsync<InvalidOperationException>(
+            () => context.Contacts.Include(c => c.Account).ThenInclude(a => a!.Contacts.Where(c => c.LastName != null)).ToListAsync())).Message);
+
+        // EF Core drops the includes of a count or a projection (a paged list's total), which then translates.
+        var withIncludes = context.Contacts.Include(c => c.Account).ThenInclude(a => a!.Contacts);
+        Assert.Equal(4, await withIncludes.CountAsync());
+        Assert.Equal(4, (await withIncludes.Select(c => c.LastName).ToListAsync()).Count);
+
+        // A no-tracking query's cycle is EF Core's error.
+        Assert.Contains("results in a cycle", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.Contacts
+            .AsNoTracking().Include(c => c.Account).ThenInclude(a => a!.Contacts).ToListAsync())).Message);
+
+        // A child's parent, and the queried object's children, still include.
+        Assert.Equal(3, (await context.Contacts.Include(c => c.Account).Where(c => c.Account != null).ToListAsync()).Count);
+        Assert.Equal(3, (await context.Accounts.Include(a => a.Contacts).ToListAsync()).Sum(a => a.Contacts.Count));
+    }
+
+    [Fact]
+    public async Task A_group_s_Sum_of_a_value_or_zero_is_0_for_a_group_of_nulls_in_filters_and_orderings()
+    {
+        await using var context = CreateContext();
+        context.Opportunities.AddRange(
+            new Opportunity { Name = "Nulls", Amount = null },
+            new Opportunity { Name = "Nulls", Amount = null },
+            new Opportunity { Name = "Negative", Amount = -2m },
+            new Opportunity { Name = "Positive", Amount = 3m });
+        await context.SaveChangesAsync();
+        var rows = context.Opportunities.AsNoTracking().AsEnumerable().ToList();
+
+        // Salesforce's SUM of only nulls is null: compared and ordered as LINQ's 0.
+        Assert.Equal(["Nulls"], await context.Opportunities.GroupBy(o => o.Name).Where(g => g.Sum(o => o.Amount ?? 0) == 0).Select(g => g.Key).ToListAsync());
+        Assert.Equal("SELECT Name g0, SUM(Amount) a1 FROM Opportunity GROUP BY Name HAVING ((SUM(Amount) = 0) OR (SUM(Amount) = null))", Queries()[^1]);
+        Assert.Equal(rows.GroupBy(o => o.Name).Where(g => g.Sum(o => o.Amount ?? 0) < 1).Select(g => g.Key).Order(),
+            (await context.Opportunities.GroupBy(o => o.Name).Where(g => g.Sum(o => o.Amount ?? 0) < 1).Select(g => g.Key).ToListAsync()).Order());
+        Assert.Equal(rows.GroupBy(o => o.Name).OrderBy(g => g.Sum(o => o.Amount ?? 0)).Select(g => g.Key),
+            await context.Opportunities.GroupBy(o => o.Name).OrderBy(g => g.Sum(o => o.Amount ?? 0)).Select(g => g.Key).ToListAsync());
+        Assert.Equal(rows.GroupBy(o => o.Name).Select(g => new { g.Key, Total = g.Sum(o => o.Amount ?? 0) }).OrderByDescending(g => g.Total).Select(g => g.Key),
+            await context.Opportunities.GroupBy(o => o.Name).Select(g => new { g.Key, Total = g.Sum(o => o.Amount ?? 0) }).OrderByDescending(g => g.Total).Select(g => g.Key).ToListAsync());
+        Assert.Equal(0m, (await context.Opportunities.GroupBy(o => o.Name).Select(g => new { g.Key, Total = g.Sum(o => o.Amount ?? 0) }).ToListAsync()).Single(g => g.Key == "Nulls").Total);
+    }
+
+    [Fact]
+    public async Task Sum_of_a_value_or_a_constant_that_isn_t_a_number_fails_translation_without_overflowing()
+    {
+        await using var context = CreateContext();
+
+        Assert.Throws<InvalidOperationException>(() => context.Opportunities.Sum(o => (double?)o.Probability ?? double.NaN));
+        Assert.Throws<InvalidOperationException>(() => context.Opportunities.Sum(o => (double?)o.Probability ?? 1e300));
+        Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.Name).Select(g => g.Sum(o => (double?)o.Probability ?? double.PositiveInfinity)).ToList());
+        Assert.Equal(0d, context.Opportunities.Sum(o => (double?)o.Probability ?? -0d));
+    }
+
+    [Fact]
+    public async Task Keyset_paging_by_name_then_Id_reads_every_row_once()
+    {
+        // The paging the OFFSET limit's error suggests (Name repeats, so the Id breaks the ties).
+        foreach (var name in new[] { "Beta", "Acme", "Beta", "Gamma", "Acme", "Beta", "Delta" })
+        {
+            _org.Add("Account", new Dictionary<string, object?> { ["Name"] = name });
+        }
+
+        await using var context = CreateContext();
+        var read = new List<(string? Name, string Id)>();
+        (string? Name, string Id)? last = null;
+        while (true)
+        {
+            var query = context.Accounts.AsQueryable();
+            if (last is var (lastName, lastId))
+            {
+                query = query.Where(a => a.Name!.CompareTo(lastName) > 0 || (a.Name == lastName && a.Id.CompareTo(lastId) > 0));
+            }
+
+            var page = await query.OrderBy(a => a.Name).ThenBy(a => a.Id).Take(3).Select(a => new { a.Name, a.Id }).ToListAsync();
+            if (page.Count == 0)
+            {
+                break;
+            }
+
+            read.AddRange(page.Select(a => (a.Name, a.Id)));
+            last = (page[^1].Name, page[^1].Id);
+        }
+
+        Assert.Equal(context.Accounts.AsNoTracking().AsEnumerable().OrderBy(a => a.Name).ThenBy(a => a.Id, StringComparer.Ordinal).Select(a => (a.Name, a.Id)), read);
+        Assert.Contains(Queries(), q => q.Contains("WHERE ((Name > ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_group_s_conditional_count_is_refused_saying_what_to_write()
+    {
+        await using var context = CreateContext();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Opportunities
+            .GroupBy(o => o.Name).Select(g => new { g.Key, Won = g.Count(o => o.IsWon), All = g.Count() }).ToListAsync());
+
+        Assert.Contains("SOQL's COUNT takes no condition", exception.Message);
+        Assert.Contains("GroupBy(o => new { o.AccountId, o.IsWon })", exception.Message);
+    }
+
+    [Fact]
     public async Task A_filter_of_a_final_GroupBy_s_groups_on_their_key_filters_the_rows_in_SOQL()
     {
         Seed();

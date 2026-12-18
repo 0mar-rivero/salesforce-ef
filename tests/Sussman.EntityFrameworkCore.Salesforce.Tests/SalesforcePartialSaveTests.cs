@@ -154,6 +154,62 @@ public class SalesforcePartialSaveTests
     }
 
     [Fact]
+    public async Task An_entity_attached_without_its_concurrency_token_is_reported_and_the_others_saved()
+    {
+        var stubbed = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Stubbed" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Loaded" });
+        await using var context = CreateContext();
+        var loaded = await context.Accounts.SingleAsync(a => a.Name == "Loaded");
+        loaded.Name = "Loaded (changed)";
+        var stub = new Account { Id = stubbed };
+        context.Accounts.Attach(stub);
+        stub.Name = "Stubbed (changed)";
+
+        var result = await context.SaveChangesPartialAsync();
+
+        Assert.Equal(1, result.Saved);
+        var failure = Assert.Single(result.Failures);
+        Assert.Same(stub, failure.Entry.Entity);
+        Assert.Equal("CONCURRENCY_TOKEN_UNSET", failure.Errors[0].ErrorCode);
+        Assert.Contains("IsConcurrencyToken(false)", failure.Message);
+        Assert.False(failure.IsConcurrencyConflict);
+        Assert.Equal(EntityState.Modified, context.Entry(stub).State);
+        Assert.Equal(["Loaded (changed)", "Stubbed"], _org.Records("Account").Select(r => (string)r["Name"]!).Order());
+    }
+
+    [Fact]
+    public async Task A_child_deleted_with_its_parent_without_its_concurrency_token_keeps_the_parent()
+    {
+        var accountId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Parent" });
+        var contactId = _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Child", ["AccountId"] = accountId });
+
+        // Not partial: refused before anything is sent (the child's check, before its parent's delete, would fail with 412).
+        await using (var context = CreateContext())
+        {
+            var account = await context.Accounts.SingleAsync();
+            context.Contacts.Attach(new Contact { Id = contactId, AccountId = accountId });
+            context.Accounts.Remove(account);
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+            Assert.Contains("'Contact' being deleted with its parent", exception.Message);
+            Assert.NotNull(_org.Find(accountId));
+        }
+
+        // Partial: the child is reported, and its parent, whose delete would delete it.
+        await using (var context = CreateContext())
+        {
+            var account = await context.Accounts.SingleAsync();
+            context.Contacts.Attach(new Contact { Id = contactId, AccountId = accountId });
+            context.Accounts.Remove(account);
+            var result = await context.SaveChangesPartialAsync();
+
+            Assert.Equal(0, result.Saved);
+            Assert.Equal(["CHILD_NOT_DELETED", "CONCURRENCY_TOKEN_UNSET"], result.Failures.Select(f => f.Errors[0].ErrorCode).Order());
+            Assert.NotNull(_org.Find(accountId));
+            Assert.NotNull(_org.Find(contactId));
+        }
+    }
+
+    [Fact]
     public async Task Entries_with_nothing_refused_are_accepted()
     {
         var id = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Original" });
