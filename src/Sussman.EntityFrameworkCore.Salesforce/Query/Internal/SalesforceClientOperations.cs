@@ -372,7 +372,8 @@ public sealed class SalesforceClientSortedEnumerable<T>(SalesforceQueryingEnumer
         {
             for (var i = 0; i < ascending.Length; i++)
             {
-                var comparison = Comparer.Default.Compare(x[i], y[i]);
+                // Text as Salesforce orders it (SalesforceCollation), the same on every machine (not by the current culture).
+                var comparison = x[i] is string left && y[i] is string right ? SalesforceCollation.Compare(left, right) : Comparer.Default.Compare(x[i], y[i]);
                 if (comparison != 0)
                 {
                     return ascending[i] ? comparison : -comparison;

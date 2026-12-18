@@ -270,14 +270,15 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
         public static bool AreEqual(object? left, object? right)
             => left == null || right == null
                 ? left == null && right == null
-                : CompareValues(left, right) == 0;
+                : CompareValues(left, right, equality: true) == 0;
 
-        private static int CompareValues(object left, object right)
+        private static int CompareValues(object left, object right, bool equality = false)
         {
             if (left is string l && right is string r)
             {
-                // SOQL compares strings case-insensitively.
-                return string.Compare(l, r, StringComparison.OrdinalIgnoreCase);
+                // SOQL's = ignores case; ORDER BY and ranges order text as Salesforce does (SalesforceCollation: ASCII
+                // first, its letters ignoring case, then other characters by code point).
+                return equality ? string.Compare(l, r, StringComparison.OrdinalIgnoreCase) : SalesforceCollation.Compare(l, r);
             }
 
             if (IsNumber(left) && IsNumber(right))
@@ -287,10 +288,8 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
 
             if (left is Enum || right is Enum)
             {
-                return string.Compare(
-                    Convert.ToString(Format(left), CultureInfo.InvariantCulture),
-                    Convert.ToString(Format(right), CultureInfo.InvariantCulture),
-                    StringComparison.OrdinalIgnoreCase);
+                var (leftText, rightText) = (Convert.ToString(Format(left), CultureInfo.InvariantCulture), Convert.ToString(Format(right), CultureInfo.InvariantCulture));
+                return equality ? string.Compare(leftText, rightText, StringComparison.OrdinalIgnoreCase) : SalesforceCollation.Compare(leftText, rightText);
             }
 
             return Comparer.Default.Compare(left, right);

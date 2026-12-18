@@ -17,11 +17,10 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live.Differential;
 /// full case mapping, <c>Straße</c> = <c>STRASSE</c>): <c>==</c>, <c>!=</c>, <c>Equals</c>,
 /// <c>StartsWith</c>/<c>EndsWith</c>/<c>Contains</c> (false for a null), <c>Contains</c> of a list and
 /// <c>EF.Functions.Like</c>; <c>GroupBy</c> and <c>Distinct</c> by text ignore the case of ASCII letters only, as
-/// <c>GROUP BY</c> does; <c>string.Compare</c>/<c>CompareTo</c> (a null first) and orderings compare ordinally ignoring
-/// case.</item>
+/// <c>GROUP BY</c> does; <c>string.Compare</c>/<c>CompareTo</c> (a null first) and orderings compare as Salesforce
+/// orders text (<see cref="SalesforceCollation"/>: ASCII first, its letters ignoring case, then other characters by code
+/// point, checked in an <c>en_US</c> org).</item>
 /// </list>
-/// Salesforce orders text by the org's collation, so accents and punctuation may sort differently: that's what the
-/// differential tests report, not what this approximates.
 /// </summary>
 public sealed class SalesforceSemanticsQueryable<T> : IOrderedQueryable<T>
 {
@@ -76,7 +75,7 @@ public static class SalesforceText
 {
     public static bool Equal(string? left, string? right) => SalesforceCaseMapping.AreEqual(left, right);
 
-    public static int Compare(string? left, string? right) => string.Compare(left, right, StringComparison.OrdinalIgnoreCase);
+    public static int Compare(string? left, string? right) => SalesforceCollation.Compare(left, right);
 
     public static bool StartsWith(string? text, string? value) => text != null && value != null && SalesforceCaseMapping.StartsWith(text, value);
 
@@ -197,7 +196,7 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
             var (withComparer, comparer) = method.Name switch
             {
                 "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" when arguments.Count == 2 && generic[1] == typeof(string)
-                    => (typeof(IComparer<string>), (object)StringComparer.OrdinalIgnoreCase),
+                    => (typeof(IComparer<string>), (object)SalesforceCollation.Comparer),
                 // GROUP BY: ignoring the case of ASCII letters only.
                 "GroupBy" when arguments.Count == 2 && generic[1] == typeof(string) => (typeof(IEqualityComparer<string>), SalesforceCaseMapping.GroupKeyComparer),
                 "Distinct" when arguments.Count == 1 && generic[0] == typeof(string) => (typeof(IEqualityComparer<string>), SalesforceCaseMapping.GroupKeyComparer),

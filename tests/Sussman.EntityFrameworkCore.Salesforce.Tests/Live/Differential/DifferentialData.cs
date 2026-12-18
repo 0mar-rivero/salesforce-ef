@@ -42,7 +42,11 @@ public static class DifferentialData
         ("c09", "bob smith", "Zed", "Sales", "1999-12-31", "a06", "c01"),
         ("c10", "zed", null, null, null, null, null),
         ("c11", "123", "Abe", "ops", "2001-01-01", null, "c04"),
-        ("c12", "Ñandú", "Mid", "Sales", "1960-01-01", null, "c04")
+        ("c12", "Ñandú", "Mid", "Sales", "1960-01-01", null, "c04"),
+        // Text ordered by code point after ASCII (µ U+00B5, ÿ U+00FF, Ā U+0100), punctuation before digits before letters.
+        ("c13", "µ-ray", "[Lead]", null, null, null, null),
+        ("c14", "ÿves", "9th", null, null, null, null),
+        ("c15", "Āna", "^up", null, null, null, null)
     ];
 
     private static readonly (string Key, string Stage, string Close, decimal? Amount, double? Quantity, string? NextStep, bool Private, string? Account)[] OpportunityRows =

@@ -348,6 +348,28 @@ public class SalesforceClientOperationTests
     }
 
     [Fact]
+    public async Task Groups_ordered_by_a_sum_on_the_client_then_by_text_order_the_text_as_Salesforce_does()
+    {
+        await using (var seed = CreateContext())
+        {
+            seed.Opportunities.AddRange(
+                new Opportunity { Name = "éa", Amount = 1 },
+                new Opportunity { Name = "fa", Amount = 1 },
+                new Opportunity { Name = "_x", Amount = 1 },
+                new Opportunity { Name = "9", Amount = 1 });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var context = CreateContext();
+
+        // Equal sums, then the keys as Salesforce orders text (accented letters after the ASCII ones), not by the culture.
+        Assert.Equal(["_x", "9", "fa", "éa"],
+            await context.Opportunities.GroupBy(o => o.Name).OrderBy(g => g.Sum(o => o.Amount)).ThenBy(g => g.Key).Select(g => g.Key).ToListAsync());
+        Assert.Equal(["éa", "fa", "9", "_x"],
+            await context.Opportunities.GroupBy(o => o.Name).OrderBy(g => g.Sum(o => o.Amount)).ThenByDescending(g => g.Key).Select(g => g.Key).ToListAsync());
+    }
+
+    [Fact]
     public async Task An_aggregate_after_DefaultIfEmpty_that_SOQL_can_t_compute_is_computed_on_the_client()
     {
         Seed();
@@ -542,11 +564,12 @@ public class SalesforceClientOperationTests
         // The query text is the rows'.
         Assert.Equal("SELECT Industry FROM Account", context.Accounts.GroupBy(a => a.Industry).Take(1).Select(g => g.Key).ToQueryString());
 
-        // Text keys ordered ordinally ignoring case, as they're grouped (not by the current culture, which puts '_' first).
+        // Text keys ordered as Salesforce orders text (checked in an org): ASCII punctuation first, letters ignoring case,
+        // the same on every machine (not by the current culture).
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Zeta", ["Industry"] = "_Other" });
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Eta", ["Industry"] = "agri" });
-        Assert.Equal([null, "agri", "Retail", "Tech", "_Other"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Select(g => g.Key).ToList());
-        Assert.Equal(["_Other", "Tech"], context.Accounts.GroupBy(a => a.Industry).OrderByDescending(g => g.Count() > 0).ThenByDescending(g => g.Key).Take(2).Select(g => g.Key).ToList());
+        Assert.Equal([null, "_Other", "agri", "Retail", "Tech"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Select(g => g.Key).ToList());
+        Assert.Equal(["Tech", "Retail"], context.Accounts.GroupBy(a => a.Industry).OrderByDescending(g => g.Count() > 0).ThenByDescending(g => g.Key).Take(2).Select(g => g.Key).ToList());
 
         // What the client can't evaluate over the rows read.
         Assert.Contains("isn't loaded with the rows",

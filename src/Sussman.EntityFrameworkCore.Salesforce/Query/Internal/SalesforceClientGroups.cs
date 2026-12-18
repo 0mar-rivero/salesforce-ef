@@ -3,6 +3,8 @@ using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 
@@ -41,14 +43,69 @@ public static class SalesforceClientGroups
     }
 
     /// <summary>
-    /// <c>OrderBy</c>, <c>ThenBy</c> (or descending) of the groups by <paramref name="key"/>: text ordinally ignoring case,
-    /// as the in-memory evaluators order it (Salesforce orders by the org's collation, which may
-    /// differ for punctuation and accents), and the same on every machine (not by the current culture).
+    /// <c>OrderBy</c>, <c>ThenBy</c> (or descending) of the groups by <paramref name="key"/>: text as Salesforce orders it
+    /// (<see cref="SalesforceCollation"/>), the same on every machine (not by the current culture).
     /// </summary>
     public static Expression Ordering(string method, Expression source, LambdaExpression key)
         => key.ReturnType == typeof(string)
-            ? Call(method, source, key, Expression.Constant(StringComparer.OrdinalIgnoreCase, typeof(IComparer<string>)))
+            ? Call(method, source, key, Expression.Constant(SalesforceCollation.Comparer, typeof(IComparer<string>)))
             : Call(method, source, key);
+
+    /// <summary>
+    /// The text stored for an enum mapped to a text field: its value converter's, or its picklist value
+    /// (<see cref="SalesforcePicklist.ToStoreValue"/>); null for a null. The groups ordered by such a key are ordered by it,
+    /// as Salesforce orders the field.
+    /// </summary>
+    public static string? StoredText(object? value, ValueConverter? converter)
+        => value == null ? null
+            : converter != null ? converter.ConvertToProvider(value) as string
+            : SalesforcePicklist.ToStoreValue((Enum)value);
+
+    /// <summary>The method <see cref="StoredText"/>.</summary>
+    public static readonly MethodInfo StoredTextMethod = typeof(SalesforceClientGroups).GetMethod(nameof(StoredText))!;
+
+    /// <summary>
+    /// <c>Min</c> or <c>Max</c> (<paramref name="name"/>) of <paramref name="source"/>'s values of an enum mapped to a text
+    /// field (<paramref name="selector"/>), by the text stored for them (<see cref="StoredText"/>), as Salesforce orders
+    /// the field: a sequence of the one result converted to <paramref name="resultType"/>.
+    /// </summary>
+    public static Expression StoredTextAggregate(string name, Expression source, LambdaExpression selector, ValueConverter? converter, Type resultType)
+    {
+        var values = Call(nameof(Enumerable.Select), source, selector);
+        Expression value = Expression.Call(
+            MinOrMaxByStoredTextMethod.MakeGenericMethod(selector.ReturnType),
+            values, Expression.Constant(converter, typeof(ValueConverter)), Expression.Constant(name == nameof(Enumerable.Max)));
+        return Single(value.Type == resultType ? value : Expression.Convert(value, resultType));
+    }
+
+    /// <summary>
+    /// The least (or, with <paramref name="max"/>, greatest) of <paramref name="values"/> by the text stored for them,
+    /// the first of those that tie, with LINQ's semantics otherwise: nulls are skipped, and with none left the result is
+    /// null for a nullable type, while a non-nullable one throws.
+    /// </summary>
+    public static T MinOrMaxByStoredText<T>(IEnumerable<T> values, ValueConverter? converter, bool max)
+    {
+        var found = false;
+        var best = default(T)!;
+        string? bestText = null;
+        foreach (var value in values)
+        {
+            if (value == null)
+            {
+                continue;
+            }
+
+            var text = StoredText(value, converter);
+            if (!found || SalesforceCollation.Compare(text, bestText) is var comparison && (max ? comparison > 0 : comparison < 0))
+            {
+                (found, best, bestText) = (true, value, text);
+            }
+        }
+
+        return found || default(T) == null ? best : throw new InvalidOperationException("Sequence contains no elements");
+    }
+
+    private static readonly MethodInfo MinOrMaxByStoredTextMethod = typeof(SalesforceClientGroups).GetMethod(nameof(MinOrMaxByStoredText))!;
 
     /// <summary>A single value as a sequence of it, the result of <c>Count</c>, <c>Any</c> or <c>All</c> of the groups.</summary>
     public static Expression Single(Expression value) => Expression.NewArrayInit(value.Type, value);
@@ -57,7 +114,7 @@ public static class SalesforceClientGroups
     /// <c>Sum</c>, <c>Average</c>, <c>Min</c> or <c>Max</c> (<paramref name="name"/>) of <paramref name="source"/>, of
     /// <paramref name="selector"/>'s values or its own, as a sequence of the one result converted to
     /// <paramref name="resultType"/>; LINQ to Objects' semantics (<c>Max</c> of no values throws unless the type is
-    /// nullable). Text's <c>Min</c> and <c>Max</c> compare ordinally ignoring case, as the groups are ordered. Null when
+    /// nullable). Text's <c>Min</c> and <c>Max</c> compare as the groups are ordered (<see cref="SalesforceCollation"/>). Null when
     /// <c>Enumerable</c> has no such aggregate of the values' type.
     /// </summary>
     public static Expression? Aggregate(string name, Expression source, LambdaExpression? selector, Type resultType)
@@ -69,7 +126,7 @@ public static class SalesforceClientGroups
                                                            && m.GetParameters()[1].ParameterType.IsGenericType
                                                            && m.GetParameters()[1].ParameterType.GetGenericTypeDefinition() == typeof(IComparer<>));
             return Result(Expression.Call(
-                withComparer.MakeGenericMethod(typeof(string)), texts, Expression.Constant(StringComparer.OrdinalIgnoreCase, typeof(IComparer<string>))));
+                withComparer.MakeGenericMethod(typeof(string)), texts, Expression.Constant(SalesforceCollation.Comparer, typeof(IComparer<string>))));
         }
 
         var element = ElementType(source.Type);
@@ -140,8 +197,8 @@ public static class SalesforceClientGroups
     /// Whether a condition on a group's key evaluates over the rows in SOQL as the client evaluates it over the groups:
     /// <c>==</c>, <c>!=</c> and <c>Equals</c> (text ignoring case both ways), <c>StartsWith</c>/<c>EndsWith</c>/<c>Contains</c>
     /// of text (ignoring case, false for a null), null checks, ranges of numbers, dates and checkboxes, with <c>&amp;&amp;</c>,
-    /// <c>||</c> and <c>!</c>. Not text or picklist ranges (<c>CompareTo</c>, <c>string.Compare</c>: Salesforce orders text by
-    /// the org's collation, the client ordinally) nor other methods, which stay on the client.
+    /// <c>||</c> and <c>!</c>. Not text or picklist ranges (<c>CompareTo</c>, <c>string.Compare</c>) nor other methods, which stay
+    /// on the client.
     /// </summary>
     public static bool SameInSoql(LambdaExpression predicate)
     {

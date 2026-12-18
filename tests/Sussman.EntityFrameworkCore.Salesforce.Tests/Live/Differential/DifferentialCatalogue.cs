@@ -11,10 +11,6 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live.Differential;
 /// </summary>
 public static class DifferentialCatalogue
 {
-    private const string Collation = "Salesforce orders and compares text by the org's collation (accents and punctuation can sort "
-                                     + "differently); the provider sends text comparisons and orderings as written and documents them as "
-                                     + "ignoring case (docs/querying.md); LINQ compares text as Salesforce does and orders it with OrdinalIgnoreCase.";
-
     private const string PicklistOrder = "Salesforce sorts a picklist by the order of its values in the field's definition (Industry's "
                                          + "Other is last), not alphabetically; mapped to a string, the model doesn't know that order, so "
                                          + "LINQ sorts it as text (docs/querying.md). An enum declared in the field's order sorts as the org does.";
@@ -97,7 +93,7 @@ public static class DifferentialCatalogue
         yield return new("Accounts: Like(Site, \"\\_%\")", s => s.Accounts.Where(a => EF.Functions.Like(a.Site, "\\_%")).Select(a => a.Name));
         yield return new("Contacts: string.Compare(Title, \"M\") < 0", s => s.Contacts.Where(c => string.Compare(c.Title, "M") < 0).Select(c => c.LastName));
         yield return new("Contacts: !(string.Compare(Title, \"M\") > 0)", s => s.Contacts.Where(c => !(string.Compare(c.Title, "M") > 0)).Select(c => c.LastName));
-        yield return new("Contacts: FirstName.CompareTo(\"b\") >= 0 (accents)", s => s.Contacts.Where(c => c.FirstName!.CompareTo("b") >= 0).Select(c => c.LastName)) { KnownDifference = Collation };
+        yield return new("Contacts: FirstName.CompareTo(\"b\") >= 0 (accents)", s => s.Contacts.Where(c => c.FirstName!.CompareTo("b") >= 0).Select(c => c.LastName));
         yield return new("Contacts: Department in [\"sales\", \"OPS\"]", s => s.Contacts.Where(c => new[] { "sales", "OPS" }.Contains(c.Department)).Select(c => c.LastName));
         yield return new("Contacts: Department not in [\"sales\"]", s => s.Contacts.Where(c => !new[] { "sales" }.Contains(c.Department)).Select(c => c.LastName));
         yield return new("Contacts: Department in [null, \"Ops\"]", s => s.Contacts.Where(c => new[] { null, "Ops" }.Contains(c.Department)).Select(c => c.LastName));
@@ -149,11 +145,20 @@ public static class DifferentialCatalogue
         yield return new("Opportunities: OrderBy IsPrivate desc, Name", s => s.Opportunities.OrderByDescending(o => o.IsPrivate).ThenBy(o => o.Name).Select(o => o.Name)) { Ordered = true };
         yield return new("Opportunities: OrderBy NextStep, Name (accents, case)", s => s.Opportunities.OrderBy(o => o.NextStep).ThenBy(o => o.Name).Select(o => new { o.Name, o.NextStep }))
         {
-            Ordered = true, KnownDifference = Collation
+            Ordered = true
         };
-        yield return new("Accounts: OrderBy Site, Name (accents, punctuation)", s => s.Accounts.OrderBy(a => a.Site).ThenBy(a => a.Name).Select(a => a.Site)) { Ordered = true, KnownDifference = Collation };
-        yield return new("Accounts: OrderByDescending Site, Name", s => s.Accounts.OrderByDescending(a => a.Site).ThenBy(a => a.Name).Select(a => a.Site)) { Ordered = true, KnownDifference = Collation };
-        yield return new("Contacts: OrderBy FirstName, LastName (accents)", s => s.Contacts.OrderBy(c => c.FirstName).ThenBy(c => c.LastName).Select(c => c.FirstName)) { Ordered = true, KnownDifference = Collation };
+        yield return new("Accounts: OrderBy Site, Name (accents, punctuation)", s => s.Accounts.OrderBy(a => a.Site).ThenBy(a => a.Name).Select(a => a.Site)) { Ordered = true };
+        yield return new("Accounts: OrderByDescending Site, Name", s => s.Accounts.OrderByDescending(a => a.Site).ThenBy(a => a.Name).Select(a => a.Site)) { Ordered = true };
+        yield return new("Contacts: OrderBy FirstName, LastName (accents)", s => s.Contacts.OrderBy(c => c.FirstName).ThenBy(c => c.LastName).Select(c => c.FirstName)) { Ordered = true };
+        // Text as Salesforce orders it (checked in an en_US org): ASCII first, punctuation before digits before letters,
+        // the letters ignoring case, then other characters by code point, with case (µ U+00B5, Á, ÿ U+00FF, Ā U+0100).
+        yield return new("Contacts: OrderByDescending FirstName, LastName (code points)",
+            s => s.Contacts.OrderByDescending(c => c.FirstName).ThenBy(c => c.LastName).Select(c => new { c.LastName, c.FirstName })) { Ordered = true };
+        yield return new("Contacts: OrderBy Title, LastName (punctuation, digits)", s => s.Contacts.OrderBy(c => c.Title).ThenBy(c => c.LastName).Select(c => c.Title)) { Ordered = true };
+        yield return new("Contacts: string.Compare(Title, \"a\") < 0 (punctuation, digits)", s => s.Contacts.Where(c => string.Compare(c.Title, "a") < 0).Select(c => c.LastName));
+        yield return new("Contacts: FirstName.CompareTo(\"ÿ\") > 0 (code points)", s => s.Contacts.Where(c => c.FirstName!.CompareTo("ÿ") > 0).Select(c => c.LastName));
+        yield return new("Contacts: GroupBy FirstName OrderBy Key (client groups)",
+            s => s.Contacts.GroupBy(c => c.FirstName).OrderBy(g => g.Key).Select(g => new { g.Key, Names = g.Select(c => c.LastName).OrderBy(n => n).ToList() })) { Ordered = true, IgnoreCase = true };
         // Industry is a string picklist, whose order the model doesn't know: the org puts Other last (its definition order).
         yield return new("Accounts: OrderBy Industry (string picklist), Name", s => s.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name).Select(a => new { a.Name, a.Industry }))
         {
