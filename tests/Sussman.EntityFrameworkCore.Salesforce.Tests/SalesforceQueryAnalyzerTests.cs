@@ -490,6 +490,9 @@ public class SalesforceQueryAnalyzerTests
     // A text range (string.Compare, CompareTo) is a comparison of the text, not a computed value.
     [InlineData("context.Accounts.Select(a => a.Contacts.Count(c => string.Compare(c.LastName, a.Name) < 0)).ToList();", "SFEF102", "text ranges are evaluated there as an en_US org evaluates them")]
     [InlineData("context.Accounts.Select(a => a.Contacts.Count(c => 0 >= c.LastName!.CompareTo(a.Name))).ToList();", "SFEF102", "Salesforce compares text case-insensitively")]
+    // string.Compare(...) == 0 isn't a range (the provider refuses it as a computed value), and an Id range isn't helped by the option.
+    [InlineData("context.Accounts.Select(a => a.Contacts.Count(c => string.Compare(c.LastName, a.Name) == 0)).ToList();", "SFEF102", "is a computed value")]
+    [InlineData("context.Accounts.Select(a => a.Contacts.Count(c => c.OwnerId!.CompareTo(a.OwnerId) > 0)).ToList();", "SFEF102", "a range of Ids isn't compared on the client")]
     [InlineData("context.Accounts.Select(a => a.Contacts.Where(c => c.Amount > a.AnnualRevenue).ToList()).ToList();", "SFEF102", "a fractional number may be a currency field")]
     [InlineData("context.Accounts.Select(a => a.Contacts.Count(c => c.CreatedDate > a.CreatedDate.AddDays(30))).ToList();", "SFEF102", "is a computed value")]
     [InlineData("context.Accounts.Where(a => a.Contacts.Any(c => c.OwnerId == a.OwnerId)).ToList();", "SFEF102", "outside a Select (in a filter or an ordering of the query's rows)")]

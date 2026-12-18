@@ -727,6 +727,38 @@ public class SalesforceClientOperationTests
     }
 
     [Fact]
+    public void Compare_of_a_group_key_is_the_same_in_SOQL_and_on_the_client()
+    {
+        foreach (var industry in new[] { "é", "É", "straße", "STRASSE", "Tech" })
+        {
+            _org.Add("Account", new Dictionary<string, object?> { ["Name"] = industry, ["Industry"] = industry });
+        }
+
+        var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Roe" });
+        using var context = CreateContext();
+
+        // string.Compare(...) == 0 is SOQL's = (full case mapping: é = É, straße = STRASSE), on the client as well.
+        List<string?> Keys(IEnumerable<IGrouping<string?, Account>> groups) => groups.Select(g => g.Key).Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(["É", "é"], Keys(context.Accounts.GroupBy(a => a.Industry).Where(g => string.Compare(g.Key, "é") == 0).ToList()));
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE (Industry = 'é')", Queries()[^1]);
+        Assert.Equal(["É", "é"], Keys(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(10).Where(g => string.Compare(g.Key, "é") == 0).ToList()));
+        Assert.Equal(["STRASSE", "straße"], Keys(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(10).Where(g => g.Key!.CompareTo("strasse") == 0).ToList()));
+        Assert.Equal(["STRASSE", "straße"], Keys(context.Accounts.GroupBy(a => a.Industry).Where(g => 0 == g.Key!.CompareTo("strasse")).ToList()));
+        Assert.Equal(4, context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(10).Count(g => string.Compare(g.Key, "STRASSE") != 0));
+
+        // A range: the collation, É before é, both ways.
+        Assert.Equal(["É"], Keys(context.Accounts.GroupBy(a => a.Industry).Where(g => string.Compare(g.Key, "é") < 0 && string.Compare(g.Key, "z") > 0).ToList()));
+        Assert.Equal(["É"], Keys(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(10).Where(g => string.Compare(g.Key, "é") < 0 && string.Compare(g.Key, "z") > 0).ToList()));
+
+        // An Id key: not sent as a range (how Salesforce orders Ids wasn't checked), compared on the client as .NET compares it.
+        var groups = context.Contacts.GroupBy(c => c.AccountId).Where(g => string.Compare(g.Key, acme) >= 0).ToList();
+        Assert.DoesNotContain("WHERE", Queries()[^1]);
+        Assert.Equal([acme], groups.Select(g => g.Key));
+    }
+
+    [Fact]
     public async Task A_condition_over_a_page_of_distinct_values_or_groups_is_evaluated_on_the_client()
     {
         await using (var seed = CreateContext())

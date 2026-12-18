@@ -51,7 +51,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
                 continue;
             }
 
-            if (PrepareGroupsLambda(operation.Method, operation.Lambda) is not { } lambda)
+            if (PrepareGroupsLambda(operation.Method, operation.Lambda, grouping, rows) is not { } lambda)
             {
                 return null;
             }
@@ -73,9 +73,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     }
 
     /// <summary>An operator's lambda over the groups, for LINQ to Objects, or null (with why) when it can't be evaluated there.</summary>
-    private LambdaExpression? PrepareGroupsLambda(string method, LambdaExpression lambda)
+    private LambdaExpression? PrepareGroupsLambda(string method, LambdaExpression lambda, SoqlGroupingExpression grouping, ShapedQueryExpression rows)
     {
-        if (SalesforceClientGroups.Prepare(lambda, QueryCompilationContext.Model, out var problem) is { } prepared)
+        if (SalesforceClientGroups.Prepare(lambda, QueryCompilationContext.Model, IsTextOfGroups(lambda, grouping, rows), out var problem) is { } prepared)
         {
             return prepared;
         }
@@ -85,6 +85,21 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
             + "before GroupBy, follow GroupBy with a Select of the key and aggregates, or call AsEnumerable() before GroupBy.");
         return null;
     }
+
+    /// <summary>
+    /// Whether an operand of a lambda over the groups reads text compared as text (not an Id, a lookup or a picklist, as
+    /// <c>SoqlClientFilter</c> takes them): a key (<see cref="GroupKeyProperty"/>), or an element's field.
+    /// </summary>
+    private Func<Expression, bool> IsTextOfGroups(LambdaExpression lambda, SoqlGroupingExpression grouping, ShapedQueryExpression rows)
+        => operand =>
+        {
+            var property = GroupKeyProperty(Expression.Lambda(operand, lambda.Parameters[0]), grouping, rows)
+                           ?? (operand is MemberExpression { Expression: { } instance, Member: var member }
+                               ? QueryCompilationContext.Model.FindEntityType(instance.Type)?.FindProperty(member)
+                               : null);
+            return property != null && Unwrap(property.ClrType) == typeof(string) && property.GetTypeMapping().Converter == null
+                   && !property.IsSalesforcePicklist() && !property.IsSalesforceReference();
+        };
 
     /// <summary>The client groups with <paramref name="compose"/> applied to what's computed from them.</summary>
     private static ShapedQueryExpression ComposeOnGroups(
@@ -99,14 +114,14 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     /// <summary><c>Where</c>, <c>OrderBy</c>, <c>Select</c>, ... of the client groups: <c>Enumerable.<paramref name="method"/></c>.</summary>
     private ShapedQueryExpression? ComposeOnGroups(ShapedQueryExpression source, string method, LambdaExpression lambda)
     {
-        if (PrepareGroupsLambda(method, lambda) is not { } prepared)
+        var groups = (SoqlClientGroupsExpression)source.ShaperExpression;
+        if (PrepareGroupsLambda(method, lambda, groups.Grouping, groups.Rows) is not { } prepared)
         {
             return null;
         }
 
         if (method.StartsWith("OrderBy", StringComparison.Ordinal) || method.StartsWith("ThenBy", StringComparison.Ordinal))
         {
-            var groups = (SoqlClientGroupsExpression)source.ShaperExpression;
             var key = OrderingOfGroups(prepared, groups.Grouping, groups.Rows, out var picklist);
             return ComposeOnGroups(source, result => SalesforceClientGroups.Ordering(method, result, key, picklist));
         }
@@ -259,7 +274,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     /// </summary>
     private ShapedQueryExpression? FilterRowsByKey(ShapedQueryExpression rows, SoqlGroupingExpression grouping, LambdaExpression predicate)
     {
-        if (!SalesforceClientGroups.ReadsOnlyKey(predicate, grouping.Type) || !SalesforceClientGroups.SameInSoql(predicate))
+        if (!SalesforceClientGroups.ReadsOnlyKey(predicate, grouping.Type) || !SalesforceClientGroups.SameInSoql(predicate, IsTextOfGroups(predicate, grouping, rows)))
         {
             return null;
         }
@@ -335,7 +350,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     private ShapedQueryExpression? ComposeAggregateOnGroups(ShapedQueryExpression source, string method, LambdaExpression? selector, Type resultType)
     {
         LambdaExpression? prepared = null;
-        if (selector != null && (prepared = PrepareGroupsLambda(method, selector)) == null)
+        var clientGroups = (SoqlClientGroupsExpression)source.ShaperExpression;
+        if (selector != null && (prepared = PrepareGroupsLambda(method, selector, clientGroups.Grouping, clientGroups.Rows)) == null)
         {
             return null;
         }
@@ -364,7 +380,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     private ShapedQueryExpression? ComposeScalarOnGroups(ShapedQueryExpression source, string method, LambdaExpression? predicate)
     {
         LambdaExpression? prepared = null;
-        if (predicate != null && (prepared = PrepareGroupsLambda(method, predicate)) == null)
+        var clientGroups = (SoqlClientGroupsExpression)source.ShaperExpression;
+        if (predicate != null && (prepared = PrepareGroupsLambda(method, predicate, clientGroups.Grouping, clientGroups.Rows)) == null)
         {
             return null;
         }

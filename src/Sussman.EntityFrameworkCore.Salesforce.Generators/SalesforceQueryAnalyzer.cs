@@ -972,7 +972,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 (IOperation Left, IOperation Right, bool Equality)? compared = operation switch
                 {
                     // string.Compare(c.LastName, a.Name) < 0, c.LastName.CompareTo(a.Name) >= 0: a range of the text compared.
-                    IBinaryOperation { OperatorKind: var kind } comparison when IsComparison(kind) && TextCompared(comparison) is (var first, var second)
+                    IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual } comparison
+                        when TextCompared(comparison) is (var first, var second)
                         => (first, second, false),
                     IBinaryOperation { OperatorKind: var kind } comparison when IsComparison(kind)
                         => (comparison.LeftOperand, comparison.RightOperand, kind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals),
@@ -1078,6 +1079,8 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 { Name: "DateTimeOffset" or "DateOnly", ContainingNamespace.Name: "System" } => null,
                 { SpecialType: SpecialType.System_String } => equality && IsIdProperty(left) && IsIdProperty(right)
                     ? null
+                    : !equality && (IsIdProperty(left) || IsIdProperty(right))
+                        ? "a range of Ids isn't compared on the client (how Salesforce orders 15- and 18-character Ids wasn't checked): compare the Ids with == or !="
                     : "Salesforce compares text case-insensitively and by the org's collation, which the client doesn't unless the context turns on CompareTextOnClient() (then ==, !=, StartsWith, EndsWith, Contains and text ranges are evaluated there as an en_US org evaluates them; other locales may differ)",
                 { SpecialType: SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single }
                     => "a fractional number may be a currency field, which Salesforce compares converted to the org's currency",
