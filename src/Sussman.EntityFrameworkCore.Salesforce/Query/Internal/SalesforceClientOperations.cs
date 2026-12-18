@@ -333,7 +333,7 @@ public sealed class SalesforceDefaultIfEmptyEnumerable<T>(
     private bool HoldsForDefault() => condition == null || SoqlClientFilter.HoldsForNulls(condition, queryContext.Parameters);
 }
 
-/// <summary>A row of groups ordered on the client by their sums (see <see cref="SalesforceClientSortedEnumerable{T}"/>): the sums and the row.</summary>
+/// <summary>A row sorted on the client (see <see cref="SalesforceClientSortedEnumerable{T}"/>): its keys and the row.</summary>
 public sealed class SalesforceSortedRow<T>(object?[] keys, T value)
 {
     public object?[] Keys { get; } = keys;
@@ -341,13 +341,14 @@ public sealed class SalesforceSortedRow<T>(object?[] keys, T value)
 }
 
 /// <summary>
-/// Groups ordered by a <c>Sum</c>, not paged: the rows, read in the following orderings, sorted here by the sums as LINQ
-/// reads them (a group whose values are all null is 0, where Salesforce's <c>SUM</c> is null), stably as LINQ sorts.
+/// Rows sorted on the client, not paged (see <see cref="SoqlClientSort"/>): groups ordered by a <c>Sum</c>, by the sums as
+/// LINQ reads them (a group whose values are all null is 0, where Salesforce's <c>SUM</c> is null), and rows ordered by a
+/// <c>field ?? fallback</c>; stably as LINQ sorts.
 /// </summary>
-public sealed class SalesforceClientSortedEnumerable<T>(SalesforceQueryingEnumerable<SalesforceSortedRow<T>> rows, bool[] ascending)
+public sealed class SalesforceClientSortedEnumerable<T>(SalesforceQueryingEnumerable<SalesforceSortedRow<T>> rows, SoqlClientSort sort)
     : IEnumerable<T>, IAsyncEnumerable<T>, IQueryingEnumerable
 {
-    public IEnumerator<T> GetEnumerator() => Sort(rows.ToList()).GetEnumerator();
+    public IEnumerator<T> GetEnumerator() => sort.Sort(rows.ToList()).GetEnumerator();
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
@@ -359,27 +360,11 @@ public sealed class SalesforceClientSortedEnumerable<T>(SalesforceQueryingEnumer
             read.Add(row);
         }
 
-        foreach (var value in Sort(read))
+        foreach (var value in sort.Sort(read))
         {
             yield return value;
         }
     }
 
     public string ToQueryString() => rows.ToQueryString();
-
-    private List<T> Sort(List<SalesforceSortedRow<T>> read)
-        => read.OrderBy(r => r.Keys, Comparer<object?[]>.Create((x, y) =>
-        {
-            for (var i = 0; i < ascending.Length; i++)
-            {
-                // Text as Salesforce orders it (SalesforceCollation), the same on every machine (not by the current culture).
-                var comparison = x[i] is string left && y[i] is string right ? SalesforceCollation.Compare(left, right) : Comparer.Default.Compare(x[i], y[i]);
-                if (comparison != 0)
-                {
-                    return ascending[i] ? comparison : -comparison;
-                }
-            }
-
-            return 0;
-        })).Select(r => r.Value).ToList();
 }

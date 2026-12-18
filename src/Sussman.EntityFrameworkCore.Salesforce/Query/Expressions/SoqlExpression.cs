@@ -165,7 +165,21 @@ public sealed record SoqlCurrencyLiteral(Expression IsoCode, Expression Amount) 
 /// </summary>
 public sealed record SoqlSemiJoin(SoqlField Field, SoqlExpression Subquery, bool Negated) : SoqlNode;
 
-public sealed record SoqlOrdering(SoqlField Field, bool IsAscending);
+public sealed record SoqlOrdering(SoqlField Field, bool IsAscending)
+{
+    /// <summary>
+    /// Nulls sort as the highest value, last ascending and first descending (<c>ASC NULLS LAST</c>, <c>DESC NULLS FIRST</c>),
+    /// rather than as the lowest: an ordering by <c>field ?? fallback</c> whose fallback is above every value the field
+    /// can hold (<c>c.Birthdate ?? DateOnly.MaxValue</c>). Reversing the ordering keeps it.
+    /// </summary>
+    public bool NullsHigh { get; init; }
+
+    /// <summary>
+    /// An ordering by <c>Field ?? Fallback</c> (a constant or a query parameter) sorted on the client, because where the
+    /// fallback sorts among the field's values isn't known: never sent as SOQL (see <see cref="Internal.SoqlClientSort"/>).
+    /// </summary>
+    public System.Linq.Expressions.Expression? Fallback { get; init; }
+}
 
 /// <summary>
 /// An entity materialized from a contiguous range of the value buffer, starting at <paramref name="Offset"/>.

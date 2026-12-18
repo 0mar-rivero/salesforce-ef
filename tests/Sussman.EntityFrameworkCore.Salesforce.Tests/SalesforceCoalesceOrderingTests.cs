@@ -1,0 +1,269 @@
+using Microsoft.EntityFrameworkCore;
+using Sussman.EntityFrameworkCore.Salesforce.Testing;
+
+namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
+
+/// <summary>
+/// Orderings by a <c>field ?? fallback</c> (and <c>GetValueOrDefault()</c>): SOQL's own ordering of the field when the
+/// fallback sorts below or above every value (nulls first or <c>NULLS LAST</c>), otherwise sorted on the client when
+/// nothing pages the rows after it, refused when something does.
+/// </summary>
+public class SalesforceCoalesceOrderingTests
+{
+    private readonly InMemorySalesforceOrg _org = new(new DateTime(2026, 6, 15, 12, 0, 0, DateTimeKind.Utc));
+
+    private CrmContext CreateContext(bool textOnClient = false)
+        => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org, o => o.CompareTextOnClient(textOnClient)).Options);
+
+    private void Seed()
+    {
+        var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["AnnualRevenue"] = 500m, ["Industry"] = "Energy" });
+        var big = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Big", ["AnnualRevenue"] = -50m, ["Industry"] = "banking" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Blank" });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "a", ["Amount"] = 1m, ["Tier__c"] = 2, ["CloseDate"] = "2026-01-10", ["AccountId"] = acme });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "b", ["Amount"] = 20m, ["Tier__c"] = 0, ["CloseDate"] = "2026-03-01", ["AccountId"] = acme });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "c", ["Amount"] = null, ["Tier__c"] = null, ["CloseDate"] = null, ["AccountId"] = big });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "d", ["Amount"] = 300m, ["Tier__c"] = 1, ["CloseDate"] = "2027-01-01", ["AccountId"] = big });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "e", ["Amount"] = null, ["CloseDate"] = "2025-01-01", ["AccountId"] = acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Old", ["Birthdate"] = "1980-05-01", ["AccountId"] = acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Unknown", ["AccountId"] = acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Young", ["Birthdate"] = "1995-07-04", ["AccountId"] = acme });
+    }
+
+    [Fact]
+    public async Task A_fallback_below_every_value_is_the_fields_ordering()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // Salesforce saves blank text as null, so "" sorts below every value: nulls first ascending, last descending.
+        var text = context.Accounts.OrderBy(a => a.Industry ?? "").ThenBy(a => a.Name).Select(a => a.Name);
+        Assert.Equal("SELECT Name FROM Account ORDER BY Industry ASC, Name ASC", text.ToQueryString());
+        Assert.Equal(["Blank", "Big", "Acme"], await text.ToListAsync());
+        var descending = context.Accounts.OrderByDescending(a => a.Industry ?? "").Select(a => a.Name);
+        Assert.Equal("SELECT Name FROM Account ORDER BY Industry DESC NULLS LAST", descending.ToQueryString());
+        Assert.Equal(["Acme", "Big", "Blank"], await descending.ToListAsync());
+
+        // string.Empty is a variable to EF Core: text isn't sorted on the client without CompareTextOnClient(), so its value
+        // decides when the query runs.
+        var empty = context.Accounts.OrderBy(a => a.Industry ?? string.Empty).ThenBy(a => a.Name).Select(a => a.Name);
+        Assert.Equal(["Blank", "Big", "Acme"], await empty.ToListAsync());
+        Assert.Equal(["Blank", "Big"], await empty.Take(2).ToListAsync());
+
+        // Numbers of 18 digits or more, dates before 1700: also paged.
+        var amount = context.Opportunities.OrderBy(o => o.Amount ?? decimal.MinValue).ThenBy(o => o.Name).Select(o => o.Name);
+        Assert.Equal("SELECT Name FROM Opportunity ORDER BY Amount ASC, Name ASC", amount.ToQueryString());
+        Assert.Equal(["c", "e", "a", "b", "d"], await amount.ToListAsync());
+        Assert.Equal(["c", "e"], await amount.Take(2).ToListAsync());
+        // A date is a variable to EF Core (new DateOnly(...), DateTime.MinValue): sorted on the client, or paged with SOQL's
+        // ordering decided with its value when the query runs.
+        var date = context.Opportunities.OrderBy(o => o.CloseDate ?? new DateOnly(1, 1, 1)).ThenBy(o => o.Name).Select(o => o.Name);
+        Assert.Equal("SELECT Name, CloseDate FROM Opportunity ORDER BY Name ASC", date.ToQueryString());
+        Assert.Equal(["c", "e", "a", "b", "d"], await date.ToListAsync());
+        Assert.Equal("c", await date.FirstAsync());
+        Assert.Equal(["c", "e"], await context.Opportunities.OrderBy(o => o.CloseDate ?? DateOnly.MinValue).ThenBy(o => o.Name).Take(2).Select(o => o.Name).ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_fallback_above_every_value_sorts_nulls_last()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        var amount = context.Opportunities.OrderBy(o => o.Amount ?? decimal.MaxValue).ThenBy(o => o.Name).Select(o => o.Name);
+        Assert.Equal("SELECT Name FROM Opportunity ORDER BY Amount ASC NULLS LAST, Name ASC", amount.ToQueryString());
+        Assert.Equal(["a", "b", "d", "c", "e"], await amount.ToListAsync());
+        // Reversed for Last, the nulls stay the highest.
+        Assert.Equal("e", await amount.LastAsync());
+
+        var descending = context.Opportunities.OrderByDescending(o => o.CloseDate ?? new DateOnly(9999, 12, 31)).ThenBy(o => o.Name).Select(o => o.Name);
+        Assert.Equal(["c", "d", "b", "a", "e"], await descending.ToListAsync());
+        Assert.Equal(["c", "d"], await descending.Take(2).ToListAsync());
+        Assert.Equal("e", await descending.LastAsync());
+
+        // A parent's field, and long.MaxValue for a whole number.
+        var parent = context.Opportunities.OrderBy(o => o.Account!.AnnualRevenue ?? decimal.MaxValue).ThenBy(o => o.Name).Select(o => o.Name);
+        Assert.Equal("SELECT Name FROM Opportunity ORDER BY Account.AnnualRevenue ASC NULLS LAST, Name ASC", parent.ToQueryString());
+        Assert.Equal(["c", "d", "a", "b", "e"], await parent.ToListAsync());
+        Assert.Equal("SELECT Name FROM Opportunity ORDER BY Rank__c ASC NULLS LAST", context.Opportunities.OrderBy(o => o.Rank ?? long.MaxValue).Select(o => o.Name).ToQueryString());
+    }
+
+    [Fact]
+    public async Task Another_fallback_is_sorted_on_the_client()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // 0 sorts among the amounts: the rows are read and sorted on the client.
+        var zero = context.Opportunities.OrderBy(o => o.Amount ?? 0).Select(o => o.Name);
+        Assert.Equal("SELECT Name, Amount FROM Opportunity", zero.ToQueryString());
+        var sorted = await zero.ToListAsync();
+        Assert.Equal(["a", "b", "d"], sorted[2..]);
+        Assert.Equal(["c", "e"], sorted[..2].Order());
+
+        // Ties: a null (20) and a 20 are tied, in the following ordering's order, sent as SOQL's ORDER BY.
+        var tied = context.Opportunities.OrderBy(o => o.Amount ?? 20).ThenByDescending(o => o.Name).Select(o => o.Name);
+        Assert.Equal("SELECT Name, Amount FROM Opportunity ORDER BY Name DESC NULLS LAST", tied.ToQueryString());
+        Assert.Equal(["a", "e", "c", "b", "d"], await tied.ToListAsync());
+        Assert.Equal(["a", "e", "c", "b", "d"], tied.ToList());
+
+        // GetValueOrDefault(), descending, and a variable read when the query runs.
+        Assert.Equal(["d", "b", "a", "c", "e"], await context.Opportunities.OrderByDescending(o => o.Amount.GetValueOrDefault()).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+        var fallback = 100m;
+        var variable = context.Opportunities.OrderBy(o => o.Amount ?? fallback).ThenBy(o => o.Name).Select(o => o.Name);
+        Assert.Equal(["a", "b", "c", "e", "d"], await variable.ToListAsync());
+        fallback = 500m;
+        Assert.Equal(["a", "b", "d", "c", "e"], await variable.ToListAsync());
+
+        // Entities, tracked.
+        var entities = await context.Opportunities.OrderBy(o => o.Amount ?? 10).ThenBy(o => o.Name).ToListAsync();
+        Assert.Equal(["a", "c", "e", "b", "d"], entities.Select(o => o.Name));
+        Assert.Equal(5, context.ChangeTracker.Entries().Count());
+
+        // A date/time-less date, and the counts and Single that don't need the order.
+        Assert.Equal(["e", "a", "b", "c", "d"], await context.Opportunities.OrderBy(o => o.CloseDate ?? new DateOnly(2026, 6, 1)).Select(o => o.Name).ToListAsync());
+        Assert.Equal(5, await context.Opportunities.OrderBy(o => o.Amount ?? 0).CountAsync());
+        Assert.Equal("c", await context.Opportunities.Where(o => o.Name == "c").OrderBy(o => o.Amount ?? 0).Select(o => o.Name).SingleAsync());
+    }
+
+    [Fact]
+    public async Task A_ThenBy_by_a_coalesce_is_sorted_within_the_rows_the_orderings_before_it_tie()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        var query = context.Opportunities.OrderBy(o => o.AccountId).ThenByDescending(o => o.Amount ?? 25).ThenBy(o => o.Name).Select(o => new { o.AccountId, o.Name });
+        Assert.Equal("SELECT AccountId, Name, Amount FROM Opportunity ORDER BY AccountId ASC, Name ASC", query.ToQueryString());
+        var rows = await query.ToListAsync();
+        var acme = rows[0].AccountId;
+        Assert.Equal(["e", "b", "a", "d", "c"], rows.Select(r => r.Name));
+        Assert.All(rows.Take(3), r => Assert.Equal(acme, r.AccountId));
+
+        // Text before it needs CompareTextOnClient (its ties are told as Salesforce orders text).
+        var text = Assert.Throws<InvalidOperationException>(() => context.Opportunities.OrderBy(o => o.Account!.Name).ThenBy(o => o.Amount ?? 0).ToQueryString());
+        Assert.Contains("the ordering before it", text.Message);
+    }
+
+    [Fact]
+    public async Task Text_fallbacks_are_sorted_on_the_client_with_CompareTextOnClient()
+    {
+        Seed();
+        await using (var context = CreateContext())
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => context.Accounts.OrderBy(a => a.Industry ?? "Media").ToQueryString());
+            Assert.Contains("CompareTextOnClient()", error.Message);
+        }
+
+        await using var onClient = CreateContext(textOnClient: true);
+        // Ignoring case, as Salesforce orders text: banking, Energy, Media.
+        Assert.Equal(["Big", "Acme", "Blank"], await onClient.Accounts.OrderBy(a => a.Industry ?? "Media").Select(a => a.Name).ToListAsync());
+    }
+
+    [Fact]
+    public void A_page_after_a_client_sort_fails_translation()
+    {
+        using var context = CreateContext();
+        var ordered = context.Opportunities.OrderBy(o => o.Amount ?? 0);
+
+        foreach (var paged in new Func<object?>[]
+                 {
+                     () => ordered.Take(3).ToList(), () => ordered.Skip(1).ToList(), () => ordered.First(), () => ordered.LastOrDefault(),
+                     () => ordered.ElementAt(1), () => ordered.ThenBy(o => o.Name).FirstOrDefault()
+                 })
+        {
+            var error = Assert.Throws<InvalidOperationException>(paged);
+            Assert.Contains("could not be translated", error.Message);
+            Assert.Contains("Skip, Take, First, Last or ElementAt can't follow", error.Message);
+            Assert.Contains("Order by the field itself", error.Message);
+        }
+    }
+
+    [Fact]
+    public async Task Children_order_by_a_coalesce_only_in_SOQL()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        var lowest = context.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? DateOnly.MinValue).Select(c => c.LastName).ToList());
+        Assert.Equal(["Unknown", "Old", "Young"], await lowest.SingleAsync());
+        Assert.Equal(["Old", "Young", "Unknown"], await context.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? DateOnly.MaxValue).Select(c => c.LastName).ToList()).SingleAsync());
+        var text = context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName ?? "").Select(c => c.LastName).ToList());
+        Assert.Equal("SELECT (SELECT LastName FROM Contacts ORDER BY LastName ASC) FROM Account", text.ToQueryString());
+
+        // A constant that sorts among the values: refused; a variable's value: when the query runs.
+        var constant = Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName ?? "M").ToList()).ToList());
+        Assert.Contains("('LastName ?? \"M\"')", constant.Message);
+        var date = new DateOnly(1990, 1, 1);
+        var variable = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts.Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? date).Select(c => c.LastName).ToList()).ToListAsync());
+        Assert.Contains("with its value (1990-01-01)", variable.Message);
+    }
+
+    [Fact]
+    public void Coalesces_the_client_cant_sort_fail_translation()
+    {
+        using var context = CreateContext();
+
+        var otherField = Assert.Throws<InvalidOperationException>(() => context.Opportunities.OrderBy(o => o.Amount ?? o.Probability).ToQueryString());
+        Assert.Contains("not by a ?? of a field with another field", otherField.Message);
+        var converted = Assert.Throws<InvalidOperationException>(() => context.Opportunities.OrderBy(o => o.Tier ?? Stage.Closed).ToQueryString());
+        Assert.Contains("value converter", converted.Message);
+        var grouped = Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.AccountId).OrderBy(g => g.Key ?? "x").Select(g => g.Key).ToQueryString());
+        Assert.Contains("could not be translated", grouped.Message);
+    }
+
+    private class CrmContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<Account> Accounts => Set<Account>();
+        public DbSet<Contact> Contacts => Set<Contact>();
+        public DbSet<Opportunity> Opportunities => Set<Opportunity>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Opportunity>(b =>
+            {
+                b.Property(o => o.Tier).HasSalesforceFieldName("Tier__c").HasConversion<int?>();
+                b.Property(o => o.Rank).HasSalesforceFieldName("Rank__c");
+            });
+        }
+    }
+
+    private class Account
+    {
+        public string Id { get; set; } = null!;
+        public string Name { get; set; } = null!;
+        public decimal? AnnualRevenue { get; set; }
+        public string? Industry { get; set; }
+        public List<Contact> Contacts { get; set; } = [];
+    }
+
+    private class Contact
+    {
+        public string Id { get; set; } = null!;
+        public string LastName { get; set; } = null!;
+        public DateOnly? Birthdate { get; set; }
+        public string? AccountId { get; set; }
+        public Account? Account { get; set; }
+    }
+
+    private class Opportunity
+    {
+        public string Id { get; set; } = null!;
+        public string Name { get; set; } = null!;
+        public decimal? Amount { get; set; }
+        public decimal? Probability { get; set; }
+        public Stage? Tier { get; set; }
+        public long? Rank { get; set; }
+        public DateOnly? CloseDate { get; set; }
+        public string? AccountId { get; set; }
+        public Account? Account { get; set; }
+    }
+
+    private enum Stage
+    {
+        Prospecting,
+        Qualification,
+        Closed
+    }
+}

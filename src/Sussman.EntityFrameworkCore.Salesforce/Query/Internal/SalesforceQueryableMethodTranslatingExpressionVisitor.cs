@@ -424,6 +424,12 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
         var translator = Translator(soql);
         var key = Body(keySelector, source.ShaperExpression);
+        // (A ?? of a default expression is a projected read the shaper defaults, which is the field.)
+        if (SoqlTranslator.StripConvert(key) is BinaryExpression { NodeType: ExpressionType.Coalesce, Conversion: null, Right: not DefaultExpression } coalesce)
+        {
+            return TranslateCoalesceOrdering(source, soql, translator, coalesce, ascending, thenBy);
+        }
+
         var field = translator.TranslateField(key);
 
         // Ordering by a polymorphic parent's field (t.WhatAccount.Name) would sort records whose parent is of another type
@@ -493,12 +499,106 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         return source.UpdateQueryExpression(soql.WithOrderings(thenBy ? [..soql.Orderings, ordering] : [ordering]));
     }
 
+    /// <summary>
+    /// <c>OrderBy(a =&gt; a.AnnualRevenue ?? 0)</c> (also <c>GetValueOrDefault()</c>, and in a <c>ThenBy</c>): SOQL orders
+    /// by fields, with their nulls first or last, so the coalesce is the field's ordering when the fallback sorts below
+    /// every value the field can hold (nulls first ascending, as sent by default) or above them (<c>NULLS LAST</c>
+    /// ascending; <see cref="SoqlClientSort.IsBeyondValues"/>), or when the field is never null. Otherwise the fallback (a constant or a
+    /// variable) may sort anywhere among the values, so the rows are sorted on the client
+    /// (<see cref="SoqlOrdering.Fallback"/>, <see cref="SoqlClientSort"/>), and a page of them can't follow.
+    /// </summary>
+    private ShapedQueryExpression? TranslateCoalesceOrdering(
+        ShapedQueryExpression source, SoqlExpression soql, SoqlTranslator translator, BinaryExpression coalesce, bool ascending, bool thenBy)
+    {
+        var fallback = coalesce.Right;
+        if (!ParameterValueExpression.IsQueryIndependent(fallback))
+        {
+            AddTranslationErrorDetails(
+                $"SOQL orders by fields, not by a ?? of a field with another field or a computed value ('{coalesce}'): order by a formula field "
+                + "that applies the fallback (BLANKVALUE(Field, OtherField)), or sort on the client after AsEnumerable().");
+            return null;
+        }
+
+        var field = translator.TranslateField(coalesce.Left);
+        if (field is not { IsPlainField: true, Arguments: null, Function: null, IsAggregate: false, Subquery: null, PolymorphicType: null }
+            || field.ProviderClrType == typeof(byte[]))
+        {
+            if (field?.PolymorphicType != null)
+            {
+                AddTranslationErrorDetails(
+                    $"Ordering by a field of the polymorphic relationship '{field.PolymorphicPath}' isn't supported: SOQL would order "
+                    + $"records whose parent isn't a {field.PolymorphicType} by that parent's value. Order on the client after AsEnumerable().");
+            }
+            else
+            {
+                translator.ReportUnmappedMembers(coalesce.Left);
+            }
+
+            return null;
+        }
+
+        // The field's own ordering when it's the same: SOQL sends it.
+        var sortable = SoqlFieldCapabilities.NotSortable(field) == null;
+        SoqlOrdering? ordering = !SoqlTranslator.MayBeNull(field, soql) || fallback is ConstantExpression { Value: null }
+            ? new SoqlOrdering(field, ascending)
+            : fallback is ConstantExpression { Value: { } value } && SoqlClientSort.IsBeyondValues(field, value) is { } above
+                ? new SoqlOrdering(field, ascending) { NullsHigh = above }
+                : null;
+        if (ordering != null && !sortable)
+        {
+            ordering = null;
+        }
+
+        // A constant that may sort among the values: sorted on the client, so refused where the client can't sort. A variable
+        // (also DateTime.MinValue, new DateOnly(...), string.Empty: EF Core makes them query parameters) is sorted on the
+        // client where it can, otherwise decided when the query runs (SalesforceQuerySqlGenerator): SOQL's ordering if
+        // its value is below or above every value, refused if not.
+        if (ordering == null && fallback is ConstantExpression && (soql.GroupBy.Count > 0 || soql.IsRaw || soql.IsSearch))
+        {
+            AddTranslationErrorDetails(
+                $"SOQL can't order by '{field.Name} ?? {SoqlClientSort.Describe(fallback)}': it orders by fields, with their nulls first or last, and the fallback may "
+                + "sort anywhere among the field's values. The rows of a query that's grouped, a FromSoql query or a search aren't sorted on the client: "
+                + "order by the field itself (nulls sort first ascending, last descending), or sort on the client after AsEnumerable().");
+            return null;
+        }
+
+        ordering ??= new SoqlOrdering(field, ascending) { Fallback = fallback };
+        var orderings = thenBy ? [..soql.Orderings, ordering] : new List<SoqlOrdering> { ordering };
+        if (orderings.Any(o => o.Fallback is ConstantExpression) && SoqlClientSort.Blocker(orderings, ComparesTextOnClient) is { } problem)
+        {
+            AddTranslationErrorDetails(
+                $"SOQL can't order by a ?? of a field ('{(orderings.First(o => o.Fallback is ConstantExpression) is var client ? $"{client.Field.Name} ?? {SoqlClientSort.Describe(client.Fallback!)}" : "")}'): "
+                + "it orders by fields, with their nulls first or last, and the fallback may sort anywhere among the field's values, so the rows are sorted "
+                + $"on the client, which can't be done here: {problem}. Order by the field itself (nulls sort first ascending, last descending), use a "
+                + "fallback below or above every value (?? \"\" for text, ?? DateTime.MinValue, ?? decimal.MaxValue), or sort on the client after AsEnumerable().");
+            return null;
+        }
+
+        return source.UpdateQueryExpression(soql.WithOrderings(orderings));
+    }
+
+    /// <summary>Why a page (Skip, Take, First, Last, ElementAt) can't follow an ordering sorted on the client, or null.</summary>
+    private static string? PagesClientOrdering(SoqlExpression soql)
+        => soql.Orderings.FirstOrDefault(o => o.Fallback is ConstantExpression) is { } client
+            ? $"SOQL can't order by '{client.Field.Name} ?? {SoqlClientSort.Describe(client.Fallback!)}': it orders by fields, with their nulls first or last, and the fallback may "
+              + "sort anywhere among the field's values. Such rows are sorted on the client, so Skip, Take, First, Last or ElementAt can't follow "
+              + "(Salesforce would take the page in another order). Order by the field itself (nulls sort first ascending, last descending), use a "
+              + "fallback below or above every value (?? \"\" for text, ?? DateTime.MinValue, ?? decimal.MaxValue), order by a formula field "
+              + "that applies the fallback (BLANKVALUE(Field, 0)), or page on the client after AsEnumerable()."
+            : null;
+
     protected override ShapedQueryExpression? TranslateTake(ShapedQueryExpression source, Expression count)
     {
         // Of groups: a group spans rows, so the page of them is taken on the client.
         if (ClientGroups(source, convert: true) is { } groups)
         {
             return IsValue(count) ? ComposeOnGroups(groups, result => SalesforceClientGroups.Call(nameof(Enumerable.Take), result, count)) : null;
+        }
+
+        if (source.QueryExpression is SoqlExpression paged && PagesClientOrdering(paged) is { } pagesClient)
+        {
+            AddTranslationErrorDetails(pagesClient);
+            return null;
         }
 
         // Take after Take would need min(a, b); not worth emulating.
@@ -518,6 +618,12 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (ClientGroups(source, convert: true) is { } groups)
         {
             return IsValue(count) ? ComposeOnGroups(groups, result => SalesforceClientGroups.Call(nameof(Enumerable.Skip), result, count)) : null;
+        }
+
+        if (source.QueryExpression is SoqlExpression paged && PagesClientOrdering(paged) is { } pagesClient)
+        {
+            AddTranslationErrorDetails(pagesClient);
+            return null;
         }
 
         // SOQL applies OFFSET before LIMIT, so Take(n).Skip(m) can't be expressed.
@@ -1266,6 +1372,19 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                     $"A child relationship subquery ({navigation.GetSalesforceChildRelationshipName()}) selects only the children's fields, "
                     + "so its rows can't project an enclosing query's records or fields (here of "
                     + $"{Soql.EntityType.DisplayName()} or its parents): select those values outside it.");
+                Failed = true;
+                return Expression.Constant(null, type);
+            }
+
+            // a.Contacts.OrderBy(c => c.Birthdate ?? 0): the children aren't sorted on the client (a SOQL ordering by the
+            // field, or by a fallback below or above every value, is; a variable's is decided when the query runs).
+            if (child.Orderings.FirstOrDefault(o => o.Fallback is ConstantExpression) is { } clientOrdering)
+            {
+                visitor.AddTranslationErrorDetails(
+                    $"SOQL can't order the children ({navigation.GetSalesforceChildRelationshipName()}) by '{clientOrdering.Field.Name} ?? {SoqlClientSort.Describe(clientOrdering.Fallback!)}': "
+                    + "it orders by fields, with their nulls first or last, and the fallback may sort anywhere among the field's values. Order them by the "
+                    + "field itself (nulls sort first ascending, last descending), use a fallback below or above every value (?? \"\" for text, "
+                    + "?? DateTime.MinValue, ?? decimal.MaxValue), or select the children and sort them on the client.");
                 Failed = true;
                 return Expression.Constant(null, type);
             }
@@ -2662,6 +2781,18 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return null;
         }
 
+        // Single's order doesn't matter: an ordering sorted on the client is left out. First's would take the page.
+        if (PagesClientOrdering(soql) is { } pagesClient)
+        {
+            if (limit == 1)
+            {
+                AddTranslationErrorDetails(pagesClient);
+                return null;
+            }
+
+            soql = soql.WithOrderings(soql.Orderings.Where(o => o.Fallback == null).ToList());
+        }
+
         source = source.UpdateQueryExpression(soql.WithLimit(Expression.Constant(limit)));
 
         if (source.ShaperExpression.Type != returnType)
@@ -3040,6 +3171,12 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (soql.HasLimitOrOffset)
         {
             AddTranslationErrorDetails("Last after Skip or Take can't be expressed in SOQL (its order would have to be reversed within the page). Read the page and take its last row on the client.");
+            return null;
+        }
+
+        if (PagesClientOrdering(soql) is { } pagesClient)
+        {
+            AddTranslationErrorDetails(pagesClient);
             return null;
         }
 
