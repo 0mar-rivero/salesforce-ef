@@ -292,9 +292,17 @@ public class SalesforceClientOperationTests
         Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => a!.Industry == null).Select(a => a!.Name).ToList());
         Assert.Equal(["Delta"], context.Accounts.DefaultIfEmpty().Where(a => a!.Industry == null).Select(a => a!.Name).ToList());
 
-        // Text ranges: refused (null sorts first in Salesforce's text order, which the provider doesn't evaluate).
-        Assert.Contains("all null", Assert.Throws<InvalidOperationException>(
-            () => context.Accounts.DefaultIfEmpty().Where(a => string.Compare(a!.Name, "M") > 0).ToList()).Message);
+        // Text ranges: a null text sorts first in Salesforce (checked in an org), whatever the collation, so < and <= hold
+        // for the default row, > and >= don't, and compared with null <= and >= do (as the provider sends them).
+        Assert.Empty(context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => string.Compare(a!.Name, "M") > 0).ToList());
+        Assert.Empty(context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => a!.Name.CompareTo("M") >= 0).ToList());
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => string.Compare(a!.Name, "M") < 0).ToList());
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => !(string.Compare(a!.Name, "M") > 0)).ToList());
+        string? none = null;
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => string.Compare(a!.Name, none) >= 0).ToList());
+        Assert.Empty(context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => string.Compare(a!.Name, none) > 0).ToList());
+        // With rows, filtered in SOQL.
+        Assert.Equal(["Acme", "Beta"], context.Accounts.DefaultIfEmpty().Where(a => string.Compare(a!.Name, "C") < 0).Select(a => a!.Name).AsEnumerable().Order());
         // After a Select or a page: refused.
         Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Name).DefaultIfEmpty().Where(n => n != null).ToList());
         Assert.Throws<InvalidOperationException>(() => context.Accounts.Take(2).DefaultIfEmpty().Where(a => a!.Name != null).ToList());
@@ -694,10 +702,19 @@ public class SalesforceClientOperationTests
         Assert.Equal(["Acme"], context.Contacts.GroupBy(c => c.Account).Where(g => g.Key!.Name == "Acme").AsEnumerable().Select(g => g.Key!.Name));
         Assert.Contains("WHERE (Account.Name = 'Acme')", Queries()[^1]);
 
-        // Text ranges stay on the client (Salesforce orders text by the org's collation, the client ordinally); number ranges don't.
+        // Text ranges too: the client compares the keys as Salesforce orders text (SalesforceCollation, a null first), as
+        // SOQL's ranges compare the rows', and a group's rows differ at most in the case of ASCII letters, which it ignores.
         Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key != null && g.Key.CompareTo("S") > 0).AsEnumerable().Select(g => g.Key));
-        Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE ((Industry != null) AND (Industry > 'S'))", Queries()[^1]);
         Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => string.Compare(g.Key, "S") > 0).AsEnumerable().Select(g => g.Key));
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE (Industry > 'S')", Queries()[^1]);
+        Assert.Equal([null, "Retail"], context.Accounts.GroupBy(a => a.Industry).Where(g => 0 < string.Compare("S", g.Key)).OrderBy(g => g.Key).AsEnumerable().Select(g => g.Key));
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE (Industry < 'S')", Queries()[^1]);
+        // On the client (after a page of groups, or with an aggregate), compared the same way: a null first, then ASCII
+        // ignoring case.
+        Assert.Equal([null, "Retail"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(5).Where(g => string.Compare(g.Key, "s") < 0).Select(g => g.Key).ToList());
+        Assert.Equal("SELECT Industry FROM Account", Queries()[^1]);
+        Assert.Equal(["Tech"], context.Accounts.GroupBy(a => a.Industry).Where(g => g.Count() > 1 && g.Key!.CompareTo("retail") > 0).AsEnumerable().Select(g => g.Key));
         Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
         Assert.Empty(context.Opportunities.GroupBy(o => o.Probability).Where(g => g.Key > 20).ToList());
         Assert.Equal("SELECT Id, Amount, CloseDate, IsWon, Name, Probability FROM Opportunity WHERE (Probability > 20)", Queries()[^1]);
@@ -707,6 +724,38 @@ public class SalesforceClientOperationTests
         Assert.Equal("SELECT Industry FROM Account", Queries()[^1]);
         Assert.Single(context.Accounts.GroupBy(a => a.Industry).Where(g => g.Key == "Tech" && g.Count() > 1).ToList());
         Assert.Equal("SELECT Id, Industry, Name FROM Account", Queries()[^1]);
+    }
+
+    [Fact]
+    public void Compare_of_a_group_key_is_the_same_in_SOQL_and_on_the_client()
+    {
+        foreach (var industry in new[] { "é", "É", "straße", "STRASSE", "Tech" })
+        {
+            _org.Add("Account", new Dictionary<string, object?> { ["Name"] = industry, ["Industry"] = industry });
+        }
+
+        var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Roe" });
+        using var context = CreateContext();
+
+        // string.Compare(...) == 0 is SOQL's = (full case mapping: é = É, straße = STRASSE), on the client as well.
+        List<string?> Keys(IEnumerable<IGrouping<string?, Account>> groups) => groups.Select(g => g.Key).Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(["É", "é"], Keys(context.Accounts.GroupBy(a => a.Industry).Where(g => string.Compare(g.Key, "é") == 0).ToList()));
+        Assert.Equal("SELECT Id, Industry, Name FROM Account WHERE (Industry = 'é')", Queries()[^1]);
+        Assert.Equal(["É", "é"], Keys(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(10).Where(g => string.Compare(g.Key, "é") == 0).ToList()));
+        Assert.Equal(["STRASSE", "straße"], Keys(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(10).Where(g => g.Key!.CompareTo("strasse") == 0).ToList()));
+        Assert.Equal(["STRASSE", "straße"], Keys(context.Accounts.GroupBy(a => a.Industry).Where(g => 0 == g.Key!.CompareTo("strasse")).ToList()));
+        Assert.Equal(4, context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(10).Count(g => string.Compare(g.Key, "STRASSE") != 0));
+
+        // A range: the collation, É before é, both ways.
+        Assert.Equal(["É"], Keys(context.Accounts.GroupBy(a => a.Industry).Where(g => string.Compare(g.Key, "é") < 0 && string.Compare(g.Key, "z") > 0).ToList()));
+        Assert.Equal(["É"], Keys(context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Take(10).Where(g => string.Compare(g.Key, "é") < 0 && string.Compare(g.Key, "z") > 0).ToList()));
+
+        // An Id key: not sent as a range (how Salesforce orders Ids wasn't checked), compared on the client as .NET compares it.
+        var groups = context.Contacts.GroupBy(c => c.AccountId).Where(g => string.Compare(g.Key, acme) >= 0).ToList();
+        Assert.DoesNotContain("WHERE", Queries()[^1]);
+        Assert.Equal([acme], groups.Select(g => g.Key));
     }
 
     [Fact]

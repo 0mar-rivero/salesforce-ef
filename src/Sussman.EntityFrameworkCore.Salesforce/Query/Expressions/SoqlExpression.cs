@@ -692,7 +692,8 @@ public sealed record SoqlGroupOperation(string Method, LambdaExpression Lambda, 
 /// <c>Take</c> of the children, or the element <c>c.Orders.ElementAt(n)</c> reads): the subquery itself has no
 /// <c>OFFSET</c> (Salesforce allows it in a child subquery only when the query returns one record), and may return
 /// more rows once merged with another read of the same relationship. Merged, the read may also filter the rows again
-/// (<see cref="ClientFilter"/>) and take them in the reversed order (<see cref="IsReversed"/>), before its window.
+/// (<see cref="ClientFilter"/>), sort them in its own order (<see cref="ClientOrdering"/>) or take them in the reversed
+/// order (<see cref="IsReversed"/>), before its window.
 /// </remarks>
 public sealed class SoqlCollectionShaperExpression(
     int columnIndex,
@@ -704,7 +705,8 @@ public sealed class SoqlCollectionShaperExpression(
     Expression? clientOffset = null,
     Expression? clientLimit = null,
     Internal.SoqlClientFilter? clientFilter = null,
-    bool isReversed = false) : Expression
+    bool isReversed = false,
+    Internal.SoqlClientOrdering? clientOrdering = null) : Expression
 {
     public int ColumnIndex { get; } = columnIndex;
     public Expression ChildShaper { get; } = childShaper;
@@ -730,6 +732,11 @@ public sealed class SoqlCollectionShaperExpression(
     /// </summary>
     public bool IsReversed { get; } = isReversed;
 
+    /// <summary>
+    /// The read's own order, applied to the rows of a subquery merged with reads that order them differently, or null.
+    /// </summary>
+    public Internal.SoqlClientOrdering? ClientOrdering { get; } = clientOrdering;
+
     public override ExpressionType NodeType => ExpressionType.Extension;
     public override Type Type { get; } = type;
 
@@ -737,10 +744,10 @@ public sealed class SoqlCollectionShaperExpression(
         => Update(index, ChildShaper, ChildQuery);
 
     public SoqlCollectionShaperExpression Update(int columnIndex, Expression childShaper, SoqlExpression childQuery)
-        => new(columnIndex, childShaper, childQuery, Navigation, ElementType, Type, ClientOffset, ClientLimit, ClientFilter, IsReversed);
+        => new(columnIndex, childShaper, childQuery, Navigation, ElementType, Type, ClientOffset, ClientLimit, ClientFilter, IsReversed, ClientOrdering);
 
-    public SoqlCollectionShaperExpression WithMergedRows(Internal.SoqlClientFilter? clientFilter, bool isReversed)
-        => new(ColumnIndex, ChildShaper, ChildQuery, Navigation, ElementType, Type, ClientOffset, ClientLimit, clientFilter, isReversed);
+    public SoqlCollectionShaperExpression WithMergedRows(Internal.SoqlClientFilter? clientFilter, bool isReversed, Internal.SoqlClientOrdering? clientOrdering = null)
+        => new(ColumnIndex, ChildShaper, ChildQuery, Navigation, ElementType, Type, ClientOffset, ClientLimit, clientFilter, isReversed, clientOrdering);
 
     protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
 }

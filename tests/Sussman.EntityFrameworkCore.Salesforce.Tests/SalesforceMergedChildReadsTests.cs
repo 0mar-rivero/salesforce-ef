@@ -165,6 +165,48 @@ public class SalesforceMergedChildReadsTests
 
     [Theory]
     [MemberData(nameof(Evaluators))]
+    public async Task Children_read_in_other_orders_of_numbers_and_dates_are_sorted_on_the_client(string evaluator)
+    {
+        await using var context = CreateContext(evaluator);
+
+        var query = context.Accounts.Where(a => a.Name == "Acme").Select(a => new
+        {
+            ByScore = a.Contacts.OrderBy(c => c.Score__c).Select(c => c.LastName).ToList(),
+            ByScoreDescending = a.Contacts.OrderByDescending(c => c.Score__c).Select(c => c.LastName).ToList(),
+            Youngest = a.Contacts.OrderByDescending(c => c.Birthdate).Select(c => c.LastName).FirstOrDefault(),
+            LastRequested = a.Contacts.OrderBy(c => c.LastCURequestDate).Select(c => c.LastName).LastOrDefault(),
+            SecondByBirthdate = a.Contacts.Where(c => c.Score__c != null).OrderBy(c => c.Birthdate).Select(c => c.LastName).Skip(1).FirstOrDefault(),
+        });
+
+        // One subquery of every child, in the first read's order, which the others sort on the client (nulls first ascending,
+        // last descending, as their own subqueries are sent).
+        Assert.Equal(
+            "SELECT (SELECT LastName, Score__c, Birthdate, LastCURequestDate FROM Contacts ORDER BY Score__c ASC) FROM Account WHERE (Name = 'Acme')",
+            query.ToQueryString());
+        var row = await query.SingleAsync();
+        Assert.Equal(["Roe", "Doe", "Moe"], row.ByScore);
+        Assert.Equal(["Moe", "Doe", "Roe"], row.ByScoreDescending);
+        Assert.Equal(("Roe", "Roe", "Doe"), (row.Youngest, row.LastRequested, row.SecondByBirthdate));
+
+        // Text needs CompareTextOnClient() (Salesforce sorts it by the org's collation).
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => new
+        {
+            ByScore = a.Contacts.OrderBy(c => c.Score__c).Select(c => c.LastName).ToList(),
+            ByName = a.Contacts.OrderBy(c => c.LastName).Select(c => c.LastName).ToList(),
+        }).ToQueryString());
+        Assert.Contains("Here the ordering by LastName isn't", error.Message);
+
+        // A fractional number may be a currency field, sorted by converted amounts in multi-currency orgs.
+        error = Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => new
+        {
+            ByScore = a.Contacts.OrderBy(c => c.Score__c).Select(c => c.LastName).ToList(),
+            ByRating = a.Contacts.OrderBy(c => c.Rating).Select(c => c.LastName).ToList(),
+        }).ToQueryString());
+        Assert.Contains("Here the ordering by Rating__c isn't", error.Message);
+    }
+
+    [Theory]
+    [MemberData(nameof(Evaluators))]
     public async Task Filters_and_opposite_orders_merge_together(string evaluator)
     {
         await using var context = CreateContext(evaluator);

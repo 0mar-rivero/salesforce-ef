@@ -74,18 +74,22 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     }
 
     /// <summary>
-    /// Lets the provider compare text on the client, ignoring case as Salesforce does, where it otherwise refuses a query
-    /// because SOQL can't compare it there: a child relationship read twice with different filters on text
-    /// (<c>new { All = a.Contacts.Count(), Smiths = a.Contacts.Count(c =&gt; c.LastName == "Smith") }</c>), children compared
-    /// with the enclosing row's text (<c>a.Contacts.Count(c =&gt; c.LastName == a.Name)</c>), and a condition over a page of
-    /// distinct values (<c>Select(a =&gt; a.Industry).Distinct().Take(5).Any(i =&gt; i == "Tech")</c>). Off by default:
-    /// those queries fail translation, saying why.
+    /// Lets the provider compare and sort text on the client as Salesforce does, where it otherwise refuses a query
+    /// because SOQL can't compare it there: a child relationship read twice with different filters on text or in different
+    /// orders of text (<c>new { All = a.Contacts.Count(), Smiths = a.Contacts.Count(c =&gt; c.LastName == "Smith") }</c>),
+    /// children compared with the enclosing row's text (<c>a.Contacts.Count(c =&gt; c.LastName == a.Name)</c>), and a
+    /// condition over a page of distinct values (<c>Select(a =&gt; a.Industry).Distinct().Take(5).Any(i =&gt; i == "Tech")</c>).
+    /// Off by default: those queries fail translation, saying why.
     /// </summary>
     /// <remarks>
     /// The client evaluates <c>==</c>, <c>!=</c>, <c>Equals</c> and <c>Contains</c> of a list (SOQL's <c>=</c>, <c>!=</c>
     /// and <c>IN</c>), and <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c> of text (SOQL's <c>LIKE</c>), with
-    /// Salesforce's null semantics: a null equals only a null, and a <c>LIKE</c> of a null is false. Text ranges and
-    /// orderings stay refused (Salesforce orders text by the org's collation). Ids (keys, foreign keys, and fields named
+    /// Salesforce's null semantics: a null equals only a null, and a <c>LIKE</c> of a null is false. Text ranges
+    /// (<c>string.Compare</c>, <c>CompareTo</c>) and orderings follow the order Salesforce sorts text in, checked in an
+    /// <c>en_US</c> org: ASCII first (the space, punctuation in the Unicode Collation Algorithm's order, digits, then letters
+    /// ignoring their case), then other characters by code point, a null first. Orgs in other locales may sort otherwise
+    /// (not checked), which is why this is an option. Ranges of picklists (which Salesforce evaluates inconsistently) and of
+    /// Ids stay refused; a string picklist whose values the model lists sorts in their order. Ids (keys, foreign keys, and fields named
     /// like Salesforce's reference fields, ending in <c>Id</c>) are compared as Salesforce matches them, an 18-character Id
     /// as the 15-character one its suffix encodes the case of, and picklists mapped to enums by their values. Text is
     /// compared as Salesforce compares it (checked in an org): both sides uppercased with Unicode's full case mapping, as

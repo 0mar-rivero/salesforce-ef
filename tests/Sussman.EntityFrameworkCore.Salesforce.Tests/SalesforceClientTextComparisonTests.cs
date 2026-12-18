@@ -115,16 +115,148 @@ public class SalesforceClientTextComparisonTests
     }
 
     [Fact]
-    public void Text_ranges_stay_refused()
+    public void Merged_text_ranges_are_compared_on_the_client_as_Salesforce_orders_text()
+    {
+        var omega = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Omega" });
+        foreach (var name in new[] { "zed", "Émile", "_x", "Ab" })
+        {
+            _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = name, ["AccountId"] = omega });
+        }
+
+        using var context = CreateContext();
+
+        var query = context.Accounts.Where(a => a.Id == _acme).Select(a => new
+        {
+            All = a.Contacts.Count(),
+            Later = a.Contacts.Count(c => string.Compare(c.LastName, "M") > 0),
+            // SMITH ties with smith (ASCII letters' case is ignored), so <= has it.
+            UpTo = a.Contacts.Count(c => c.LastName!.CompareTo("smith") <= 0),
+            Before = a.Contacts.Count(c => 0 < string.Compare("smith", c.LastName)),
+        });
+        Assert.Equal("SELECT (SELECT LastName FROM Contacts) FROM Account WHERE (Id = :_acme)", query.ToQueryString());
+        var row = query.Single();
+        Assert.Equal((4, 3, 3, 1), (row.All, row.Later, row.UpTo, row.Before));
+
+        // A null sorts first: < has it, > doesn't (checked in an org).
+        var beta = context.Accounts.Where(a => a.Industry == "TECH" && a.Id != _acme).Select(a => new
+        {
+            All = a.Contacts.Count(),
+            Before = a.Contacts.Count(c => string.Compare(c.LastName, "M") < 0),
+            After = a.Contacts.Count(c => string.Compare(c.LastName, "M") > 0),
+        }).Single();
+        Assert.Equal((2, 1, 1), (beta.All, beta.Before, beta.After));
+
+        // ASCII (punctuation, then letters ignoring case) before other characters, by code point: É after z, as Salesforce
+        // orders it (not as a culture does).
+        var ordered = context.Accounts.Where(a => a.Id == omega).Select(a => new
+        {
+            All = a.Contacts.Count(),
+            AfterZ = a.Contacts.Count(c => string.Compare(c.LastName, "z") > 0),
+            BeforeA = a.Contacts.Count(c => string.Compare(c.LastName, "a") < 0),
+        }).Single();
+        Assert.Equal((4, 2, 1), (ordered.All, ordered.AfterZ, ordered.BeforeA));
+    }
+
+    [Fact]
+    public void Ranges_of_Ids_stay_refused()
     {
         using var context = CreateContext();
 
         var merged = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => new { All = a.Contacts.Count(), Later = a.Contacts.Count(c => string.Compare(c.OwnerId, "005") > 0) }).ToList());
+        Assert.Contains("nor ranges of picklists or Ids", merged.Message);
+
+        var correlated = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => a.Contacts.Count(c => string.Compare(c.OwnerId, a.OwnerId) < 0)).ToList());
+        Assert.Contains("a range of Ids isn't compared on the client", correlated.Message);
+    }
+
+    [Fact]
+    public void A_text_range_over_a_page_of_distinct_values_is_evaluated_on_the_client()
+    {
+        using var context = CreateContext();
+        var industries = context.Accounts.Select(a => a.Industry).Distinct().Take(5);
+
+        // Tech (TECH, one value ignoring case), Retail and null (first).
+        Assert.Equal(1, industries.Count(i => string.Compare(i, "S") > 0));
+        Assert.Equal(2, industries.Count(i => string.Compare(i, "S") < 0));
+        Assert.True(industries.Any(i => i!.CompareTo("tech") >= 0));
+        Assert.False(industries.All(i => string.Compare(i, "A") > 0));
+    }
+
+    [Fact]
+    public void Text_ranges_need_the_option()
+    {
+        using var context = CreateContext(textOnClient: false);
+
+        var merged = Assert.Throws<InvalidOperationException>(() => context.Accounts
             .Select(a => new { All = a.Contacts.Count(), Later = a.Contacts.Count(c => string.Compare(c.LastName, "M") > 0) }).ToList());
-        Assert.Contains("nor ranges of text or picklists", merged.Message);
+        Assert.Contains("IN, LIKE and text ranges on the client as Salesforce does, turn on CompareTextOnClient()", merged.Message);
+
+        var correlated = Assert.Throws<InvalidOperationException>(() => context.Accounts
+            .Select(a => a.Contacts.Count(c => string.Compare(c.LastName, a.Name) < 0)).ToList());
+        Assert.Contains("Salesforce orders text by the org's collation", correlated.Message);
+        Assert.Contains("CompareTextOnClient()", correlated.Message);
 
         var page = Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Industry).Distinct().Take(5).Any(i => string.Compare(i, "M") > 0));
-        Assert.Contains("but not their ranges", page.Message);
+        Assert.Contains("turn on CompareTextOnClient()", page.Message);
+
+        var ordered = Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => new
+        {
+            First = a.Contacts.OrderBy(c => c.LastName).Select(c => c.LastName).FirstOrDefault(),
+            Other = a.Contacts.OrderBy(c => c.LegacyId).Select(c => c.LastName).FirstOrDefault(),
+        }).ToList());
+        Assert.Contains("to sort text (and string picklists whose values the model lists) on the client", ordered.Message);
+        Assert.Contains("Here the ordering by LegacyId isn't", ordered.Message);
+    }
+
+    [Fact]
+    public void Children_compared_with_the_enclosing_rows_text_by_ranges_are_compared_on_the_client()
+    {
+        using var context = CreateContext();
+
+        var rows = context.Accounts.OrderBy(a => a.Industry).ThenBy(a => a.Name).Select(a => new
+        {
+            a.Name,
+            Before = a.Contacts.Count(c => string.Compare(c.LastName, a.Name) < 0),
+            UpTo = a.Contacts.Count(c => c.LastName!.CompareTo(a.Name) <= 0),
+            After = a.Contacts.Count(c => 0 > string.Compare(a.Name, c.LastName)),
+        }).ToList();
+
+        // Smith: Jones before it, SMITH tying with it, Smithers after. The account without a name (TECH): compared with a
+        // null, a null ties and Roe is after (a null sorts first).
+        Assert.Equal(
+            [("Delta", 0, 0, 0), ("Gamma", 0, 0, 0), (null, 0, 1, 1), ("Smith", 1, 3, 1)],
+            rows.Select(r => (r.Name, r.Before, r.UpTo, r.After)));
+    }
+
+    [Fact]
+    public void Merged_child_reads_in_other_orders_of_text_are_sorted_on_the_client()
+    {
+        var omega = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Omega" });
+        foreach (var (name, legacy) in new[] { ("b", "x2"), ("Á", "x1"), ("a", "x3"), ("_z", null) })
+        {
+            _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = name, ["LegacyId"] = legacy, ["AccountId"] = omega });
+        }
+
+        using var context = CreateContext();
+        var query = context.Accounts.Where(a => a.Id == omega).Select(a => new
+        {
+            ByName = a.Contacts.OrderBy(c => c.LastName).Select(c => c.LastName).ToList(),
+            // Descending: nulls last (sent with NULLS LAST).
+            ByLegacy = a.Contacts.OrderByDescending(c => c.LegacyId).Select(c => c.LastName).ToList(),
+            FirstTwo = a.Contacts.OrderBy(c => c.LegacyId).Select(c => c.LastName).Take(2).ToList(),
+            Last = a.Contacts.OrderBy(c => c.LegacyId).Select(c => c.LastName).LastOrDefault(),
+            Filtered = a.Contacts.Where(c => c.LegacyId != null).OrderBy(c => c.LastName).Select(c => c.LastName).FirstOrDefault(),
+        });
+
+        Assert.Equal("SELECT (SELECT LastName, LegacyId FROM Contacts ORDER BY LastName ASC) FROM Account WHERE (Id = :omega)", query.ToQueryString());
+        var row = query.Single();
+        Assert.Equal(["_z", "a", "b", "Á"], row.ByName);
+        Assert.Equal(["a", "b", "Á", "_z"], row.ByLegacy);
+        Assert.Equal(["_z", "Á"], row.FirstTwo);
+        Assert.Equal("a", row.Last);
+        Assert.Equal("a", row.Filtered);
     }
 
     [Fact]

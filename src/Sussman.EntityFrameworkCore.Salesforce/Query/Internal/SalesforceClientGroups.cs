@@ -198,18 +198,20 @@ public static class SalesforceClientGroups
     /// <summary>
     /// Whether a condition on a group's key evaluates over the rows in SOQL as the client evaluates it over the groups:
     /// <c>==</c>, <c>!=</c> and <c>Equals</c> (text ignoring case both ways), <c>StartsWith</c>/<c>EndsWith</c>/<c>Contains</c>
-    /// of text (ignoring case, false for a null), null checks, ranges of numbers, dates and checkboxes, with <c>&amp;&amp;</c>,
-    /// <c>||</c> and <c>!</c>. Not text or picklist ranges (<c>CompareTo</c>, <c>string.Compare</c>) nor other methods, which stay
-    /// on the client.
+    /// of text (ignoring case, false for a null), null checks, ranges of numbers, dates and checkboxes, text compared with
+    /// <c>string.Compare</c>/<c>CompareTo</c> and 0 (<paramref name="isText"/>: not Ids, lookups or picklists; a range as
+    /// Salesforce orders text, <see cref="SalesforceCollation"/>, and a key's rows differ at most in the case of ASCII
+    /// letters, which it ignores; <c>== 0</c> as <c>=</c>), with <c>&amp;&amp;</c>, <c>||</c> and <c>!</c>. Not other
+    /// methods, which stay on the client.
     /// </summary>
-    public static bool SameInSoql(LambdaExpression predicate)
+    public static bool SameInSoql(LambdaExpression predicate, Func<Expression, bool> isText)
     {
-        var checker = new SoqlSemanticsChecker();
+        var checker = new SoqlSemanticsChecker(isText);
         checker.Visit(predicate.Body);
         return checker.Same;
     }
 
-    private sealed class SoqlSemanticsChecker : ExpressionVisitor
+    private sealed class SoqlSemanticsChecker(Func<Expression, bool> isText) : ExpressionVisitor
     {
         public bool Same { get; private set; } = true;
 
@@ -217,6 +219,15 @@ public static class SalesforceClientGroups
         {
             if (!Same || node == null)
             {
+                return node;
+            }
+
+            // string.Compare(g.Key, "M") > 0: a range (or = / !=) of text, the same in SOQL; not of Ids or picklists.
+            if (node is BinaryExpression comparison && TextComparison(comparison) is var (first, second, _))
+            {
+                Same = IsTextComparison(first, second, isText);
+                Visit(first);
+                Visit(second);
                 return node;
             }
 
@@ -255,6 +266,46 @@ public static class SalesforceClientGroups
             return value != typeof(string) && !value.IsEnum && (value.IsPrimitive || value == typeof(decimal) || value == typeof(DateTime)
                 || value == typeof(DateTimeOffset) || value == typeof(DateOnly) || value == typeof(TimeOnly));
         }
+    }
+
+    /// <summary>
+    /// The text compared by <c>string.Compare(x, y) op 0</c> or <c>x.CompareTo(y) op 0</c> (or <c>0 op ...</c>, the
+    /// operator then mirrored), as SOQL translates them, or null.
+    /// </summary>
+    private static (Expression First, Expression Second, ExpressionType Operator)? TextComparison(BinaryExpression comparison)
+    {
+        if (comparison.NodeType is not (ExpressionType.Equal or ExpressionType.NotEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+            or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual))
+        {
+            return null;
+        }
+
+        static bool IsZero(Expression e) => e is ConstantExpression { Value: 0 };
+        if (IsZero(comparison.Right) && comparison.Left is MethodCallExpression left && SalesforceClientText.CompareOperands(left) is var (a, b))
+        {
+            return (a, b, comparison.NodeType);
+        }
+
+        if (IsZero(comparison.Left) && comparison.Right is MethodCallExpression right && SalesforceClientText.CompareOperands(right) is var (c, d))
+        {
+            return (c, d, comparison.NodeType switch
+            {
+                ExpressionType.LessThan => ExpressionType.GreaterThan,
+                ExpressionType.LessThanOrEqual => ExpressionType.GreaterThanOrEqual,
+                ExpressionType.GreaterThan => ExpressionType.LessThan,
+                ExpressionType.GreaterThanOrEqual => ExpressionType.LessThanOrEqual,
+                var same => same
+            });
+        }
+
+        return null;
+    }
+
+    // A comparison of text fields (isText: not Ids, lookups or picklists) with each other or with values.
+    private static bool IsTextComparison(Expression first, Expression second, Func<Expression, bool> isText)
+    {
+        static bool IsValue(Expression e) => e is ConstantExpression or QueryParameterExpression;
+        return (isText(first) || IsValue(first)) && (isText(second) || IsValue(second)) && !(IsValue(first) && IsValue(second));
     }
 
     /// <summary>Whether <paramref name="result"/> (over the groups) only filters and orders them: a key filter can then run before them.</summary>
@@ -302,9 +353,9 @@ public static class SalesforceClientGroups
     /// LIKE, in a group filter). Null, with the reason, for what LINQ to Objects can't evaluate over the
     /// materialized rows: a query, a function only translated to SOQL, a navigation (not loaded with the rows).
     /// </summary>
-    public static LambdaExpression? Prepare(LambdaExpression lambda, IModel model, out string? problem)
+    public static LambdaExpression? Prepare(LambdaExpression lambda, IModel model, Func<Expression, bool> isText, out string? problem)
     {
-        var rewriter = new LambdaRewriter(model);
+        var rewriter = new LambdaRewriter(model, isText);
         var rewritten = (LambdaExpression)rewriter.Visit(lambda);
         problem = rewriter.Problem;
         return problem == null ? rewritten : null;
@@ -399,13 +450,27 @@ public static class SalesforceClientGroups
             };
     }
 
-    private sealed class LambdaRewriter(IModel model) : ExpressionVisitor
+    private sealed class LambdaRewriter(IModel model, Func<Expression, bool> isText) : ExpressionVisitor
     {
 
         public string? Problem { get; private set; }
 
         protected override Expression VisitBinary(BinaryExpression node)
         {
+            // string.Compare(a, b) op 0, a.CompareTo(b) op 0 of text (not Ids, lookups or picklists, which stay .NET's): a
+            // range as Salesforce orders text (SalesforceCollation, a null first), as the groups are ordered and SOQL's ranges
+            // compare; == 0 and != 0 as SOQL's = compares text (full case mapping), as the same filter sent as SOQL does.
+            if (TextComparison(node) is var (first, second, op) && IsTextComparison(first, second, isText))
+            {
+                var (left, right) = (Visit(first), Visit(second));
+                return op switch
+                {
+                    ExpressionType.Equal => IgnoringCase(left, right),
+                    ExpressionType.NotEqual => Expression.Not(IgnoringCase(left, right)),
+                    _ => Expression.MakeBinary(op, Expression.Call(SalesforceClientText.CollationCompareMethod, left, right), Expression.Constant(0))
+                };
+            }
+
             if (node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual && node.Left.Type == typeof(string) && node.Right.Type == typeof(string))
             {
                 var equal = IgnoringCase(Visit(node.Left), Visit(node.Right));

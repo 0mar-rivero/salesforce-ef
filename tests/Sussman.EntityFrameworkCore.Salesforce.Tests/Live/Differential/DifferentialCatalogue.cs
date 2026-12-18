@@ -381,6 +381,40 @@ public static class DifferentialCatalogue
         yield return new("Contacts: Distinct Department OrderBy Take 3 Any(== \"sales\") (CompareTextOnClient)",
             s => s.Contacts.Select(c => c.Department).Distinct().OrderBy(d => d).Take(3).Any(d => d == "sales")) { CompareTextOnClient = true };
 
+        // Text ranges and orderings on the client with CompareTextOnClient(), as Salesforce orders text.
+        yield return new("Accounts: merged child reads with text ranges (CompareTextOnClient)", s => s.Accounts.Select(a => new
+        {
+            a.Name,
+            All = a.Contacts.Count(),
+            Late = a.Contacts.Count(c => string.Compare(c.Title, "M") > 0),
+            Early = a.Contacts.Count(c => c.FirstName!.CompareTo("b") < 0),
+            UpToZed = a.Contacts.Count(c => string.Compare(c.Title, "zed") <= 0)
+        })) { CompareTextOnClient = true };
+        yield return new("Accounts: Contacts compared with the account's text by range (CompareTextOnClient)",
+            s => s.Accounts.Select(a => new { a.Name, Before = a.Contacts.Count(c => string.Compare(c.FirstName, a.Site) < 0), After = a.Contacts.Count(c => c.Title!.CompareTo(a.Site) >= 0) }))
+        {
+            CompareTextOnClient = true
+        };
+        yield return new("Contacts: Distinct Title OrderBy Take 6 Count(string.Compare > \"m\") (CompareTextOnClient)",
+            s => s.Contacts.Select(c => c.Title).Distinct().OrderBy(t => t).Take(6).Count(t => string.Compare(t, "m") > 0)) { CompareTextOnClient = true };
+        yield return new("Accounts: merged child reads in other orders of text (CompareTextOnClient)", s => s.Accounts.Select(a => new
+        {
+            a.Name,
+            ByTitle = a.Contacts.OrderBy(c => c.Title).ThenBy(c => c.LastName).Select(c => c.LastName).ToList(),
+            FirstByName = a.Contacts.OrderBy(c => c.FirstName).ThenBy(c => c.LastName).Select(c => c.LastName).FirstOrDefault(),
+            LastByDepartment = a.Contacts.OrderByDescending(c => c.Department).ThenBy(c => c.LastName).Select(c => c.LastName).LastOrDefault()
+        })) { CompareTextOnClient = true };
+        yield return new("Accounts: merged child reads in other orders of dates", s => s.Accounts.Select(a => new
+        {
+            a.Name,
+            ByBirthdate = a.Contacts.OrderBy(c => c.Birthdate).ThenByDescending(c => c.CreatedDate).Select(c => c.LastName).FirstOrDefault(),
+            Youngest = a.Contacts.OrderByDescending(c => c.Birthdate).Select(c => c.Birthdate).FirstOrDefault()
+        }));
+        yield return new("Contacts: GroupBy Title Where string.Compare(Key, \"m\") > 0 (pushed down)",
+            s => s.Contacts.GroupBy(c => c.Title).Where(g => string.Compare(g.Key, "m") > 0)) { IgnoreCase = true };
+        yield return new("Contacts: GroupBy FirstName Where Key.CompareTo(\"b\") < 0 OrderBy Key (pushed down)",
+            s => s.Contacts.GroupBy(c => c.FirstName).Where(g => g.Key!.CompareTo("b") < 0).OrderBy(g => g.Key).Select(g => g.Count())) { Ordered = true };
+
         // DefaultIfEmpty.
         yield return new("Contacts: DefaultIfEmpty of none", s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty());
         yield return new("Contacts: DefaultIfEmpty of some", s => s.Contacts.Where(c => c.Title == "Zed").DefaultIfEmpty());

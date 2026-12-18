@@ -28,6 +28,7 @@ public static class SalesforceShaperMethods
     public static readonly MethodInfo CheckPositionMethod = GetMethod(nameof(CheckPosition));
     public static readonly MethodInfo FilterRowsMethod = GetMethod(nameof(FilterRows));
     public static readonly MethodInfo ReverseRowsMethod = GetMethod(nameof(ReverseRows));
+    public static readonly MethodInfo SortRowsMethod = GetMethod(nameof(SortRows));
     public static readonly MethodInfo NullForNonNullableMethod = GetMethod(nameof(NullForNonNullable));
 
     /// <summary>
@@ -120,6 +121,10 @@ public static class SalesforceShaperMethods
     public static IReadOnlyList<ValueBuffer>? FilterRows(
         IReadOnlyList<ValueBuffer>? rows, SoqlClientFilter filter, IReadOnlyDictionary<string, object?> parameters)
         => filter.Filter(rows, parameters);
+
+    /// <summary>The rows of a merged child subquery in a read's own order (see <see cref="SoqlClientOrdering"/>).</summary>
+    public static IReadOnlyList<ValueBuffer>? SortRows(IReadOnlyList<ValueBuffer>? rows, SoqlClientOrdering ordering)
+        => ordering.Sort(rows);
 
     /// <summary>The rows of a merged child subquery from the last, for a read in the opposite order.</summary>
     public static IReadOnlyList<ValueBuffer>? ReverseRows(IReadOnlyList<ValueBuffer>? rows)
