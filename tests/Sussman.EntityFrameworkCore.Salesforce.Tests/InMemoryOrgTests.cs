@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -274,6 +275,68 @@ public class InMemoryOrgTests
     }
 
     [Fact]
+    public async Task The_groups_of_a_final_GroupBy_by_an_enum_marked_as_a_text_field_are_ordered_by_the_text()
+    {
+        foreach (var (name, rating) in new[] { ("x", "Hot"), ("y", "Cold"), ("z", null), ("w", "Warm"), ("v", "Hot") })
+        {
+            _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = name, ["Rating__c"] = rating });
+        }
+
+        await using var context = CreateContext();
+
+        // As Salesforce sorts the text field: null, Cold, Hot, Warm, not the enum's Hot, Warm, Cold.
+        Assert.Equal([null, LeadRating.Cold, LeadRating.Hot, LeadRating.Warm],
+            (await context.Leads.GroupBy(l => l.Rating).OrderBy(g => g.Key).ToListAsync()).Select(g => g.Key).ToList());
+        Assert.Equal([LeadRating.Warm, LeadRating.Hot, LeadRating.Cold, null],
+            (await context.Leads.GroupBy(l => l.Rating).OrderByDescending(g => g.Key).ToListAsync()).Select(g => g.Key).ToList());
+        Assert.Equal([LeadRating.Cold, LeadRating.Hot],
+            await context.Leads.GroupBy(l => l.Rating).Where(g => g.Count() > 0 && g.Key != null).OrderBy(g => g.Key).Take(2).Select(g => g.Key).ToListAsync());
+
+        // A member of a composite key, then another.
+        Assert.Equal(["z", "y", "v", "x", "w"],
+            (await context.Leads.GroupBy(l => new { l.Rating, l.LastName }).OrderBy(g => g.Key.Rating).ThenBy(g => g.Key.LastName).ToListAsync())
+            .Select(g => g.Key.LastName).ToList());
+
+        // An enum mapped to a picklist still sorts in the enum's order (the picklist's, as Salesforce sorts it).
+        foreach (var (name, stage) in new[] { ("a", "Closed Won"), ("b", "Prospecting") })
+        {
+            _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = name, ["StageName"] = stage });
+        }
+
+        Assert.Equal(["b", "a"], (await context.Opportunities.GroupBy(o => o.Stage).OrderBy(g => g.Key).ToListAsync()).Select(g => g.Single().Name).ToList());
+    }
+
+    [Fact]
+    public async Task Text_is_ordered_as_Salesforce_orders_it()
+    {
+        // Checked in an org (en_US): ASCII first, punctuation before digits before letters, the letters ignoring case (a
+        // tie the next ordering breaks), then other characters by code point, with case.
+        string[] names = ["b", "_x", "Éclair", "9", "a-b", "éclair", "ab", "AB", "zeta", "Ábaco", "[x", "ß", "st"];
+        for (var i = 0; i < names.Length; i++)
+        {
+            _org.Add("Account", new Dictionary<string, object?> { ["Name"] = names[i], ["Industry"] = i.ToString("00", CultureInfo.InvariantCulture) });
+        }
+
+        await using var context = CreateContext();
+
+        string[] expected = ["_x", "[x", "9", "a-b", "ab", "AB", "b", "st", "zeta", "Ábaco", "Éclair", "ß", "éclair"];
+        Assert.Equal(expected, await context.Accounts.OrderBy(a => a.Name).ThenBy(a => a.Industry).Select(a => a.Name).ToListAsync());
+        Assert.Equal(["éclair", "ß", "Éclair", "Ábaco", "zeta", "st", "b", "AB", "ab", "a-b", "9", "[x", "_x"],
+            await context.Accounts.OrderByDescending(a => a.Name).ThenByDescending(a => a.Industry).Select(a => a.Name).ToListAsync());
+
+        // Ranges compare the same way (checked in an org), equality as SOQL's = does (Éclair = éclair).
+        Assert.Equal(["9", "[x", "_x"], (await context.Accounts.Where(a => string.Compare(a.Name, "a") < 0).Select(a => a.Name).ToListAsync()).Order(StringComparer.Ordinal));
+        Assert.Equal(["ß", "éclair"], (await context.Accounts.Where(a => string.Compare(a.Name, "Éclair") > 0).Select(a => a.Name).ToListAsync()).Order(StringComparer.Ordinal));
+        Assert.Equal(["Éclair", "éclair"], (await context.Accounts.Where(a => a.Name == "ÉCLAIR").Select(a => a.Name).ToListAsync()).Order(StringComparer.Ordinal));
+
+        // The groups of a final GroupBy, and Min/Max of their text keys, are ordered the same way on the client (ab and AB
+        // are one group, keyed by its first row's).
+        Assert.Equal(expected.Where(n => n != "AB"), (await context.Accounts.GroupBy(a => a.Name).OrderBy(g => g.Key).ToListAsync()).Select(g => g.Key));
+        Assert.Equal("_x", await context.Accounts.GroupBy(a => a.Name).Take(20).MinAsync(g => g.Key));
+        Assert.Equal("éclair", await context.Accounts.GroupBy(a => a.Name).Take(20).MaxAsync(g => g.Key));
+    }
+
+    [Fact]
     public async Task Conditions_and_orderings_on_fields_Salesforce_can_t_filter_or_sort_are_rejected_as_Salesforce_rejects_them()
     {
         _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = "x", ["Description"] = "notes" });
@@ -328,8 +391,9 @@ public class InMemoryOrgTests
         Assert.Equal(1, await context.Accounts.CountAsync(a => EF.Functions.Like(a.Name, "_")));
         Assert.Equal(0, await context.Accounts.CountAsync(a => EF.Functions.Like(a.Name, "__")));
 
-        // A range holds where = does: equal text is inside a closed range.
-        Assert.Equal(2, await context.Accounts.CountAsync(a => string.Compare(a.Name, "strasse") >= 0 && string.Compare(a.Name, "strasse") <= 0));
+        // A range compares text as it's ordered, not as = does (checked in an org): Straße = strasse, but ß sorts after
+        // the ASCII letters, so only STRASSE is in [strasse, strasse].
+        Assert.Equal(["STRASSE"], await context.Accounts.Where(a => string.Compare(a.Name, "strasse") >= 0 && string.Compare(a.Name, "strasse") <= 0).Select(a => a.Name).ToListAsync());
 
         // GROUP BY ignores the case of ASCII letters only: Énergie and éNERGIE are two groups.
         Assert.Equal(3, (await context.Accounts.GroupBy(a => a.Industry).Select(g => new { g.Key, Count = g.Count() }).ToListAsync()).Count);

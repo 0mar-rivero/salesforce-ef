@@ -542,11 +542,12 @@ public class SalesforceClientOperationTests
         // The query text is the rows'.
         Assert.Equal("SELECT Industry FROM Account", context.Accounts.GroupBy(a => a.Industry).Take(1).Select(g => g.Key).ToQueryString());
 
-        // Text keys ordered ordinally ignoring case, as they're grouped (not by the current culture, which puts '_' first).
+        // Text keys ordered as Salesforce orders text (checked in an org): ASCII punctuation first, letters ignoring case,
+        // the same on every machine (not by the current culture).
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Zeta", ["Industry"] = "_Other" });
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Eta", ["Industry"] = "agri" });
-        Assert.Equal([null, "agri", "Retail", "Tech", "_Other"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Select(g => g.Key).ToList());
-        Assert.Equal(["_Other", "Tech"], context.Accounts.GroupBy(a => a.Industry).OrderByDescending(g => g.Count() > 0).ThenByDescending(g => g.Key).Take(2).Select(g => g.Key).ToList());
+        Assert.Equal([null, "_Other", "agri", "Retail", "Tech"], context.Accounts.GroupBy(a => a.Industry).OrderBy(g => g.Key).Select(g => g.Key).ToList());
+        Assert.Equal(["Tech", "Retail"], context.Accounts.GroupBy(a => a.Industry).OrderByDescending(g => g.Count() > 0).ThenByDescending(g => g.Key).Take(2).Select(g => g.Key).ToList());
 
         // What the client can't evaluate over the rows read.
         Assert.Contains("isn't loaded with the rows",

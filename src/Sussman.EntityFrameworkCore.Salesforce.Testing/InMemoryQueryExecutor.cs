@@ -741,14 +741,15 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         // --- Comparing values ---
 
         // Text as SOQL's = compares it: ignoring case with full case mapping (SalesforceCaseMapping).
+        // That isn't how text is ordered (René = RENÉ, though É sorts before é).
         private static bool AreEqual(object? left, object? right)
-            => left == null || right == null ? left == null && right == null : CompareValues(left, right) == 0;
+            => left == null || right == null ? left == null && right == null : CompareValues(left, right, equality: true) == 0;
 
-        private static int CompareValues(object left, object right)
+        private static int CompareValues(object left, object right, bool equality = false)
         {
             if (left is string l && right is string r)
             {
-                return CompareText(l, r);
+                return CompareText(l, r, equality);
             }
 
             if (IsNumber(left) && IsNumber(right))
@@ -766,15 +767,14 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 return lb.CompareTo(rb);
             }
 
-            return CompareText(Convert.ToString(Format(left), CultureInfo.InvariantCulture) ?? "", Convert.ToString(Format(right), CultureInfo.InvariantCulture) ?? "");
+            return CompareText(Convert.ToString(Format(left), CultureInfo.InvariantCulture) ?? "", Convert.ToString(Format(right), CultureInfo.InvariantCulture) ?? "", equality);
         }
 
-        // Text equal as SOQL's = compares it (SalesforceCaseMapping) is 0, so a range holds when = does; otherwise ordered
-        // ordinally ignoring case (an approximation of the org's collation), then ordinally.
-        private static int CompareText(string left, string right)
-            => SalesforceCaseMapping.AreEqual(left, right) ? 0
-                : string.Compare(left, right, StringComparison.OrdinalIgnoreCase) is var ignoringCase and not 0 ? ignoringCase
-                : string.CompareOrdinal(left, right);
+        // Equal as SOQL's = compares text (SalesforceCaseMapping) is 0; otherwise ordered as Salesforce orders text
+        // (SalesforceCollation, checked in an org: ASCII first, its letters ignoring case, then other characters by code
+        // point), which is also how its ranges (<, >=, ...) compare text (checked in an org).
+        private static int CompareText(string left, string right, bool equality)
+            => equality ? SalesforceCaseMapping.AreEqual(left, right) ? 0 : 1 : SalesforceCollation.Compare(left, right);
 
         // An ordering's values: an enum picklist's members in the enum's order, and values that match no member after
         // them in either direction (descending reverses the comparison).

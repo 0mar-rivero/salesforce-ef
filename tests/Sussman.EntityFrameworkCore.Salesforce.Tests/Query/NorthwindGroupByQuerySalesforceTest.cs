@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.TestModels.Northwind;
 using Microsoft.EntityFrameworkCore.TestUtilities;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Xunit;
 #if !NET11_0_OR_GREATER
 using Xunit.Abstractions; // xunit v3 (EF Core 11) has ITestOutputHelper in Xunit
@@ -30,7 +31,7 @@ public class NorthwindGroupByQuerySalesforceTest : NorthwindGroupByQueryTestBase
             elementSorter: e => e.Key,
             elementAsserter: (e, a) => AssertGrouping(e, a));
 
-    // Text keys are ordered ordinally ignoring case on the client (as they're grouped), not by the current culture.
+    // Text keys are ordered on the client as Salesforce orders text (SalesforceCollation), not by the current culture.
     public override Task GroupBy_OrderBy_with_grouping_result(bool async)
         => AssertQuery(
             async,
@@ -38,7 +39,7 @@ public class NorthwindGroupByQuerySalesforceTest : NorthwindGroupByQueryTestBase
                   group c by c.City into e
                   orderby e.Key
                   select e,
-            ss => ss.Set<Customer>().GroupBy(c => c.City).OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase),
+            ss => ss.Set<Customer>().GroupBy(c => c.City).OrderBy(e => e.Key, SalesforceCollation.Comparer),
             elementAsserter: (e, a) => AssertGrouping(e, a),
             assertOrder: true);
 
@@ -49,13 +50,13 @@ public class NorthwindGroupByQuerySalesforceTest : NorthwindGroupByQueryTestBase
             ss => from g in ss.Set<Order>().GroupBy(o => o.CustomerID).Distinct()
                   select g.Key);
 
-    // The page of groups is taken on the client (text keys ordered ordinally ignoring case), Distinct of it dropped.
+    // The page of groups is taken on the client (text keys ordered as Salesforce orders text), Distinct of it dropped.
     public override Task GroupBy_with_orderby_take_skip_distinct_followed_by_group_key_projection(bool async)
         => AssertQuery(
             async,
             ss => from g in ss.Set<Order>().GroupBy(o => o.CustomerID).OrderBy(g => g.Key).Take(5).Skip(3).Distinct()
                   select g.Key,
-            ss => from g in ss.Set<Order>().GroupBy(o => o.CustomerID).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase).Take(5).Skip(3)
+            ss => from g in ss.Set<Order>().GroupBy(o => o.CustomerID).OrderBy(g => g.Key, SalesforceCollation.Comparer).Take(5).Skip(3)
                   select g.Key,
             assertOrder: true);
 }

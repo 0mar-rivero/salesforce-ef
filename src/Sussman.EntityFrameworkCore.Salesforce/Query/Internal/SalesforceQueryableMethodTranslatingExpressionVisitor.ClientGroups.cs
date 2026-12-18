@@ -1,5 +1,7 @@
 using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
@@ -57,9 +59,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
             {
                 nameof(Queryable.Where) => SalesforceClientGroups.Call(nameof(Enumerable.Where), result, lambda),
                 nameof(Queryable.OrderBy) => SalesforceClientGroups.Ordering(
-                    operation.Ascending ? nameof(Enumerable.OrderBy) : nameof(Enumerable.OrderByDescending), result, lambda),
+                    operation.Ascending ? nameof(Enumerable.OrderBy) : nameof(Enumerable.OrderByDescending), result, OrderingOfGroups(lambda, grouping, rows)),
                 _ => SalesforceClientGroups.Ordering(
-                    operation.Ascending ? nameof(Enumerable.ThenBy) : nameof(Enumerable.ThenByDescending), result, lambda)
+                    operation.Ascending ? nameof(Enumerable.ThenBy) : nameof(Enumerable.ThenByDescending), result, OrderingOfGroups(lambda, grouping, rows))
             };
         }
 
@@ -95,11 +97,76 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
 
     /// <summary><c>Where</c>, <c>OrderBy</c>, <c>Select</c>, ... of the client groups: <c>Enumerable.<paramref name="method"/></c>.</summary>
     private ShapedQueryExpression? ComposeOnGroups(ShapedQueryExpression source, string method, LambdaExpression lambda)
-        => PrepareGroupsLambda(method, lambda) is { } prepared
-            ? ComposeOnGroups(source, result => method.StartsWith("OrderBy", StringComparison.Ordinal) || method.StartsWith("ThenBy", StringComparison.Ordinal)
-                ? SalesforceClientGroups.Ordering(method, result, prepared)
-                : SalesforceClientGroups.Call(method, result, prepared))
-            : null;
+    {
+        if (PrepareGroupsLambda(method, lambda) is not { } prepared)
+        {
+            return null;
+        }
+
+        if (method.StartsWith("OrderBy", StringComparison.Ordinal) || method.StartsWith("ThenBy", StringComparison.Ordinal))
+        {
+            var groups = (SoqlClientGroupsExpression)source.ShaperExpression;
+            var key = OrderingOfGroups(prepared, groups.Grouping, groups.Rows);
+            return ComposeOnGroups(source, result => SalesforceClientGroups.Ordering(method, result, key));
+        }
+
+        return ComposeOnGroups(source, result => SalesforceClientGroups.Call(method, result, prepared));
+    }
+
+    /// <summary>
+    /// An ordering of the groups (<paramref name="key"/>, prepared for LINQ to Objects): by the key, or a member of a
+    /// composite key, that's an enum mapped to a text field (<c>IsSalesforcePicklist(false)</c>), the text stored for it
+    /// (<see cref="SalesforceClientGroups.StoredText"/>), as Salesforce orders the field, not the enum's order; any other
+    /// key as it is.
+    /// </summary>
+    private LambdaExpression OrderingOfGroups(LambdaExpression key, SoqlGroupingExpression grouping, ShapedQueryExpression rows)
+    {
+        var group = key.Parameters[0];
+        var body = key.Body is UnaryExpression { NodeType: ExpressionType.Convert } convert ? convert.Operand : key.Body;
+        var keyValue = body switch
+        {
+            MemberExpression { Member.Name: nameof(IGrouping<object, object>.Key) } member when member.Expression == group && group.Type == grouping.Type
+                => grouping.KeySelector,
+            MemberExpression { Expression: MemberExpression { Member.Name: nameof(IGrouping<object, object>.Key) } keyMember } member
+                when keyMember.Expression == group && group.Type == grouping.Type
+                => KeyMember(grouping.KeySelector, member.Member.Name),
+            _ => null
+        };
+        if (keyValue == null || rows.QueryExpression is not SoqlExpression soql)
+        {
+            return key;
+        }
+
+        SoqlField? field;
+        _quiet++;
+        try
+        {
+            field = Translator(soql).TranslateField(keyValue);
+        }
+        finally
+        {
+            _quiet--;
+        }
+
+        if (field is not { Function: null, IsAggregate: false, Property: { } property } || !property.IsSalesforceTextEnum())
+        {
+            return key;
+        }
+
+        var converter = property.GetValueConverter() is { ProviderClrType: var provider } valueConverter && provider == typeof(string) ? valueConverter : null;
+        return Expression.Lambda(
+            Expression.Call(SalesforceClientGroups.StoredTextMethod, Expression.Convert(body, typeof(object)), Expression.Constant(converter, typeof(ValueConverter))),
+            group);
+
+        // The argument of a composite key (new { a.Priority, a.Name }) for its member.
+        static Expression? KeyMember(Expression composite, string name)
+            => composite switch
+            {
+                NewExpression { Members: { } members } @new => members.Select((m, i) => (m, i)).Where(x => x.m.Name == name).Select(x => @new.Arguments[x.i]).FirstOrDefault(),
+                MemberInitExpression init => init.Bindings.OfType<MemberAssignment>().FirstOrDefault(b => b.Member.Name == name)?.Expression,
+                _ => null
+            };
+    }
 
     /// <summary>
     /// The rows of a final GroupBy filtered by a condition on the groups' key alone (<c>g =&gt; g.Key == "Tech"</c>), in
