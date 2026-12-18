@@ -156,6 +156,8 @@ public class SalesforcePolymorphicTests
 
         Fails(() => context.Tasks.Select(t => (t.What.Value as Account)!.Name).Distinct().ToList(), "can't make values of the polymorphic relationship 'What' distinct");
         Fails(() => context.Tasks.Select(t => ((Opportunity)t.What.Value!).Amount).Sum(), "can't apply SUM to a field of the polymorphic relationship 'What'");
+        // Also after DefaultIfEmpty(): refused as SOQL's aggregate, not computed on the client over every task.
+        Fails(() => context.Tasks.DefaultIfEmpty().Max(t => ((Opportunity)t!.What.Value!).Amount), "can't apply MAX to a field of the polymorphic relationship 'What'");
         Fails(() => context.Tasks.GroupBy(t => t.Subject).Select(g => g.Max(t => (t.What.Value as Account)!.Name)).ToList(),
             "can't apply MAX to a field of the polymorphic relationship 'What'");
         Fails(() => context.Tasks.Select(t => EF.Functions.ConvertCurrency(((Opportunity)t.What.Value!).Amount)).ToList(),

@@ -278,6 +278,16 @@ public class SalesforceClientOperationTests
         Assert.Equal([null], context.Contacts.Where(c => c.LastName == "None").DefaultIfEmpty().Where(c => c!.AccountId == null).Where(c => c!.LastName == null).ToList());
         Assert.Throws<InvalidOperationException>(() => context.Contacts.DefaultIfEmpty().Where(c => c!.Account!.Name == null).ToList());
 
+        // A condition that doesn't depend on the row holds for the default row; one of the row that folds to a constant (a type
+        // check, false for the null default row) is refused.
+        Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => true).ToList());
+        var flag = false;
+        Assert.Empty(context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => flag).ToList());
+        Assert.Contains("always true or always false", Assert.Throws<InvalidOperationException>(
+            () => context.Contacts.Where(c => c.LastName == "None").DefaultIfEmpty().Where(c => c is Contact).ToList()).Message);
+        Assert.Throws<InvalidOperationException>(
+            () => context.Contacts.Where(c => c.LastName == "None").DefaultIfEmpty().Where(c => c!.GetType() == typeof(Contact)).ToList());
+
         // A Select can follow it.
         Assert.Equal([null], context.Accounts.Where(a => a.Name == "None").DefaultIfEmpty().Where(a => a!.Industry == null).Select(a => a!.Name).ToList());
         Assert.Equal(["Delta"], context.Accounts.DefaultIfEmpty().Where(a => a!.Industry == null).Select(a => a!.Name).ToList());

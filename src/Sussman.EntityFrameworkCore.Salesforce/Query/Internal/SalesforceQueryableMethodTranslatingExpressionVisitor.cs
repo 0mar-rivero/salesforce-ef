@@ -328,6 +328,19 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return null;
         }
 
+        // A condition of the row that folds to a constant (c is Contact, c.GetType() == typeof(Contact), always true of a row)
+        // isn't what it is for the null default row (a type check of null is false): refused. One that doesn't depend on the
+        // row (Where(c => true)) holds for the default row as for any.
+        var independent = ParameterValueExpression.IsQueryIndependent(predicate.Body);
+        if (!independent && (filtered.Predicate == null || HasConstant(filtered.Predicate)))
+        {
+            AddTranslationErrorDetails(
+                "After DefaultIfEmpty(), a Where whose condition of the row is always true or always false (a type check, a key compared "
+                + "with null) isn't translated: what it is for the default row, the null entity, differs (a type check of null is false). "
+                + "Filter before DefaultIfEmpty(), or call AsEnumerable() first.");
+            return null;
+        }
+
         if (filtered.Predicate is not { } condition)
         {
             return source;
@@ -351,6 +364,16 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             filtered.ReplacePredicate(unfiltered.Predicate is { } own ? new SoqlBinary("AND", own, condition) : condition)
                 .WithClientOperation(defaultIfEmpty with { Condition = combined, ExistsQuery = exists }));
     }
+
+    // Whether a condition has a constant part (SoqlBool), as a condition of the row that folded does.
+    private static bool HasConstant(SoqlNode node)
+        => node switch
+        {
+            SoqlBool => true,
+            SoqlBinary { Operator: "AND" or "OR" } logical => HasConstant(logical.Left) || HasConstant(logical.Right),
+            SoqlNot not => HasConstant(not.Operand),
+            _ => false
+        };
 
     protected override ShapedQueryExpression? TranslateOrderBy(ShapedQueryExpression source, LambdaExpression keySelector, bool ascending)
         => TranslateOrdering(source, keySelector, ascending, thenBy: false);
@@ -2108,15 +2131,15 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
             // The default row is null, a value type's default or a row of nulls (after a Select of its fields), whose value is
             // the aggregate's of no rows, or that default (Max of no int values is 0 when there's a default row): SOQL's
-            // aggregate when it can compute it.
+            // aggregate of a field (refused as SOQL's is, e.g. of a polymorphic parent's field).
             if (defaultIfEmpty is { DefaultRow: null or DefaultExpression, Condition: null } && !withDefault.HasLimitOrOffset && !withDefault.IsAggregate
-                && TranslateAggregate(source.UpdateQueryExpression(withDefault.WithClientOperation(null)), selector, resultType, function, defaultOnEmpty: true) is { } aggregated)
+                && new SoqlTranslator(withDefault).TranslateField(selector == null ? source.ShaperExpression : Body(selector, source.ShaperExpression)) is { IsPlainField: true })
             {
-                return aggregated;
+                return TranslateAggregate(source.UpdateQueryExpression(withDefault.WithClientOperation(null)), selector, resultType, function, defaultOnEmpty: true);
             }
 
-            // Otherwise (a computed value, a page, distinct values, a filter after DefaultIfEmpty()) on the client, over the
-            // values read and the default row's.
+            // A computed value, a page, distinct values, a constant or the rows after a Where: on the client, over the values
+            // read and the default row's.
             return TranslateClientAggregate(source, selector, resultType, function);
         }
 
