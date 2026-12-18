@@ -336,6 +336,12 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => a.IsPartner == (a.NumberOfEmployees > 5)).ToList();")]
     [InlineData("context.Accounts.Where(a => string.IsNullOrEmpty(a.Site == null ? a.Name : a.Site)).ToList();")]
     [InlineData("context.Accounts.Where(a => (a.NumberOfEmployees > 3 ? a.AnnualRevenue : 0) > 10).ToList();")]
+    // Members of a nullable value: the nullable field itself.
+    [InlineData("context.Accounts.Where(a => a.AnnualRevenue!.Value > 10).OrderBy(a => a.AnnualRevenue!.Value).ToList();")]
+    [InlineData("context.Contacts.Where(c => new[] { 1m, 2m }.Contains(c.Amount!.Value)).ToList();")]
+    [InlineData("context.Contacts.Where(c => c.Amount.HasValue && !c.Account!.AnnualRevenue.HasValue).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.AnnualRevenue.GetValueOrDefault() < 50 || a.AnnualRevenue.GetValueOrDefault(5) == 5).ToList();")]
+    [InlineData("context.Accounts.Where(a => a.Contacts.Any(c => c.Account!.AnnualRevenue!.Value > 1)).Sum(a => a.AnnualRevenue!.Value);")]
     public async Task Translatable_and_client_LINQ_is_left_alone(string query)
         => Assert.Empty(await AnalyzeAsync(Query(query)));
 

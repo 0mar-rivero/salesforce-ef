@@ -461,6 +461,10 @@ public class SoqlTranslator(
             case BinaryExpression binary when ComparisonOperator(binary.NodeType) is { } op:
                 return TranslateComparison(binary, op);
 
+            // (c.DoNotCall ?? false), c.DoNotCall.GetValueOrDefault(): as compared with true.
+            case BinaryExpression { NodeType: ExpressionType.Coalesce } boolCoalesce when boolCoalesce.Type == typeof(bool):
+                return TranslateComparison(boolCoalesce, Expression.Constant(true), "=");
+
             // p.UnitsInStock >= 20 ? false : true => NOT (UnitsInStock >= 20)
             case ConditionalExpression conditional when conditional.Type == typeof(bool) || conditional.Type == typeof(bool?):
                 return TranslateConditional(conditional.Test, conditional.IfTrue, conditional.IfFalse);
@@ -1104,8 +1108,11 @@ public class SoqlTranslator(
             return entityEquality;
         }
 
-        // 0 > string.Compare(...), "None" == (a.Industry ?? "None"): as written the other way round.
-        if (StripConvert(leftExpression) is ConstantExpression && StripConvert(rightExpression) is MethodCallExpression or BinaryExpression { NodeType: ExpressionType.Coalesce })
+        // 0 > string.Compare(...), "None" == (a.Industry ?? "None"), limit > o.Amount.GetValueOrDefault(): as written the
+        // other way round.
+        if ((StripConvert(leftExpression) is ConstantExpression && StripConvert(rightExpression) is MethodCallExpression or BinaryExpression { NodeType: ExpressionType.Coalesce })
+            || (StripConvert(rightExpression) is BinaryExpression { NodeType: ExpressionType.Coalesce } && StripConvert(leftExpression) is not BinaryExpression { NodeType: ExpressionType.Coalesce }
+                && ParameterValueExpression.IsQueryIndependent(leftExpression) && !ParameterValueExpression.IsQueryIndependent(rightExpression)))
         {
             return TranslateComparison(rightExpression, leftExpression, Mirror(op));
         }
@@ -1122,37 +1129,46 @@ public class SoqlTranslator(
             return TranslateComparison(first, second, op);
         }
 
-        // (a.Industry ?? "None") == "None": Industry = 'None' OR Industry = null.
-        if (op is "=" or "!=" && StripConvert(leftExpression) is BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce
-            && StripConvert(coalesce.Right) is ConstantExpression fallback && StripConvert(rightExpression) is ConstantExpression compared
-            && Resolve(coalesce.Left) is { IsOuter: false })
+        // (a.Industry ?? "None") == "None": Industry = 'None' OR Industry = null. (o.Amount ?? 0) < limit, as
+        // o.Amount.GetValueOrDefault() < limit is written: a non-null field compared, and a null one only if the fallback
+        // matches, decided now for constants or when the query runs for parameters.
+        if (op is "=" or "!=" or "<" or "<=" or ">" or ">=" && StripConvert(leftExpression) is BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce
+            && ParameterValueExpression.IsQueryIndependent(coalesce.Right) && ParameterValueExpression.IsQueryIndependent(rightExpression)
+            // A value only SOQL knows (EF.Functions.DateLiteral("TODAY")) can't be compared with the fallback now.
+            && !CallsDbFunction(coalesce.Right) && !CallsDbFunction(rightExpression)
+            && Resolve(coalesce.Left) is { IsOuter: false }
+            // Whether a null field, read as the fallback, matches. Not for text ranges, which Salesforce orders by its own
+            // collation.
+            && (op is "=" or "!=" || Unwrap(coalesce.Type) != typeof(string))
+            && FallbackComparison(ReplacingExpressionVisitor.Replace(coalesce, coalesce.Right, leftExpression), rightExpression, op) is { } fallbackComparison)
         {
-            if (fallback.Value == null)
-            {
-                return TranslateComparison(coalesce.Left, rightExpression, op);
-            }
+            var comparedConstant = StripConvert(rightExpression) as ConstantExpression;
 
             // Never null: (x ?? c) == null is false, != null true.
-            if (compared.Value == null)
+            if (comparedConstant is { Value: null } && op is "=" or "!=" && StripConvert(coalesce.Right) is ConstantExpression { Value: not null })
             {
                 return new SoqlBool(op == "!=");
             }
 
+            var fallbackMatches = TranslateValueCondition(fallbackComparison);
             var direct = TranslateComparison(coalesce.Left, rightExpression, op);
-            if (direct == null)
+            var isNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), "=");
+            var isNotNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), "!=");
+            if (fallbackMatches == null || direct == null || isNull == null || isNotNull == null)
             {
                 return null;
             }
 
-            // The fallback differs from the value: a null field reads as the fallback, so it doesn't equal the value
-            // (=: only the field matches) and differs from it (!=: SOQL's != includes nulls already).
-            if (!Equals(fallback.Value, compared.Value))
+            // Compared with a value that isn't null, SOQL leaves the nulls out of =, < and the other ranges, and keeps them
+            // in != (as LINQ's lifted operators do).
+            var comparedNotNull = comparedConstant is { Value: not null };
+            return fallbackMatches switch
             {
-                return direct;
-            }
-
-            var isNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), op == "=" ? "=" : "!=");
-            return isNull == null ? null : new SoqlBinary(op == "=" ? "OR" : "AND", direct, isNull);
+                SoqlBool { Value: var matches } when comparedNotNull && matches == (op == "!=") => direct,
+                SoqlBool { Value: true } => new SoqlBinary("OR", direct, isNull),
+                SoqlBool { Value: false } => new SoqlBinary("AND", direct, isNotNull),
+                _ => new SoqlBinary("OR", new SoqlBinary("AND", isNotNull, direct), new SoqlBinary("AND", isNull, fallbackMatches))
+            };
         }
 
         var left = Resolve(leftExpression);
@@ -1288,7 +1304,14 @@ public class SoqlTranslator(
                 => $"SOQL can't apply string.{name}() to a field in a filter: {Instead} (or, for prefixes and parts, use StartsWith, EndsWith or Contains).",
             MethodCallExpression { Method.DeclaringType: var type } when type == typeof(Math)
                 => $"SOQL has no math functions in filters: {Instead}.",
-            BinaryExpression { NodeType: ExpressionType.Coalesce } => "SOQL can't filter by ?? of a field, except compared with a constant: write it with || and == null.",
+            BinaryExpression { NodeType: ExpressionType.Coalesce }
+                => "SOQL has no fallback for a null field: a ?? of a field (or GetValueOrDefault()) translates only compared with a value (a constant or a variable, "
+                   + "with ==, != and, for numbers, dates and times, <, <=, >, >=, e.g. a.NumberOfEmployees.GetValueOrDefault() < 50), not with another field, "
+                   + "a date literal or a function, nor in a member, OrderBy, a GroupBy key or an aggregate: write it with || and == null "
+                   + "(a.Birthdate == null || a.Birthdate.Value.Year > 1990), or evaluate it on the client.",
+            MemberExpression { Expression: { } coalesced } when StripConvert(coalesced) is BinaryExpression { NodeType: ExpressionType.Coalesce }
+                => "SOQL has no fallback for a null field, so a member of a ?? of a field (or of GetValueOrDefault(), e.g. c.Birthdate.GetValueOrDefault().Year) "
+                   + "can't be translated: write it with || and == null (c.Birthdate == null || c.Birthdate.Value.Year > 1990), or use .Value (a null doesn't match).",
             _ => null
         };
     }
@@ -2126,6 +2149,44 @@ public class SoqlTranslator(
             ExpressionType.LessThanOrEqual => "<=",
             _ => null
         };
+
+    private static bool CallsDbFunction(Expression expression)
+    {
+        var finder = new FieldFinder(e => e is MethodCallExpression call && call.Method.GetParameters().Any(p => p.ParameterType == typeof(DbFunctions)));
+        finder.Visit(expression);
+        return finder.Found;
+    }
+
+    /// <summary>
+    /// The fallback compared with the value as Salesforce compares them (text as SOQL's <c>=</c>, ignoring case; the rest as
+    /// LINQ does), or null for types without the operator.
+    /// </summary>
+    private static Expression? FallbackComparison(Expression fallback, Expression value, string op)
+    {
+        if (op is "=" or "!=" && fallback.Type == typeof(string) && value.Type == typeof(string))
+        {
+            Expression equal = Expression.Call(typeof(SalesforceClientText).GetMethod(nameof(SalesforceClientText.AreEqual))!, fallback, value);
+            return op == "=" ? equal : Expression.Not(equal);
+        }
+
+        var type = op switch
+        {
+            "=" => ExpressionType.Equal,
+            "!=" => ExpressionType.NotEqual,
+            "<" => ExpressionType.LessThan,
+            "<=" => ExpressionType.LessThanOrEqual,
+            ">" => ExpressionType.GreaterThan,
+            _ => ExpressionType.GreaterThanOrEqual
+        };
+        try
+        {
+            return Expression.MakeBinary(type, fallback, value);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
 
     private static string Mirror(string op)
         => op switch

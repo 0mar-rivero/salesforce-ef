@@ -13,6 +13,10 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live.Differential;
 /// case can run one query against the org and against the rows read from it:
 /// <list type="bullet">
 /// <item>a member of a null (a missing parent, no child) is null, as on EF Core's providers, where LINQ to objects throws;</item>
+/// <item><c>.Value</c> of a nullable value is the nullable field itself, as the provider (and EF Core's relational providers)
+/// translate it, where LINQ to objects throws for a null: compared (<c>o.Amount.Value &gt; 1</c>, <c>c.Birthdate.Value.Year
+/// &gt; 1990</c>) as the nullable value is, tested with <c>Contains</c> (a null isn't in the list), ordered (nulls first) and
+/// summed (nulls left out);</item>
 /// <item>text compares ignoring case as Salesforce's <c>=</c> and <c>LIKE</c> do (<see cref="SalesforceCaseMapping"/>:
 /// full case mapping, <c>Straße</c> = <c>STRASSE</c>): <c>==</c>, <c>!=</c>, <c>Equals</c>,
 /// <c>StartsWith</c>/<c>EndsWith</c>/<c>Contains</c> (false for a null), <c>Contains</c> of a list and
@@ -143,6 +147,15 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
 
     protected override Expression VisitBinary(BinaryExpression node)
     {
+        // o.Amount.Value > 1: as o.Amount > 1, lifted (false for a null, != true).
+        if (node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+                or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual
+            && (Lift(node.Left) ?? Lift(node.Right)) != null)
+        {
+            var (left, right) = (Lift(node.Left) ?? AsNullable(Visit(node.Left)), Lift(node.Right) ?? AsNullable(Visit(node.Right)));
+            return Expression.MakeBinary(node.NodeType, left, right);
+        }
+
         if (node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual && node.Left.Type == typeof(string) && node.Right.Type == typeof(string)
             && !IsNull(node.Left) && !IsNull(node.Right))
         {
@@ -155,6 +168,34 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
 
     protected override Expression VisitMethodCall(MethodCallExpression node)
     {
+        // OrderBy(o => o.Amount.Value): by the nullable value (nulls first, as Salesforce orders them ascending).
+        // Sum(o => o.Amount.Value): of the values, nulls left out.
+        if ((node.Method.DeclaringType == typeof(Queryable) || node.Method.DeclaringType == typeof(Enumerable))
+            && node.Arguments is [var source, var argument] && UnquoteLambda(argument) is { Body: MemberExpression { Member.Name: "Value", Expression: { } nullable } } lambda
+            && Nullable.GetUnderlyingType(nullable.Type) != null)
+        {
+            if (node.Method.Name is "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending")
+            {
+                var key = Expression.Lambda(nullable, lambda.Parameters);
+                var ordering = node.Method.GetGenericMethodDefinition().MakeGenericMethod(node.Method.GetGenericArguments()[0], nullable.Type);
+                return Visit(Expression.Call(ordering, source, argument is UnaryExpression { NodeType: ExpressionType.Quote } ? Expression.Quote(key) : key));
+            }
+
+            if (node.Method.Name == "Sum")
+            {
+                var values = Expression.Lambda(Expression.Call(nullable, nullable.Type.GetMethod(nameof(Nullable<int>.GetValueOrDefault), Type.EmptyTypes)!), lambda.Parameters);
+                return Visit(node.Update(null, [source, argument is UnaryExpression { NodeType: ExpressionType.Quote } ? Expression.Quote(values) : values]));
+            }
+        }
+
+        // new[] { ... }.Contains(o.Stage.Value): false for a null, which isn't in the list.
+        if (node.Method.Name == "Contains" && node.Arguments.Count > 0 && Lift(node.Arguments[^1]) is { } liftedItem)
+        {
+            return Expression.AndAlso(
+                Expression.NotEqual(liftedItem, Expression.Constant(null, liftedItem.Type)),
+                node.Update(Visit(node.Object), node.Arguments.Select(a => Visit(a)!)));
+        }
+
         var instance = Visit(node.Object);
         var arguments = node.Arguments.Select(a => Visit(a)!).ToList();
         var method = node.Method;
@@ -249,6 +290,45 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
 
         return base.VisitUnary(node);
     }
+
+    /// <summary>
+    /// The nullable value an operand is the <c>.Value</c> of (<c>o.Amount.Value</c>, <c>(int)o.Stage.Value</c>, a member
+    /// of it: <c>c.Birthdate.Value.Year</c>, null for a null), or null when it isn't one.
+    /// </summary>
+    private Expression? Lift(Expression operand)
+    {
+        switch (operand)
+        {
+            case MemberExpression { Member.Name: "Value", Expression: { } nullable } when Nullable.GetUnderlyingType(nullable.Type) != null:
+                return Visit(nullable);
+            case UnaryExpression { NodeType: ExpressionType.Convert, Operand: var inner } convert when Lift(inner) is { } lifted:
+                return Expression.Convert(lifted, NullableOf(convert.Type));
+            case MemberExpression { Expression: MemberExpression { Member.Name: "Value", Expression: { } nullable } value } member
+                when Nullable.GetUnderlyingType(nullable.Type) != null && member.Type.IsValueType:
+            {
+                var visited = Visit(nullable);
+                var resultType = NullableOf(member.Type);
+                return Expression.Condition(Expression.Equal(visited, Expression.Constant(null, visited.Type)), Expression.Constant(null, resultType),
+                    Expression.Convert(member.Update(Expression.Property(visited, "Value")), resultType));
+            }
+            default:
+                return null;
+        }
+    }
+
+    private static Type NullableOf(Type type)
+        => type.IsValueType && Nullable.GetUnderlyingType(type) == null ? typeof(Nullable<>).MakeGenericType(type) : type;
+
+    private static Expression AsNullable(Expression expression)
+        => NullableOf(expression.Type) == expression.Type ? expression : Expression.Convert(expression, NullableOf(expression.Type));
+
+    private static LambdaExpression? UnquoteLambda(Expression expression)
+        => expression switch
+        {
+            UnaryExpression { NodeType: ExpressionType.Quote, Operand: LambdaExpression quoted } => quoted,
+            LambdaExpression lambda => lambda,
+            _ => null
+        };
 
     /// <summary>The array or list a span was made of (<c>op_Implicit(array)</c>), or the expression.</summary>
     private static Expression Unspan(Expression expression)
