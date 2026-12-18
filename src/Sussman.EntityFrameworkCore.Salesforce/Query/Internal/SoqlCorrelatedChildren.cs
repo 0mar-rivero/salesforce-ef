@@ -24,8 +24,9 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 /// case-insensitively, by the org's collation), fractional numbers (currency fields compare converted amounts in
 /// multi-currency orgs), picklists and values with a converter are refused, and so is an ordering by the enclosing
 /// row's field. With <c>CompareTextOnClient</c>, text and picklists are compared too, with <c>==</c>, <c>!=</c>,
-/// <c>Equals</c>, <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c>, as <see cref="SalesforceClientText"/> does
-/// (not their ranges).
+/// <c>Equals</c>, <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c>, as <see cref="SalesforceClientText"/> does,
+/// and text's ranges (<c>string.Compare</c>, <c>CompareTo</c>) as Salesforce orders text (<see cref="SalesforceCollation"/>);
+/// not the ranges of picklists or Ids.
 /// </remarks>
 internal static class SoqlCorrelatedChildren
 {
@@ -685,7 +686,8 @@ internal static class SoqlCorrelatedChildren
 
         private const string TurnOn =
             "CompareTextOnClient() (UseSalesforce(..., o => o.CompareTextOnClient())) compares text and picklists on the client with ==, "
-            + "!=, Equals, StartsWith, EndsWith and Contains, ignoring case as Salesforce does (not by its collation, so not text ranges)";
+            + "!=, Equals, StartsWith, EndsWith and Contains, ignoring case as Salesforce does, and text's ranges (string.Compare, CompareTo) "
+            + "as an en_US org orders text";
 
         public IModel Model => model;
 
@@ -716,6 +718,10 @@ internal static class SoqlCorrelatedChildren
                     return CheckCondition(not.Operand);
                 case BinaryExpression { NodeType: ExpressionType.Equal or ExpressionType.NotEqual } equality:
                     return CheckComparison(equality.Left, equality.Right, equality: true);
+                // string.Compare(c.LastName, a.Name) < 0, c.LastName.CompareTo(a.Name) >= 0: a text range.
+                case BinaryExpression { NodeType: ExpressionType.LessThan or ExpressionType.LessThanOrEqual or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual } range
+                    when TextRange(range) is (var first, var second):
+                    return CheckComparison(first, second, equality: false);
                 case BinaryExpression { NodeType: ExpressionType.LessThan or ExpressionType.LessThanOrEqual or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual } range:
                     return CheckComparison(range.Left, range.Right, equality: false);
                 case MethodCallExpression { Method.Name: nameof(Equals), Arguments: [var left, var right], Object: null }:
@@ -787,6 +793,11 @@ internal static class SoqlCorrelatedChildren
             var field = enclosingField == null ? null : $"{enclosing.DisplayName()}.{enclosingField.Name}";
             var why = types.Concat([left.Type, right.Type]).Select(t => Nullable.GetUnderlyingType(t) ?? t).Distinct()
                 .Select(type => Why(type, equality, leftProperty, rightProperty, compareText)).FirstOrDefault(w => w != null);
+            if (why == null && !equality && compareText && new[] { leftProperty, rightProperty }.FirstOrDefault(IsPicklist) is { } picklist)
+            {
+                why = $"'{picklist.Name}' is a picklist, whose ranges Salesforce evaluates inconsistently (compared as text, not in the "
+                      + "values' order), so they aren't compared on the client: compare it for equality, or list the values";
+            }
 
             return why == null
                 ? null
@@ -807,9 +818,12 @@ internal static class SoqlCorrelatedChildren
                     : equality
                         ? "Salesforce compares text case-insensitively and by the org's collation, so a comparison on the client could keep "
                           + $"other children than Salesforce would (only Ids, compared with Ids, are compared exactly). {TurnOn}"
-                        : "Salesforce compares text case-insensitively and orders it by the org's collation, so a range of text isn't "
-                          + "compared on the client (not even with CompareTextOnClient(), which compares text only with ==, !=, Equals, "
-                          + "StartsWith, EndsWith and Contains)",
+                        : !compareText
+                            ? "Salesforce orders text by the org's collation, so a range of text could keep other children on the client than "
+                              + $"Salesforce would. {TurnOn}"
+                            : IsIdField(leftProperty) || IsIdField(rightProperty)
+                                ? "a range of Ids isn't compared on the client (how Salesforce orders Ids, of 15 and 18 characters, wasn't checked)"
+                                : null,
                 _ when type == typeof(decimal) || type == typeof(double) || type == typeof(float)
                     => "a fractional number may be a currency field, which Salesforce compares converted to the org's currency in multi-currency orgs",
                 _ when type.IsEnum && SalesforceMultiSelect.IsFlagsEnum(type) => "a multi-select picklist isn't compared on the client as Salesforce compares it",
@@ -855,6 +869,12 @@ internal static class SoqlCorrelatedChildren
 
             protected override Expression VisitMethodCall(MethodCallExpression node)
             {
+                // string.Compare(a, b), a.CompareTo(b) (compared with 0, CheckCondition checked): as Salesforce orders text, a null first.
+                if (SalesforceClientText.CompareOperands(node) is (var compared, var with))
+                {
+                    return Expression.Call(SalesforceClientText.CollationCompareMethod, Visit(compared), Visit(with));
+                }
+
                 // a.Equals(b), string.Equals(a, b), object.Equals(a, b), a.Equals((object)b): of text, compared as text.
                 if (node.Method.Name == nameof(Equals)
                     && (node is { Object: { } instance, Arguments: [var argument] }
@@ -912,6 +932,21 @@ internal static class SoqlCorrelatedChildren
                   + "compare with a variable instead, or filter the children on the client after the query.";
 
         private static bool IsId(IProperty? property) => property != null && (property.IsPrimaryKey() || property.IsForeignKey());
+
+        // A string picklist (IsSalesforcePicklist()): its ranges are refused, as the translator refuses them.
+        private static bool IsPicklist(IProperty? property) => property?.IsSalesforcePicklist() == true;
+
+        /// <summary>
+        /// The operands of a text range written as <c>string.Compare(x, y) op 0</c> or <c>x.CompareTo(y) op 0</c> (or
+        /// <c>0 op ...</c>), as SOQL translates them, or null.
+        /// </summary>
+        public static (Expression First, Expression Second)? TextRange(BinaryExpression range)
+            => (StripConvert(range.Left), StripConvert(range.Right)) switch
+            {
+                (MethodCallExpression compare, ConstantExpression { Value: 0 }) when SalesforceClientText.CompareOperands(compare) is { } operands => operands,
+                (ConstantExpression { Value: 0 }, MethodCallExpression compare) when SalesforceClientText.CompareOperands(compare) is { } operands => operands,
+                _ => null
+            };
 
         // A lookup (IsSalesforceReference): a key, a foreign key, a marked property, or, unmarked, one named as Salesforce's
         // lookups are (OwnerId, RecordTypeId), maybe not a foreign key in the model.

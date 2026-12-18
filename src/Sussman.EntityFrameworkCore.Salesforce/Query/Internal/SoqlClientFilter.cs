@@ -19,12 +19,14 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 /// do <c>NOT (Field = x)</c> and <c>Field NOT IN (x)</c>; a null in an <c>IN</c> list matches a null field), while a
 /// range comparison (<c>&lt;</c>, <c>&gt;</c>, ...) of a null number, date or date/time is unknown: neither
 /// <c>Field &gt; x</c> nor <c>NOT (Field &gt; x)</c> has the records where the field is null, and AND/OR/NOT combine
-/// unknowns as three-valued logic does. (Text ranges are two-valued, a null sorting first, and picklist ranges aren't
-/// consistent: neither is evaluated here.) A row is kept when its condition is true.
+/// unknowns as three-valued logic does. Text ranges are two-valued, a null sorting first (checked in an org), and
+/// picklist ranges aren't consistent (they're refused before they get here). A row is kept when its condition is true.
 /// <para>
 /// Text, Ids and picklists are evaluated only with <paramref name="compareText"/> (<c>CompareTextOnClient</c>): their
 /// <c>=</c>, <c>!=</c>, <c>IN</c> and <c>LIKE</c> of <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c>, as
-/// <see cref="SalesforceClientText"/> compares them (as Salesforce does, without its collation's ranges).
+/// <see cref="SalesforceClientText"/> compares them, and text's ranges (<c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>,
+/// <c>&gt;=</c>) as Salesforce orders text (<see cref="SalesforceCollation"/>, checked in an <c>en_US</c> org); not the
+/// ranges of Ids or picklists.
 /// </para>
 /// </remarks>
 public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = false)
@@ -48,7 +50,8 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
     /// fields compare converted amounts in multi-currency orgs), parents' fields, functions, LIKE, INCLUDES, date
     /// literals or semi-joins. With <paramref name="compareText"/> (<c>CompareTextOnClient</c>), also text, Ids and
     /// picklists (not multi-select ones) compared with <c>=</c>, <c>!=</c>, <c>IN</c> and the <c>LIKE</c> of
-    /// <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c>; not their ranges.
+    /// <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c>, and text's ranges (<see cref="SalesforceCollation"/>); not
+    /// the ranges of Ids or picklists.
     /// </summary>
     public static bool CanEvaluate(SoqlNode node, bool compareText = false) => Blocker(node, compareText) == null;
 
@@ -62,7 +65,9 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
             SoqlBinary { Operator: "=" or "!=", Left: SoqlField field, Right: SoqlValue { Value: System.Linq.Expressions.ConstantExpression { Value: null }, TargetType: null } }
                 => IsOwnField(field) ? null : node,
             SoqlBinary { Operator: var op, Left: SoqlField field, Right: SoqlValue value } when IsComparison(op)
-                => IsComparable(field, value, compareText) && (op is "=" or "!=" || !IsEqualityOnly(Kind(field, compareText))) ? null : node,
+                => IsComparable(field, value, compareText) && (op is "=" or "!=" || !IsEqualityOnly(Kind(field, compareText)) || IsTextRange(field, compareText))
+                    ? null
+                    : node,
             // A null in an IN list matches a null field (checked in an org for whole numbers, dates and date/times; a
             // checkbox is never null, and wasn't).
             SoqlIn @in => Kind(@in.Field, compareText) != ValueKind.Boolean && @in.Values.All(v => IsComparable(@in.Field, v, compareText)) ? null : node,
@@ -84,8 +89,8 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
     /// <summary>
     /// The first part of the condition <see cref="HoldsForNulls"/> can't evaluate, or null: it evaluates null checks,
     /// <c>=</c>, <c>!=</c>, <c>IN</c> and <c>LIKE</c> of any field (not a function of one), ranges of numbers, dates,
-    /// date/times and times, and AND, OR, NOT and constant conditions; not text or picklist ranges, <c>INCLUDES</c>,
-    /// polymorphic comparisons or semi-joins.
+    /// date/times and times, text (a null sorting first, as Salesforce sorts it: no collation is needed), and AND, OR, NOT
+    /// and constant conditions; not picklist ranges, <c>INCLUDES</c>, polymorphic comparisons or semi-joins.
     /// </summary>
     public static SoqlNode? NullsBlocker(SoqlNode node)
         => node switch
@@ -93,8 +98,8 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
             SoqlBool or SoqlBoolParameter or SoqlBoolValue => null,
             SoqlBinary { Operator: "AND" or "OR" } logical => NullsBlocker(logical.Left) ?? NullsBlocker(logical.Right),
             SoqlNot not => NullsBlocker(not.Operand),
-            SoqlBinary { Operator: var op, Left: SoqlField field, Right: SoqlValue or SoqlDateLiteral or SoqlCurrencyLiteral } when IsComparison(op) && IsNullableRead(field)
-                => op is "=" or "!=" || SoqlTranslator.HasUnknownRanges(field) ? null : node,
+            SoqlBinary { Operator: var op, Left: SoqlField field, Right: (SoqlValue or SoqlDateLiteral or SoqlCurrencyLiteral) and var right } when IsComparison(op) && IsNullableRead(field)
+                => op is "=" or "!=" || SoqlTranslator.HasUnknownRanges(field) || (IsPlainText(field) && right is SoqlValue) ? null : node,
             SoqlIn @in when IsNullableRead(@in.Field) => null,
             SoqlInParameter inParameter when IsNullableRead(inParameter.Field) => null,
             SoqlLike like when IsNullableRead(like.Field) => null,
@@ -105,8 +110,9 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
     /// Whether the condition holds for a record whose fields (its own and its parents') are all null, as Salesforce
     /// evaluates it (as relational databases evaluate a condition on the row of nulls of a <c>LEFT JOIN</c>): a null check
     /// holds; <c>=</c>, <c>!=</c> and <c>IN</c> are two-valued (<c>= x</c> holds only for a null <c>x</c>, <c>!= x</c> for
-    /// any other, <c>= TODAY</c> is a range); a range of a null number, date or date/time is unknown, as is its NOT;
-    /// <c>LIKE</c> is false and its NOT true (see the remarks on <see cref="SoqlClientFilter"/>). Only for a condition
+    /// any other, <c>= TODAY</c> is a range); a range of a null number, date or date/time is unknown, as is its NOT; a
+    /// null text sorts first (<c>&lt; x</c> and <c>&lt;= x</c> hold, and <c>&lt;= null</c> and <c>&gt;= null</c>, as the
+    /// provider sends them); <c>LIKE</c> is false and its NOT true (see the remarks on <see cref="SoqlClientFilter"/>). Only for a condition
     /// without a <see cref="NullsBlocker"/>.
     /// </summary>
     public static bool HoldsForNulls(SoqlNode condition, IReadOnlyDictionary<string, object?> parameters)
@@ -149,9 +155,16 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
             case SoqlBinary { Operator: var op, Right: SoqlDateLiteral }:
                 return op == "!=" ? true : null;
 
-            case SoqlBinary { Operator: var op, Right: var right }:
+            case SoqlBinary { Operator: var op, Right: var right } comparison:
             {
                 var value = right is SoqlValue soqlValue ? SalesforceQuerySqlGenerator.ResolveValue(soqlValue, parameters) : right;
+
+                // A null text sorts first (checked in an org), also compared with null (sent as NullRange is).
+                if (op is "<" or "<=" or ">" or ">=" && comparison.Left is SoqlField field && IsPlainText(field))
+                {
+                    return CompareRange(op, value == null ? 0 : -1);
+                }
+
                 return op switch
                 {
                     "=" => value == null,
@@ -243,10 +256,35 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
 
     private static bool IsComparison(string op) => op is "=" or "!=" or "<" or "<=" or ">" or ">=";
 
-    // Compared with = and != only: checkboxes, and text (a range follows the org's collation).
+    // Compared with = and != only: checkboxes, and Ids and picklists (text's ranges: IsTextRange).
     private static bool IsEqualityOnly(ValueKind kind) => kind is ValueKind.Boolean || IsTextKind(kind);
 
     private static bool IsTextKind(ValueKind kind) => kind is ValueKind.Text or ValueKind.Id;
+
+    // Text whose ranges the client evaluates as Salesforce orders text (SalesforceCollation): not an Id (how Salesforce
+    // orders a 15- and an 18-character Id wasn't checked), nor a picklist (whose ranges Salesforce evaluates
+    // inconsistently, refused by the translator), nor a value with a converter.
+    private static bool IsTextRange(SoqlField field, bool compareText)
+        => Kind(field, compareText) == ValueKind.Text && IsPlainText(field);
+
+    // A text field (not a picklist, nor stored through a converter): a null sorts first in its ranges.
+    private static bool IsPlainText(SoqlField field)
+        => Unwrap(field.ProviderClrType) == typeof(string)
+           && field is { Function: null, IsAggregate: false, Property: { } property }
+           && Unwrap(property.ClrType) == typeof(string)
+           && !property.IsSalesforcePicklist()
+           && property.GetTypeMapping().Converter == null
+           && !property.IsSalesforceReference();
+
+    private static bool CompareRange(string op, int comparison)
+        => op switch
+        {
+            "<" => comparison < 0,
+            "<=" => comparison <= 0,
+            ">" => comparison > 0,
+            ">=" => comparison >= 0,
+            _ => throw new InvalidOperationException($"The operator '{op}' can't be evaluated on the client.")
+        };
 
     private static bool IsOwnField(SoqlField field)
         => field is { IsPlainField: true, PolymorphicType: null, RecordTypes: null, Arguments: null } && !field.Name.Contains('.');
@@ -334,6 +372,11 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
                     Resolve(not.Operand, parameters);
                     break;
 
+                // A text range compares the text as it is (SalesforceCollation), not uppercased.
+                case SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field, Right: SoqlValue value } when IsTextRange(field, compareText):
+                    values[node] = Normalize(field, SalesforceQuerySqlGenerator.ResolveValue(value, parameters));
+                    break;
+
                 case SoqlBinary { Left: SoqlField field, Right: SoqlValue value }:
                     values[node] = Literal(field, SalesforceQuerySqlGenerator.ResolveValue(value, parameters));
                     break;
@@ -382,6 +425,10 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
 
                 case SoqlNot not:
                     return !Test(not.Operand, row);
+
+                // Two-valued, a null sorting first (checked in an org), also compared with null (as NullRange sends it).
+                case SoqlBinary { Operator: var op, Left: SoqlField field, Right: SoqlValue } when op is "<" or "<=" or ">" or ">=" && IsTextRange(field, compareText):
+                    return CompareRange(op, SalesforceCollation.Compare((string?)Read(row, field), (string?)values[node]));
 
                 case SoqlBinary { Left: SoqlField field, Right: SoqlValue } comparison:
                     return Compare(field, comparison.Operator, ReadKey(row, field), values[node]);
@@ -479,15 +526,7 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
                 return null;
             }
 
-            var comparison = Comparer.Default.Compare(stored, value);
-            return op switch
-            {
-                "<" => comparison < 0,
-                "<=" => comparison <= 0,
-                ">" => comparison > 0,
-                ">=" => comparison >= 0,
-                _ => throw new InvalidOperationException($"The operator '{op}' can't be evaluated on the client.")
-            };
+            return CompareRange(op, Comparer.Default.Compare(stored, value));
         }
     }
 }

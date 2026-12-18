@@ -198,9 +198,10 @@ public static class SalesforceClientGroups
     /// <summary>
     /// Whether a condition on a group's key evaluates over the rows in SOQL as the client evaluates it over the groups:
     /// <c>==</c>, <c>!=</c> and <c>Equals</c> (text ignoring case both ways), <c>StartsWith</c>/<c>EndsWith</c>/<c>Contains</c>
-    /// of text (ignoring case, false for a null), null checks, ranges of numbers, dates and checkboxes, with <c>&amp;&amp;</c>,
-    /// <c>||</c> and <c>!</c>. Not text or picklist ranges (<c>CompareTo</c>, <c>string.Compare</c>) nor other methods, which stay
-    /// on the client.
+    /// of text (ignoring case, false for a null), null checks, ranges of numbers, dates and checkboxes, text ranges
+    /// (<c>string.Compare</c>, <c>CompareTo</c>: the groups' keys compared as Salesforce orders text, <see cref="SalesforceCollation"/>,
+    /// and a key's rows differ at most in the case of ASCII letters, which it ignores), with <c>&amp;&amp;</c>, <c>||</c> and
+    /// <c>!</c>. Not other methods, which stay on the client (and so do picklist ranges, which don't translate).
     /// </summary>
     public static bool SameInSoql(LambdaExpression predicate)
     {
@@ -235,6 +236,9 @@ public static class SalesforceClientGroups
                         nameof(string.Equals) => call.Arguments.All(a => a.Type == typeof(string)),
                         nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
                             => call is { Object: not null, Arguments: [{ Type: var argument }] } && argument == typeof(string),
+                        nameof(string.Compare) => call is { Object: null, Arguments: [{ Type: var first }, { Type: var second }] }
+                                                  && first == typeof(string) && second == typeof(string),
+                        nameof(string.CompareTo) => call is { Object: not null, Arguments: [{ Type: var other }] } && other == typeof(string),
                         _ => false
                     };
                     break;
@@ -446,6 +450,13 @@ public static class SalesforceClientGroups
                     _ => Expressions.SoqlLikeKind.Contains
                 };
                 return Expression.Call(SalesforceClientText.IsLikeMethod, Visit(text), Visit(pattern), Expression.Constant(kind));
+            }
+
+            // string.Compare(a, b), a.CompareTo(b): as Salesforce orders text (SalesforceCollation, a null first), as the
+            // groups are ordered and as SOQL's ranges compare (a.CompareTo(b) of a null a is a null's, not an exception).
+            if (SalesforceClientText.CompareOperands(node) is (var left, var right))
+            {
+                return Expression.Call(SalesforceClientText.CollationCompareMethod, Visit(left), Visit(right));
             }
 
             var declaringType = node.Method.DeclaringType;

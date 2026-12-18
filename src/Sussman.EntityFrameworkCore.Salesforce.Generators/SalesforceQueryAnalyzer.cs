@@ -971,6 +971,9 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             {
                 (IOperation Left, IOperation Right, bool Equality)? compared = operation switch
                 {
+                    // string.Compare(c.LastName, a.Name) < 0, c.LastName.CompareTo(a.Name) >= 0: a range of the text compared.
+                    IBinaryOperation { OperatorKind: var kind } comparison when IsComparison(kind) && TextCompared(comparison) is (var first, var second)
+                        => (first, second, false),
                     IBinaryOperation { OperatorKind: var kind } comparison when IsComparison(kind)
                         => (comparison.LeftOperand, comparison.RightOperand, kind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals),
                     IInvocationOperation { TargetMethod.Name: "Equals", Instance: { } instance, Arguments.Length: 1 } call => (instance, call.Arguments[0].Value, true),
@@ -1018,6 +1021,27 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             }
         }
 
+        /// <summary>The text compared by <c>string.Compare(x, y) op 0</c> or <c>x.CompareTo(y) op 0</c> (either way round), or null.</summary>
+        private static (IOperation First, IOperation Second)? TextCompared(IBinaryOperation comparison)
+        {
+            static bool IsZero(IOperation operand) => Unwrap(operand) is ILiteralOperation { ConstantValue: { HasValue: true, Value: 0 } };
+            static (IOperation, IOperation)? Operands(IOperation operand)
+                => Unwrap(operand) switch
+                {
+                    IInvocationOperation { TargetMethod: { Name: "Compare", IsStatic: true, ContainingType.SpecialType: SpecialType.System_String }, Arguments.Length: 2 } call
+                        when call.Arguments.All(a => a.Value.Type?.SpecialType == SpecialType.System_String)
+                        => (call.Arguments[0].Value, call.Arguments[1].Value),
+                    IInvocationOperation { TargetMethod: { Name: "CompareTo", ContainingType.SpecialType: SpecialType.System_String }, Instance: { } instance, Arguments.Length: 1 } call
+                        when call.Arguments[0].Value.Type?.SpecialType == SpecialType.System_String
+                        => (instance, call.Arguments[0].Value),
+                    _ => null
+                };
+
+            return IsZero(comparison.RightOperand) ? Operands(comparison.LeftOperand)
+                : IsZero(comparison.LeftOperand) ? Operands(comparison.RightOperand)
+                : null;
+        }
+
         /// <summary>Why the provider doesn't compare the operands on the client (as Salesforce would), or null when it does.</summary>
         private static string? ComparedOnTheClient(IOperation left, IOperation right, bool equality, IParameterSymbol child, IParameterSymbol row)
         {
@@ -1054,7 +1078,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 { Name: "DateTimeOffset" or "DateOnly", ContainingNamespace.Name: "System" } => null,
                 { SpecialType: SpecialType.System_String } => equality && IsIdProperty(left) && IsIdProperty(right)
                     ? null
-                    : "Salesforce compares text case-insensitively and by the org's collation, which the client doesn't unless the context turns on CompareTextOnClient() (then == and != are evaluated there, an approximation)",
+                    : "Salesforce compares text case-insensitively and by the org's collation, which the client doesn't unless the context turns on CompareTextOnClient() (then ==, !=, StartsWith, EndsWith, Contains and text ranges are evaluated there as an en_US org evaluates them; other locales may differ)",
                 { SpecialType: SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single }
                     => "a fractional number may be a currency field, which Salesforce compares converted to the org's currency",
                 { TypeKind: TypeKind.Enum } => "a picklist isn't compared on the client as Salesforce compares it",

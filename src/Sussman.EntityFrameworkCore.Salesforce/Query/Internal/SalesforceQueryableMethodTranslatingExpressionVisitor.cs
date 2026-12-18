@@ -351,7 +351,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             AddTranslationErrorDetails(
                 "After DefaultIfEmpty(), a Where is tested on the default row as on a record whose fields are all null, as relational providers "
                 + "test their row of nulls, which the provider does for null checks, ==, !=, Contains of a list, StartsWith/EndsWith/Contains and "
-                + "ranges of numbers, dates and date/times, not text or picklist ranges, functions of fields, multi-select picklists or "
+                + "ranges of numbers, dates, date/times and text (a null text sorts first), not picklist or Id ranges, functions of fields, multi-select picklists or "
                 + "subqueries: filter before DefaultIfEmpty(), or call AsEnumerable() first.");
             return null;
         }
@@ -2730,10 +2730,10 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 + "does: null checks, and checkboxes, whole numbers, dates and date/times compared with values of their type. "
                 + (!compareText
                     ? "Not text or picklists (Salesforce compares them ignoring case, by the org's collation: to compare them with ==, !=, "
-                      + "Contains of a list, StartsWith, EndsWith and Contains on the client as Salesforce does, turn on CompareTextOnClient() "
+                      + "Contains of a list, StartsWith, EndsWith, Contains and text ranges on the client as Salesforce does, turn on CompareTextOnClient() "
                       + "in UseSalesforce(..., o => o.CompareTextOnClient())), "
-                    : "Text and picklists with ==, !=, Contains of a list, StartsWith, EndsWith and Contains (CompareTextOnClient), but not "
-                      + "their ranges (Salesforce orders text by the org's collation), ")
+                    : "Text and picklists with ==, !=, Contains of a list, StartsWith, EndsWith and Contains, and text's ranges (string.Compare, "
+                      + "CompareTo) as Salesforce orders text (CompareTextOnClient), but not the ranges of picklists or Ids, ")
                 + "fractional numbers (a currency field compares converted amounts in multi-currency orgs), aggregates or functions. Filter "
                 + "before Distinct or GroupBy, or test the page on the client (AsEnumerable()).");
             return null;

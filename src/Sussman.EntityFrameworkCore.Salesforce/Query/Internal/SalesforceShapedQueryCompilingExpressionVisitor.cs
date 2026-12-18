@@ -381,9 +381,10 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 merged[index] = (column, shift, read);
             }
 
-            // The fields the reads filter on the client, after theirs. Read as optional: they're never materialized, so a
+            // The fields the reads filter and sort by on the client, after theirs. Read as optional: they're never materialized, so a
             // null in a field mapped to a non-nullable type is only a value the filter compares.
-            foreach (var field in rows.Reads.Where(r => r.Filter != null).SelectMany(r => SoqlClientFilter.Fields(r.Filter!.Condition)))
+            foreach (var field in rows.Reads.Where(r => r.Filter != null).SelectMany(r => SoqlClientFilter.Fields(r.Filter!.Condition))
+                         .Concat(rows.Reads.Where(r => r.Ordering != null).SelectMany(r => r.Ordering!.Fields)))
             {
                 if (SoqlClientFilter.IndexOf(subquery.Projection, field) < 0)
                 {
@@ -409,7 +410,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 ? collection.ChildShaper
                 : new UsageRemapper(child, Enumerable.Range(0, collection.ChildQuery.Projection.Count).ToDictionary(i => i, i => i + target.Shift))
                     .Visit(collection.ChildShaper)!;
-            return collection.Update(target.Column, childShaper, child).WithMergedRows(target.Read.Filter, target.Read.IsReversed);
+            return collection.Update(target.Column, childShaper, child).WithMergedRows(target.Read.Filter, target.Read.IsReversed, target.Read.Ordering);
         }).Visit(shaper)!;
 
         // The other columns of each relationship are dropped, and the shaper's references renumbered.
@@ -421,8 +422,8 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         return (result, new UsageRemapper(result, map).Visit(shaper)!);
     }
 
-    /// <summary>How a read of a merged subquery takes its rows: filtered again on the client, and from the last.</summary>
-    private sealed record MergedRead(SoqlClientFilter? Filter, bool IsReversed);
+    /// <summary>How a read of a merged subquery takes its rows: filtered again on the client, sorted there, or from the last.</summary>
+    private sealed record MergedRead(SoqlClientFilter? Filter, bool IsReversed, SoqlClientOrdering? Ordering = null);
 
     /// <summary>
     /// The rows that serve every read of a relationship, and how each read takes its own from them.
@@ -433,12 +434,14 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
     /// <c>a.Contacts.Count()</c> and <c>a.Contacts.Count(c =&gt; c.Birthdate &gt; date)</c> are one subquery, and
     /// <c>a.Contacts.Count(c =&gt; c.LastName == "Smith")</c> with either is refused, unless text is compared on the client
     /// (<c>CompareTextOnClient</c>).</item>
-    /// <item>Order: the order of those that order the children (the others take them in any); a read in the opposite
+    /// <item>Order: the order of the first that orders the children (the others take them in any); a read in the opposite
     /// order takes the rows from the last (<c>OrderBy(c =&gt; c.LastName).FirstOrDefault()</c> and <c>LastOrDefault()</c>).
     /// Nulls sort first ascending (Salesforce's default) and last descending (sent with NULLS LAST), so the reversed rows
-    /// are in the opposite order.</item>
-    /// <item>LIMIT: the most rows any read reads, or all when one reads all, filters the rows on the client or takes them
-    /// from the last. Each read applies its own Skip/Take on the client, after its filter (see
+    /// are in the opposite order. A read in another order sorts the rows on the client, when it sorts them as Salesforce
+    /// does (<see cref="SoqlClientOrdering.Blocker"/>: whole numbers, dates and date/times, and text with
+    /// <c>CompareTextOnClient</c>).</item>
+    /// <item>LIMIT: the most rows any read reads, or all when one reads all, filters or sorts the rows on the client or
+    /// takes them from the last. Each read applies its own Skip/Take on the client, after its filter (see
     /// <see cref="SoqlCollectionShaperExpression"/>).</item>
     /// </list>
     /// Reads that filter or order otherwise are refused.
@@ -478,6 +481,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         // The order.
         var ordered = subqueries.Where(q => q.Orderings.Count > 0).ToList();
         var reversed = new bool[subqueries.Count];
+        var clientOrderings = new SoqlClientOrdering?[subqueries.Count];
         if (ordered.Count > 0)
         {
             var order = Order(ordered[0]);
@@ -489,9 +493,21 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     continue;
                 }
 
-                reversed[i] = Order(subquery.WithOrderings(subquery.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList())) == order
-                    ? true
-                    : throw Refused(order, own, filters: false);
+                if (Order(subquery.WithOrderings(subquery.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList())) == order)
+                {
+                    reversed[i] = true;
+                    continue;
+                }
+
+                // Another order: sorted on the client, as the subquery's ORDER BY would sort (nulls first ascending, and
+                // last descending where it's sent with NULLS LAST).
+                if (SoqlClientOrdering.Blocker(subquery.Orderings, compareText) is { } unsorted)
+                {
+                    throw Refused(order, own, filters: false, unsorted.Field.Name);
+                }
+
+                clientOrderings[i] = new SoqlClientOrdering(
+                    subquery.Orderings.Select(o => (o, o.IsAscending || !SoqlTranslator.MayBeNull(o.Field, subquery))).ToList(), compareText);
             }
         }
 
@@ -506,7 +522,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         }
 
         Expression? limit = null;
-        if (subqueries.All(q => q.Limit != null) && clientFilters.All(f => f == null) && !reversed.Any(r => r))
+        if (subqueries.All(q => q.Limit != null) && clientFilters.All(f => f == null) && clientOrderings.All(o => o == null) && !reversed.Any(r => r))
         {
             limit = subqueries[0].Limit;
             foreach (var next in subqueries.Skip(1).Select(q => q.Limit!))
@@ -521,7 +537,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         }
 
         return (predicate, ordered.Count > 0 ? ordered[0].Orderings : [], limit,
-            subqueries.Select((_, i) => new MergedRead(clientFilters[i], reversed[i])).ToList());
+            subqueries.Select((_, i) => new MergedRead(clientFilters[i], reversed[i], clientOrderings[i])).ToList());
 
         InvalidOperationException Refused(string one, string other, bool filters, string? blocker = null)
         {
@@ -538,11 +554,19 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                       + "numbers, dates or date/times, which are evaluated again on the client as Salesforce does; not fractional numbers, "
                       + (!compareText
                           ? "text or picklists, which Salesforce compares ignoring case, by the org's collation: to compare text and picklists "
-                            + "with =, !=, IN and LIKE on the client as Salesforce does, turn on CompareTextOnClient() in UseSalesforce(..., o => "
+                            + "with =, !=, IN, LIKE and text ranges on the client as Salesforce does, turn on CompareTextOnClient() in UseSalesforce(..., o => "
                             + "o.CompareTextOnClient())"
-                          : "nor ranges of text or picklists (Salesforce orders text by the org's collation)")
+                          : "nor ranges of picklists or Ids (text's ranges are compared as Salesforce orders text)")
                       + $". Here the condition {blocker} isn't.)"
-                    : " (Reads in opposite orders are merged.)"));
+                    : " (Reads in opposite orders are merged, and so are reads in other orders by the children's whole numbers, dates or "
+                      + "date/times, which are sorted again on the client as Salesforce sorts them; not fractional numbers (a currency field sorts "
+                      + "by converted amounts in multi-currency orgs), checkboxes, times, Ids, enum picklists or parents' fields, "
+                      + (!compareText
+                          ? "nor text or picklists, which Salesforce sorts by the org's collation: to sort text (and string picklists whose values "
+                            + "the model lists) on the client as an en_US org does, turn on CompareTextOnClient() in UseSalesforce(..., o => "
+                            + "o.CompareTextOnClient())"
+                          : "nor string picklists whose values the model doesn't list")
+                      + $". Here the ordering by {blocker} isn't.)"));
         }
     }
 
@@ -767,6 +791,11 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     rows,
                     Expression.Constant(filter.Bind(collection.ChildQuery.Projection)),
                     Expression.Property(Microsoft.EntityFrameworkCore.Query.QueryCompilationContext.QueryContextParameter, nameof(QueryContext.Parameters)));
+            }
+
+            if (collection.ClientOrdering is { } ordering)
+            {
+                rows = Expression.Call(SalesforceShaperMethods.SortRowsMethod, rows, Expression.Constant(ordering.Bind(collection.ChildQuery.Projection)));
             }
 
             if (collection.IsReversed)

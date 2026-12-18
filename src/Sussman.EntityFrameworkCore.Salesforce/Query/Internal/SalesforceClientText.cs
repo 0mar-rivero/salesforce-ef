@@ -36,6 +36,27 @@ public static partial class SalesforceClientText
         }
     }
 
+    /// <summary><see cref="SalesforceCollation.Compare"/>: text ordered as Salesforce orders it, a null first.</summary>
+    public static readonly MethodInfo CollationCompareMethod
+        = typeof(SalesforceCollation).GetMethod(nameof(SalesforceCollation.Compare), [typeof(string), typeof(string)])!;
+
+    /// <summary>
+    /// The operands of <c>string.Compare(x, y)</c> or <c>x.CompareTo(y)</c> of text (the forms SOQL translates to a
+    /// range when compared with 0), or null.
+    /// </summary>
+    public static (System.Linq.Expressions.Expression First, System.Linq.Expressions.Expression Second)? CompareOperands(
+        System.Linq.Expressions.MethodCallExpression call)
+        => call.Method.DeclaringType != typeof(string)
+            ? null
+            : call switch
+            {
+                { Method.Name: nameof(string.Compare), Object: null, Arguments: [{ Type: var a } first, { Type: var b } second] }
+                    when a == typeof(string) && b == typeof(string) => (first, second),
+                { Method.Name: nameof(string.CompareTo), Object: { } instance, Arguments: [{ Type: var a } argument] } when a == typeof(string)
+                    => (instance, argument),
+                _ => null
+            };
+
     /// <summary>SOQL's <c>a = b</c> of text: null-safe.</summary>
     public static bool AreEqual(string? a, string? b) => SalesforceCaseMapping.AreEqual(a, b);
 
