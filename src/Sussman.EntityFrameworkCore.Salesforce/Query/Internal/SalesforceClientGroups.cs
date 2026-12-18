@@ -64,6 +64,49 @@ public static class SalesforceClientGroups
     /// <summary>The method <see cref="StoredText"/>.</summary>
     public static readonly MethodInfo StoredTextMethod = typeof(SalesforceClientGroups).GetMethod(nameof(StoredText))!;
 
+    /// <summary>
+    /// <c>Min</c> or <c>Max</c> (<paramref name="name"/>) of <paramref name="source"/>'s values of an enum mapped to a text
+    /// field (<paramref name="selector"/>), by the text stored for them (<see cref="StoredText"/>), as Salesforce orders
+    /// the field: a sequence of the one result converted to <paramref name="resultType"/>.
+    /// </summary>
+    public static Expression StoredTextAggregate(string name, Expression source, LambdaExpression selector, ValueConverter? converter, Type resultType)
+    {
+        var values = Call(nameof(Enumerable.Select), source, selector);
+        Expression value = Expression.Call(
+            MinOrMaxByStoredTextMethod.MakeGenericMethod(selector.ReturnType),
+            values, Expression.Constant(converter, typeof(ValueConverter)), Expression.Constant(name == nameof(Enumerable.Max)));
+        return Single(value.Type == resultType ? value : Expression.Convert(value, resultType));
+    }
+
+    /// <summary>
+    /// The least (or, with <paramref name="max"/>, greatest) of <paramref name="values"/> by the text stored for them,
+    /// the first of those that tie, with LINQ's semantics otherwise: nulls are skipped, and with none left the result is
+    /// null for a nullable type, while a non-nullable one throws.
+    /// </summary>
+    public static T MinOrMaxByStoredText<T>(IEnumerable<T> values, ValueConverter? converter, bool max)
+    {
+        var found = false;
+        var best = default(T)!;
+        string? bestText = null;
+        foreach (var value in values)
+        {
+            if (value == null)
+            {
+                continue;
+            }
+
+            var text = StoredText(value, converter);
+            if (!found || SalesforceCollation.Compare(text, bestText) is var comparison && (max ? comparison > 0 : comparison < 0))
+            {
+                (found, best, bestText) = (true, value, text);
+            }
+        }
+
+        return found || default(T) == null ? best : throw new InvalidOperationException("Sequence contains no elements");
+    }
+
+    private static readonly MethodInfo MinOrMaxByStoredTextMethod = typeof(SalesforceClientGroups).GetMethod(nameof(MinOrMaxByStoredText))!;
+
     /// <summary>A single value as a sequence of it, the result of <c>Count</c>, <c>Any</c> or <c>All</c> of the groups.</summary>
     public static Expression Single(Expression value) => Expression.NewArrayInit(value.Type, value);
 

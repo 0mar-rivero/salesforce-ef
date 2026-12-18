@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
@@ -114,49 +115,105 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     }
 
     /// <summary>
-    /// An ordering of the groups (<paramref name="key"/>, prepared for LINQ to Objects): by the key, or a member of a
-    /// composite key, that's an enum mapped to a text field (<c>IsSalesforcePicklist(false)</c>), the text stored for it
-    /// (<see cref="SalesforceClientGroups.StoredText"/>), as Salesforce orders the field, not the enum's order; any other
-    /// key as it is.
+    /// An ordering of the groups (<paramref name="key"/>, prepared for LINQ to Objects): by an enum key mapped to a text
+    /// field (<see cref="StoredAsTextKey"/>), the text stored for it (<see cref="SalesforceClientGroups.StoredText"/>), as
+    /// Salesforce orders the field, not the enum's order; any other key as it is.
     /// </summary>
     private LambdaExpression OrderingOfGroups(LambdaExpression key, SoqlGroupingExpression grouping, ShapedQueryExpression rows)
+        => StoredAsTextKey(key, grouping, rows, out var converter)
+            ? Expression.Lambda(
+                Expression.Call(SalesforceClientGroups.StoredTextMethod, Expression.Convert(key.Body, typeof(object)), Expression.Constant(converter, typeof(ValueConverter))),
+                key.Parameters)
+            : key;
+
+    /// <summary>
+    /// Whether <paramref name="selector"/> (over the groups) reads an enum key mapped to a text field
+    /// (<c>IsSalesforcePicklist(false)</c>, <see cref="GroupKeyProperty"/>), which Salesforce orders by the text stored for
+    /// it: with <paramref name="converter"/>, the property's value converter to text (<c>HasConversion&lt;string&gt;()</c>),
+    /// or null for its picklist value. False for a converter to anything but text.
+    /// </summary>
+    private bool StoredAsTextKey(LambdaExpression selector, SoqlGroupingExpression grouping, ShapedQueryExpression rows, out ValueConverter? converter)
     {
-        var group = key.Parameters[0];
-        var body = key.Body is UnaryExpression { NodeType: ExpressionType.Convert } convert ? convert.Operand : key.Body;
-        var keyValue = body switch
+        converter = null;
+        if (GroupKeyProperty(selector, grouping, rows) is not { } property
+            || !property.IsSalesforceTextEnum()
+            || (Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType) is not { IsEnum: true })
         {
-            MemberExpression { Member.Name: nameof(IGrouping<object, object>.Key) } member when member.Expression == group && group.Type == grouping.Type
-                => grouping.KeySelector,
-            MemberExpression { Expression: MemberExpression { Member.Name: nameof(IGrouping<object, object>.Key) } keyMember } member
-                when keyMember.Expression == group && group.Type == grouping.Type
-                => KeyMember(grouping.KeySelector, member.Member.Name),
-            _ => null
-        };
-        if (keyValue == null || rows.QueryExpression is not SoqlExpression soql)
+            return false;
+        }
+
+        converter = property.GetValueConverter() ?? property.FindTypeMapping()?.Converter;
+        if (converter != null && converter.ProviderClrType != typeof(string))
         {
-            return key;
+            converter = null;
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The property a selector of the groups reads as it is: the key (<c>g =&gt; g.Key</c>) or a member of a composite key,
+    /// also nested (<c>g.Key.Rating</c>, <c>g.Key.Inner.Rating</c>), whose value in the key selector is a property's field
+    /// (not a function of it), with the property's type both in the key and in the selector (a nullable one alike, not cast
+    /// to another type: <c>GroupBy(l =&gt; (int?)l.Rating)</c> or <c>OrderBy(g =&gt; (int)g.Key)</c> isn't the property's
+    /// value). Null for anything else.
+    /// </summary>
+    private IProperty? GroupKeyProperty(LambdaExpression selector, SoqlGroupingExpression grouping, ShapedQueryExpression rows)
+    {
+        var group = selector.Parameters[0];
+        if (group.Type != grouping.Type || rows.QueryExpression is not SoqlExpression soql)
+        {
+            return null;
+        }
+
+        // A conversion between the type and its nullable form only.
+        var body = selector.Body is UnaryExpression { NodeType: ExpressionType.Convert } convert && Unwrap(convert.Operand.Type) == Unwrap(convert.Type)
+            ? convert.Operand
+            : selector.Body;
+
+        // g.Key.Inner.Rating: the members read from the key, outermost first.
+        var members = new Stack<string>();
+        var node = body;
+        while (node is MemberExpression { Expression: { } instance } member && !(member.Member.Name == nameof(IGrouping<object, object>.Key) && instance == group))
+        {
+            members.Push(member.Member.Name);
+            node = instance;
+        }
+
+        if (node is not MemberExpression { Member.Name: nameof(IGrouping<object, object>.Key) })
+        {
+            return null;
+        }
+
+        var value = grouping.KeySelector;
+        foreach (var name in members)
+        {
+            if (KeyMember(value, name) is not { } argument)
+            {
+                return null;
+            }
+
+            value = argument;
         }
 
         SoqlField? field;
         _quiet++;
         try
         {
-            field = Translator(soql).TranslateField(keyValue);
+            field = Translator(soql).TranslateField(value);
         }
         finally
         {
             _quiet--;
         }
 
-        if (field is not { Function: null, IsAggregate: false, Property: { } property } || !property.IsSalesforceTextEnum())
-        {
-            return key;
-        }
+        return field is { Function: null, IsAggregate: false, Property: IProperty property }
+               && Unwrap(property.ClrType) == Unwrap(value.Type) && Unwrap(property.ClrType) == Unwrap(body.Type)
+            ? property
+            : null;
 
-        var converter = property.GetValueConverter() is { ProviderClrType: var provider } valueConverter && provider == typeof(string) ? valueConverter : null;
-        return Expression.Lambda(
-            Expression.Call(SalesforceClientGroups.StoredTextMethod, Expression.Convert(body, typeof(object)), Expression.Constant(converter, typeof(ValueConverter))),
-            group);
+        static Type Unwrap(Type type) => Nullable.GetUnderlyingType(type) ?? type;
 
         // The argument of a composite key (new { a.Priority, a.Name }) for its member.
         static Expression? KeyMember(Expression composite, string name)
@@ -265,6 +322,13 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
                 + $"{SalesforceClientGroups.DisplayName(prepared?.ReturnType ?? groups.Type)}: pass a selector of a number, date or text "
                 + $"({method}(g => g.Count()), {method}(g => g.Key)).");
             return null;
+        }
+
+        // Min/Max of an enum key mapped to a text field: by the text stored for it, as Salesforce orders the field.
+        if (method is nameof(Queryable.Min) or nameof(Queryable.Max) && prepared != null && StoredAsTextKey(prepared, groups.Grouping, groups.Rows, out var converter))
+        {
+            return ComposeOnGroups(
+                source, result => SalesforceClientGroups.StoredTextAggregate(method, result, prepared, converter, resultType), ResultCardinality.Single);
         }
 
         return ComposeOnGroups(source, result => SalesforceClientGroups.Aggregate(method, result, prepared, resultType)!, ResultCardinality.Single);

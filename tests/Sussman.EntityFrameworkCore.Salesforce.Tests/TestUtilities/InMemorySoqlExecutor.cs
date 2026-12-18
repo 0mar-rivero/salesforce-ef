@@ -288,10 +288,8 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
 
             if (left is Enum || right is Enum)
             {
-                return string.Compare(
-                    Convert.ToString(Format(left), CultureInfo.InvariantCulture),
-                    Convert.ToString(Format(right), CultureInfo.InvariantCulture),
-                    StringComparison.OrdinalIgnoreCase);
+                var (leftText, rightText) = (Convert.ToString(Format(left), CultureInfo.InvariantCulture), Convert.ToString(Format(right), CultureInfo.InvariantCulture));
+                return equality ? string.Compare(leftText, rightText, StringComparison.OrdinalIgnoreCase) : SalesforceCollation.Compare(leftText, rightText);
             }
 
             return Comparer.Default.Compare(left, right);

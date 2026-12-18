@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Linq.Expressions;
+using System.Runtime.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
@@ -307,6 +308,70 @@ public class InMemoryOrgTests
     }
 
     [Fact]
+    public async Task Min_and_Max_of_groups_by_an_enum_marked_as_a_text_field_compare_the_text()
+    {
+        foreach (var (name, rating) in new[] { ("x", "Hot"), ("y", "Cold"), ("z", null), ("w", "Warm") })
+        {
+            _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = name, ["Rating__c"] = rating });
+        }
+
+        await using var context = CreateContext();
+
+        // Cold < Hot < Warm as text, where the enum declares Hot, Warm, Cold; the null key skipped, as LINQ skips it.
+        Assert.Equal(LeadRating.Warm, await context.Leads.GroupBy(l => l.Rating).Take(10).MaxAsync(g => g.Key));
+        Assert.Equal(LeadRating.Cold, await context.Leads.GroupBy(l => l.Rating).Take(10).MinAsync(g => g.Key));
+        Assert.Equal(LeadRating.Warm, await context.Leads.GroupBy(l => new { l.Rating, l.LastName }).Take(10).MaxAsync(g => g.Key.Rating));
+        Assert.Null(await context.Leads.Where(l => l.Rating == null).GroupBy(l => l.Rating).Take(10).MaxAsync(g => g.Key));
+    }
+
+    [Fact]
+    public async Task Groups_by_an_enum_marked_as_a_text_field_cast_to_a_number_order_by_the_number()
+    {
+        foreach (var (name, rating) in new[] { ("x", "Hot"), ("y", "Cold"), ("w", "Warm") })
+        {
+            _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = name, ["Rating__c"] = rating });
+        }
+
+        await using var context = CreateContext();
+
+        // A cast key (or a cast of the key) isn't the field's text: ordered by the number, as written (Hot 0, Warm 1, Cold 2).
+        Assert.Equal([0, 1, 2], (await context.Leads.GroupBy(l => (int?)l.Rating).OrderBy(g => g.Key).ToListAsync()).Select(g => g.Key));
+        Assert.Equal([LeadRating.Hot, LeadRating.Warm, LeadRating.Cold],
+            (await context.Leads.GroupBy(l => l.Rating).OrderBy(g => (int?)g.Key).ToListAsync()).Select(g => g.Key));
+    }
+
+    [Fact]
+    public async Task Groups_by_an_enum_stored_as_its_names_with_a_converter_order_by_the_names_stored()
+    {
+        foreach (var (name, source) in new[] { ("x", "Web"), ("y", "Phone") })
+        {
+            _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = name, ["Source__c"] = source });
+        }
+
+        await using var context = CreateContext();
+
+        // HasConversion<string>() stores the member names: Phone before Web (by the picklist values, Aa and Zz, Web first).
+        // (The groups' keys alone: the in-memory org can't materialize an entity with such a property yet.)
+        Assert.Equal([LeadSource.Phone, LeadSource.Web], await context.Leads.GroupBy(l => l.Source).OrderBy(g => g.Key).Take(10).Select(g => g.Key).ToListAsync());
+        Assert.Equal(LeadSource.Web, await context.Leads.GroupBy(l => l.Source).Take(10).MaxAsync(g => g.Key));
+    }
+
+    [Fact]
+    public async Task Groups_by_a_nested_composite_key_with_an_enum_marked_as_a_text_field_order_by_the_text()
+    {
+        foreach (var (name, rating) in new[] { ("x", "Hot"), ("y", "Cold"), ("w", "Warm") })
+        {
+            _org.Add("Lead", new Dictionary<string, object?> { ["LastName"] = name, ["Rating__c"] = rating });
+        }
+
+        await using var context = CreateContext();
+
+        Assert.Equal(["y", "x", "w"],
+            (await context.Leads.GroupBy(l => new { Inner = new { l.Rating }, l.LastName }).OrderBy(g => g.Key.Inner.Rating).ToListAsync())
+            .Select(g => g.Key.LastName));
+    }
+
+    [Fact]
     public async Task Text_is_ordered_as_Salesforce_orders_it()
     {
         // Checked in an org (en_US): ASCII first, punctuation before digits before letters, the letters ignoring case (a
@@ -421,6 +486,7 @@ public class InMemoryOrgTests
             modelBuilder.Entity<Opportunity>().Property(o => o.Stage).HasSalesforceFieldName("StageName");
             modelBuilder.Entity<Lead>().Property(l => l.Status).HasConversion<string>();
             modelBuilder.Entity<Lead>().Property(l => l.Rating).HasSalesforceFieldName("Rating__c").IsSalesforcePicklist(false);
+            modelBuilder.Entity<Lead>().Property(l => l.Source).HasSalesforceFieldName("Source__c").HasConversion<string>().IsSalesforcePicklist(false);
             modelBuilder.Entity<Lead>().Property(l => l.Description).IsSalesforceFilterable(false).IsSalesforceSortable(false);
         }
     }
@@ -462,7 +528,15 @@ public class InMemoryOrgTests
         public string? LastName { get; set; }
         public LeadStatus? Status { get; set; }
         public LeadRating? Rating { get; set; }
+        public LeadSource? Source { get; set; }
         public string? Description { get; set; }
+    }
+
+    // Stored with HasConversion<string>() as the member names (Phone, Web), not the picklist values the attributes name.
+    private enum LeadSource
+    {
+        [EnumMember(Value = "Aa")] Web,
+        [EnumMember(Value = "Zz")] Phone
     }
 
     private enum LeadRating
