@@ -117,7 +117,9 @@ public class SalesforceQuerySqlGenerator
         {
             // A ?? whose fallback is a variable, in a query whose rows aren't sorted on the client (paged, nested, grouped): its
             // ordering decided with this execution's value, SOQL's when it's below or above every value the field can hold.
-            { Fallback: { } fallback } when parameterValues == null => $"{FieldText(ordering.Field, null)} ?? {SoqlClientSort.Describe(fallback)} {(ordering.IsAscending ? "ASC" : "DESC")}",
+            // Without the values (a log without sensitive data, ToQueryString): the ?? as written, its variable as :name.
+            { Fallback: { } fallback } when parameterValues == null
+                => $"{FieldText(ordering.Field, null)} ?? {(fallback is Microsoft.EntityFrameworkCore.Query.QueryParameterExpression p ? ":" + p.Name : SoqlClientSort.Describe(fallback))} {(ordering.IsAscending ? "ASC" : "DESC")}",
             { Fallback: { } fallback } => ParameterValueExpression.Evaluate(fallback, parameterValues) is var value
                                           && (value == null ? false : SoqlClientSort.IsBeyondValues(ordering.Field, value)) is { } above
                 ? OrderingText(new SoqlOrdering(ordering.Field, ordering.IsAscending) { NullsHigh = above }, soql, parameterValues)

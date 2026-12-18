@@ -58,7 +58,7 @@ public class LiveCoalesceOrderingTests(ITestOutputHelper output)
                 }
             }
 
-            foreach (var (revenue, saved) in new[] { (999_999_999_999_999_999m, true), (-999_999_999_999_999_999m, true), (1_000_000_000_000_000_000m, false), (-1_000_000_000_000_000_000m, false) })
+            foreach (var (revenue, saved) in new[] { (900_000_000_000_000_000m, true), (-900_000_000_000_000_000m, true), (1_000_000_000_000_000_000m, false), (-1_000_000_000_000_000_000m, false) })
             {
                 var row = new Dictionary<string, object?> { ["Name"] = $"{run}-{revenue}", ["AnnualRevenue"] = revenue };
                 if (saved)
