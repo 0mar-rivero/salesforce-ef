@@ -235,11 +235,12 @@ public class InMemoryOrgTests
         Assert.Equal([Stage.ClosedWon, Stage.NeedsAnalysis],
             await context.Opportunities.GroupBy(o => o.Stage).OrderByDescending(g => g.Key).Take(2).Select(g => g.Key).ToListAsync());
 
-        // A value no member matches comes after the members both ways (only the names are read here); nulls first ascending
-        // and last descending, as always.
+        // A value no member matches comes after the members ascending and before them descending (only the names are read
+        // here), as Salesforce sorts a value its picklist doesn't have (checked in an org); nulls first ascending and last
+        // descending, as always.
         _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "m", ["StageName"] = "Mystery" });
         Assert.Equal(["c", "b", "e", "d", "a", "m"], await context.Opportunities.OrderBy(o => o.Stage).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
-        Assert.Equal(["a", "d", "b", "e", "m", "c"], await context.Opportunities.OrderByDescending(o => o.Stage).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+        Assert.Equal(["m", "a", "d", "b", "e", "c"], await context.Opportunities.OrderByDescending(o => o.Stage).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
 
         // An enum stored with HasConversion<string>() (its member names): sorted as the text Salesforce sorts.
         foreach (var (name, status) in new[] { ("x", "Working"), ("y", "Open"), ("z", "Closed") })
@@ -253,6 +254,64 @@ public class InMemoryOrgTests
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "x", ["Industry"] = "Other" });
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "y", ["Industry"] = "Energy" });
         Assert.Equal(["y", "x"], await context.Accounts.OrderBy(a => a.Industry).Select(a => a.Name).ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_string_picklist_with_its_values_listed_sorts_in_their_order_as_Salesforce_sorts_a_picklist()
+    {
+        // As in the org (checked): the listed values in their order, then the values the picklist doesn't have, as text;
+        // descending is the reverse, with nulls last (NULLS LAST).
+        foreach (var (name, rating) in new[] { ("a", "Cold"), ("b", "Hot"), ("c", null), ("d", "Zesty"), ("e", "warm"), ("f", "Lukewarm"), ("g", "Hot") })
+        {
+            var account = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = name, ["Rating"] = rating });
+            _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = name, ["AccountId"] = account });
+        }
+
+        await using var context = CreateContext();
+
+        // [SalesforcePicklist("Hot", "Warm", "Cold")], matched ignoring case as Salesforce compares picklist values.
+        Assert.Equal(["c", "b", "g", "e", "a", "f", "d"], await context.Accounts.OrderBy(a => a.Rating).ThenBy(a => a.Name).Select(a => a.Name).ToListAsync());
+        Assert.Equal(["d", "f", "a", "e", "b", "g", "c"], await context.Accounts.OrderByDescending(a => a.Rating).ThenBy(a => a.Name).Select(a => a.Name).ToListAsync());
+        Assert.Equal("d", (await context.Accounts.OrderBy(a => a.Rating).ThenBy(a => a.Name).LastAsync()).Name);
+        // A parent's picklist.
+        Assert.Equal(["c", "b", "g", "e", "a", "f", "d"], await context.Contacts.OrderBy(c => c.Account!.Rating).ThenBy(c => c.LastName).Select(c => c.LastName).ToListAsync());
+
+        // Grouped by SOQL (ordered by the org), and on the client (the groups of a final GroupBy, ordered by the key).
+        string?[] ascending = [null, "Hot", "warm", "Cold", "Lukewarm", "Zesty"];
+        Assert.Equal(ascending, await context.Accounts.GroupBy(a => a.Rating).OrderBy(g => g.Key).Select(g => g.Key).ToListAsync());
+        Assert.Equal(ascending[..3], await context.Accounts.GroupBy(a => a.Rating).OrderBy(g => g.Key).Take(3).Select(g => g.Key).ToListAsync());
+        Assert.Equal(["Zesty", "Lukewarm", "Cold"], await context.Accounts.GroupBy(a => a.Rating).OrderByDescending(g => g.Key).Take(3).Select(g => g.Key).ToListAsync());
+        Assert.Equal(["Hot", "warm"], await context.Accounts.GroupBy(a => a.Rating).Where(g => g.Key != null).OrderBy(g => g.Key).Take(2).Select(g => g.Key).ToListAsync());
+        Assert.Equal(["Hot", "warm", "Cold"],
+            await context.Accounts.GroupBy(a => new { a.Rating }).OrderBy(g => g.Key.Rating).Skip(1).Take(3).Select(g => g.Key.Rating).ToListAsync());
+        Assert.Equal(ascending[..3], await context.Contacts.GroupBy(c => c.Account!.Rating).OrderBy(g => g.Key).Take(3).Select(g => g.Key).ToListAsync());
+        Assert.Equal(["Zesty", "Lukewarm", "Cold", "warm", "Hot"],
+            await context.Accounts.GroupBy(a => a.Rating).Where(g => g.Key != null).OrderBy(g => g.Count()).ThenByDescending(g => g.Key).Take(5).Select(g => g.Key).ToListAsync());
+
+        // A key of a class, a tuple's member, a derived type's picklist.
+        Assert.Equal(["Hot", "warm", "Cold"],
+            await context.Accounts.GroupBy(a => new RatingKey { Rating = a.Rating }).OrderBy(g => g.Key.Rating).Skip(1).Take(3).Select(g => g.Key.Rating).ToListAsync());
+        Assert.Equal(["Hot", "warm", "Cold"],
+            await context.Accounts.GroupBy(a => ValueTuple.Create(a.Rating, 1)).OrderBy(g => g.Key.Item1).Skip(1).Take(3).Select(g => g.Key.Item1).ToListAsync());
+        var partner = _org.AddRecordType("Account", "Partner");
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "p1", ["Tier__c"] = "Silver", ["RecordTypeId"] = partner });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "p2", ["Tier__c"] = "Gold", ["RecordTypeId"] = partner });
+        Assert.Equal(["Gold", "Silver"],
+            await context.Accounts.OfType<PartnerAccount>().GroupBy(p => p.Tier).OrderBy(g => g.Key).Take(2).Select(g => g.Key).ToListAsync());
+        Assert.Equal([null, "Gold"],
+            await context.Accounts.GroupBy(a => ((PartnerAccount)a).Tier).OrderBy(g => g.Key).Take(2).Select(g => g.Key).ToListAsync());
+        // Groups ordered by a Sum, then by the key: the key's order is the org's (sent as ORDER BY), here the in-memory org's.
+        Assert.Equal(["Hot", "warm", "Cold", "Lukewarm", "Zesty"],
+            await context.Accounts.Where(a => a.Rating != null).GroupBy(a => a.Rating)
+                .OrderBy(g => g.Sum(a => a.AnnualRevenue)).ThenBy(g => g.Key).Select(g => g.Key).ToListAsync());
+
+        // IsSalesforcePicklist("Web", ...) is the fluent form.
+        foreach (var (name, source) in new[] { ("x", "Other"), ("y", "Web"), ("z", "Partner Referral") })
+        {
+            _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = name, ["LeadSource"] = source });
+        }
+
+        Assert.Equal(["y", "z", "x"], await context.Opportunities.OrderBy(o => o.LeadSource).Select(o => o.Name).ToListAsync());
     }
 
     [Fact]
@@ -484,6 +543,7 @@ public class InMemoryOrgTests
             modelBuilder.Entity<PartnerAccount>().HasSalesforceRecordType("Partner");
             modelBuilder.Entity<Contact>().Property(c => c.Interests).HasSalesforceFieldName("Interests__c");
             modelBuilder.Entity<Opportunity>().Property(o => o.Stage).HasSalesforceFieldName("StageName");
+            modelBuilder.Entity<Opportunity>().Property(o => o.LeadSource).IsSalesforcePicklist("Web", "Phone Inquiry", "Partner Referral", "Other");
             modelBuilder.Entity<Lead>().Property(l => l.Status).HasConversion<string>();
             modelBuilder.Entity<Lead>().Property(l => l.Rating).HasSalesforceFieldName("Rating__c").IsSalesforcePicklist(false);
             modelBuilder.Entity<Lead>().Property(l => l.Source).HasSalesforceFieldName("Source__c").HasConversion<string>().IsSalesforcePicklist(false);
@@ -496,13 +556,26 @@ public class InMemoryOrgTests
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
         public string? Industry { get; set; }
+
+        [SalesforcePicklist("Hot", "Warm", "Cold")]
+        public string? Rating { get; set; }
+
         public decimal? AnnualRevenue { get; set; }
         public string? ExternalKey { get; set; }
         public DateTime LastModifiedDate { get; set; }
         public List<Contact> Contacts { get; set; } = [];
     }
 
-    private class PartnerAccount : Account;
+    private class PartnerAccount : Account
+    {
+        [SalesforceField("Tier__c"), SalesforcePicklist("Gold", "Silver")]
+        public string? Tier { get; set; }
+    }
+
+    private class RatingKey
+    {
+        public string? Rating { get; set; }
+    }
 
     private class Opportunity
     {
@@ -510,6 +583,7 @@ public class InMemoryOrgTests
         public string? Name { get; set; }
         public DateTime? CloseDate { get; set; }
         public Stage? Stage { get; set; }
+        public string? LeadSource { get; set; }
     }
 
     // As the scaffolder declares a picklist's values: in the field's order.

@@ -100,6 +100,39 @@ public static partial class SalesforceDatabaseFacadeExtensions
         return new SalesforceModelValidationResult(issues);
     }
 
+    /// <summary>How a string picklist's listed values differ from the field's active values (in its order), or null.</summary>
+    private static string? PicklistValuesDiffer(IReadOnlyList<string> listed, SalesforceFieldDescription field)
+    {
+        var active = (field.PicklistValues ?? []).Where(v => v.Active).Select(v => v.Value).ToList();
+        // Matched as SOQL's = matches text.
+        var comparer = Sussman.EntityFrameworkCore.Salesforce.Query.Internal.SalesforceCaseMapping.Comparer;
+        var missing = active.Except(listed, comparer).ToList();
+        var extra = listed.Except(active, comparer).ToList();
+        var reordered = !listed.Intersect(active, comparer)
+            .SequenceEqual(active.Intersect(listed, comparer), comparer);
+        var differences = new List<string>();
+        if (missing.Count > 0)
+        {
+            differences.Add($"missing {Quoted(missing)}");
+        }
+
+        if (extra.Count > 0)
+        {
+            differences.Add($"{Quoted(extra)} {(extra.Count == 1 ? "isn't an active value" : "aren't active values")}");
+        }
+
+        if (reordered)
+        {
+            differences.Add($"they're in another order (the org's is {Quoted(active)})");
+        }
+
+        return differences.Count == 0 ? null : string.Join("; ", differences);
+
+        // Long lists (a country picklist's 200 values) cut short.
+        static string Quoted(IReadOnlyList<string> values)
+            => string.Join(", ", values.Take(20).Select(v => $"'{v}'")) + (values.Count > 20 ? $" and {values.Count - 20} more" : "");
+    }
+
     private static void CheckRecordType(
         IEntityType entityType, string developerName, SalesforceObjectDescription description, List<SalesforceModelIssue> issues)
     {
@@ -179,6 +212,16 @@ public static partial class SalesforceDatabaseFacadeExtensions
                 "The property is marked as a picklist ([SalesforcePicklist] or IsSalesforcePicklist()), but the field "
                 + $"'{field.Name}' is of Salesforce type '{field.Type}', "
                 + "not a picklist, so its range comparisons are refused needlessly. Remove the marker."));
+        }
+
+        // A string picklist's listed values order it on the client and in the in-memory org: they should be the org's.
+        if (isPicklist && property.GetSalesforcePicklistValues() is { } listed && PicklistValuesDiffer(listed, field) is { } difference)
+        {
+            issues.Add(Warning(entityType, MemberPath(property),
+                $"The picklist values listed for '{field.Name}' ([SalesforcePicklist(...)] or IsSalesforcePicklist(...)) aren't the org's "
+                + $"active values in the field's order: {difference}. Salesforce sorts the picklist in the field's order, but orderings "
+                + "computed on the client and the in-memory org (UseSalesforceInMemory) sort it as listed (values not listed after the "
+                + "others): list the active values in the field's order (scaffolding with Merge=true writes them so, keeping values the org doesn't have after them)."));
         }
 
         // An enum (not converted to a number) is taken for a picklist, which Salesforce sorts in its values' order (as the

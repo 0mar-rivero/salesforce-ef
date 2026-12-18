@@ -104,6 +104,8 @@ public class SalesforceCompiledModelTests
 
         // [SalesforcePicklist] is carried by the compiled model: text ranges are still refused.
         Assert.True(model.FindEntityType(typeof(Account))!.FindProperty(nameof(Account.Rating))!.IsSalesforcePicklist());
+        // And its values, which order it on the client.
+        Assert.Equal(["Hot", "Warm", "Cold"], model.FindEntityType(typeof(Account))!.FindProperty(nameof(Account.Rating))!.GetSalesforcePicklistValues());
         Assert.Contains("picklist 'Rating'",
             Assert.Throws<InvalidOperationException>(() => compiled.Accounts.Where(a => string.Compare(a.Rating, "M") < 0).ToQueryString()).Message);
         // So is LastModifiedDate's IsSalesforceGroupable(false), set by convention: its GROUP BY is refused.

@@ -182,16 +182,20 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
             {
                 // As the provider sends orderings: nulls first ascending (Salesforce's default), and last descending (sent
                 // with NULLS LAST for values that can be null; Salesforce's default puts them first, checked in an org).
-                // A picklist mapped to an enum sorts in the enum's order, as Salesforce sorts a picklist in its values'
-                // order (checked in an org), with values no member matches after them both ways; one mapped to a string,
-                // whose order the model doesn't know, and an enum mapped to a text field (IsSalesforcePicklist(false)) sort
-                // as text.
-                var ascending = ordering.IsAscending;
-                var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : -1 : b == null ? 1 : CompareOrderValues(a, b, ascending));
-                var picklist = ordering.Field is { Function: null, IsAggregate: false } field ? OrderedEnumType(field.Property) : null;
+                // A picklist mapped to an enum sorts in the enum's order, and one mapped to a string whose values the model
+                // lists (IsSalesforcePicklist("Hot", ...)) in theirs, as Salesforce sorts a picklist in its values' order
+                // (checked in an org), with values not listed after them (descending, before them: Salesforce sorts values
+                // its picklist doesn't have so, checked in an org). Other strings, and an enum mapped to a text field
+                // (IsSalesforcePicklist(false)), sort as text.
+                var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : -1 : b == null ? 1 : CompareOrderValues(a, b));
+                var field = ordering.Field is { Function: null, IsAggregate: false } ? ordering.Field : null;
+                var picklist = field == null ? null : OrderedEnumType(field.Property);
+                var listed = field?.Property?.GetSalesforcePicklistValues() is { } values ? new SalesforcePicklistOrder(values) : null;
                 object? Key((Record? Row, List<Record>? Group) r)
-                    => Value(ordering.Field, soql, r.Row, r.Group) is var value && picklist != null && value is string text
-                        ? SalesforcePicklist.TryFromValue(picklist, text) ?? value
+                    => Value(ordering.Field, soql, r.Row, r.Group) is var value && value is string text
+                        ? picklist != null ? SalesforcePicklist.TryFromValue(picklist, text) ?? value
+                        : listed?.Position(text) is { } position ? new ListedValue(position)
+                        : value
                         : value;
                 ordered = ordered == null
                     ? ordering.IsAscending ? rows.OrderBy(Key, comparer) : rows.OrderByDescending(Key, comparer)
@@ -776,16 +780,21 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         private static int CompareText(string left, string right, bool equality)
             => equality ? SalesforceCaseMapping.AreEqual(left, right) ? 0 : 1 : SalesforceCollation.Compare(left, right);
 
-        // An ordering's values: an enum picklist's members in the enum's order, and values that match no member after
-        // them in either direction (descending reverses the comparison).
-        private static int CompareOrderValues(object left, object right, bool ascending)
+        // An ordering's values: an enum picklist's members in the enum's order, a listed string picklist's values in the
+        // list's order (as SalesforcePicklistOrder orders it on the client), and values that match no member (or aren't
+        // listed) after them, as Salesforce orders text (SalesforceCollation; descending reverses it all).
+        private static int CompareOrderValues(object left, object right)
             => (left, right) switch
             {
                 (Enum l, Enum r) => Comparer<object>.Default.Compare(l, r),
-                (Enum, _) => ascending ? -1 : 1,
-                (_, Enum) => ascending ? 1 : -1,
+                (ListedValue l, ListedValue r) => l.Position.CompareTo(r.Position),
+                (Enum or ListedValue, _) => -1,
+                (_, Enum or ListedValue) => 1,
                 _ => CompareValues(left, right)
             };
+
+        /// <summary>A value of a string picklist the model lists, at its position in the list.</summary>
+        private sealed record ListedValue(int Position);
 
         /// <summary>
         /// The enum a field's property maps to when the field is taken for a picklist, whose order is the picklist's as

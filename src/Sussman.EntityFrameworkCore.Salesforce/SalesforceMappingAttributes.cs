@@ -28,10 +28,22 @@ public sealed class SalesforceExternalIdAttribute : Attribute;
 
 /// <summary>
 /// Marks a <c>string</c> property (or a complex type's member) as mapped to a picklist field, so that its text ranges,
-/// which Salesforce evaluates inconsistently, are refused: the attribute form of <c>IsSalesforcePicklist</c>.
+/// which Salesforce evaluates inconsistently, are refused: the attribute form of <c>IsSalesforcePicklist</c>. With the
+/// picklist's values in the field's order (<c>[SalesforcePicklist("Hot", "Warm", "Cold")]</c>), it sorts in that order
+/// on the client and in the in-memory org, as Salesforce sorts it.
 /// </summary>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
-public sealed class SalesforcePicklistAttribute : Attribute;
+public sealed class SalesforcePicklistAttribute : Attribute
+{
+    /// <summary>Marks the property as mapped to a picklist field, whose values the model doesn't list.</summary>
+    public SalesforcePicklistAttribute() => Values = [];
+
+    /// <summary>Marks the property as mapped to a picklist field with <paramref name="values"/>, in the field's order.</summary>
+    public SalesforcePicklistAttribute(params string[] values) => Values = values ?? throw new ArgumentNullException(nameof(values));
+
+    /// <summary>The picklist's values in the field's order; empty when not listed.</summary>
+    public IReadOnlyList<string> Values { get; }
+}
 
 /// <summary>
 /// With <c>false</c>, marks a property (or a complex type's member) as mapped to a field Salesforce can't group by (a

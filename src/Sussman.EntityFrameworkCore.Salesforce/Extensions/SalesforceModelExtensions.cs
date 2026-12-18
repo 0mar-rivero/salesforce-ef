@@ -87,11 +87,16 @@ public static class SalesforceModelExtensions
     /// translate as usual. The scaffolder marks the picklists it maps to strings, and
     /// <c>ValidateSalesforceModelAsync</c> warns about unmarked ones. An enum property needs no marker.
     /// <see cref="SalesforcePicklistAttribute"/> (<c>[SalesforcePicklist]</c>) is the attribute form;
-    /// <c>IsSalesforcePicklist(false)</c> unmarks a property the attribute marks.
+    /// <c>IsSalesforcePicklist(false)</c> unmarks a property the attribute marks (and drops its values).
     /// </summary>
     public static PropertyBuilder IsSalesforcePicklist(this PropertyBuilder builder, bool picklist = true)
     {
         builder.HasAnnotation(SalesforceAnnotationNames.Picklist, picklist);
+        if (!picklist)
+        {
+            builder.Metadata.RemoveAnnotation(SalesforceAnnotationNames.PicklistValues);
+        }
+
         return builder;
     }
 
@@ -100,12 +105,38 @@ public static class SalesforceModelExtensions
         => (PropertyBuilder<TProperty>)IsSalesforcePicklist((PropertyBuilder)builder, picklist);
 
     /// <summary>
+    /// Marks a <c>string</c> property as mapped to a picklist field (see <see cref="IsSalesforcePicklist(PropertyBuilder, bool)"/>)
+    /// whose values are, in the field's order, <paramref name="values"/>: Salesforce sorts a picklist in its values' order
+    /// (<c>Industry</c>'s <c>Other</c> after <c>Technology</c>), and so do the in-memory org (<c>UseSalesforceInMemory</c>) and
+    /// orderings computed on the client (of a final <c>GroupBy</c>'s groups), with values not listed after the listed
+    /// ones, as Salesforce sorts values its picklist doesn't have. The scaffolder lists a picklist's active values, and
+    /// <c>ValidateSalesforceModelAsync</c> warns when they differ from the org's. <c>[SalesforcePicklist("Hot", "Warm", "Cold")]</c>
+    /// is the attribute form. An enum's members give its order instead.
+    /// </summary>
+    public static PropertyBuilder IsSalesforcePicklist(this PropertyBuilder builder, params string[] values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        builder.HasAnnotation(SalesforceAnnotationNames.Picklist, true);
+        SetPicklistValues(builder.Metadata, values);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforcePicklist(PropertyBuilder, string[])" />
+    public static PropertyBuilder<TProperty> IsSalesforcePicklist<TProperty>(this PropertyBuilder<TProperty> builder, params string[] values)
+        => (PropertyBuilder<TProperty>)IsSalesforcePicklist((PropertyBuilder)builder, values);
+
+    /// <summary>
     /// Marks a complex type's <c>string</c> member as mapped to a picklist field, e.g. an address's <c>CountryCode</c>
     /// when the org has state and country picklists. See <see cref="IsSalesforcePicklist(PropertyBuilder, bool)"/>.
     /// </summary>
     public static ComplexTypePropertyBuilder IsSalesforcePicklist(this ComplexTypePropertyBuilder builder, bool picklist = true)
     {
         builder.HasAnnotation(SalesforceAnnotationNames.Picklist, picklist);
+        if (!picklist)
+        {
+            builder.Metadata.RemoveAnnotation(SalesforceAnnotationNames.PicklistValues);
+        }
+
         return builder;
     }
 
@@ -113,9 +144,47 @@ public static class SalesforceModelExtensions
     public static ComplexTypePropertyBuilder<TProperty> IsSalesforcePicklist<TProperty>(this ComplexTypePropertyBuilder<TProperty> builder, bool picklist = true)
         => (ComplexTypePropertyBuilder<TProperty>)IsSalesforcePicklist((ComplexTypePropertyBuilder)builder, picklist);
 
+    /// <summary>
+    /// Marks a complex type's <c>string</c> member as mapped to a picklist field with <paramref name="values"/>, in the
+    /// field's order. See <see cref="IsSalesforcePicklist(PropertyBuilder, string[])"/>.
+    /// </summary>
+    public static ComplexTypePropertyBuilder IsSalesforcePicklist(this ComplexTypePropertyBuilder builder, params string[] values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        builder.HasAnnotation(SalesforceAnnotationNames.Picklist, true);
+        SetPicklistValues(builder.Metadata, values);
+        return builder;
+    }
+
+    /// <inheritdoc cref="IsSalesforcePicklist(ComplexTypePropertyBuilder, string[])" />
+    public static ComplexTypePropertyBuilder<TProperty> IsSalesforcePicklist<TProperty>(this ComplexTypePropertyBuilder<TProperty> builder, params string[] values)
+        => (ComplexTypePropertyBuilder<TProperty>)IsSalesforcePicklist((ComplexTypePropertyBuilder)builder, values);
+
+    private static void SetPicklistValues(IMutableProperty property, string[] values)
+    {
+        if (values.Length == 0)
+        {
+            property.RemoveAnnotation(SalesforceAnnotationNames.PicklistValues);
+        }
+        else
+        {
+            property.SetAnnotation(SalesforceAnnotationNames.PicklistValues, values.ToArray());
+        }
+    }
+
     /// <summary>Whether the property is marked with <c>IsSalesforcePicklist()</c> or <c>[SalesforcePicklist]</c>.</summary>
     public static bool IsSalesforcePicklist(this IReadOnlyProperty property)
         => property.FindAnnotation(SalesforceAnnotationNames.Picklist)?.Value is true;
+
+    /// <summary>
+    /// The values of a <c>string</c> picklist in the field's order, as given to <c>IsSalesforcePicklist(...)</c> or
+    /// <c>[SalesforcePicklist(...)]</c>; null when the model doesn't list them (it then sorts as text on the client).
+    /// </summary>
+    public static IReadOnlyList<string>? GetSalesforcePicklistValues(this IReadOnlyProperty property)
+        => property.FindAnnotation(SalesforceAnnotationNames.Picklist)?.Value is true
+           && property.FindAnnotation(SalesforceAnnotationNames.PicklistValues)?.Value is string[] { Length: > 0 } values
+            ? values
+            : null;
 
     /// <summary>
     /// Whether an enum property is marked with <c>IsSalesforcePicklist(false)</c>: mapped to a text field, which Salesforce

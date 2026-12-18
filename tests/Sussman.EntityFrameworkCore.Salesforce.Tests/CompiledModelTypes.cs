@@ -35,7 +35,7 @@ public class Account
     public Channels Channels { get; set; }
     public AccountType? Type { get; set; }
 
-    [SalesforcePicklist]
+    [SalesforcePicklist("Hot", "Warm", "Cold")]
     public string? Rating { get; set; }
 
     public Address BillingAddress { get; set; } = new();

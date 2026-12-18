@@ -330,6 +330,30 @@ public class SalesforceModelValidator(ModelValidatorDependencies dependencies) :
                 + "(an enum picklist's ranges are refused anyway): remove it.");
         }
 
+        // IsSalesforcePicklist("Hot", "Warm", ...) ([SalesforcePicklist(...)]) orders a string picklist by its values.
+        foreach (var property in entityType.GetFlattenedProperties())
+        {
+            if (property.GetSalesforcePicklistValues() is not { } values)
+            {
+                continue;
+            }
+
+            var stored = property.GetTypeMapping().Converter?.ProviderClrType ?? property.ClrType;
+            var problem = (Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType) != typeof(string) || stored != typeof(string)
+                ? "but only a string property stored as text has its values listed (an enum's members give its order): remove them"
+                : values.Any(string.IsNullOrEmpty)
+                    ? "but one of them is null or empty: list the picklist's values, as its API names"
+                    : values.GroupBy(v => v, Query.Internal.SalesforceCaseMapping.Comparer).FirstOrDefault(g => g.Count() > 1) is { } repeated
+                        ? $"but '{repeated.Key}' is listed twice (Salesforce compares picklist values ignoring case, as SOQL's = does): list each value once, in the field's order"
+                        : null;
+            if (problem != null)
+            {
+                throw new InvalidOperationException(
+                    $"The property '{property.DeclaringType.DisplayName()}.{property.Name}' lists picklist values ([SalesforcePicklist(...)] or "
+                    + $"IsSalesforcePicklist(...)), {problem}.");
+            }
+        }
+
         // IsSalesforceReference() ([SalesforceReference]) says how text is compared: Ids or text.
         foreach (var property in entityType.GetFlattenedProperties())
         {

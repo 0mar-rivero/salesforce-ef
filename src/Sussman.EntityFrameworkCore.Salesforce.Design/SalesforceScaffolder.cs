@@ -352,6 +352,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 ".ValueGeneratedOnAddOrUpdate()" => "[DatabaseGenerated(DatabaseGeneratedOption.Computed)]",
                 ".IsSalesforceExternalId()" => "[SalesforceExternalId]",
                 ".IsSalesforcePicklist()" => "[SalesforcePicklist]",
+                _ when call.StartsWith(".IsSalesforcePicklist(\"", StringComparison.Ordinal) => "[SalesforcePicklist(" + call[".IsSalesforcePicklist(".Length..^1] + ")]",
                 ".IsSalesforceGroupable(false)" => "[SalesforceGroupable(false)]",
                 ".IsSalesforceFilterable(false)" => "[SalesforceFilterable(false)]",
                 ".IsSalesforceSortable(false)" => "[SalesforceSortable(false)]",
@@ -359,6 +360,16 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 ".IsSalesforceReference(false)" => "[SalesforceReference(false)]",
                 _ => null
             };
+
+        /// <summary>
+        /// A picklist's active values in the field's order, or none when a value repeats (ignoring case), as a dependent
+        /// picklist's may (StateCode's codes repeat across countries): no list of values orders it then.
+        /// </summary>
+        private static IReadOnlyList<string> PicklistValues(SalesforceFieldDescription field)
+        {
+            var values = (field.PicklistValues ?? []).Where(v => v.Active).Select(v => v.Value).ToList();
+            return values.Distinct(StringComparer.OrdinalIgnoreCase).Count() == values.Count ? values : [];
+        }
 
         private static bool IsIncluded(SalesforceFieldDescription field, SalesforceScaffoldingOptions options)
             => options.IncludeDeprecatedFields || !field.DeprecatedAndHidden;
@@ -442,9 +453,13 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             }
 
             // A picklist as a string: its text ranges, which Salesforce evaluates inconsistently, are refused (an enum's are anyway).
+            // Its active values, in the field's order (the describe's), order it on the client and in the in-memory org as
+            // Salesforce orders it; all of them, as an enum would have a member for each.
             if (field.Type == "picklist" && property.Type == "string?")
             {
-                yield return ".IsSalesforcePicklist()";
+                yield return PicklistValues(field) is { Count: > 0 } values
+                    ? $".IsSalesforcePicklist({string.Join(", ", values.Select(CSharpNames.StringLiteral))})"
+                    : ".IsSalesforcePicklist()";
             }
 
             // GROUP BY of it fails in Salesforce (date/times, numbers with decimals, long text areas, ...): refused up front.
@@ -1019,7 +1034,9 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 }
 
                 // State and country picklists (StateCode, CountryCode): their text ranges are refused. Fluent also with data
-                // annotations, as the rest of a compound's configuration: the address type is shared by all of them.
+                // annotations, as the rest of a compound's configuration: the address type is shared by all of them. Without
+                // their values: StateCode's codes repeat across countries (no list orders them), and CountryCode's 200-odd
+                // would be repeated in every address's configuration; they sort as text on the client.
                 if (field.Type == "picklist")
                 {
                     configuration.Add(".IsSalesforcePicklist()");
