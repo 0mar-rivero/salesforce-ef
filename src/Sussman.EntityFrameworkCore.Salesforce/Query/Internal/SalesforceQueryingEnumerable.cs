@@ -366,8 +366,10 @@ public class SalesforceQueryingEnumerable<T>(
 
                 var value = SalesforceValueReader.ReadField(record, field);
 
-                // Fields of an optional parent are null when there is no parent; the entity is then null.
-                if (value == null && !field.IsOptional && field.Property is { IsNullable: false } property && property.ClrType.IsValueType)
+                // Fields of an optional parent are null when there is no parent; the entity is then null. A converter that
+                // converts nulls reads the null itself.
+                if (value == null && !field.IsOptional && field.Property is { IsNullable: false } property && property.ClrType.IsValueType
+                    && property.GetTypeMapping().Converter is not { ConvertsNulls: true })
                 {
                     throw new InvalidOperationException(
                         $"Salesforce returned null for field '{soql.ObjectName}.{field.Name}', but property "

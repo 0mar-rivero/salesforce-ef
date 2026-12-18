@@ -178,6 +178,10 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         // rows hold every type's fields in another order (see SalesforceRecordTypes.Layout).
         shaper = new HierarchyReadRemapper(soql).Visit(shaper)!;
 
+        // The rows hold the fields' provider values: EF Core's reads of them cast to the property's type, without its
+        // value converter (HasConversion<string>() of an enum, a typed Id).
+        shaper = new ConvertedReadRewriter().Visit(shaper)!;
+
         // Includes are processed after materializers are injected: EF Core rejects constants such as navigations
         // and compiled child shapers in the expression it materializes.
         shaper = new IncludeProcessor(this, valueBuffer).Visit(shaper)!;
@@ -833,6 +837,37 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     when _contextOffsets.TryGetValue(context, out var offset) => offset,
                 _ => null
             };
+    }
+
+    /// <summary>
+    /// Applies a property's value converter to the materializer's reads of it (<c>ValueBufferTryReadValue&lt;T&gt;(buffer,
+    /// index, property)</c>): the rows hold the value Salesforce returned, of the converter's provider type (see
+    /// <see cref="SoqlExpression.CreateField"/>), which EF Core would cast to the property's type.
+    /// </summary>
+    private sealed class ConvertedReadRewriter : ExpressionVisitor
+    {
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (node is { Method: { Name: "ValueBufferTryReadValue", IsGenericMethod: true } method, Arguments: [_, _, ConstantExpression { Value: IProperty property }] }
+                && property.GetTypeMapping().Converter is { } converter)
+            {
+                var providerType = converter.ProviderClrType.IsValueType && Nullable.GetUnderlyingType(converter.ProviderClrType) == null
+                    ? typeof(Nullable<>).MakeGenericType(converter.ProviderClrType)
+                    : converter.ProviderClrType;
+                var providerRead = Expression.Call(method.GetGenericMethodDefinition().MakeGenericMethod(providerType), node.Arguments);
+
+                // As a projection reads it (CreateRead): a null is null, the converter's when it converts nulls, or an error
+                // naming the property when it's non-nullable (a parent's blank field; the rows' reader checks the others).
+                var providerValue = Expression.Variable(providerType, "providerValue");
+                return Expression.Block(
+                    node.Type,
+                    [providerValue],
+                    Expression.Assign(providerValue, providerRead),
+                    SalesforceShaperMethods.FromProvider(providerValue, converter, node.Type, property));
+            }
+
+            return base.VisitMethodCall(node);
+        }
     }
 
     /// <summary>Replaces query parameters left in a shaper with reads of the executing query's parameter values.</summary>

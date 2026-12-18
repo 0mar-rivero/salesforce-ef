@@ -1411,21 +1411,13 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         var converter = field.Property?.GetTypeMapping().Converter;
         if (converter != null)
         {
-            var fromProvider = converter.ConvertFromProviderExpression;
+            // providerValue == null ? default : convert(providerValue), or convert(providerValue) for a converter of nulls,
+            // as entities read it (see SalesforceShapedQueryCompilingExpressionVisitor's ConvertedReadRewriter).
             var providerValue = Expression.Variable(read.Type, "providerValue");
-
-            // providerValue == null ? default : convert(providerValue)
-            var converted = ReplacingExpressionVisitor.Replace(
-                fromProvider.Parameters[0], Expression.Convert(providerValue, fromProvider.Parameters[0].Type), fromProvider.Body);
-            var resultType = MakeNullable(converted.Type);
-
             read = Expression.Block(
                 [providerValue],
                 Expression.Assign(providerValue, read),
-                Expression.Condition(
-                    Expression.Equal(providerValue, Expression.Constant(null, read.Type)),
-                    Expression.Default(resultType),
-                    Expression.Convert(converted, resultType)));
+                SalesforceShaperMethods.FromProvider(providerValue, converter, MakeNullable(converter.ConvertFromProviderExpression.ReturnType), field.Property));
         }
 
         // DAY_ONLY(...) is read as a date, but CreatedDate.Date is a DateTime in LINQ.
