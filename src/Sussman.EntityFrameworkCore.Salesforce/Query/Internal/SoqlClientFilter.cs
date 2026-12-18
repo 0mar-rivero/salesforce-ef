@@ -81,6 +81,100 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
             _ => node
         };
 
+    /// <summary>
+    /// The first part of the condition <see cref="HoldsForNulls"/> can't evaluate, or null: it evaluates null checks,
+    /// <c>=</c>, <c>!=</c>, <c>IN</c> and <c>LIKE</c> of any field (not a function of one), ranges of numbers, dates,
+    /// date/times and times, and AND, OR, NOT and constant conditions; not text or picklist ranges, <c>INCLUDES</c>,
+    /// polymorphic comparisons or semi-joins.
+    /// </summary>
+    public static SoqlNode? NullsBlocker(SoqlNode node)
+        => node switch
+        {
+            SoqlBool or SoqlBoolParameter or SoqlBoolValue => null,
+            SoqlBinary { Operator: "AND" or "OR" } logical => NullsBlocker(logical.Left) ?? NullsBlocker(logical.Right),
+            SoqlNot not => NullsBlocker(not.Operand),
+            SoqlBinary { Operator: var op, Left: SoqlField field, Right: SoqlValue or SoqlDateLiteral or SoqlCurrencyLiteral } when IsComparison(op) && IsNullableRead(field)
+                => op is "=" or "!=" || SoqlTranslator.HasUnknownRanges(field) ? null : node,
+            SoqlIn @in when IsNullableRead(@in.Field) => null,
+            SoqlInParameter inParameter when IsNullableRead(inParameter.Field) => null,
+            SoqlLike like when IsNullableRead(like.Field) => null,
+            _ => node
+        };
+
+    /// <summary>
+    /// Whether the condition holds for a record whose fields (its own and its parents') are all null, as Salesforce
+    /// evaluates it (as relational databases evaluate a condition on the row of nulls of a <c>LEFT JOIN</c>): a null check
+    /// holds; <c>=</c>, <c>!=</c> and <c>IN</c> are two-valued (<c>= x</c> holds only for a null <c>x</c>, <c>!= x</c> for
+    /// any other, <c>= TODAY</c> is a range); a range of a null number, date or date/time is unknown, as is its NOT;
+    /// <c>LIKE</c> is false and its NOT true (see the remarks on <see cref="SoqlClientFilter"/>). Only for a condition
+    /// without a <see cref="NullsBlocker"/>.
+    /// </summary>
+    public static bool HoldsForNulls(SoqlNode condition, IReadOnlyDictionary<string, object?> parameters)
+        => TestNulls(condition, parameters) == true;
+
+    private static bool IsNullableRead(SoqlField field) => field is { IsPlainField: true, Arguments: null, PolymorphicType: null };
+
+    // Three-valued: null is unknown.
+    private static bool? TestNulls(SoqlNode node, IReadOnlyDictionary<string, object?> parameters)
+    {
+        switch (node)
+        {
+            case SoqlBool b:
+                return b.Value;
+
+            case SoqlBoolParameter p:
+                return parameters.GetValueOrDefault(p.Parameter.Name) is true;
+
+            case SoqlBoolValue v:
+                return SalesforceQuerySqlGenerator.ResolveValue(new SoqlValue(v.Value, null), parameters) is true;
+
+            case SoqlBinary { Operator: "AND" } and:
+            {
+                var left = TestNulls(and.Left, parameters);
+                var right = TestNulls(and.Right, parameters);
+                return left == false || right == false ? false : left == null || right == null ? null : true;
+            }
+
+            case SoqlBinary { Operator: "OR" } or:
+            {
+                var left = TestNulls(or.Left, parameters);
+                var right = TestNulls(or.Right, parameters);
+                return left == true || right == true ? true : left == null || right == null ? null : false;
+            }
+
+            case SoqlNot not:
+                return !TestNulls(not.Operand, parameters);
+
+            // = TODAY is a range (unknown for a null), != TODAY has the nulls.
+            case SoqlBinary { Operator: var op, Right: SoqlDateLiteral }:
+                return op == "!=" ? true : null;
+
+            case SoqlBinary { Operator: var op, Right: var right }:
+            {
+                var value = right is SoqlValue soqlValue ? SalesforceQuerySqlGenerator.ResolveValue(soqlValue, parameters) : right;
+                return op switch
+                {
+                    "=" => value == null,
+                    "!=" => value != null,
+                    // Compared with null (a variable that's null), a range is false, as the provider sends it.
+                    _ => value == null ? false : null
+                };
+            }
+
+            case SoqlIn @in:
+                return @in.Values.Any(v => SalesforceQuerySqlGenerator.ResolveValue(v, parameters) == null);
+
+            case SoqlInParameter inParameter:
+                return SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Any(v => v == null);
+
+            case SoqlLike:
+                return false;
+
+            default:
+                throw new InvalidOperationException($"The condition '{node.GetType().Name}' can't be evaluated for a row of nulls.");
+        }
+    }
+
     /// <summary>The fields the condition reads.</summary>
     public static IEnumerable<SoqlField> Fields(SoqlNode node)
         => node switch

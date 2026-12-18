@@ -54,6 +54,12 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         // Conditions and orderings Salesforce rejects (IsSalesforceFilterable/IsSalesforceSortable(false)), however they got
         // into the final query: refused before anything is sent.
         SoqlFieldCapabilities.Check(soql);
+        var sumOrdering = OrderSumsOnClient(soql, shaper);
+        if (sumOrdering is var (sortedSoql, sortedShaper, _))
+        {
+            (soql, shaper) = (sortedSoql, sortedShaper);
+        }
+
         var shaperLambda = CompileShaper(soql, shaper);
 
         var standAloneStateManager = QueryCompilationContext.QueryTrackingBehavior
@@ -68,6 +74,13 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             Expression.Constant(shaperLambda.Compile()),
             Expression.Constant(standAloneStateManager),
             Expression.Constant(threadSafetyChecks));
+
+        if (sumOrdering is var (_, _, ascending))
+        {
+            return Expression.New(
+                typeof(SalesforceClientSortedEnumerable<>).MakeGenericType(shaperLambda.ReturnType.GetGenericArguments()[0]).GetConstructors()[0],
+                rows, Expression.Constant(ascending));
+        }
 
         // Computed from the rows on the client (see SoqlExpression.ClientOperation).
         switch (soql.ClientOperation)
@@ -93,27 +106,32 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     typeof(SalesforceClientGroupsEnumerable<,,>).MakeGenericType([..keyAndElement, resultElement]).GetConstructors()[0],
                     queryContext, groups, Expression.Constant(compute.Compile()));
 
-            case { Kind: SoqlClientOperationKind.DefaultIfEmpty, DefaultRow: var defaultRow }:
+            case { Kind: SoqlClientOperationKind.DefaultIfEmpty, DefaultRow: var defaultRow } defaultIfEmpty:
                 // The default row, or (after a Select of the row's fields) the shaper over a row of nulls.
                 var defaultLambda = defaultRow == null
                     ? shaperLambda
                     : CompileShaper(soql, defaultRow.Type == shaperLambda.ReturnType ? defaultRow : Expression.Convert(defaultRow, shaperLambda.ReturnType));
                 var defaultValues = defaultRow == null ? new ValueBuffer(new object?[soql.Projection.Count]) : ValueBuffer.Empty;
-                return Expression.New(
+                // After a Where: whether the query has rows, read when none match and the condition holds for the default row.
+                var exists = defaultIfEmpty.ExistsQuery == null
+                    ? (Expression)Expression.Constant(null, typeof(SalesforceQueryingEnumerable<bool>))
+                    : Expression.New(
+                        typeof(SalesforceQueryingEnumerable<bool>).GetConstructors()[0],
+                        queryContext,
+                        Expression.Constant(defaultIfEmpty.ExistsQuery),
+                        Expression.Constant((Func<QueryContext, ValueBuffer, bool>)(static (_, _) => true)),
+                        Expression.Constant(false),
+                        Expression.Constant(threadSafetyChecks));
+                Expression withDefault = Expression.New(
                     typeof(SalesforceDefaultIfEmptyEnumerable<>).MakeGenericType(shaperLambda.ReturnType).GetConstructors()[0],
-                    queryContext, rows, Expression.Constant(defaultLambda.Compile()), Expression.Constant(defaultValues));
+                    queryContext, rows, Expression.Constant(defaultLambda.Compile()), Expression.Constant(defaultValues),
+                    Expression.Constant(defaultIfEmpty.Condition, typeof(SoqlNode)), exists);
+                return defaultIfEmpty.RowsResult is { } computed
+                    ? ComputeFromRows(queryContext, withDefault, typeof(SalesforceDefaultIfEmptyEnumerable<>).MakeGenericType(shaperLambda.ReturnType), shaperLambda.ReturnType, computed)
+                    : withDefault;
 
             case { Kind: SoqlClientOperationKind.Aggregate, RowsResult: { } rowsResult }:
-                // (queryContext, rows) => new[] { rows.Max() }, reading the execution's parameters.
-                var aggregateElement = SalesforceClientGroups.ElementType(rowsResult.ReturnType);
-                var aggregate = Expression.Lambda(
-                    typeof(Func<,,>).MakeGenericType(typeof(QueryContext), rowsResult.Parameters[0].Type, typeof(IEnumerable<>).MakeGenericType(aggregateElement)),
-                    new ParameterReader(QueryCompilationContext.QueryContextParameter).Visit(rowsResult.Body)!,
-                    QueryCompilationContext.QueryContextParameter,
-                    rowsResult.Parameters[0]);
-                return Expression.New(
-                    typeof(SalesforceClientRowsEnumerable<,>).MakeGenericType(shaperLambda.ReturnType, aggregateElement).GetConstructors()[0],
-                    queryContext, rows, Expression.Constant(aggregate.Compile()));
+                return ComputeFromRows(queryContext, rows, rows.Type, shaperLambda.ReturnType, rowsResult);
 
             case { } operation:
                 var resultType = operation.Kind switch
@@ -129,6 +147,21 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             default:
                 return rows;
         }
+    }
+
+    /// <summary>What's computed from the rows on the client (see <see cref="SoqlClientOperation.RowsResult"/>).</summary>
+    private Expression ComputeFromRows(Expression queryContext, Expression rows, Type rowsType, Type rowType, LambdaExpression rowsResult)
+    {
+        // (queryContext, rows) => new[] { rows.Max() }, reading the execution's parameters.
+        var element = SalesforceClientGroups.ElementType(rowsResult.ReturnType);
+        var compute = Expression.Lambda(
+            typeof(Func<,,>).MakeGenericType(typeof(QueryContext), rowsResult.Parameters[0].Type, typeof(IEnumerable<>).MakeGenericType(element)),
+            new ParameterReader(QueryCompilationContext.QueryContextParameter).Visit(rowsResult.Body)!,
+            QueryCompilationContext.QueryContextParameter,
+            rowsResult.Parameters[0]);
+        return Expression.New(
+            typeof(SalesforceClientRowsEnumerable<,,>).MakeGenericType(rowsType, rowType, element).GetConstructors()[0],
+            queryContext, rows, Expression.Constant(compute.Compile()));
     }
 
     /// <summary>Builds <c>(QueryContext, ValueBuffer) =&gt; result</c> for a query's (or child subquery's) rows.</summary>
@@ -153,6 +186,60 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         shaper = new ParameterReader(QueryCompilationContext.QueryContextParameter).Visit(shaper)!;
 
         return Expression.Lambda(shaper, QueryCompilationContext.QueryContextParameter, valueBuffer);
+    }
+
+    /// <summary>
+    /// Groups ordered first by a <c>Sum</c> (<c>OrderBy(g =&gt; g.Sum(o =&gt; o.Amount)).ThenBy(g =&gt; g.Key)</c>), not
+    /// paged: Salesforce's <c>SUM</c> of a group whose values are all null is null, which sorts first (last descending),
+    /// where LINQ's is 0, between the negative and positive sums and ordered by the following orderings among the sums of
+    /// 0. So the groups are ordered on the client by those sums, read as LINQ reads them, over the rows read in the
+    /// following orderings (sent as SOQL's <c>ORDER BY</c>, with Salesforce's collation), as LINQ's stable sort keeps them.
+    /// A page of groups (<c>Skip</c>/<c>Take</c>/<c>First</c>) is taken by Salesforce, so its ordering is sent as written.
+    /// Returns the query without those orderings and a shaper of <see cref="SalesforceSortedRow{T}"/>, or null.
+    /// </summary>
+    private static (SoqlExpression Soql, Expression Shaper, bool[] Ascending)? OrderSumsOnClient(SoqlExpression soql, Expression shaper)
+    {
+        if (soql is not { ClientOperation: null, IsRaw: false, IsCount: false, IsSearch: false, Limit: null, Offset: null, ClientRowLimit: null, GroupByModifier: null }
+            || soql.GroupBy.Count == 0)
+        {
+            return null;
+        }
+
+        var sums = soql.Orderings.TakeWhile(o => o.Field is { IsAggregate: true, Function: "SUM" }).ToList();
+        if (sums.Count == 0)
+        {
+            return null;
+        }
+
+        var projection = soql.Projection.ToList();
+        var keys = new List<Expression>();
+        foreach (var ordering in sums)
+        {
+            var index = projection.FindIndex(f => f.IsAggregate && string.Equals(f.Expression, ordering.Field.Expression, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                // Not selected (OrderBy(g => g.Sum(...)).Select(g => g.Key)): selected to be read.
+                var alias = Enumerable.Range(0, int.MaxValue).Select(i => "s" + i)
+                    .First(a => projection.All(f => !string.Equals(f.Alias, a, StringComparison.OrdinalIgnoreCase)));
+                index = projection.Count;
+                projection.Add(ordering.Field with { Alias = alias, IsOptional = true });
+            }
+
+            // A null SUM is LINQ's 0.
+            var type = Nullable.GetUnderlyingType(projection[index].ProviderClrType) ?? projection[index].ProviderClrType;
+            var read = Expression.Call(
+                SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(typeof(Nullable<>).MakeGenericType(type)),
+                SalesforceQueryableMethodTranslatingExpressionVisitor.Binding(soql, 0),
+                Expression.Constant(index));
+            keys.Add(Expression.Convert(Expression.Coalesce(read, Expression.Default(type)), typeof(object)));
+        }
+
+        var sorted = soql.WithProjection(projection, soql.Blocks).WithOrderings(soql.Orderings.Skip(sums.Count).ToList());
+        var row = Expression.New(
+            typeof(SalesforceSortedRow<>).MakeGenericType(shaper.Type).GetConstructors()[0],
+            Expression.NewArrayInit(typeof(object), keys),
+            shaper);
+        return (sorted, row, sums.Select(o => o.IsAscending).ToArray());
     }
 
     /// <summary>

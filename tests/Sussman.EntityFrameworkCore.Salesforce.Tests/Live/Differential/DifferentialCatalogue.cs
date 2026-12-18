@@ -234,9 +234,17 @@ public static class DifferentialCatalogue
         yield return new("Opportunities: GroupBy StageName OrderBy Sum(Amount), Key (negative sums)",
             s => s.Opportunities.GroupBy(o => o.StageName).OrderBy(g => g.Sum(o => o.Amount)).ThenBy(g => g.Key).Select(g => new { g.Key, Sum = g.Sum(o => o.Amount) }))
         {
-            Ordered = true,
-            KnownDifference = "Ordered by a Sum with negative sums, the groups whose amounts are all null (Sum 0 in LINQ, null in Salesforce) sort first, "
-                              + "before the negative sums, where LINQ puts them at 0 (docs/querying.md)."
+            Ordered = true
+        };
+        yield return new("Opportunities: GroupBy StageName OrderByDescending Sum(Amount), Key Desc (negative sums)",
+            s => s.Opportunities.GroupBy(o => o.StageName).OrderByDescending(g => g.Sum(o => o.Amount)).ThenByDescending(g => g.Key).Select(g => g.Key))
+        {
+            Ordered = true
+        };
+        yield return new("Opportunities: GroupBy AccountId OrderBy Sum(Amount), Key (sums of 0 and of nulls)",
+            s => s.Opportunities.GroupBy(o => o.AccountId).OrderBy(g => g.Sum(o => o.Amount)).ThenBy(g => g.Key).Select(g => new { g.Key, Sum = g.Sum(o => o.Amount) }))
+        {
+            Ordered = true
         };
         yield return new("Opportunities: GroupBy AccountId Count", s => s.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Count = g.Count() }));
         yield return new("Contacts: GroupBy Account.Industry Count", s => s.Contacts.GroupBy(c => c.Account!.Industry).Select(g => new { g.Key, Count = g.Count() }));
@@ -374,5 +382,21 @@ public static class DifferentialCatalogue
         yield return new("Contacts: DefaultIfEmpty of none Select field", s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty().Select(c => c!.LastName));
         yield return new("Contacts: DefaultIfEmpty of some Select field", s => s.Contacts.Where(c => c.Title == "Zed").DefaultIfEmpty().Select(c => c!.LastName));
         yield return new("Opportunities: DefaultIfEmpty of none Max Amount", s => s.Opportunities.Where(o => o.Name == "none").DefaultIfEmpty().Max(o => o!.Amount));
+        yield return new("Contacts: DefaultIfEmpty of some Where Department != null", s => s.Contacts.Where(c => c.Title == "Zed").DefaultIfEmpty().Where(c => c!.Department != null));
+        yield return new("Contacts: DefaultIfEmpty of some Where none match", s => s.Contacts.Where(c => c.Title == "Zed").DefaultIfEmpty().Where(c => c!.Title == null));
+        yield return new("Contacts: DefaultIfEmpty of none Where Title == null", s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty().Where(c => c!.Title == null));
+        yield return new("Contacts: DefaultIfEmpty of none Where Title != null", s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty().Where(c => c!.Title != null));
+        yield return new("Contacts: DefaultIfEmpty of none Where !StartsWith Select LastName",
+            s => s.Contacts.Where(c => c.Title == "nope").DefaultIfEmpty().Where(c => !c!.LastName.StartsWith("b")).Select(c => c!.LastName));
+        yield return new("Opportunities: DefaultIfEmpty of none Where !(Amount > 5) Select Name",
+            s => s.Opportunities.Where(o => o.Name == "none").DefaultIfEmpty().Where(o => !(o!.Amount > 5)).Select(o => o!.Name));
+        yield return new("Opportunities: DefaultIfEmpty Where Amount > 0 Sum Amount", s => s.Opportunities.DefaultIfEmpty().Where(o => o!.Amount > 0).Sum(o => o!.Amount));
+        yield return new("Opportunities: DefaultIfEmpty of none Where Amount == null Max Quantity ?? 0",
+            s => s.Opportunities.Where(o => o.Name == "none").DefaultIfEmpty().Where(o => o!.Amount == null).Max(o => o!.Quantity ?? 0));
+        yield return new("Opportunities: Select Amount ?? 0 DefaultIfEmpty Max", s => s.Opportunities.Select(o => o.Amount ?? 0).DefaultIfEmpty().Max());
+        yield return new("Opportunities: Select Amount ?? 0 of none DefaultIfEmpty Min", s => s.Opportunities.Where(o => o.Name == "none").Select(o => o.Amount ?? 0).DefaultIfEmpty().Min());
+        yield return new("Opportunities: OrderBy Name Take 3 DefaultIfEmpty Max Amount", s => s.Opportunities.OrderBy(o => o.Name).Take(3).DefaultIfEmpty().Max(o => o!.Amount));
+        yield return new("Opportunities: OrderBy Name Skip 100 DefaultIfEmpty Max Amount ?? 0",
+            s => s.Opportunities.OrderBy(o => o.Name).Skip(100).Select(o => o.Amount ?? 0).DefaultIfEmpty().Max());
     }
 }

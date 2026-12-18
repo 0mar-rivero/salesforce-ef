@@ -606,6 +606,17 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
     public Expression? DefaultRow { get; init; }
 
     /// <summary>
+    /// For <c>DefaultIfEmpty</c> followed by a <c>Where</c>: its condition, which the query's rows are filtered by in SOQL
+    /// and the default row is tested with, as a record whose fields are all null (see
+    /// <see cref="Internal.SoqlClientFilter.HoldsForNulls"/>); the default row is returned when it holds and
+    /// <see cref="ExistsQuery"/> reads no row.
+    /// </summary>
+    public SoqlNode? Condition { get; init; }
+
+    /// <summary>For <c>DefaultIfEmpty</c> with a <see cref="Condition"/>: the query before it, reading at most one row.</summary>
+    public SoqlExpression? ExistsQuery { get; init; }
+
+    /// <summary>
     /// For <c>Count</c>/<c>Any</c>/<c>All</c> with a condition, after <c>Skip</c>/<c>Take</c> of distinct values or groups
     /// (which have no Ids): the condition, evaluated on the client over the page's rows as Salesforce evaluates it.
     /// </summary>
@@ -617,7 +628,10 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
     /// </summary>
     public LambdaExpression? GroupsResult { get; init; }
 
-    /// <summary>For <c>Aggregate</c>: what's computed from the rows (<c>rows =&gt; new[] { rows.Max() }</c>), a sequence of one value.</summary>
+    /// <summary>
+    /// For <c>Aggregate</c>, and <c>DefaultIfEmpty</c> followed by an aggregate SOQL can't compute: what's computed from the
+    /// rows (with the default row) on the client (<c>rows =&gt; new[] { rows.Max() }</c>), a sequence of one value.
+    /// </summary>
     public LambdaExpression? RowsResult { get; init; }
 }
 
