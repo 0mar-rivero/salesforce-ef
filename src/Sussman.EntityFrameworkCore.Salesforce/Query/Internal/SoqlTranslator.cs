@@ -1108,8 +1108,11 @@ public class SoqlTranslator(
             return entityEquality;
         }
 
-        // 0 > string.Compare(...), "None" == (a.Industry ?? "None"): as written the other way round.
-        if (StripConvert(leftExpression) is ConstantExpression && StripConvert(rightExpression) is MethodCallExpression or BinaryExpression { NodeType: ExpressionType.Coalesce })
+        // 0 > string.Compare(...), "None" == (a.Industry ?? "None"), limit > o.Amount.GetValueOrDefault(): as written the
+        // other way round.
+        if ((StripConvert(leftExpression) is ConstantExpression && StripConvert(rightExpression) is MethodCallExpression or BinaryExpression { NodeType: ExpressionType.Coalesce })
+            || (StripConvert(rightExpression) is BinaryExpression { NodeType: ExpressionType.Coalesce } && StripConvert(leftExpression) is not BinaryExpression { NodeType: ExpressionType.Coalesce }
+                && ParameterValueExpression.IsQueryIndependent(leftExpression) && !ParameterValueExpression.IsQueryIndependent(rightExpression)))
         {
             return TranslateComparison(rightExpression, leftExpression, Mirror(op));
         }
@@ -1131,6 +1134,8 @@ public class SoqlTranslator(
         // matches, decided now for constants or when the query runs for parameters.
         if (op is "=" or "!=" or "<" or "<=" or ">" or ">=" && StripConvert(leftExpression) is BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce
             && ParameterValueExpression.IsQueryIndependent(coalesce.Right) && ParameterValueExpression.IsQueryIndependent(rightExpression)
+            // A value only SOQL knows (EF.Functions.DateLiteral("TODAY")) can't be compared with the fallback now.
+            && !CallsDbFunction(coalesce.Right) && !CallsDbFunction(rightExpression)
             && Resolve(coalesce.Left) is { IsOuter: false }
             // Whether a null field, read as the fallback, matches. Not for text ranges, which Salesforce orders by its own
             // collation.
@@ -1299,7 +1304,14 @@ public class SoqlTranslator(
                 => $"SOQL can't apply string.{name}() to a field in a filter: {Instead} (or, for prefixes and parts, use StartsWith, EndsWith or Contains).",
             MethodCallExpression { Method.DeclaringType: var type } when type == typeof(Math)
                 => $"SOQL has no math functions in filters: {Instead}.",
-            BinaryExpression { NodeType: ExpressionType.Coalesce } => "SOQL can't filter by ?? of a field, except compared with a constant: write it with || and == null.",
+            BinaryExpression { NodeType: ExpressionType.Coalesce }
+                => "SOQL has no fallback for a null field: a ?? of a field (or GetValueOrDefault()) translates only compared with a value (a constant or a variable, "
+                   + "with ==, != and, for numbers, dates and times, <, <=, >, >=, e.g. a.NumberOfEmployees.GetValueOrDefault() < 50), not with another field, "
+                   + "a date literal or a function, nor in a member, OrderBy, a GroupBy key or an aggregate: write it with || and == null "
+                   + "(a.Birthdate == null || a.Birthdate.Value.Year > 1990), or evaluate it on the client.",
+            MemberExpression { Expression: { } coalesced } when StripConvert(coalesced) is BinaryExpression { NodeType: ExpressionType.Coalesce }
+                => "SOQL has no fallback for a null field, so a member of a ?? of a field (or of GetValueOrDefault(), e.g. c.Birthdate.GetValueOrDefault().Year) "
+                   + "can't be translated: write it with || and == null (c.Birthdate == null || c.Birthdate.Value.Year > 1990), or use .Value (a null doesn't match).",
             _ => null
         };
     }
@@ -2138,9 +2150,25 @@ public class SoqlTranslator(
             _ => null
         };
 
-    /// <summary>The fallback compared with the value as LINQ compares them, or null for types without the operator.</summary>
+    private static bool CallsDbFunction(Expression expression)
+    {
+        var finder = new FieldFinder(e => e is MethodCallExpression call && call.Method.GetParameters().Any(p => p.ParameterType == typeof(DbFunctions)));
+        finder.Visit(expression);
+        return finder.Found;
+    }
+
+    /// <summary>
+    /// The fallback compared with the value as Salesforce compares them (text as SOQL's <c>=</c>, ignoring case; the rest as
+    /// LINQ does), or null for types without the operator.
+    /// </summary>
     private static Expression? FallbackComparison(Expression fallback, Expression value, string op)
     {
+        if (op is "=" or "!=" && fallback.Type == typeof(string) && value.Type == typeof(string))
+        {
+            Expression equal = Expression.Call(typeof(SalesforceClientText).GetMethod(nameof(SalesforceClientText.AreEqual))!, fallback, value);
+            return op == "=" ? equal : Expression.Not(equal);
+        }
+
         var type = op switch
         {
             "=" => ExpressionType.Equal,

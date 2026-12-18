@@ -17,7 +17,7 @@ public class SalesforceNullableValueTests
 
     private void Seed()
     {
-        var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["AnnualRevenue"] = 500m, ["NumberOfEmployees"] = 10 });
+        var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["AnnualRevenue"] = 500m, ["NumberOfEmployees"] = 10, ["Industry"] = "Energy" });
         var big = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Big", ["AnnualRevenue"] = 5000m, ["NumberOfEmployees"] = 900 });
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Blank" });
         _org.Add("Opportunity", new Dictionary<string, object?>
@@ -184,6 +184,30 @@ public class SalesforceNullableValueTests
     }
 
     [Fact]
+    public async Task A_coalesce_compared_with_a_value_on_either_side_or_as_text_ignoring_case()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // Regression: the value on the left was mirrored only when it was a constant, not a variable.
+        var limit = 10m;
+        var mirrored = context.Opportunities.Where(o => limit > o.Amount.GetValueOrDefault()).OrderBy(o => o.Name).Select(o => o.Name);
+        Assert.Equal(["a", "c"], await mirrored.ToListAsync());
+        Assert.Equal(["a", "c"], await context.Opportunities.Where(o => o.Amount.GetValueOrDefault() < limit).OrderBy(o => o.Name).Select(o => o.Name).ToListAsync());
+        Assert.Equal(["b", "d"], await context.Opportunities.Where(o => limit <= o.Amount.GetValueOrDefault()).OrderBy(o => o.Name).Select(o => o.Name).ToListAsync());
+
+        // Regression: whether a null record matches compared the text fallback ordinally; SOQL's = ignores case.
+        var none = context.Accounts.Where(a => (a.Industry ?? "None") == "NONE").OrderBy(a => a.Name).Select(a => a.Name);
+        Assert.Equal("SELECT Name FROM Account WHERE ((Industry = 'NONE') OR (Industry = null)) ORDER BY Name ASC", none.ToQueryString());
+        Assert.Equal(["Big", "Blank"], await none.ToListAsync());
+        var notNone = context.Accounts.Where(a => (a.Industry ?? "None") != "none").Select(a => a.Name);
+        Assert.Equal("SELECT Name FROM Account WHERE ((Industry != 'none') AND (Industry != null))", notNone.ToQueryString());
+        Assert.Equal(["Acme"], await notNone.ToListAsync());
+        var industry = "NONE";
+        Assert.Equal(["Big", "Blank"], await context.Accounts.Where(a => industry == (a.Industry ?? "None")).OrderBy(a => a.Name).Select(a => a.Name).ToListAsync());
+    }
+
+    [Fact]
     public void GetValueOrDefault_where_SOQL_has_no_fallback_fails_translation()
     {
         using var context = CreateContext();
@@ -191,6 +215,16 @@ public class SalesforceNullableValueTests
         // ORDER BY and GROUP BY can't replace a null with a value.
         Assert.Throws<InvalidOperationException>(() => context.Opportunities.OrderBy(o => o.Amount.GetValueOrDefault()).ToQueryString());
         Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.Amount.GetValueOrDefault()).Select(g => g.Key).ToQueryString());
+
+        // A member of a coalesce (c.Birthdate.GetValueOrDefault().Year), a fallback of another field, a date literal.
+        var member = Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(c => c.Birthdate.GetValueOrDefault().Year > 1990).ToQueryString());
+        Assert.Contains("GetValueOrDefault().Year", member.Message);
+        var otherField = Assert.Throws<InvalidOperationException>(() => context.Opportunities.Where(o => o.Amount.GetValueOrDefault(o.Probability!.Value) > 1m).ToQueryString());
+        Assert.Contains("no fallback for a null field", otherField.Message);
+        Assert.Contains("GetValueOrDefault()", otherField.Message);
+        var literal = Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(c => c.ReviewedAt.GetValueOrDefault() < EF.Functions.DateLiteral("TODAY")).ToQueryString());
+        Assert.Contains("date literal", literal.Message);
+        Assert.DoesNotContain("couldn't be evaluated", literal.Message);
 
         // A text range of a ??: Salesforce orders text by its own collation, so whether the fallback matches isn't known.
         var error = Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(a => string.Compare(a.Name ?? "M", "B") < 0).ToQueryString());
@@ -316,6 +350,7 @@ public class SalesforceNullableValueTests
         public string Name { get; set; } = null!;
         public decimal? AnnualRevenue { get; set; }
         public int? NumberOfEmployees { get; set; }
+        public string? Industry { get; set; }
         public List<Contact> Contacts { get; set; } = [];
     }
 
