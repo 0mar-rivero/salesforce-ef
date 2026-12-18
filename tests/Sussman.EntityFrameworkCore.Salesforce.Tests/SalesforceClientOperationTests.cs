@@ -699,6 +699,9 @@ public class SalesforceClientOperationTests
         Assert.Equal("SELECT SUM(Amount) a0 FROM Opportunity", Queries()[^1]);
         Assert.Equal(1.5m, context.Opportunities.Where(o => o.IsWon).Sum(o => o.Amount ?? 0m));
         Assert.Equal(0, context.Opportunities.Sum(o => o.Probability ?? 0));
+        Assert.Equal(5.5m, await context.Opportunities.SumAsync(o => o.Amount.GetValueOrDefault()));
+        Assert.Equal("SELECT SUM(Amount) a0 FROM Opportunity", Queries()[^1]);
+        Assert.Equal([1.5m, 4m], context.Opportunities.GroupBy(o => o.IsWon).Select(g => g.Sum(o => o.Amount.GetValueOrDefault())).AsEnumerable().Order());
         Assert.Equal([1.5m, 4m], context.Opportunities.GroupBy(o => o.IsWon).Select(g => g.Sum(o => o.Amount ?? 0)).AsEnumerable().Order());
 
         Assert.Equal("SELECT SUM(Amount) a0 FROM Opportunity GROUP BY IsWon", Queries()[^1]);
