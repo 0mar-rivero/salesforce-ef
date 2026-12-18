@@ -410,8 +410,10 @@ public class InMemoryOrgTests
         await using var context = CreateContext();
 
         // HasConversion<string>() stores the member names: Phone before Web (by the picklist values, Aa and Zz, Web first).
-        // (The groups' keys alone: the in-memory org can't materialize an entity with such a property yet.)
         Assert.Equal([LeadSource.Phone, LeadSource.Web], await context.Leads.GroupBy(l => l.Source).OrderBy(g => g.Key).Take(10).Select(g => g.Key).ToListAsync());
+        // The groups with their rows, the leads read through the converter.
+        Assert.Equal([("y", LeadSource.Phone), ("x", LeadSource.Web)],
+            (await context.Leads.GroupBy(l => l.Source).OrderBy(g => g.Key).ToListAsync()).Select(g => (g.Single().LastName, g.Single().Source)));
         Assert.Equal(LeadSource.Web, await context.Leads.GroupBy(l => l.Source).Take(10).MaxAsync(g => g.Key));
     }
 
