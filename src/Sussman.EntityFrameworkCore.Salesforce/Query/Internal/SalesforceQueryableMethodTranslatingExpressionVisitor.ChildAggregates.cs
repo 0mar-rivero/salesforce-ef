@@ -1,0 +1,569 @@
+using System.Linq.Expressions;
+using System.Reflection;
+using Microsoft.EntityFrameworkCore.Query;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+
+namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
+
+/// <summary>
+/// Filters and orderings of the rows by aggregates of their children (<c>Where(a =&gt; a.Contacts.Count &gt; 2)</c>,
+/// <c>OrderByDescending(a =&gt; a.Contacts.Count)</c>), which SOQL can't express: no aggregate in a <c>WHERE</c> or
+/// <c>ORDER BY</c> of the rows, and no <c>GROUP BY</c> in a semi-join's subquery (checked in an org:
+/// <c>Id IN (SELECT AccountId FROM Contact GROUP BY AccountId HAVING COUNT(Id) &gt; 1)</c> is a <c>MALFORMED_QUERY</c>,
+/// "missing value at 'GROUP'"). A count compared with 0 or 1 that tests whether there are any children
+/// (<c>Count &gt; 0</c>, <c>Count == 0</c>) is <c>Any</c>, a semi-join. Other aggregates are read with the rows, as a
+/// projection reads them (the children's subquery, all its pages), and the rows filtered and sorted by them on the client
+/// (see <see cref="SoqlClientOperationKind.ChildAggregates"/>), which is exact only when nothing pages the rows after it:
+/// only <c>Where</c>, <c>OrderBy</c>/<c>ThenBy</c> and <c>Select</c> can follow.
+/// </summary>
+public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
+{
+    private static readonly HashSet<string> ChildAggregateMethods =
+    [
+        nameof(Queryable.Count), nameof(Queryable.LongCount), nameof(Queryable.Sum), nameof(Queryable.Average),
+        nameof(Queryable.Min), nameof(Queryable.Max), nameof(Queryable.Any), nameof(Queryable.All)
+    ];
+
+    private const string ChildAggregateInstead =
+        "add a roll-up summary field (of a master-detail relationship) and filter or order by it, or project the aggregate and "
+        + "continue on the client (Select(a => new { Account = a, Contacts = a.Contacts.Count() }).AsEnumerable().Where(x => x.Contacts > 2)...)";
+
+    /// <summary>The operation of rows filtered or ordered by their children's aggregates, or null.</summary>
+    private static SoqlClientOperation? ChildAggregatesOf(ShapedQueryExpression source)
+        => source.QueryExpression is SoqlExpression { ClientOperation: { Kind: SoqlClientOperationKind.ChildAggregates } operation } ? operation : null;
+
+    /// <summary>Why nothing but Where, OrderBy/ThenBy and Select can follow a filter or ordering by children's aggregates.</summary>
+    private void ReportAfterChildAggregates()
+        => AddTranslationErrorDetails(
+            "After a filter or an ordering by an aggregate of the children (Where(a => a.Contacts.Count() > 2), OrderBy(a => a.Contacts.Count())), "
+            + "which SOQL can't express, the rows are read with their children's subquery and filtered and sorted on the client, so only Where, "
+            + "OrderBy/ThenBy and Select can follow: a page (Skip, Take, First, Single, Last, ElementAt), a count (Count, Any, All, Contains), "
+            + "Distinct, GroupBy or an aggregate would need every row read first. Page before the filter, " + ChildAggregateInstead
+            + " (Take, Count(), ... of the client sequence).");
+
+    /// <summary>
+    /// Rows filtered or ordered by the children's aggregates, unless they're also ordered by a <c>??</c> of a field whose
+    /// fallback sorts among its values (<c>ThenBy(a =&gt; a.AnnualRevenue ?? 5)</c>, <see cref="SoqlOrdering.Fallback"/>),
+    /// which is sorted on the client too, by another sort the provider doesn't combine with this one: refused (null).
+    /// </summary>
+    private ShapedQueryExpression? WithoutClientSortedFallbacks(ShapedQueryExpression result)
+    {
+        if (((SoqlExpression)result.QueryExpression).Orderings.FirstOrDefault(o => o.Fallback is ConstantExpression) is not { } fallback)
+        {
+            return result;
+        }
+
+        AddTranslationErrorDetails(
+            $"SOQL can't order by '{fallback.Field.Name} ?? {SoqlClientSort.Describe(fallback.Fallback!)}' (the fallback may sort anywhere among the "
+            + "field's values) nor filter or order by an aggregate of the children, so both are done on the client, which doesn't combine them in one "
+            + "query: order by the field itself (nulls sort first ascending, last descending) or with a fallback below or above every value "
+            + "(?? decimal.MinValue, ?? DateTime.MaxValue, ?? \"\" for text), or project the aggregate and sort on the client after AsEnumerable() "
+            + "(Select(a => new { Account = a, Contacts = a.Contacts.Count() }).AsEnumerable().OrderBy(x => x.Contacts).ThenBy(x => x.Account.AnnualRevenue ?? 5)).");
+        return null;
+    }
+
+    /// <summary>
+    /// The condition of an operator (<c>Count(a =&gt; a.Contacts.Count() &gt; 2)</c>, <c>First(...)</c>, a <c>Where</c> after
+    /// <c>DefaultIfEmpty()</c>) as a filter of the rows, refused when it would be evaluated on the client by the children's
+    /// aggregates: the operator needs the rows filtered in SOQL.
+    /// </summary>
+    private ShapedQueryExpression? TranslateOperatorPredicate(ShapedQueryExpression source, LambdaExpression predicate, string operation)
+    {
+        var filtered = TranslateWhere(source, predicate);
+        if (filtered != null && ChildAggregatesOf(filtered) != null && ChildAggregatesOf(source) == null)
+        {
+            AddTranslationErrorDetails(
+                $"SOQL can't filter rows by an aggregate of their children (other than a count compared with 0 or 1, which is Any), so the provider "
+                + "evaluates such a condition on the client, over every row read with its children's subquery, in a Where followed only by Where, "
+                + $"OrderBy/ThenBy and Select: not as the condition of {operation}, which needs the rows filtered in SOQL. Add a roll-up summary field "
+                + "(of a master-detail relationship) and filter by it, or filter with Where and apply the operator on the client "
+                + "(.Where(a => a.Contacts.Count() > 2).AsEnumerable().Count()).");
+            return null;
+        }
+
+        return filtered;
+    }
+
+    /// <summary>
+    /// The aggregates of the row's children in <paramref name="expression"/> (<c>a.Contacts.Count()</c>,
+    /// <c>a.Opportunities.Sum(o =&gt; o.Amount)</c>, <c>a.Contacts.Any(...)</c>), not those inside them.
+    /// </summary>
+    private static List<MethodCallExpression> ChildAggregates(Expression expression, ParameterExpression row)
+    {
+        var found = new List<MethodCallExpression>();
+        new ChildAggregateFinder(row, found.Add, _ => { }).Visit(expression);
+        return found;
+    }
+
+    /// <summary>Whether <paramref name="expression"/> reads the row other than through its children's aggregates (<c>a.Name</c>).</summary>
+    private static bool ReadsRowOutsideChildAggregates(Expression expression, ParameterExpression row)
+    {
+        var reads = false;
+        new ChildAggregateFinder(row, _ => { }, _ => reads = true).Visit(expression);
+        return reads;
+    }
+
+    private static bool IsChildAggregate(Expression expression, ParameterExpression row)
+        => expression is MethodCallExpression { Method: { DeclaringType: var type, Name: var name }, Arguments: [var children, ..] }
+           && (type == typeof(Queryable) || type == typeof(Enumerable)) && ChildAggregateMethods.Contains(name)
+           && children.Type != typeof(string) && References(children, row);
+
+    /// <summary>An aggregate SOQL can't filter or order the rows by, unlike Any/All (semi-joins).</summary>
+    private static bool IsCountingAggregate(MethodCallExpression aggregate)
+        => aggregate.Method.Name is not (nameof(Queryable.Any) or nameof(Queryable.All));
+
+    private static bool References(Expression expression, ParameterExpression row)
+    {
+        var found = false;
+        new ParameterFinder(row, () => found = true).Visit(expression);
+        return found;
+    }
+
+    private sealed class ParameterFinder(ParameterExpression parameter, Action found) : ExpressionVisitor
+    {
+        protected override Expression VisitParameter(ParameterExpression node)
+        {
+            if (node == parameter)
+            {
+                found();
+            }
+
+            return node;
+        }
+    }
+
+    private sealed class ChildAggregateFinder(ParameterExpression row, Action<MethodCallExpression> aggregate, Action<ParameterExpression> rowRead)
+        : ExpressionVisitor
+    {
+        public override Expression? Visit(Expression? node)
+        {
+            if (node != null && IsChildAggregate(node, row))
+            {
+                aggregate((MethodCallExpression)node);
+                return node;
+            }
+
+            return base.Visit(node);
+        }
+
+        protected override Expression VisitParameter(ParameterExpression node)
+        {
+            if (node == row)
+            {
+                rowRead(node);
+            }
+
+            return node;
+        }
+    }
+
+    /// <summary>
+    /// A count of the children compared with 0 or 1 that tests whether there are any (<c>a.Contacts.Count &gt; 0</c>,
+    /// <c>Count(c =&gt; ...) &gt;= 1</c>, <c>!= 0</c>; <c>== 0</c>, <c>&lt; 1</c>, <c>&lt;= 0</c>) as <c>Any</c> (or
+    /// <c>!Any</c>), which is a semi-join.
+    /// </summary>
+    private static Expression CountsAsAny(Expression body, ParameterExpression row) => new CountToAnyRewriter(row).Visit(body)!;
+
+    private sealed class CountToAnyRewriter(ParameterExpression row) : ExpressionVisitor
+    {
+        protected override Expression VisitBinary(BinaryExpression node)
+        {
+            if (node.NodeType is ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan
+                    or ExpressionType.LessThanOrEqual or ExpressionType.Equal or ExpressionType.NotEqual)
+            {
+                if (Count(node.Left) is { } left && Number(node.Right) is { } right && Any(left, node.NodeType, right) is { } any)
+                {
+                    return any;
+                }
+
+                if (Count(node.Right) is { } count && Number(node.Left) is { } value && Any(count, Mirror(node.NodeType), value) is { } mirrored)
+                {
+                    return mirrored;
+                }
+            }
+
+            return base.VisitBinary(node);
+        }
+
+        private MethodCallExpression? Count(Expression expression)
+            => StripConvert(expression) is MethodCallExpression { Method.Name: nameof(Queryable.Count) or nameof(Queryable.LongCount) } call
+               && IsChildAggregate(call, row)
+                ? call
+                : null;
+
+        private static long? Number(Expression expression)
+            => StripConvert(expression) is ConstantExpression { Value: int or long } constant ? Convert.ToInt64(constant.Value) : null;
+
+        private static Expression StripConvert(Expression expression)
+            => expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert ? StripConvert(convert.Operand) : expression;
+
+        private static ExpressionType Mirror(ExpressionType type)
+            => type switch
+            {
+                ExpressionType.GreaterThan => ExpressionType.LessThan,
+                ExpressionType.GreaterThanOrEqual => ExpressionType.LessThanOrEqual,
+                ExpressionType.LessThan => ExpressionType.GreaterThan,
+                ExpressionType.LessThanOrEqual => ExpressionType.GreaterThanOrEqual,
+                _ => type
+            };
+
+        private static Expression? Any(MethodCallExpression count, ExpressionType comparison, long value)
+        {
+            bool? any = (comparison, value) switch
+            {
+                (ExpressionType.GreaterThan, 0) or (ExpressionType.GreaterThanOrEqual, 1) or (ExpressionType.NotEqual, 0) => true,
+                (ExpressionType.Equal, 0) or (ExpressionType.LessThan, 1) or (ExpressionType.LessThanOrEqual, 0) => false,
+                _ => null
+            };
+            if (any == null)
+            {
+                return null;
+            }
+
+            var method = count.Method.DeclaringType!.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .Single(m => m.Name == nameof(Queryable.Any) && m.GetParameters().Length == count.Arguments.Count)
+                .MakeGenericMethod(count.Method.GetGenericArguments());
+            Expression call = Expression.Call(method, count.Arguments);
+            return any.Value ? call : Expression.Not(call);
+        }
+    }
+
+    private static IEnumerable<Expression> Conjuncts(Expression expression)
+        => expression is BinaryExpression { NodeType: ExpressionType.AndAlso } and
+            ? Conjuncts(and.Left).Concat(Conjuncts(and.Right))
+            : [expression];
+
+    /// <summary>
+    /// Why the rows of <paramref name="source"/> can't be filtered or ordered on the client by their children's aggregates,
+    /// or null when they can: a query of entities (not after a Select, GroupBy or another client operation), whose
+    /// condition or key reads the row only through the aggregates, of values compared as LINQ compares them (numbers,
+    /// dates; not text, which Salesforce compares otherwise).
+    /// </summary>
+    private string? ChildAggregatesProblem(ShapedQueryExpression source, LambdaExpression lambda, IReadOnlyList<Expression> parts, string what)
+    {
+        var row = lambda.Parameters[0];
+        if (source.QueryExpression is not SoqlExpression { IsRaw: false, IsCount: false, IsSearch: false, IsAggregate: false } soql
+            || soql.ClientOperation is { Kind: not SoqlClientOperationKind.ChildAggregates }
+            || source.ShaperExpression is not (StructuralTypeShaperExpression or IncludeExpression))
+        {
+            return $"SOQL can't {what} rows by an aggregate of their children, so the provider reads the rows with their children's subquery and "
+                   + $"applies it on the client, which it does for the rows of a query of entities (before a Select, GroupBy or Distinct; not a FromSoql query): "
+                   + $"{what} before the Select, or " + ChildAggregateInstead + ".";
+        }
+
+        foreach (var part in parts)
+        {
+            if (ReadsRowOutsideChildAggregates(part, row))
+            {
+                return $"SOQL can't {what} rows by an aggregate of their children, so the provider reads the rows with their children's subquery and "
+                       + "applies it on the client, where it compares the aggregates only with values (a.Contacts.Count() > 2, a variable), not with the row's "
+                       + $"fields, which the client would compare otherwise than Salesforce: write the field's condition separately (&&), or " + ChildAggregateInstead + ".";
+            }
+
+            if (!ClientValues.CanPrepare(part, row))
+            {
+                return $"SOQL can't {what} rows by an aggregate of their children, so the provider reads the rows with their children's subquery and "
+                       + "applies it on the client, where a Min, Max or Average of a non-nullable value of a row without children is null (as on EF Core's "
+                       + "relational providers): it's compared (Max(o => o.Probability) > 50) or ordered by as it is, not computed with "
+                       + "(Max(o => o.Probability) + 1 > 50). Cast the value to nullable (Max(o => (int?)o.Probability)), or " + ChildAggregateInstead + ".";
+            }
+
+            if (ChildAggregates(part, row).FirstOrDefault(a => !ComparedOnClient(a.Type)) is { } text)
+            {
+                return $"SOQL can't {what} rows by an aggregate of their children, so the provider reads the rows with their children's subquery and "
+                       + $"applies it on the client, which compares numbers, dates and times there as LINQ does, not {text.Method.Name} of "
+                       + $"{(text.Type == typeof(string) ? "text" : SalesforceClientGroups.DisplayName(text.Type))} (Salesforce compares text case-insensitively, in its own order): "
+                       + ChildAggregateInstead + ".";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Whether an aggregate's value is compared on the client as Salesforce would order or filter it: not text.</summary>
+    private static bool ComparedOnClient(Type type)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+        return type.IsPrimitive && type != typeof(char) || type == typeof(decimal) || type == typeof(DateTime) || type == typeof(DateTimeOffset)
+               || type == typeof(DateOnly) || type == typeof(TimeOnly) || type == typeof(TimeSpan);
+    }
+
+    /// <summary>
+    /// A <c>Where</c> with conditions on the children's aggregates (<c>a.Contacts.Count &gt; 2</c>), or of rows already
+    /// filtered or ordered by them: its other conditions (<c>&amp;&amp;</c>) in SOQL, those in the client's filters.
+    /// False when it's neither.
+    /// </summary>
+    private bool TryFilterByChildAggregates(ShapedQueryExpression source, LambdaExpression predicate, out ShapedQueryExpression? result)
+    {
+        result = null;
+        var operation = ChildAggregatesOf(source);
+        var row = predicate.Parameters[0];
+        var conjuncts = Conjuncts(predicate.Body).ToList();
+        var client = conjuncts.Where(c => ChildAggregates(c, row).Any(IsCountingAggregate)).ToList();
+        if (client.Count == 0 && operation == null)
+        {
+            return false;
+        }
+
+        if (client.Count > 0 && ChildAggregatesProblem(source, predicate, client, "filter") is { } problem)
+        {
+            AddTranslationErrorDetails(problem);
+            return true;
+        }
+
+        var soql = (SoqlExpression)source.QueryExpression;
+        var current = operation == null ? source : source.UpdateQueryExpression(soql.WithClientOperation(null));
+        var server = conjuncts.Except(client).ToList();
+        if (server.Count > 0)
+        {
+            // Filters commute: in SOQL, before the client's.
+            if (TranslateWhere(current, Expression.Lambda(server.Aggregate(Expression.AndAlso), row)) is not { } filtered)
+            {
+                return true;
+            }
+
+            current = filtered;
+        }
+
+        var filters = operation?.RowFilters ?? [];
+        if (client.Count > 0)
+        {
+            // Read as a projection reads them (the children's subquery), as a condition of the value buffer.
+            var condition = ClientValues.Prepare(client.Aggregate(Expression.AndAlso), row);
+            if (TranslateSelect(current, Expression.Lambda(condition, row)) is not { } projected)
+            {
+                return true;
+            }
+
+            current = current.UpdateQueryExpression(projected.QueryExpression);
+            filters = [..filters, projected.ShaperExpression];
+        }
+
+        var updated = (operation ?? new SoqlClientOperation(SoqlClientOperationKind.ChildAggregates)) with { RowFilters = filters };
+        result = WithoutClientSortedFallbacks(current.UpdateQueryExpression(((SoqlExpression)current.QueryExpression).WithClientOperation(updated)));
+        return true;
+    }
+
+    /// <summary>
+    /// An ordering by the children's aggregates (<c>OrderByDescending(a =&gt; a.Contacts.Count)</c>), sorted on the client,
+    /// or another ordering of rows filtered or ordered by them. A <c>ThenBy</c> of a field after the aggregates' is sent as
+    /// SOQL's <c>ORDER BY</c>, which the stable sort by the aggregates keeps among their ties; an aggregate after a field's
+    /// ordering is refused (the client would sort the field otherwise than Salesforce). False when it's neither.
+    /// </summary>
+    private bool TryOrderByChildAggregates(
+        ShapedQueryExpression source, LambdaExpression keySelector, bool ascending, bool thenBy, out ShapedQueryExpression? result)
+    {
+        result = null;
+        var operation = ChildAggregatesOf(source);
+        var row = keySelector.Parameters[0];
+        var aggregate = ChildAggregates(keySelector.Body, row).Count > 0;
+        if (!aggregate && operation == null)
+        {
+            return false;
+        }
+
+        var soql = (SoqlExpression)source.QueryExpression;
+        if (!aggregate)
+        {
+            // A field: in SOQL (the first key there after the aggregates' orderings).
+            var stripped = source.UpdateQueryExpression(soql.WithClientOperation(null));
+            var first = thenBy && operation!.RowOrderings.Count > 0 && !operation.FieldOrderingsFollow && !soql.HasLimitOrOffset;
+            if (TranslateOrdering(stripped, keySelector, ascending, thenBy && !first) is not { QueryExpression: SoqlExpression ordered } translated)
+            {
+                return true;
+            }
+
+            var following = operation! with
+            {
+                RowOrderings = thenBy ? operation.RowOrderings : [],
+                FieldOrderingsFollow = thenBy && (operation.FieldOrderingsFollow || operation.RowOrderings.Count > 0)
+            };
+            result = WithoutClientSortedFallbacks(translated.UpdateQueryExpression(ordered.WithClientOperation(following)));
+            return true;
+        }
+
+        if (ChildAggregatesProblem(source, keySelector, [keySelector.Body], "order") is { } problem)
+        {
+            AddTranslationErrorDetails(problem);
+            return true;
+        }
+
+        if (thenBy && operation is not { RowOrderings.Count: > 0, FieldOrderingsFollow: false })
+        {
+            AddTranslationErrorDetails(
+                "SOQL can't order rows by an aggregate of their children, so the provider sorts them on the client by it, first, with the "
+                + "orderings written after it sent as SOQL's ORDER BY; a ThenBy by an aggregate after an ordering by a field would need the client "
+                + "to sort the field as Salesforce does: order by the aggregate first (OrderBy(a => a.Contacts.Count()).ThenBy(a => a.Name)), or "
+                + ChildAggregateInstead + ".");
+            return true;
+        }
+
+        var current = source.UpdateQueryExpression(soql.WithClientOperation(null));
+        if (TranslateSelect(current, Expression.Lambda(ClientValues.PrepareKey(keySelector.Body, row), row)) is not { QueryExpression: SoqlExpression projected } key)
+        {
+            return true;
+        }
+
+        // OrderBy replaces the ordering, unless it defines a page read before (Take(10).OrderBy(...)), sorted on the client.
+        if (!thenBy && !projected.HasLimitOrOffset)
+        {
+            projected = projected.WithOrderings([]);
+        }
+
+        var keyExpression = key.ShaperExpression.Type.IsValueType ? Expression.Convert(key.ShaperExpression, typeof(object)) : key.ShaperExpression;
+        var updated = (operation ?? new SoqlClientOperation(SoqlClientOperationKind.ChildAggregates)) with
+        {
+            RowOrderings = thenBy ? [..operation!.RowOrderings, (keyExpression, ascending)] : [(keyExpression, ascending)],
+            FieldOrderingsFollow = false
+        };
+        result = WithoutClientSortedFallbacks(current.UpdateQueryExpression(projected.WithClientOperation(updated)));
+        return true;
+    }
+    /// <summary>
+    /// The conditions and keys of the children's aggregates as the client evaluates them, as EF Core's relational
+    /// providers evaluate the aggregate's SQL: a <c>Min</c>, <c>Max</c> or <c>Average</c> of a non-nullable value
+    /// (<c>Max(o =&gt; o.Probability)</c>, which LINQ to Objects throws for without children) as its nullable form, null
+    /// for a row without children, so a comparison with it is a lifted one (false for <c>&lt;</c>, <c>&gt;</c>, <c>==</c>,
+    /// true for <c>!=</c>) and an ordering by it puts that row first ascending (and last descending); and date/times
+    /// compared or ordered in UTC (Salesforce returns UTC, a variable may be local: <c>DateTime.Now</c>), as
+    /// <see cref="SoqlClientFilter"/> compares them.
+    /// </summary>
+    internal static class ClientValues
+    {
+        private static readonly MethodInfo UtcMethod = typeof(ClientValues).GetMethod(nameof(Utc), [typeof(DateTime)])!;
+        private static readonly MethodInfo NullableUtcMethod = typeof(ClientValues).GetMethod(nameof(Utc), [typeof(DateTime?)])!;
+
+        public static DateTime Utc(DateTime value)
+            => value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+        public static DateTime? Utc(DateTime? value) => value is { } dateTime ? Utc(dateTime) : null;
+
+        /// <summary>Whether every Min/Max/Average of a non-nullable value is compared or ordered by as it is (see <see cref="Prepare"/>).</summary>
+        public static bool CanPrepare(Expression expression, ParameterExpression row)
+        {
+            var rewriter = new Rewriter(row);
+            rewriter.Visit(Lift(expression, row) ?? expression);
+            return !rewriter.Unprepared;
+        }
+
+        public static Expression Prepare(Expression condition, ParameterExpression row) => new Rewriter(row).Visit(condition)!;
+
+        public static Expression PrepareKey(Expression key, ParameterExpression row)
+        {
+            key = Lift(key, row) ?? new Rewriter(row).Visit(key)!;
+            return (System.Nullable.GetUnderlyingType(key.Type) ?? key.Type) != typeof(DateTime)
+                ? key
+                : Expression.Call(key.Type == typeof(DateTime) ? UtcMethod : NullableUtcMethod, key);
+        }
+
+        /// <summary>A non-nullable Min/Max/Average of the children (or a conversion of one) as its nullable form; null for anything else.</summary>
+        private static Expression? Lift(Expression expression, ParameterExpression row)
+        {
+            if (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Operand: var operand } convert
+                && Lift(operand, row) is { } liftedOperand)
+            {
+                return Expression.Convert(liftedOperand, NullableOf(convert.Type));
+            }
+
+            if (expression is not MethodCallExpression { Method.Name: nameof(Queryable.Min) or nameof(Queryable.Max) or nameof(Queryable.Average) } call
+                || !IsChildAggregate(call, row) || !call.Type.IsValueType || System.Nullable.GetUnderlyingType(call.Type) != null)
+            {
+                return null;
+            }
+
+            var type = call.Method.DeclaringType!;
+            var source = call.Arguments[0];
+            if (call.Arguments.Count == 2)
+            {
+                var selector = (LambdaExpression)(call.Arguments[1] is UnaryExpression { NodeType: ExpressionType.Quote } quote ? quote.Operand : call.Arguments[1]);
+                var nullableSelector = Expression.Lambda(Expression.Convert(selector.Body, NullableOf(selector.ReturnType)), selector.Parameters);
+                var element = selector.Parameters[0].Type;
+                var method = call.Method.Name == nameof(Queryable.Average)
+                    ? Overloads(type, call.Method.Name, 2).Select(m => m.IsGenericMethodDefinition ? m.MakeGenericMethod(element) : m)
+                        .Single(m => SelectorReturn(m.GetParameters()[1].ParameterType) == nullableSelector.ReturnType)
+                    : Overloads(type, call.Method.Name, 2).Single(m => m.GetGenericArguments().Length == 2).MakeGenericMethod(element, nullableSelector.ReturnType);
+                return Expression.Call(method, source, type == typeof(Queryable) ? Expression.Quote(nullableSelector) : nullableSelector);
+            }
+
+            // Of the values themselves (a.Opportunities.Select(o => o.Probability).Max()): of them as nullable.
+            var valueType = call.Method.GetParameters()[0].ParameterType.GetGenericArguments()[0];
+            var value = Expression.Parameter(valueType, "value");
+            var toNullable = Expression.Lambda(Expression.Convert(value, NullableOf(valueType)), value);
+            var select = Overloads(type, nameof(Queryable.Select), 2)
+                .First(m => SelectorReturn(m.GetParameters()[1].ParameterType) is { IsGenericParameter: true } && SelectorArity(m.GetParameters()[1].ParameterType) == 2)
+                .MakeGenericMethod(valueType, toNullable.ReturnType);
+            var nullableValues = Expression.Call(select, source, type == typeof(Queryable) ? Expression.Quote(toNullable) : toNullable);
+            var aggregate = call.Method.Name == nameof(Queryable.Average)
+                ? Overloads(type, call.Method.Name, 1).Single(m => !m.IsGenericMethodDefinition && m.GetParameters()[0].ParameterType.GetGenericArguments()[0] == toNullable.ReturnType)
+                : Overloads(type, call.Method.Name, 1).Single(m => m.IsGenericMethodDefinition).MakeGenericMethod(toNullable.ReturnType);
+            return Expression.Call(aggregate, nullableValues);
+        }
+
+        private static IEnumerable<MethodInfo> Overloads(Type type, string name, int parameters)
+            => type.GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == name && m.GetParameters().Length == parameters);
+
+        // Expression<Func<T, R>> or Func<T, R>: R, and the Func's arity.
+        private static Type SelectorReturn(Type parameter) => FuncOf(parameter).GetGenericArguments()[^1];
+
+        private static int SelectorArity(Type parameter) => FuncOf(parameter).GetGenericArguments().Length;
+
+        private static Type FuncOf(Type parameter)
+            => parameter.IsGenericType && parameter.GetGenericTypeDefinition() == typeof(Expression<>) ? parameter.GetGenericArguments()[0] : parameter;
+
+        private static Type NullableOf(Type type)
+            => type.IsValueType && System.Nullable.GetUnderlyingType(type) == null ? typeof(Nullable<>).MakeGenericType(type) : type;
+
+        private sealed class Rewriter(ParameterExpression row) : ExpressionVisitor
+        {
+            public bool Unprepared { get; private set; }
+
+            public override Expression? Visit(Expression? node)
+            {
+                if (node != null && IsChildAggregate(node, row))
+                {
+                    // Not inside a comparison: computed with, where it would throw for a row without children.
+                    if (Lift(node, row) != null)
+                    {
+                        Unprepared = true;
+                    }
+
+                    return node;
+                }
+
+                return base.Visit(node);
+            }
+
+            protected override Expression VisitBinary(BinaryExpression node)
+            {
+                if (node.NodeType is not (ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan
+                    or ExpressionType.LessThanOrEqual or ExpressionType.Equal or ExpressionType.NotEqual))
+                {
+                    return base.VisitBinary(node);
+                }
+
+                var (left, right) = (Lift(node.Left, row), Lift(node.Right, row));
+                var leftOperand = left ?? Visit(node.Left)!;
+                var rightOperand = right ?? Visit(node.Right)!;
+                if (left != null || right != null)
+                {
+                    leftOperand = ToNullable(leftOperand);
+                    rightOperand = ToNullable(rightOperand);
+                }
+
+                if ((System.Nullable.GetUnderlyingType(leftOperand.Type) ?? leftOperand.Type) == typeof(DateTime)
+                    && (System.Nullable.GetUnderlyingType(rightOperand.Type) ?? rightOperand.Type) == typeof(DateTime))
+                {
+                    leftOperand = Expression.Call(leftOperand.Type == typeof(DateTime) ? UtcMethod : NullableUtcMethod, leftOperand);
+                    rightOperand = Expression.Call(rightOperand.Type == typeof(DateTime) ? UtcMethod : NullableUtcMethod, rightOperand);
+                }
+
+                return leftOperand == node.Left && rightOperand == node.Right
+                    ? node
+                    : Expression.MakeBinary(node.NodeType, leftOperand, rightOperand);
+            }
+
+            private static Expression ToNullable(Expression expression)
+                => NullableOf(expression.Type) == expression.Type ? expression : Expression.Convert(expression, NullableOf(expression.Type));
+        }
+    }
+}

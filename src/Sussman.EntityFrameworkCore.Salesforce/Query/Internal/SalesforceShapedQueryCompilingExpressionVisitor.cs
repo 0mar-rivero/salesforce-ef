@@ -49,8 +49,27 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
 
         var (soql, shaper) = AddPolymorphicIncludes(
             (SoqlExpression)shapedQueryExpression.QueryExpression, shapedQueryExpression.ShaperExpression);
+        // Rows filtered or sorted on the client by their children's aggregates: the conditions and keys read the value buffer
+        // too, so the projection is pruned and merged for them with the shaper.
+        var childAggregates = soql.ClientOperation is { Kind: SoqlClientOperationKind.ChildAggregates } aggregatesOperation ? aggregatesOperation : null;
+        if (childAggregates != null)
+        {
+            shaper = Expression.Block([shaper, ..childAggregates.RowFilters, ..childAggregates.RowOrderings.Select(o => o.Key)]);
+        }
+
         (soql, shaper) = Prune(soql, shaper);
         (soql, shaper) = MergeChildSubqueries(soql, shaper, SalesforceOptionsExtension.ComparesTextOnClientOf(QueryCompilationContext.ContextOptions));
+        if (childAggregates != null)
+        {
+            var parts = ((BlockExpression)shaper).Expressions;
+            shaper = parts[0];
+            childAggregates = childAggregates with
+            {
+                RowFilters = parts.Skip(1).Take(childAggregates.RowFilters.Count).ToList(),
+                RowOrderings = parts.Skip(1 + childAggregates.RowFilters.Count).Zip(childAggregates.RowOrderings, (key, o) => (key, o.Ascending)).ToList()
+            };
+            soql = soql.WithClientOperation(childAggregates);
+        }
         // Conditions and orderings Salesforce rejects (IsSalesforceFilterable/IsSalesforceSortable(false)), however they got
         // into the final query: refused before anything is sent.
         var clientSort = OrderCoalescesOnClient(soql, shaper, SalesforceOptionsExtension.ComparesTextOnClientOf(QueryCompilationContext.ContextOptions));
@@ -86,6 +105,25 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         // Computed from the rows on the client (see SoqlExpression.ClientOperation).
         switch (soql.ClientOperation)
         {
+            case { Kind: SoqlClientOperationKind.ChildAggregates } filtered:
+                // The value buffers read, filtered and sorted, then shaped (so the rows filtered out aren't materialized nor tracked).
+                var buffers = Expression.New(
+                    typeof(SalesforceQueryingEnumerable<ValueBuffer>).GetConstructors()[0],
+                    queryContext,
+                    Expression.Constant(soql),
+                    Expression.Constant((Func<QueryContext, ValueBuffer, ValueBuffer>)(static (_, valueBuffer) => valueBuffer)),
+                    Expression.Constant(standAloneStateManager),
+                    Expression.Constant(threadSafetyChecks));
+                return Expression.New(
+                    typeof(SalesforceChildAggregateRowsEnumerable<>).MakeGenericType(shaperLambda.ReturnType).GetConstructors()[0],
+                    queryContext,
+                    buffers,
+                    Expression.Constant(shaperLambda.Compile()),
+                    Expression.Constant(filtered.RowFilters.Select(f => (Func<QueryContext, ValueBuffer, bool>)CompileShaper(soql, f).Compile()).ToArray()),
+                    Expression.Constant(filtered.RowOrderings.Select(o => (Func<QueryContext, ValueBuffer, object?>)CompileShaper(soql, o.Key).Compile()).ToArray()),
+                    Expression.Constant(filtered.RowOrderings.Select(o => o.Ascending).ToArray()),
+                    Expression.Constant(threadSafetyChecks));
+
             case { Kind: SoqlClientOperationKind.Groups } groupsOperation:
                 var keyAndElement = shaperLambda.ReturnType.GetGenericArguments();
                 var groups = Expression.New(
