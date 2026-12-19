@@ -59,6 +59,7 @@ public class SoqlTranslator(
     private static readonly MethodInfo StringContains = typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])!;
     private static readonly MethodInfo StringIsNullOrEmpty = typeof(string).GetMethod(nameof(string.IsNullOrEmpty), [typeof(string)])!;
     private static readonly MethodInfo ObjectEquals = typeof(object).GetMethod(nameof(Equals), [typeof(object), typeof(object)])!;
+    private static readonly MethodInfo StringStaticEquals = typeof(string).GetMethod(nameof(string.Equals), [typeof(string), typeof(string)])!;
     private static readonly MethodInfo DateLiteralMethod = typeof(SalesforceDbFunctionsExtensions).GetMethod(nameof(SalesforceDbFunctionsExtensions.DateLiteral))!;
     private static readonly MethodInfo CurrencyMethod = typeof(SalesforceDbFunctionsExtensions).GetMethod(nameof(SalesforceDbFunctionsExtensions.Currency))!;
 
@@ -1171,6 +1172,14 @@ public class SoqlTranslator(
             };
         }
 
+        // a.Email.ToLower() == "a@b.com", a.Email.ToLower() != email.ToLower(): the field compared with the value.
+        if (op is "=" or "!="
+            && (TryTranslateCaseConverted(leftExpression, rightExpression, text => TranslateComparison(text, rightExpression, op), op == "!=", out var converted)
+                || TryTranslateCaseConverted(rightExpression, leftExpression, text => TranslateComparison(text, leftExpression, op), op == "!=", out converted)))
+        {
+            return converted;
+        }
+
         var left = Resolve(leftExpression);
         var right = Resolve(rightExpression);
 
@@ -1253,9 +1262,15 @@ public class SoqlTranslator(
             return PolymorphicComparison(rightField.Field, new SoqlBinary(Mirror(op), rightField.Field, leftValue), leftValue);
         }
 
-        // SOQL can't compare two fields, nor compute; a.Name.ToLower() == x isn't needed.
-        ReportCaseConversion(leftExpression);
-        ReportCaseConversion(rightExpression);
+        // SOQL can't compare two fields (lowered or not: a.Name.ToLower() == a.Site.ToLower()), nor compute.
+        left ??= CaseConvertedField(leftExpression);
+        right ??= CaseConvertedField(rightExpression);
+        if (left == null || right == null)
+        {
+            ReportCaseConversion(leftExpression, op);
+            ReportCaseConversion(rightExpression, op);
+        }
+
         var reason = left is { } leftOperand && right is { } rightOperand
             ? $"SOQL compares a field with a value, not with another field ({leftOperand.Field.Expression} {op} {rightOperand.Field.Expression}): add a formula field "
               + "that compares them (a checkbox) and filter by it, or filter on the client."
@@ -1346,16 +1361,137 @@ public class SoqlTranslator(
         }
     }
 
-    /// <summary>a.Name.ToLower() in a filter: SOQL compares text case-insensitively already.</summary>
-    private void ReportCaseConversion(Expression expression)
+    /// <summary>
+    /// <c>ToLower()</c>, <c>ToUpper()</c>, <c>ToLowerInvariant()</c> or <c>ToUpperInvariant()</c> of text (nested ones too:
+    /// the outermost decides): the text converted, whether it's lowered, and the conversion's name.
+    /// </summary>
+    internal static (Expression Text, bool Lower, string Name)? CaseConversion(Expression expression)
     {
-        if (StripConvert(expression) is MethodCallExpression { Method.Name: nameof(string.ToUpper) or nameof(string.ToLower) or nameof(string.ToUpperInvariant) or nameof(string.ToLowerInvariant), Object: { } text } call
-            && call.Method.DeclaringType == typeof(string) && Resolve(text) is { IsOuter: false })
+        (Expression Text, bool Lower, string Name)? conversion = null;
+        expression = StripConvert(expression);
+        while (expression is MethodCallExpression
+               {
+                   Method.Name: nameof(string.ToUpper) or nameof(string.ToLower) or nameof(string.ToUpperInvariant) or nameof(string.ToLowerInvariant),
+                   Object: { } text
+               } call
+               && call.Method.DeclaringType == typeof(string))
         {
-            reportError?.Invoke(
-                $"SOQL compares text case-insensitively already, so {call.Method.Name}() isn't needed (or translatable): compare the field itself, "
-                + "e.g. a.Name == \"acme\" also matches \"Acme\", and StartsWith/Contains/EndsWith ignore case too.");
+            var lower = conversion?.Lower ?? call.Method.Name is nameof(string.ToLower) or nameof(string.ToLowerInvariant);
+            conversion = (StripConvert(text), lower, conversion?.Name ?? call.Method.Name);
+            expression = conversion.Value.Text;
         }
+
+        return conversion;
+    }
+
+    /// <summary>The field of this query a case conversion converts (<c>a.Name.ToLower()</c>), or null.</summary>
+    private SoqlFieldReference? CaseConvertedField(Expression expression)
+        => CaseConversion(expression) is ({ } text, _, _) && Resolve(text) is { IsOuter: false } reference ? reference : null;
+
+    /// <summary>
+    /// <c>a.Email.ToLower()</c> compared with a value (<c>==</c>, <c>!=</c>, <c>Equals</c>, <c>StartsWith</c>,
+    /// <c>EndsWith</c>, <c>Contains</c>): SOQL's <c>=</c> and <c>LIKE</c> ignore case (both sides uppercased with
+    /// Unicode's full case mapping, <see cref="SalesforceCaseMapping"/>), so it's the field compared with the value
+    /// (<paramref name="compare"/>), when the value is in lowercase (in uppercase for <c>ToUpper()</c>) as the conversion
+    /// leaves text. A value that isn't matches no record, as in LINQ: decided now for a constant, when the query runs for
+    /// a variable (<c>term.ToLower()</c> is one). Where .NET's case conversion, which maps case one character to one, and
+    /// Salesforce's comparison differ (<c>ß</c>, <c>ı</c>, <c>ſ</c>, the Kelvin sign, ...) it's Salesforce's comparison, as
+    /// for <c>StringComparison.OrdinalIgnoreCase</c> (docs/querying.md).
+    /// </summary>
+    /// <returns>
+    /// Whether <paramref name="converted"/> is a case conversion of a field of this query compared with a value; then
+    /// <paramref name="node"/> is the condition, or null when it can't be translated (reported).
+    /// </returns>
+    private bool TryTranslateCaseConverted(Expression converted, Expression value, Func<Expression, SoqlNode?> compare, bool negated, out SoqlNode? node)
+    {
+        node = null;
+        // a.Name.ToLower().Equals(o) with an object o: as the text it holds (EF Core boxes Equals' argument).
+        value = StripBoxing(value);
+        if (CaseConversion(converted) is not ({ } text, var lower, var name) || Resolve(text) is not { IsOuter: false } reference
+            || value.Type is var valueType && valueType != typeof(string) && valueType != typeof(object)
+            || !ParameterValueExpression.IsQueryIndependent(value) || CallsDbFunction(value))
+        {
+            return false;
+        }
+
+        if (IsId(reference.Field))
+        {
+            ReportIdConversion(reference.Field, name);
+            return true;
+        }
+
+        if (compare(text) is not { } comparison
+            || TranslateValueCondition(IsFolded(value, lower)) is not { } isFolded)
+        {
+            return true;
+        }
+
+        node = negated
+            ? Negate(isFolded) is { } notFolded ? Combine(false, notFolded, comparison) : null
+            : Combine(true, isFolded, comparison);
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the value is in the case a conversion leaves text in (a null too): text as <c>ToLowerInvariant()</c>
+    /// (<c>ToUpperInvariant()</c>) leaves it; of an object, also that it's text (<c>"x".Equals(5)</c> is false).
+    /// </summary>
+    internal static Expression IsFolded(Expression value, bool lower)
+    {
+        var method = lower ? SalesforceClientText.IsLowercaseMethod : SalesforceClientText.IsUppercaseMethod;
+        return value.Type == typeof(string)
+            ? Expression.Call(method, value)
+            : Expression.AndAlso(
+                Expression.OrElse(Expression.Equal(value, Expression.Constant(null)), Expression.TypeIs(value, typeof(string))),
+                Expression.Call(method, Expression.TypeAs(value, typeof(string))));
+    }
+
+    /// <summary>An Id or a lookup (a key, a foreign key, marked, or a field named as Salesforce's lookups are).</summary>
+    private static bool IsId(SoqlField field)
+        => Unwrap(field.ProviderClrType) == typeof(string)
+           && (field.Property is { } property ? property.IsSalesforceReference() : field.Name.EndsWith("Id", StringComparison.Ordinal));
+
+    private void ReportIdConversion(SoqlField field, string conversion)
+        => reportError?.Invoke(
+            $"Salesforce matches Ids with their case ('{field.Name}' is an Id: the Id in lowercase doesn't match it), so {conversion}() of it "
+            + "can't be translated: compare the Id itself. A text field named like a lookup (ending in Id) is marked as text with "
+            + "IsSalesforceReference(false).");
+
+    /// <summary>
+    /// The text a case conversion converts, under a comparison that ignores case (where it changes nothing), the
+    /// expression itself if it isn't one, or null for a conversion of an Id (reported).
+    /// </summary>
+    private Expression? WithoutCaseConversion(Expression expression)
+    {
+        if (CaseConversion(expression) is not ({ } text, _, var name))
+        {
+            return expression;
+        }
+
+        if (Resolve(text) is { IsOuter: false } reference && IsId(reference.Field))
+        {
+            ReportIdConversion(reference.Field, name);
+            return null;
+        }
+
+        return text;
+    }
+
+    /// <summary>A case conversion of a field (<c>a.Name.ToLower()</c>) in a filter that can't be translated.</summary>
+    private void ReportCaseConversion(Expression expression, string? op)
+    {
+        if (CaseConversion(expression) is not ({ } text, _, var name) || Resolve(text) is not { IsOuter: false })
+        {
+            return;
+        }
+
+        reportError?.Invoke(op is "<" or "<=" or ">" or ">="
+            ? $"SOQL compares text ranges in the order Salesforce sorts text, which ignores the case of ASCII letters already (not of others: "
+              + $"'É' < 'é'), so {name}() of a field can't be translated in a range: compare the field itself (string.Compare(a.Name, \"m\") < 0), "
+              + "or compare on the client."
+            : $"{name}() of a field translates only compared with a value (a constant or a variable), as SOQL's = or LIKE, which ignore case: "
+              + "a.Email.ToLower() == email.ToLower(), a.Name.ToLower().Contains(term.ToLower()); or compare the field itself, as "
+              + "a.Name == \"acme\" also matches \"Acme\".");
     }
 
     private SoqlNode? TranslateCorrelation(
@@ -1532,9 +1668,16 @@ public class SoqlTranslator(
                 return null;
             }
 
+            // a.Name.ToLower().StartsWith("X", StringComparison.OrdinalIgnoreCase): the case conversion changes nothing.
+            if (WithoutCaseConversion(call.Object) is not { } instance || WithoutCaseConversion(argument) is not { } unconverted)
+            {
+                return null;
+            }
+
+            argument = unconverted;
             return method.Name == nameof(string.Equals)
-                ? TranslateEquals(call.Object, argument)
-                : TranslateMethodCall(Expression.Call(call.Object,
+                ? TranslateEquals(instance, argument)
+                : TranslateMethodCall(Expression.Call(instance,
                     method.Name == nameof(string.StartsWith) ? StringStartsWith : method.Name == nameof(string.EndsWith) ? StringEndsWith : StringContains,
                     argument));
         }
@@ -1549,18 +1692,29 @@ public class SoqlTranslator(
                 return null;
             }
 
-            return TranslateEquals(first, second);
+            return WithoutCaseConversion(first) is { } firstText && WithoutCaseConversion(second) is { } secondText
+                ? TranslateEquals(firstText, secondText)
+                : null;
         }
 
         // a.Name.StartsWith("x") / EndsWith / Contains
         if (method == StringStartsWith || method == StringEndsWith || method == StringContains)
         {
             var field = call.Object == null ? null : TranslateField(call.Object);
+
+            // a.Email.ToLower().Contains(term.ToLower()): the field's LIKE, when the value is lowercase too.
+            if (field == null && call.Object != null
+                && TryTranslateCaseConverted(call.Object, call.Arguments[0], text => TranslateMethodCall(Expression.Call(text, method, call.Arguments[0])),
+                    negated: false, out var converted))
+            {
+                return converted;
+            }
+
             if (field == null || TranslateValue(call.Arguments[0], null) is not SoqlValue pattern)
             {
                 if (call.Object != null)
                 {
-                    ReportCaseConversion(call.Object);
+                    ReportCaseConversion(call.Object, null);
                     if (field == null && Untranslatable(call.Object) is { } reason)
                     {
                         reportError?.Invoke(reason);
@@ -1585,8 +1739,8 @@ public class SoqlTranslator(
                 new SoqlBinary("=", nullOrEmptyField, new SoqlValue(Expression.Constant(""), null))), nullMatches: true);
         }
 
-        // object.Equals(a, b) (generated by EF Core for relationship correlations) and a.Equals(b)
-        if (method == ObjectEquals)
+        // object.Equals(a, b) (generated by EF Core for relationship correlations), string.Equals(a, b) and a.Equals(b)
+        if (method == ObjectEquals || method == StringStaticEquals)
         {
             return TranslateEquals(call.Arguments[0], call.Arguments[1]);
         }

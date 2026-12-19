@@ -100,10 +100,17 @@ public static class DifferentialCatalogue
         yield return new("Contacts: Department in [null, \"Ops\"]", s => s.Contacts.Where(c => new[] { null, "Ops" }.Contains(c.Department)).Select(c => c.LastName));
         yield return new("Contacts: FirstName.ToUpper() in a projection", s => s.Contacts.OrderBy(c => c.LastName).Select(c => new { c.LastName, Upper = c.FirstName!.ToUpper() })) { Ordered = true };
         yield return new("Contacts: (int?)FirstName.Length in a projection", s => s.Contacts.Select(c => new { c.LastName, Length = (int?)c.FirstName!.Length }));
-        yield return new("Contacts: Where FirstName.ToUpper() == \"ANA\"", s => s.Contacts.Where(c => c.FirstName!.ToUpper() == "ANA").Select(c => c.LastName))
-        {
-            Refused = "SOQL has no UPPER: a method without a SOQL equivalent fails translation (docs/querying.md)."
-        };
+        // A case conversion of a field compared with a value: the field compared (SOQL ignores case), no match for a value
+        // the conversion doesn't leave as it is.
+        var term = "AN";
+        yield return new("Contacts: Where FirstName.ToUpper() == \"ANA\"", s => s.Contacts.Where(c => c.FirstName!.ToUpper() == "ANA").Select(c => c.LastName));
+        yield return new("Contacts: FirstName.ToLower() == \"Ana\" (never)", s => s.Contacts.Where(c => c.FirstName!.ToLower() == "Ana").Select(c => c.LastName));
+        yield return new("Contacts: FirstName.ToLower().Contains(term.ToLower()) (accents)", s => s.Contacts.Where(c => c.FirstName!.ToLower().Contains(term.ToLower())).Select(c => c.LastName));
+        yield return new("Contacts: FirstName.ToLower().StartsWith(term) (never)", s => s.Contacts.Where(c => c.FirstName!.ToLower().StartsWith(term)).Select(c => c.LastName));
+        yield return new("Contacts: Title.ToUpperInvariant() != \"ZED\"", s => s.Contacts.Where(c => c.Title!.ToUpperInvariant() != "ZED").Select(c => c.LastName));
+        yield return new("Contacts: FirstName.ToLower().Equals(\"Ana\") (never)", s => s.Contacts.Where(c => c.FirstName!.ToLower().Equals("Ana")).Select(c => c.LastName));
+        yield return new("Contacts: string.Equals(FirstName.ToUpper(), \"ANA\")", s => s.Contacts.Where(c => string.Equals(c.FirstName!.ToUpper(), "ANA")).Select(c => c.LastName));
+        yield return new("Contacts: !Department.ToLower().EndsWith(\"s\")", s => s.Contacts.Where(c => !c.Department!.ToLower().EndsWith("s")).Select(c => c.LastName));
 
         // A long text area: read, but neither filtered on nor sorted by in Salesforce ("can not be filtered/sorted in a query
         // call"), so refused up front when marked (IsSalesforceFilterable/IsSalesforceSortable(false)).
