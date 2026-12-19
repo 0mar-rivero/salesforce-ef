@@ -187,8 +187,17 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 // (checked in an org), with values not listed after them (descending, before them: Salesforce sorts values
                 // its picklist doesn't have so, checked in an org). Other strings, and an enum mapped to a text field
                 // (IsSalesforcePicklist(false)), sort as text.
-                var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : -1 : b == null ? 1 : CompareOrderValues(a, b));
+                // NULLS LAST ascending (NULLS FIRST descending) when the nulls sort as the highest value (SoqlOrdering.NullsHigh).
+                // A ?? of a variable (SoqlOrdering.Fallback) is sent as decided with its value (the generator refused it if it's neither).
+                var nullsHigh = ordering.NullsHigh
+                                || (ordering.Fallback is { } fallback && ParameterValueExpression.Evaluate(fallback, parameters) is { } value
+                                    && SoqlClientSort.IsBeyondValues(ordering.Field, value) == true);
                 var field = ordering.Field is { Function: null, IsAggregate: false } ? ordering.Field : null;
+                // Ids and lookups case-sensitively, code unit by code unit, as Salesforce orders them (seen in an org:
+                // ...cZAAR before ...cfAAB), not as text.
+                var ordinal = field?.Property?.IsSalesforceReference() == true;
+                var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : nullsHigh ? 1 : -1 : b == null ? nullsHigh ? -1 : 1
+                    : ordinal && a is string left && b is string right ? string.CompareOrdinal(left, right) : CompareOrderValues(a, b));
                 var picklist = field == null ? null : OrderedEnumType(field.Property);
                 var listed = field?.Property?.GetSalesforcePicklistValues() is { } values ? new SalesforcePicklistOrder(values) : null;
                 object? Key((Record? Row, List<Record>? Group) r)

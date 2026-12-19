@@ -53,9 +53,10 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         (soql, shaper) = MergeChildSubqueries(soql, shaper, SalesforceOptionsExtension.ComparesTextOnClientOf(QueryCompilationContext.ContextOptions));
         // Conditions and orderings Salesforce rejects (IsSalesforceFilterable/IsSalesforceSortable(false)), however they got
         // into the final query: refused before anything is sent.
-        SoqlFieldCapabilities.Check(soql);
-        var sumOrdering = OrderSumsOnClient(soql, shaper);
-        if (sumOrdering is var (sortedSoql, sortedShaper, _))
+        var clientSort = OrderCoalescesOnClient(soql, shaper, SalesforceOptionsExtension.ComparesTextOnClientOf(QueryCompilationContext.ContextOptions));
+        SoqlFieldCapabilities.Check(clientSort?.Soql ?? soql);
+        clientSort ??= OrderSumsOnClient(soql, shaper);
+        if (clientSort is var (sortedSoql, sortedShaper, _))
         {
             (soql, shaper) = (sortedSoql, sortedShaper);
         }
@@ -75,11 +76,11 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             Expression.Constant(standAloneStateManager),
             Expression.Constant(threadSafetyChecks));
 
-        if (sumOrdering is var (_, _, ascending))
+        if (clientSort is var (_, _, sort))
         {
             return Expression.New(
                 typeof(SalesforceClientSortedEnumerable<>).MakeGenericType(shaperLambda.ReturnType.GetGenericArguments()[0]).GetConstructors()[0],
-                rows, Expression.Constant(ascending));
+                rows, Expression.Constant(sort));
         }
 
         // Computed from the rows on the client (see SoqlExpression.ClientOperation).
@@ -201,7 +202,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
     /// A page of groups (<c>Skip</c>/<c>Take</c>/<c>First</c>) is taken by Salesforce, so its ordering is sent as written.
     /// Returns the query without those orderings and a shaper of <see cref="SalesforceSortedRow{T}"/>, or null.
     /// </summary>
-    private static (SoqlExpression Soql, Expression Shaper, bool[] Ascending)? OrderSumsOnClient(SoqlExpression soql, Expression shaper)
+    private static (SoqlExpression Soql, Expression Shaper, SoqlClientSort Sort)? OrderSumsOnClient(SoqlExpression soql, Expression shaper)
     {
         if (soql is not { ClientOperation: null, IsRaw: false, IsCount: false, IsSearch: false, Limit: null, Offset: null, ClientRowLimit: null, GroupByModifier: null }
             || soql.GroupBy.Count == 0)
@@ -243,7 +244,71 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             typeof(SalesforceSortedRow<>).MakeGenericType(shaper.Type).GetConstructors()[0],
             Expression.NewArrayInit(typeof(object), keys),
             shaper);
-        return (sorted, row, sums.Select(o => o.IsAscending).ToArray());
+        return (sorted, row, SoqlClientSort.OfSums(sums.Select(o => o.IsAscending)));
+    }
+
+    /// <summary>
+    /// Rows ordered by a <c>field ?? fallback</c> whose fallback may sort anywhere among the field's values
+    /// (<see cref="SoqlOrdering.Fallback"/>, <c>OrderBy(a =&gt; a.AnnualRevenue ?? 0)</c>), not paged (Skip, Take, First,
+    /// Last and ElementAt are refused after it): sorted on the client (see <see cref="SoqlClientSort"/>), by the values of
+    /// the orderings through the last such one, read from the rows (selected when the query doesn't select them), over the
+    /// rows read in the other orderings (sent as SOQL's <c>ORDER BY</c>). Returns the query without the client orderings
+    /// and a shaper of <see cref="SalesforceSortedRow{T}"/>, or null. A query that can't be sorted so (counted, grouped)
+    /// keeps them, and the SOQL generator refuses it.
+    /// </summary>
+    private static (SoqlExpression Soql, Expression Shaper, SoqlClientSort Sort)? OrderCoalescesOnClient(SoqlExpression soql, Expression shaper, bool compareText)
+    {
+        if (soql.Orderings.All(o => o.Fallback == null)
+            || !SoqlClientSort.SortsOnClient(soql)
+            || SoqlClientSort.Blocker(soql.Orderings, compareText) != null)
+        {
+            return null;
+        }
+
+        var last = soql.Orderings.ToList().FindLastIndex(o => o.Fallback != null);
+        var projection = soql.Projection.ToList();
+        var keys = new List<Expression>();
+        foreach (var ordering in soql.Orderings.Take(last + 1))
+        {
+            var index = SoqlClientFilter.IndexOf(projection, ordering.Field);
+            if (index < 0)
+            {
+                // Not selected (OrderBy(a => a.AnnualRevenue ?? 0).Select(a => a.Name)): selected to be read.
+                index = projection.Count;
+                projection.Add(ordering.Field);
+            }
+
+            var type = ordering.Field.ProviderClrType;
+            var nullable = type.IsValueType && Nullable.GetUnderlyingType(type) == null ? typeof(Nullable<>).MakeGenericType(type) : type;
+            Expression read = Expression.Call(
+                SalesforceShaperMethods.ReadValueMethod.MakeGenericMethod(nullable),
+                SalesforceQueryableMethodTranslatingExpressionVisitor.Binding(soql, 0),
+                Expression.Constant(index));
+            if (ordering.Fallback is { } fallback)
+            {
+                // field ?? fallback in the ??'s own type, the fallback's (the field read converted to it, as a cast of the field,
+                // (decimal?)a.NumberOfEmployees ?? 2.5m, reads it: the translator strips the cast), the fallback read when the
+                // query runs (a query parameter's value). A nullable fallback (a variable that's null) leaves the key nullable.
+                var keyType = fallback.Type.IsValueType && Nullable.GetUnderlyingType(fallback.Type) == null
+                    ? typeof(Nullable<>).MakeGenericType(fallback.Type)
+                    : fallback.Type;
+                if (read.Type != keyType)
+                {
+                    read = Expression.Convert(read, keyType);
+                }
+
+                read = Expression.Coalesce(read, fallback);
+            }
+
+            keys.Add(Expression.Convert(read, typeof(object)));
+        }
+
+        var sorted = soql.WithProjection(projection, soql.Blocks).WithOrderings(soql.Orderings.Where(o => o.Fallback == null).ToList());
+        var row = Expression.New(
+            typeof(SalesforceSortedRow<>).MakeGenericType(shaper.Type).GetConstructors()[0],
+            Expression.NewArrayInit(typeof(object), keys),
+            shaper);
+        return (sorted, row, SoqlClientSort.Create(soql.Orderings, compareText));
     }
 
     /// <summary>
@@ -507,7 +572,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 }
 
                 clientOrderings[i] = new SoqlClientOrdering(
-                    subquery.Orderings.Select(o => (o, o.IsAscending || !SoqlTranslator.MayBeNull(o.Field, subquery))).ToList(), compareText);
+                    subquery.Orderings.Select(o => (o, o.NullsHigh ? !o.IsAscending : o.IsAscending || !SoqlTranslator.MayBeNull(o.Field, subquery))).ToList(), compareText);
             }
         }
 

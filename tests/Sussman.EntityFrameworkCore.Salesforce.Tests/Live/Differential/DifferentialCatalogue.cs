@@ -182,6 +182,39 @@ public static class DifferentialCatalogue
             Ordered = true
         };
 
+        // Orderings by a ?? (docs/querying.md): SOQL's ordering of the field when the fallback is below or above every value
+        // (a variable's decided when the query runs), otherwise sorted on the client when nothing pages the rows after it.
+        yield return new("Accounts: OrderBy AnnualRevenue ?? 0, Name (client)", s => s.Accounts.OrderBy(a => a.AnnualRevenue ?? 0).ThenBy(a => a.Name).Select(a => new { a.Name, a.AnnualRevenue }))
+        {
+            Ordered = true
+        };
+        yield return new("Accounts: OrderByDescending NumberOfEmployees.GetValueOrDefault(), Name (client)",
+            s => s.Accounts.OrderByDescending(a => a.NumberOfEmployees.GetValueOrDefault()).ThenBy(a => a.Name).Select(a => a.Name)) { Ordered = true };
+        yield return new("Opportunities: OrderBy IsClosed, Amount ?? 50, Name (client, within ties)",
+            s => s.Opportunities.OrderBy(o => o.IsClosed).ThenBy(o => o.Amount ?? 50).ThenBy(o => o.Name).Select(o => o.Name)) { Ordered = true };
+        yield return new("Opportunities: OrderBy Amount ?? decimal.MaxValue, Name (NULLS LAST)",
+            s => s.Opportunities.OrderBy(o => o.Amount ?? decimal.MaxValue).ThenBy(o => o.Name).Select(o => o.Name)) { Ordered = true };
+        yield return new("Opportunities: OrderByDescending Amount ?? decimal.MinValue, Name Take 3",
+            s => s.Opportunities.OrderByDescending(o => o.Amount ?? decimal.MinValue).ThenBy(o => o.Name).Take(3).Select(o => o.Name)) { Ordered = true };
+        yield return new("Contacts: OrderBy Birthdate ?? 1990, LastName (client)",
+            s => s.Contacts.OrderBy(c => c.Birthdate ?? born1990).ThenBy(c => c.LastName).Select(c => c.LastName)) { Ordered = true };
+        yield return new("Contacts: OrderBy Birthdate ?? DateOnly.MaxValue, LastName Take 4 (NULLS LAST)",
+            s => s.Contacts.OrderBy(c => c.Birthdate ?? DateOnly.MaxValue).ThenBy(c => c.LastName).Take(4).Select(c => c.LastName)) { Ordered = true };
+        yield return new("Accounts: OrderByDescending Site ?? \"\", Name", s => s.Accounts.OrderByDescending(a => a.Site ?? "").ThenBy(a => a.Name).Select(a => a.Name)) { Ordered = true };
+        yield return new("Accounts: OrderBy Site ?? \"m\", Name (client text)", s => s.Accounts.OrderBy(a => a.Site ?? "m").ThenBy(a => a.Name).Select(a => a.Name))
+        {
+            Ordered = true, CompareTextOnClient = true
+        };
+        yield return new("Accounts: children OrderBy Birthdate ?? DateOnly.MinValue",
+            s => s.Accounts.OrderBy(a => a.Name).Select(a => new { a.Name, Contacts = a.Contacts.OrderBy(c => c.Birthdate ?? DateOnly.MinValue).ThenBy(c => c.LastName).Select(c => c.LastName).ToList() }))
+        {
+            Ordered = true
+        };
+        yield return new("Accounts: OrderBy AnnualRevenue ?? 0 Take 3", s => s.Accounts.OrderBy(a => a.AnnualRevenue ?? 0).ThenBy(a => a.Name).Take(3).Select(a => a.Name))
+        {
+            Refused = "A ?? whose fallback may sort among the values is sorted on the client, so Skip, Take, First, Last and ElementAt can't follow it (docs/querying.md)."
+        };
+
         // Paging and single rows.
         yield return new("Contacts: OrderBy LastName Skip 2 Take 3", s => s.Contacts.OrderBy(c => c.LastName).Skip(2).Take(3).Select(c => c.LastName)) { Ordered = true };
         yield return new("Contacts: OrderByDescending Birthdate Take 4", s => s.Contacts.OrderByDescending(c => c.Birthdate).ThenBy(c => c.LastName).Take(4).Select(c => c.LastName)) { Ordered = true };

@@ -212,8 +212,9 @@ public class SalesforceNullableValueTests
     {
         using var context = CreateContext();
 
-        // ORDER BY and GROUP BY can't replace a null with a value.
-        Assert.Throws<InvalidOperationException>(() => context.Opportunities.OrderBy(o => o.Amount.GetValueOrDefault()).ToQueryString());
+        // ORDER BY and GROUP BY can't replace a null with a value (an ordering is sorted on the client, when nothing pages it:
+        // SalesforceCoalesceOrderingTests).
+        Assert.Contains("can't follow", Assert.Throws<InvalidOperationException>(() => context.Opportunities.OrderBy(o => o.Amount.GetValueOrDefault()).Take(2).ToQueryString()).Message);
         Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.Amount.GetValueOrDefault()).Select(g => g.Key).ToQueryString());
 
         // A member of a coalesce (c.Birthdate.GetValueOrDefault().Year), a fallback of another field, a date literal.

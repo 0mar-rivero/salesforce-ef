@@ -50,7 +50,7 @@ public sealed class SoqlClientOrdering
     /// values with a converter, parents' fields or functions.
     /// </summary>
     public static SoqlOrdering? Blocker(IEnumerable<SoqlOrdering> orderings, bool compareText)
-        => orderings.FirstOrDefault(o => ValueComparer(o.Field, compareText) == null);
+        => orderings.FirstOrDefault(o => o.Fallback != null || ValueComparer(o.Field, compareText) == null);
 
     /// <summary>The ordering reading its fields at their positions in the merged subquery's <paramref name="projection"/>.</summary>
     public SoqlClientOrdering Bind(IReadOnlyList<SoqlField> projection)
@@ -88,7 +88,7 @@ public sealed class SoqlClientOrdering
     }
 
     // How the values of a field (not null) are ordered as Salesforce orders them, or null.
-    private static IComparer<object>? ValueComparer(SoqlField field, bool compareText)
+    internal static IComparer<object>? ValueComparer(SoqlField field, bool compareText)
     {
         if (field is not { IsPlainField: true, Arguments: null, PolymorphicType: null, RecordTypes: null, Property: { } property }
             || field.Name.Contains('.')
@@ -132,7 +132,7 @@ public sealed class SoqlClientOrdering
         return null;
     }
 
-    private static DateTime Utc(object value)
+    internal static DateTime Utc(object value)
         => value switch
         {
             DateTimeOffset offset => offset.UtcDateTime,

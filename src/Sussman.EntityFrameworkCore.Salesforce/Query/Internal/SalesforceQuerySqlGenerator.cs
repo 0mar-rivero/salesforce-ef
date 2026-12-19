@@ -113,7 +113,26 @@ public class SalesforceQuerySqlGenerator
     /// puts it where 0 is unless a sum is negative.
     /// </summary>
     private static string OrderingText(SoqlOrdering ordering, SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
-        => $"{FieldText(ordering.Field, parameterValues)} {(ordering.IsAscending ? "ASC" : SoqlTranslator.MayBeNull(ordering.Field, soql) ? "DESC NULLS LAST" : "DESC")}";
+        => ordering switch
+        {
+            // A ?? whose fallback is a variable, in a query whose rows aren't sorted on the client (paged, nested, grouped): its
+            // ordering decided with this execution's value, SOQL's when it's below or above every value the field can hold.
+            // Without the values (a log without sensitive data, ToQueryString): the ?? as written, its variable as :name.
+            { Fallback: { } fallback } when parameterValues == null
+                => $"{FieldText(ordering.Field, null)} ?? {(fallback is Microsoft.EntityFrameworkCore.Query.QueryParameterExpression p ? ":" + p.Name : SoqlClientSort.Describe(fallback))} {(ordering.IsAscending ? "ASC" : "DESC")}",
+            { Fallback: { } fallback } => ParameterValueExpression.Evaluate(fallback, parameterValues) is var value
+                                          && (value == null ? false : SoqlClientSort.IsBeyondValues(ordering.Field, value)) is { } above
+                ? OrderingText(new SoqlOrdering(ordering.Field, ordering.IsAscending) { NullsHigh = above }, soql, parameterValues)
+                : throw new InvalidOperationException(
+                    $"SOQL can't order by '{ordering.Field.Name} ?? {SoqlClientSort.Describe(fallback)}' with its value ({SoqlClientSort.DescribeValue(value)}): "
+                    + "it orders by fields, with their nulls first or last, and the value may sort anywhere among the field's values. The rows are sorted on "
+                    + "the client only when nothing pages them after the ordering (Skip, Take, First, Last, ElementAt), it's not of a child relationship "
+                    + "or a grouped query, and the client can compare the values (text with CompareTextOnClient()). Order by the field itself (nulls sort "
+                    + "first ascending, last descending), use a value below or above every value (\"\", DateTime.MinValue, decimal.MaxValue), or sort on "
+                    + "the client after AsEnumerable()."),
+            { NullsHigh: true } => $"{FieldText(ordering.Field, parameterValues)} {(ordering.IsAscending ? "ASC NULLS LAST" : "DESC NULLS FIRST")}",
+            _ => $"{FieldText(ordering.Field, parameterValues)} {(ordering.IsAscending ? "ASC" : SoqlTranslator.MayBeNull(ordering.Field, soql) ? "DESC NULLS LAST" : "DESC")}"
+        };
 
     /// <summary>
     /// A SOSL search: <c>FIND {terms} IN ALL FIELDS RETURNING Object(fields WHERE ... ORDER BY ... LIMIT n OFFSET m)</c>.
