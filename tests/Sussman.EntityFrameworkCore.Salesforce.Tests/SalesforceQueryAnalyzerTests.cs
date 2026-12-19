@@ -210,6 +210,7 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Count(a => a.Name!.Length > 3);", "SFEF102", "string length")]
     [InlineData("context.Accounts.Where(a => a.Name!.Trim() == \"x\").ToList();", "SFEF102", "string.Trim()")]
     [InlineData("context.Accounts.Where(a => a.Id.ToLower() == \"acme\").ToList();", "SFEF102", "Salesforce matches Ids with their case")]
+    [InlineData("context.Accounts.Where(a => a.OwnerId!.ToLower() == \"x\").ToList();", "SFEF102", "a property named ...Id for an Id or lookup, as the provider does unless the model marks it as text with IsSalesforceReference(false)")]
     [InlineData("context.Accounts.Where(a => a.OwnerId!.ToUpperInvariant().StartsWith(\"005\")).ToList();", "SFEF102", "ToUpperInvariant() of an Id")]
     [InlineData("context.Accounts.Where(a => Math.Abs(a.NumberOfEmployees) > 3).ToList();", "SFEF102", "math functions")]
     [InlineData("await context.Accounts.AnyAsync(a => (a.Site == null ? a.Name!.Trim() : a.Site) == \"x\");", "SFEF102", "string.Trim()")]
@@ -282,6 +283,10 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Count(a => a.Site != null);")]
     // A case conversion of a field compared with a value: SOQL's = and LIKE, which ignore case.
     [InlineData("context.Accounts.Where(a => a.Name!.ToLower() == \"acme\").ToList();")]
+    // Compared with 0 for equality: = and !=, not a range.
+    [InlineData("context.Accounts.Where(a => a.Name!.ToLower().CompareTo(\"acme\") == 0).ToList();")]
+    [InlineData("context.Accounts.Where(a => string.Compare(a.Name!.ToUpper(), \"ACME\") != 0).ToList();")]
+    [InlineData("context.Accounts.Where(a => 0 == (a.Name!.ToLower().CompareTo(\"acme\"))).ToList();")]
     [InlineData("context.Accounts.Where(a => a.Name!.ToLower().Contains(ids[0].ToLower()) || \"X\" == a.Site!.ToUpperInvariant()).ToList();")]
     [InlineData("context.Accounts.Where(a => a.Name!.ToUpper().StartsWith(\"A\") && string.Equals(a.Site!.ToLower(), \"x\", StringComparison.OrdinalIgnoreCase)).ToList();")]
     [InlineData("context.Accounts.Take(5).ToList().Count();")]

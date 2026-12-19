@@ -233,6 +233,13 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
                 case nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
                     when instance != null && arguments.Count >= 1 && arguments[0].Type == typeof(string) && IgnoringCase(1):
                     return Expression.Call(Text(method.Name), instance, arguments[0]);
+                // c.FirstName.ToLower().Equals("ana"), string.Equals(c.FirstName.ToLower(), "ana"): as LINQ to objects.
+                case nameof(string.Equals) when instance != null && arguments.Count == 1 && arguments[0].Type == typeof(string)
+                                                && (IsCaseConversion(node.Object!) || IsCaseConversion(node.Arguments[0])):
+                    return Expression.Call(typeof(string).GetMethod(nameof(string.Equals), [typeof(string), typeof(string)])!, instance, arguments[0]);
+                case nameof(string.Equals) when instance == null && arguments.Count == 2 && arguments[0].Type == typeof(string) && arguments[1].Type == typeof(string)
+                                                && (IsCaseConversion(node.Arguments[0]) || IsCaseConversion(node.Arguments[1])):
+                    return Expression.Call(typeof(string).GetMethod(nameof(string.Equals), [typeof(string), typeof(string)])!, arguments[0], arguments[1]);
                 case nameof(string.Equals) when instance != null && arguments.Count >= 1 && arguments[0].Type == typeof(string) && IgnoringCase(1):
                     return Expression.Call(Text(nameof(SalesforceText.Equal)), instance, arguments[0]);
                 case nameof(string.Equals) when instance == null && arguments.Count >= 2 && IgnoringCase(2):

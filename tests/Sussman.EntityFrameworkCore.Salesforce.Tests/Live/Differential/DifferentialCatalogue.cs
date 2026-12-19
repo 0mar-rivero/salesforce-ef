@@ -108,6 +108,8 @@ public static class DifferentialCatalogue
         yield return new("Contacts: FirstName.ToLower().Contains(term.ToLower()) (accents)", s => s.Contacts.Where(c => c.FirstName!.ToLower().Contains(term.ToLower())).Select(c => c.LastName));
         yield return new("Contacts: FirstName.ToLower().StartsWith(term) (never)", s => s.Contacts.Where(c => c.FirstName!.ToLower().StartsWith(term)).Select(c => c.LastName));
         yield return new("Contacts: Title.ToUpperInvariant() != \"ZED\"", s => s.Contacts.Where(c => c.Title!.ToUpperInvariant() != "ZED").Select(c => c.LastName));
+        yield return new("Contacts: FirstName.ToLower().Equals(\"Ana\") (never)", s => s.Contacts.Where(c => c.FirstName!.ToLower().Equals("Ana")).Select(c => c.LastName));
+        yield return new("Contacts: string.Equals(FirstName.ToUpper(), \"ANA\")", s => s.Contacts.Where(c => string.Equals(c.FirstName!.ToUpper(), "ANA")).Select(c => c.LastName));
         yield return new("Contacts: !Department.ToLower().EndsWith(\"s\")", s => s.Contacts.Where(c => !c.Department!.ToLower().EndsWith("s")).Select(c => c.LastName));
 
         // A long text area: read, but neither filtered on nor sorted by in Salesforce ("can not be filtered/sorted in a query

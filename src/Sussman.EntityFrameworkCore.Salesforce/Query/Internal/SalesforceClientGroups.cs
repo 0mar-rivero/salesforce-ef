@@ -465,15 +465,15 @@ public static class SalesforceClientGroups
                 var (left, right) = (Visit(first), Visit(second));
                 return op switch
                 {
-                    ExpressionType.Equal => IgnoringCase(left, right),
-                    ExpressionType.NotEqual => Expression.Not(IgnoringCase(left, right)),
+                    ExpressionType.Equal => Folded(first, second, IgnoringCase(left, right)),
+                    ExpressionType.NotEqual => Expression.Not(Folded(first, second, IgnoringCase(left, right))),
                     _ => Expression.MakeBinary(op, Expression.Call(SalesforceClientText.CollationCompareMethod, left, right), Expression.Constant(0))
                 };
             }
 
             if (node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual && node.Left.Type == typeof(string) && node.Right.Type == typeof(string))
             {
-                var equal = IgnoringCase(Visit(node.Left), Visit(node.Right));
+                var equal = Folded(node.Left, node.Right, IgnoringCase(Visit(node.Left), Visit(node.Right)));
                 return node.NodeType == ExpressionType.Equal ? equal : Expression.Not(equal);
             }
 
@@ -488,12 +488,12 @@ public static class SalesforceClientGroups
             {
                 if (node is { Object: { } instance, Arguments: [{ Type: var argumentType } argument, ..] } && argumentType == typeof(string))
                 {
-                    return IgnoringCase(Visit(instance), Visit(argument));
+                    return WithoutComparison(node) ? Folded(instance, argument, IgnoringCase(Visit(instance), Visit(argument))) : IgnoringCase(Visit(instance), Visit(argument));
                 }
 
                 if (node is { Object: null, Arguments: [var first, var second, ..] } && first.Type == typeof(string) && second.Type == typeof(string))
                 {
-                    return IgnoringCase(Visit(first), Visit(second));
+                    return WithoutComparison(node) ? Folded(first, second, IgnoringCase(Visit(first), Visit(second))) : IgnoringCase(Visit(first), Visit(second));
                 }
             }
 
@@ -510,7 +510,21 @@ public static class SalesforceClientGroups
                     nameof(string.EndsWith) => Expressions.SoqlLikeKind.EndsWith,
                     _ => Expressions.SoqlLikeKind.Contains
                 };
-                return Expression.Call(SalesforceClientText.IsLikeMethod, Visit(text), Visit(pattern), Expression.Constant(kind));
+                var like = Expression.Call(SalesforceClientText.IsLikeMethod, Visit(text), Visit(pattern), Expression.Constant(kind));
+                return WithoutComparison(node) && SoqlTranslator.CaseConversion(text) is (_, var lower, _)
+                    ? Expression.AndAlso(SoqlTranslator.IsFolded(Visit(pattern), lower), like)
+                    : like;
+            }
+
+            // c.Name.ToLower() of a null is null, as a field's is in SOQL (where LINQ to objects throws).
+            if (node is { Method.Name: nameof(string.ToLower) or nameof(string.ToUpper) or nameof(string.ToLowerInvariant) or nameof(string.ToUpperInvariant), Object: { } converted }
+                && node.Method.DeclaringType == typeof(string))
+            {
+                var visited = Visit(converted);
+                return Expression.Condition(
+                    Expression.Equal(visited, Expression.Constant(null, typeof(string))),
+                    Expression.Constant(null, typeof(string)),
+                    node.Update(visited, node.Arguments.Select(a => Visit(a)!)));
             }
 
             var declaringType = node.Method.DeclaringType;
@@ -611,6 +625,26 @@ public static class SalesforceClientGroups
                && (rest.Count == 0
                    || rest is [ConstantExpression { Value: StringComparison.OrdinalIgnoreCase or StringComparison.InvariantCultureIgnoreCase
                        or StringComparison.CurrentCultureIgnoreCase }]);
+
+        // Without a StringComparison argument (under one ignoring case, a case conversion changes nothing).
+        private static bool WithoutComparison(MethodCallExpression call) => call.Arguments.All(a => a.Type != typeof(StringComparison));
+
+        // c.Name.ToLower() == value, as SOQL translates it: equal only when the value is in the case the conversion leaves
+        // text in (a.Name.ToLower() == "Acme" holds for no row), then as SOQL's = compares text.
+        private Expression Folded(Expression left, Expression right, Expression equal)
+        {
+            if (SoqlTranslator.CaseConversion(left) is (_, var leftLower, _))
+            {
+                equal = Expression.AndAlso(SoqlTranslator.IsFolded(Visit(right), leftLower), equal);
+            }
+
+            if (SoqlTranslator.CaseConversion(right) is (_, var rightLower, _))
+            {
+                equal = Expression.AndAlso(SoqlTranslator.IsFolded(Visit(left), rightLower), equal);
+            }
+
+            return equal;
+        }
 
         // As SOQL's = (and HAVING's) compares text: ignoring case with full case mapping, a null equal only to a null.
         private static Expression IgnoringCase(Expression left, Expression right)

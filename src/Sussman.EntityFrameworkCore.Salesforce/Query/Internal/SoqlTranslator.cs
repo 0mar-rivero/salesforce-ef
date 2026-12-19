@@ -1405,25 +1405,23 @@ public class SoqlTranslator(
     private bool TryTranslateCaseConverted(Expression converted, Expression value, Func<Expression, SoqlNode?> compare, bool negated, out SoqlNode? node)
     {
         node = null;
+        // a.Name.ToLower().Equals(o) with an object o: as the text it holds (EF Core boxes Equals' argument).
+        value = StripBoxing(value);
         if (CaseConversion(converted) is not ({ } text, var lower, var name) || Resolve(text) is not { IsOuter: false } reference
-            || value.Type != typeof(string) || !ParameterValueExpression.IsQueryIndependent(value) || CallsDbFunction(value))
+            || value.Type is var valueType && valueType != typeof(string) && valueType != typeof(object)
+            || !ParameterValueExpression.IsQueryIndependent(value) || CallsDbFunction(value))
         {
             return false;
         }
 
-        var field = reference.Field;
-        if (Unwrap(field.ProviderClrType) == typeof(string)
-            && (field.Property is { } property ? property.IsSalesforceReference() : field.Name.EndsWith("Id", StringComparison.Ordinal)))
+        if (IsId(reference.Field))
         {
-            reportError?.Invoke(
-                $"Salesforce matches Ids with their case ('{field.Name}' is an Id: the Id in lowercase doesn't match it), so {name}() of it "
-                + "can't be translated: compare the Id itself. A text field named like a lookup (ending in Id) is marked as text with "
-                + "IsSalesforceReference(false).");
+            ReportIdConversion(reference.Field, name);
             return true;
         }
 
         if (compare(text) is not { } comparison
-            || TranslateValueCondition(Expression.Call(lower ? SalesforceClientText.IsLowercaseMethod : SalesforceClientText.IsUppercaseMethod, value)) is not { } isFolded)
+            || TranslateValueCondition(IsFolded(value, lower)) is not { } isFolded)
         {
             return true;
         }
@@ -1432,6 +1430,51 @@ public class SoqlTranslator(
             ? Negate(isFolded) is { } notFolded ? Combine(false, notFolded, comparison) : null
             : Combine(true, isFolded, comparison);
         return true;
+    }
+
+    /// <summary>
+    /// Whether the value is in the case a conversion leaves text in (a null too): text as <c>ToLowerInvariant()</c>
+    /// (<c>ToUpperInvariant()</c>) leaves it; of an object, also that it's text (<c>"x".Equals(5)</c> is false).
+    /// </summary>
+    internal static Expression IsFolded(Expression value, bool lower)
+    {
+        var method = lower ? SalesforceClientText.IsLowercaseMethod : SalesforceClientText.IsUppercaseMethod;
+        return value.Type == typeof(string)
+            ? Expression.Call(method, value)
+            : Expression.AndAlso(
+                Expression.OrElse(Expression.Equal(value, Expression.Constant(null)), Expression.TypeIs(value, typeof(string))),
+                Expression.Call(method, Expression.TypeAs(value, typeof(string))));
+    }
+
+    /// <summary>An Id or a lookup (a key, a foreign key, marked, or a field named as Salesforce's lookups are).</summary>
+    private static bool IsId(SoqlField field)
+        => Unwrap(field.ProviderClrType) == typeof(string)
+           && (field.Property is { } property ? property.IsSalesforceReference() : field.Name.EndsWith("Id", StringComparison.Ordinal));
+
+    private void ReportIdConversion(SoqlField field, string conversion)
+        => reportError?.Invoke(
+            $"Salesforce matches Ids with their case ('{field.Name}' is an Id: the Id in lowercase doesn't match it), so {conversion}() of it "
+            + "can't be translated: compare the Id itself. A text field named like a lookup (ending in Id) is marked as text with "
+            + "IsSalesforceReference(false).");
+
+    /// <summary>
+    /// The text a case conversion converts, under a comparison that ignores case (where it changes nothing), the
+    /// expression itself if it isn't one, or null for a conversion of an Id (reported).
+    /// </summary>
+    private Expression? WithoutCaseConversion(Expression expression)
+    {
+        if (CaseConversion(expression) is not ({ } text, _, var name))
+        {
+            return expression;
+        }
+
+        if (Resolve(text) is { IsOuter: false } reference && IsId(reference.Field))
+        {
+            ReportIdConversion(reference.Field, name);
+            return null;
+        }
+
+        return text;
     }
 
     /// <summary>A case conversion of a field (<c>a.Name.ToLower()</c>) in a filter that can't be translated.</summary>
@@ -1626,8 +1669,12 @@ public class SoqlTranslator(
             }
 
             // a.Name.ToLower().StartsWith("X", StringComparison.OrdinalIgnoreCase): the case conversion changes nothing.
-            var instance = CaseConversion(call.Object)?.Text ?? call.Object;
-            argument = CaseConversion(argument)?.Text ?? argument;
+            if (WithoutCaseConversion(call.Object) is not { } instance || WithoutCaseConversion(argument) is not { } unconverted)
+            {
+                return null;
+            }
+
+            argument = unconverted;
             return method.Name == nameof(string.Equals)
                 ? TranslateEquals(instance, argument)
                 : TranslateMethodCall(Expression.Call(instance,
@@ -1645,7 +1692,9 @@ public class SoqlTranslator(
                 return null;
             }
 
-            return TranslateEquals(CaseConversion(first)?.Text ?? first, CaseConversion(second)?.Text ?? second);
+            return WithoutCaseConversion(first) is { } firstText && WithoutCaseConversion(second) is { } secondText
+                ? TranslateEquals(firstText, secondText)
+                : null;
         }
 
         // a.Name.StartsWith("x") / EndsWith / Contains

@@ -1813,7 +1813,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                             yield return (call.Syntax.GetLocation(), TwoFields);
                         }
                         else if (operands.FirstOrDefault(o => Reads(o, parameter)) is { } field
-                                 && Computed(Unwrap(field), parameter, Instead, equality: name != "CompareTo") is { } reason)
+                                 && Computed(Unwrap(field), parameter, Instead, equality: name != "CompareTo" || ComparedForEquality(call)) is { } reason)
                         {
                             yield return (field.Syntax.GetLocation(), reason);
                         }
@@ -1822,6 +1822,21 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Whether a comparison (<c>a.CompareTo(b)</c>) is compared for equality: <c>== 0</c> or <c>!= 0</c>, which the provider
+        /// translates as <c>=</c> and <c>!=</c>, not as a range.
+        /// </summary>
+        private static bool ComparedForEquality(IOperation comparison)
+        {
+            var parent = comparison.Parent;
+            while (parent is IConversionOperation or IParenthesizedOperation)
+            {
+                parent = parent.Parent;
+            }
+
+            return parent is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals };
         }
 
         /// <summary>
@@ -1840,7 +1855,9 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, IsStatic: false, Name: var conversion }, Instance: { } converted }
                 when CaseConversions.Contains(conversion)
                 => IsIdProperty(Unwrap(converted))
-                    ? $"Salesforce matches Ids with their case, so {conversion}() of an Id can't be translated: compare the Id itself"
+                    ? $"Salesforce matches Ids with their case, so {conversion}() of an Id can't be translated: compare the Id itself "
+                      + "(the analyzer takes a property named ...Id for an Id or lookup, as the provider does unless the model marks it as text "
+                      + "with IsSalesforceReference(false), which the analyzer can't see)"
                     : !equality
                         ? $"SOQL compares text ranges in the order Salesforce sorts text, which ignores the case of ASCII letters already, so {conversion}() "
                           + "of a field can't be translated in a range: compare the field itself"
@@ -1848,7 +1865,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
             // string.Compare(a.Name.ToLower(), "m") < 0: a range.
             IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, IsStatic: true, Name: "Compare" } } compare
                 => compare.Arguments.Select(a => Unwrap(a.Value)).Where(a => a.Type?.SpecialType == SpecialType.System_String && Reads(a, parameter))
-                    .Select(a => a is IInvocationOperation { TargetMethod.Name: var name } && CaseConversions.Contains(name) ? Computed(a, parameter, instead, equality: false) : null)
+                    .Select(a => a is IInvocationOperation { TargetMethod.Name: var name } && CaseConversions.Contains(name) ? Computed(a, parameter, instead, equality) : null)
                     .FirstOrDefault(r => r != null),
             IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, IsStatic: false, Name: var name } }
                 when !StringMethods.Contains(name)

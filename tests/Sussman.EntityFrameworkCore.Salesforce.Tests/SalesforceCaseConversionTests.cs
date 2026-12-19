@@ -126,6 +126,44 @@ public class SalesforceCaseConversionTests
     }
 
     [Fact]
+    public async Task Compared_with_0_a_comparison_is_equality_and_an_object_its_text()
+    {
+        await using var context = CreateContext();
+
+        Assert.EndsWith("WHERE (Name = 'acme')", context.Accounts.Where(a => a.Name!.ToLower().CompareTo("acme") == 0).ToQueryString());
+        Assert.Equal(1, await context.Accounts.CountAsync(a => string.Compare(a.Name!.ToUpper(), "ACME") == 0));
+        Assert.Equal(3, await context.Accounts.CountAsync(a => string.Compare(a.Name!.ToLower(), "Acme") != 0));
+
+        object text = "acme";
+        Assert.Equal(1, await context.Accounts.CountAsync(a => a.Name!.ToLower().Equals(text)));
+        object mixed = "Acme";
+        Assert.Equal(0, await context.Accounts.CountAsync(a => a.Name!.ToLower().Equals(mixed)));
+        object number = 5;
+        Assert.Equal(0, await context.Accounts.CountAsync(a => a.Name!.ToLower().Equals(number)));
+    }
+
+    [Fact]
+    public async Task Conditions_of_groups_on_the_client_compare_as_SOQL_would()
+    {
+        await using var context = CreateContext();
+
+        // A final GroupBy's groups, filtered on the client over their rows: as the same condition in SOQL, a value the
+        // conversion doesn't leave as it is matches no row, and a null name's conversion is null (it threw).
+        async Task<List<string?>> Keys(System.Linq.Expressions.Expression<Func<IGrouping<string?, Account>, bool>> condition)
+            => (await context.Accounts.GroupBy(a => a.Industry).Where(condition).ToListAsync()).Select(g => g.Key).OrderBy(k => k).ToList();
+
+        Assert.Equal(["Tech"], await Keys(g => g.Count(a => a.Name!.ToLower() == "acme") > 0));
+        Assert.Empty(await Keys(g => g.Count(a => a.Name!.ToLower() == "Acme") > 0));
+        Assert.Equal(["ACME", "Retail", "Tech"], await Keys(g => g.All(a => a.Name!.ToLower() != "Acme")));
+        Assert.Equal(["Retail"], await Keys(g => g.Any(a => a.Name!.ToLower() == null)));
+        Assert.Equal(["ACME"], await Keys(g => g.Any(a => a.Name!.ToUpper().StartsWith("BETA"))));
+        Assert.Empty(await Keys(g => g.Any(a => a.Name!.ToUpper().StartsWith("Beta"))));
+        Assert.Equal(["ACME"], await Keys(g => g.Any(a => a.Name!.ToUpper().StartsWith("Beta", StringComparison.OrdinalIgnoreCase))));
+        Assert.Equal(["Tech"], await Keys(g => g.Any(a => a.Name!.ToLower().Equals("acme"))));
+        Assert.Empty(await Keys(g => g.Any(a => string.Equals(a.Name!.ToLower(), "Acme"))));
+    }
+
+    [Fact]
     public async Task A_conversion_under_a_comparison_ignoring_case_changes_nothing()
     {
         await using var context = CreateContext();
@@ -160,7 +198,10 @@ public class SalesforceCaseConversionTests
         string Error(System.Linq.Expressions.Expression<Func<Account, bool>> filter)
             => Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(filter).ToList()).Message;
 
-        // Ids are matched with their case.
+        // Ids are matched with their case, also under a comparison ignoring case.
+        Assert.Contains("'Id' is an Id", Error(a => a.Id.ToUpper().StartsWith("001", StringComparison.OrdinalIgnoreCase)));
+        Assert.Contains("'OwnerId' is an Id", Error(a => string.Equals(a.OwnerId!.ToLower(), "005xx", StringComparison.OrdinalIgnoreCase)));
+        Assert.Contains("'OwnerId' is an Id", Error(a => a.Name!.Equals(a.OwnerId!.ToLower(), StringComparison.OrdinalIgnoreCase)));
         Assert.Contains("Salesforce matches Ids with their case", Error(a => a.Id.ToLower() == "001xx0000000001"));
         Assert.Contains("'Id' is an Id", Error(a => a.Id.ToUpper().StartsWith("001")));
         Assert.Contains("'OwnerId' is an Id", Error(a => a.OwnerId!.ToLower() == "005xx"));
