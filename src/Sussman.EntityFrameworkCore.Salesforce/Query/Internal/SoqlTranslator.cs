@@ -1451,6 +1451,65 @@ public class SoqlTranslator(
         => Unwrap(field.ProviderClrType) == typeof(string)
            && (field.Property is { } property ? property.IsSalesforceReference() : field.Name.EndsWith("Id", StringComparison.Ordinal));
 
+    /// <summary>The Id or lookup of this query an operand reads (<see cref="IsId"/>), or null.</summary>
+    private SoqlField? IdField(Expression? operand)
+        => operand != null && Resolve(operand) is { IsOuter: false } reference && IsId(reference.Field) ? reference.Field : null;
+
+    /// <summary>
+    /// <c>a.OwnerId.Equals(id, StringComparison.OrdinalIgnoreCase)</c> (or <c>string.Equals(a.Id, id, ...)</c>): an Id or a
+    /// lookup compared ignoring case with a value. Salesforce matches Ids with their case, but the records' Ids it returns
+    /// (18 characters) are unique ignoring case, their last three characters encoding the case of the others, so it's the
+    /// Id compared with the one Id that equals the value ignoring case (<see cref="SalesforceClientText.IdIgnoringCase"/>):
+    /// decided now for a constant, when the query runs for a variable. A value no Id equals ignoring case matches no record
+    /// (it isn't sent: Salesforce rejects a value that isn't an Id), and a 15-character one fails (the Ids of several
+    /// records equal it ignoring case). Two fields (a correlation, <c>c.AccountId.Equals(a.Id, ...)</c>) are both Ids
+    /// Salesforce returns, equal ignoring case only when they're equal, so they're compared as they are.
+    /// </summary>
+    /// <returns>Whether an operand is an Id compared with a value; then <paramref name="node"/> is the condition, or null (reported).</returns>
+    private bool TryTranslateIdEqualsIgnoringCase(Expression left, Expression right, out SoqlNode? node)
+    {
+        node = null;
+        var (field, idOperand, value) = IdField(left) is { } leftId ? (leftId, left, right)
+            : IdField(right) is { } rightId ? (rightId, right, left)
+            : (null, null, null);
+        if (field == null || StripConvert(value!) is not { } text || text.Type != typeof(string)
+            || !ParameterValueExpression.IsQueryIndependent(text) || CallsDbFunction(text))
+        {
+            return false;
+        }
+
+        if (text is ConstantExpression { Value: var constant })
+        {
+            try
+            {
+                var id = SalesforceClientText.IdIgnoringCase((string?)constant, field.Name);
+                node = constant != null && id == null ? new SoqlBool(false) : TranslateComparison(idOperand!, Expression.Constant(id, typeof(string)), "=");
+            }
+            catch (InvalidOperationException e)
+            {
+                reportError?.Invoke(e.Message);
+            }
+
+            return true;
+        }
+
+        var name = Expression.Constant(field.Name);
+        if (TranslateComparison(idOperand!, Expression.Call(SalesforceClientText.IdIgnoringCaseMethod, text, name), "=") is { } comparison
+            && TranslateValueCondition(Expression.Call(SalesforceClientText.MatchesIdIgnoringCaseMethod, text, name)) is { } matches)
+        {
+            node = Combine(true, matches, comparison);
+        }
+
+        return true;
+    }
+
+    private void ReportIdLike(SoqlField field, string method)
+        => reportError?.Invoke(
+            $"Salesforce can't filter an Id or a lookup with LIKE ('{field.Name}' is an Id: Salesforce rejects LIKE of one as an "
+            + $"INVALID_QUERY_FILTER_OPERATOR), so {method} of it can't be translated: compare the Id with == (or Contains of a list of Ids), "
+            + "test the object a polymorphic lookup points to with is (t.What.Value is Opportunity), or filter on the client after the query. "
+            + "A text field named like a lookup (ending in Id) is marked as text with IsSalesforceReference(false).");
+
     private void ReportIdConversion(SoqlField field, string conversion)
         => reportError?.Invoke(
             $"Salesforce matches Ids with their case ('{field.Name}' is an Id: the Id in lowercase doesn't match it), so {conversion}() of it "
@@ -1651,6 +1710,12 @@ public class SoqlTranslator(
                 return null;
             }
 
+            if (TranslateField(call.Arguments[1]) is { } idField && IsId(idField))
+            {
+                ReportIdLike(idField, "EF.Functions.Like");
+                return null;
+            }
+
             return TranslateField(call.Arguments[1]) is { } likeField && TranslateValue(call.Arguments[2], null) is SoqlValue likePattern
                 ? Polymorphic(likeField, new SoqlLike(likeField, likePattern, SoqlLikeKind.Pattern), nullMatches: false)
                 : null;
@@ -1662,6 +1727,13 @@ public class SoqlTranslator(
             && call.Arguments is [{ Type: var argumentType } argument, { Type: var comparisonType } comparison]
             && argumentType == typeof(string) && comparisonType == typeof(StringComparison))
         {
+            // a.OwnerId.Equals(id, StringComparison.Ordinal): Salesforce matches Ids with their case.
+            if (method.Name == nameof(string.Equals) && !IgnoresCase(comparison) && StripConvert(comparison) is ConstantExpression
+                && (IdField(call.Object) != null || IdField(argument) != null))
+            {
+                return TranslateEquals(call.Object, argument);
+            }
+
             if (!IgnoresCase(comparison))
             {
                 reportError?.Invoke(CaseComparisonError(comparison, $"string.{method.Name}()"));
@@ -1676,7 +1748,7 @@ public class SoqlTranslator(
 
             argument = unconverted;
             return method.Name == nameof(string.Equals)
-                ? TranslateEquals(instance, argument)
+                ? TryTranslateIdEqualsIgnoringCase(instance, argument, out var idEquals) ? idEquals : TranslateEquals(instance, argument)
                 : TranslateMethodCall(Expression.Call(instance,
                     method.Name == nameof(string.StartsWith) ? StringStartsWith : method.Name == nameof(string.EndsWith) ? StringEndsWith : StringContains,
                     argument));
@@ -1686,6 +1758,11 @@ public class SoqlTranslator(
         if (method.DeclaringType == typeof(string) && call.Object == null && method.Name == nameof(string.Equals)
             && call.Arguments is [var first, var second, { Type: var staticComparisonType } staticComparison] && staticComparisonType == typeof(StringComparison))
         {
+            if (!IgnoresCase(staticComparison) && StripConvert(staticComparison) is ConstantExpression && (IdField(first) != null || IdField(second) != null))
+            {
+                return TranslateEquals(first, second);
+            }
+
             if (!IgnoresCase(staticComparison))
             {
                 reportError?.Invoke(CaseComparisonError(staticComparison, "string.Equals()"));
@@ -1693,7 +1770,7 @@ public class SoqlTranslator(
             }
 
             return WithoutCaseConversion(first) is { } firstText && WithoutCaseConversion(second) is { } secondText
-                ? TranslateEquals(firstText, secondText)
+                ? TryTranslateIdEqualsIgnoringCase(firstText, secondText, out var idEquals) ? idEquals : TranslateEquals(firstText, secondText)
                 : null;
         }
 
@@ -1721,6 +1798,12 @@ public class SoqlTranslator(
                     }
                 }
 
+                return null;
+            }
+
+            if (IsId(field))
+            {
+                ReportIdLike(field, $"{method.Name}()");
                 return null;
             }
 

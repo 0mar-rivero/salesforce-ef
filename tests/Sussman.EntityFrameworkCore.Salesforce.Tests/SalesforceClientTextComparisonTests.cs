@@ -468,10 +468,11 @@ public class SalesforceClientTextComparisonTests
         Assert.True(SalesforceClientText.IsLike("ﬁsh", "ISH", SoqlLikeKind.EndsWith));
         Assert.True(SalesforceClientText.IsLike("STRASSE", "Straß", SoqlLikeKind.StartsWith));
 
-        // 15- and 18-character Ids: an 18-character one as the 15-character Id its suffix gives the case of (a bit per
-        // character, five to each: I is the fourth).
+        // 15- and 18-character Ids: an 18-character one as its first 15 characters, when its suffix encodes their case (a
+        // bit per character, five to each: I is the fourth); with another case it isn't the Id (checked in an org:
+        // LiveIdCaseTests).
         Assert.True(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001Ab00000000Xy"));
-        Assert.True(SalesforceClientText.AreSameId("001ab00000000xyIAI", "001Ab00000000Xy"));
+        Assert.False(SalesforceClientText.AreSameId("001ab00000000xyIAI", "001Ab00000000Xy"));
         Assert.Equal("001Ab00000000XyIAI", Id18("001Ab00000000Xy"));
         Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xy"));
         Assert.False(SalesforceClientText.AreSameId("001Ab00000000XyIAI", "001ab00000000xyiai"));

@@ -1808,7 +1808,16 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                     {
                         var operands = (call.Instance != null ? new[] { call.Instance } : []).Concat(call.Arguments.Select(a => a.Value))
                             .Where(o => o.Type?.SpecialType == SpecialType.System_String).ToList();
-                        if (operands.Count(o => Reads(o, parameter)) > 1)
+                        if (name is "StartsWith" or "EndsWith" or "Contains" && call.Instance is { } searched && Reads(searched, parameter)
+                            && IsIdProperty(Unwrap(searched)))
+                        {
+                            yield return (searched.Syntax.GetLocation(),
+                                $"Salesforce can't filter an Id or a lookup with LIKE (it rejects one as an INVALID_QUERY_FILTER_OPERATOR), so {name}() of an Id "
+                                + "can't be translated: compare the Id with ==, test the object a polymorphic lookup points to with is, or " + OnTheClient
+                                + " (the analyzer takes a property named ...Id for an Id or lookup, as the provider does unless the model marks it as text "
+                                + "with IsSalesforceReference(false), which the analyzer can't see)");
+                        }
+                        else if (operands.Count(o => Reads(o, parameter)) > 1)
                         {
                             yield return (call.Syntax.GetLocation(), TwoFields);
                         }
