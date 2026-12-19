@@ -38,9 +38,9 @@ public class SalesforceChildAggregateFilterTests
     // Acme: 3 contacts (one named Smith), 2 opportunities; Beta: 1 contact; Gamma: 2 contacts (both Smith); Delta: none.
     private void Seed()
     {
-        var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["Industry"] = "Tech" });
+        var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["Industry"] = "Tech", ["AnnualRevenue"] = 10m });
         var beta = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Beta", ["Industry"] = "Tech" });
-        var gamma = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Gamma", ["Industry"] = "Retail" });
+        var gamma = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Gamma", ["Industry"] = "Retail", ["AnnualRevenue"] = 3m });
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Delta", ["Industry"] = null });
         foreach (var (name, account) in new[] { ("Doe", acme), ("Roe", acme), ("Smith", acme), ("Zed", beta), ("Smith", gamma), ("Smith", gamma) })
         {
@@ -201,6 +201,33 @@ public class SalesforceChildAggregateFilterTests
     }
 
     [Fact]
+    public void Orderings_by_a_coalesce_sorted_on_the_client_are_refused_with_them()
+    {
+        Seed();
+        using var context = CreateContext();
+
+        // A fallback among the values (5, between Gamma's 3 and Acme's 10) is sorted on the client by another sort.
+        foreach (var query in new Func<object>[]
+                 {
+                     () => context.Accounts.OrderBy(a => a.Contacts.Count).ThenBy(a => a.AnnualRevenue ?? 5).ToList(),
+                     () => context.Accounts.Where(a => a.Contacts.Count > 1).OrderBy(a => a.AnnualRevenue ?? 5).ToList(),
+                     () => context.Accounts.OrderBy(a => a.AnnualRevenue ?? 5).Where(a => a.Contacts.Count > 1).ToList(),
+                 })
+        {
+            Assert.Contains("which doesn't combine them in one query", Assert.Throws<InvalidOperationException>(query).Message);
+        }
+
+        // A fallback below every value is the field's own order (nulls first ascending), which composes.
+        Assert.Equal(["Beta", "Delta", "Gamma", "Acme"],
+            context.Accounts.OrderBy(a => a.Contacts.Count > 1).ThenBy(a => a.AnnualRevenue ?? decimal.MinValue).ThenBy(a => a.Name).Select(a => a.Name).ToList());
+        Assert.EndsWith("FROM Account ORDER BY AnnualRevenue ASC, Name ASC", Queries()[^1]);
+
+        // What the message suggests.
+        Assert.Equal(["Delta", "Beta", "Gamma", "Acme"], context.Accounts.Select(a => new { Account = a, Contacts = a.Contacts.Count() }).AsEnumerable()
+            .OrderBy(x => x.Contacts).ThenBy(x => x.Account.AnnualRevenue ?? 5).Select(x => x.Account.Name));
+    }
+
+    [Fact]
     public void Entities_filtered_out_are_not_tracked()
     {
         Seed();
@@ -329,6 +356,7 @@ public class SalesforceChildAggregateFilterTests
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
         public string? Industry { get; set; }
+        public decimal? AnnualRevenue { get; set; }
         public List<Contact> Contacts { get; set; } = [];
         public List<Opportunity> Opportunities { get; set; } = [];
     }

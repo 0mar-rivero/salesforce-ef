@@ -42,6 +42,27 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
             + " (Take, Count(), ... of the client sequence).");
 
     /// <summary>
+    /// Rows filtered or ordered by the children's aggregates, unless they're also ordered by a <c>??</c> of a field whose
+    /// fallback sorts among its values (<c>ThenBy(a =&gt; a.AnnualRevenue ?? 5)</c>, <see cref="SoqlOrdering.Fallback"/>),
+    /// which is sorted on the client too, by another sort the provider doesn't combine with this one: refused (null).
+    /// </summary>
+    private ShapedQueryExpression? WithoutClientSortedFallbacks(ShapedQueryExpression result)
+    {
+        if (((SoqlExpression)result.QueryExpression).Orderings.FirstOrDefault(o => o.Fallback is ConstantExpression) is not { } fallback)
+        {
+            return result;
+        }
+
+        AddTranslationErrorDetails(
+            $"SOQL can't order by '{fallback.Field.Name} ?? {SoqlClientSort.Describe(fallback.Fallback!)}' (the fallback may sort anywhere among the "
+            + "field's values) nor filter or order by an aggregate of the children, so both are done on the client, which doesn't combine them in one "
+            + "query: order by the field itself (nulls sort first ascending, last descending) or with a fallback below or above every value "
+            + "(?? decimal.MinValue, ?? DateTime.MaxValue, ?? \"\" for text), or project the aggregate and sort on the client after AsEnumerable() "
+            + "(Select(a => new { Account = a, Contacts = a.Contacts.Count() }).AsEnumerable().OrderBy(x => x.Contacts).ThenBy(x => x.Account.AnnualRevenue ?? 5)).");
+        return null;
+    }
+
+    /// <summary>
     /// The condition of an operator (<c>Count(a =&gt; a.Contacts.Count() &gt; 2)</c>, <c>First(...)</c>, a <c>Where</c> after
     /// <c>DefaultIfEmpty()</c>) as a filter of the rows, refused when it would be evaluated on the client by the children's
     /// aggregates: the operator needs the rows filtered in SOQL.
@@ -319,7 +340,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
         }
 
         var updated = (operation ?? new SoqlClientOperation(SoqlClientOperationKind.ChildAggregates)) with { RowFilters = filters };
-        result = current.UpdateQueryExpression(((SoqlExpression)current.QueryExpression).WithClientOperation(updated));
+        result = WithoutClientSortedFallbacks(current.UpdateQueryExpression(((SoqlExpression)current.QueryExpression).WithClientOperation(updated)));
         return true;
     }
 
@@ -357,7 +378,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
                 RowOrderings = thenBy ? operation.RowOrderings : [],
                 FieldOrderingsFollow = thenBy && (operation.FieldOrderingsFollow || operation.RowOrderings.Count > 0)
             };
-            result = translated.UpdateQueryExpression(ordered.WithClientOperation(following));
+            result = WithoutClientSortedFallbacks(translated.UpdateQueryExpression(ordered.WithClientOperation(following)));
             return true;
         }
 
@@ -395,7 +416,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
             RowOrderings = thenBy ? [..operation!.RowOrderings, (keyExpression, ascending)] : [(keyExpression, ascending)],
             FieldOrderingsFollow = false
         };
-        result = current.UpdateQueryExpression(projected.WithClientOperation(updated));
+        result = WithoutClientSortedFallbacks(current.UpdateQueryExpression(projected.WithClientOperation(updated)));
         return true;
     }
     /// <summary>
