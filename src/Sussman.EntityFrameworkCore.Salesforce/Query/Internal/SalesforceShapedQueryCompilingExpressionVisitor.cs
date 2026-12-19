@@ -259,8 +259,7 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
     private static (SoqlExpression Soql, Expression Shaper, SoqlClientSort Sort)? OrderCoalescesOnClient(SoqlExpression soql, Expression shaper, bool compareText)
     {
         if (soql.Orderings.All(o => o.Fallback == null)
-            || soql is not { ClientOperation: null, IsRaw: false, IsCount: false, IsSearch: false, Limit: null, Offset: null, ClientRowLimit: null, GroupByModifier: null }
-            || soql.GroupBy.Count > 0
+            || !SoqlClientSort.SortsOnClient(soql)
             || SoqlClientSort.Blocker(soql.Orderings, compareText) != null)
         {
             return null;
@@ -287,9 +286,18 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 Expression.Constant(index));
             if (ordering.Fallback is { } fallback)
             {
-                // field ?? fallback, the fallback read when the query runs (a query parameter's value).
-                var valueType = Nullable.GetUnderlyingType(nullable) ?? nullable;
-                read = Expression.Coalesce(read, fallback.Type == valueType ? fallback : Expression.Convert(fallback, valueType));
+                // field ?? fallback in the ??'s own type, the fallback's (the field read converted to it, as a cast of the field,
+                // (decimal?)a.NumberOfEmployees ?? 2.5m, reads it: the translator strips the cast), the fallback read when the
+                // query runs (a query parameter's value). A nullable fallback (a variable that's null) leaves the key nullable.
+                var keyType = fallback.Type.IsValueType && Nullable.GetUnderlyingType(fallback.Type) == null
+                    ? typeof(Nullable<>).MakeGenericType(fallback.Type)
+                    : fallback.Type;
+                if (read.Type != keyType)
+                {
+                    read = Expression.Convert(read, keyType);
+                }
+
+                read = Expression.Coalesce(read, fallback);
             }
 
             keys.Add(Expression.Convert(read, typeof(object)));

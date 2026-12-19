@@ -180,6 +180,40 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
         return base.VisitBinary(node);
     }
 
+    /// <summary>
+    /// Whether an ordering's key is an Id or lookup (a member named <c>Id</c> or ending in <c>Id</c>), also the key of groups
+    /// made by one (<c>GroupBy(o =&gt; o.AccountId)...ThenBy(g =&gt; g.Key)</c>).
+    /// </summary>
+    private static bool ReadsId(Expression keySelector, Expression source)
+    {
+        static bool IsId(Expression body) => body is MemberExpression { Member.Name: var name } && name.EndsWith("Id", StringComparison.Ordinal);
+        if (UnquoteLambda(keySelector) is not { } key)
+        {
+            return false;
+        }
+
+        if (IsId(key.Body))
+        {
+            return true;
+        }
+
+        if (key.Body is not MemberExpression { Member.Name: "Key", Expression: ParameterExpression })
+        {
+            return false;
+        }
+
+        // The GroupBy the groups come from, through the operators between them.
+        for (var current = source; current is MethodCallExpression call && call.Arguments.Count > 0; current = call.Arguments[0])
+        {
+            if (call.Method.Name == "GroupBy" && call.Arguments.Count > 1)
+            {
+                return UnquoteLambda(call.Arguments[1]) is { } groupKey && IsId(groupKey.Body);
+            }
+        }
+
+        return false;
+    }
+
     protected override Expression VisitMethodCall(MethodCallExpression node)
     {
         // OrderBy(o => o.Amount.Value): by the nullable value (nulls first, as Salesforce orders them ascending).
@@ -261,8 +295,9 @@ internal sealed class SalesforceSemanticsRewriter : ExpressionVisitor
             var generic = method.IsGenericMethod ? method.GetGenericArguments() : [];
             var (withComparer, comparer) = method.Name switch
             {
+                // Ids and lookups ordinally: SOQL orders them case-sensitively (seen in an org: ...cZAAR before ...cfAAB).
                 "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" when arguments.Count == 2 && generic[1] == typeof(string)
-                    => (typeof(IComparer<string>), (object)SalesforceCollation.Comparer),
+                    => (typeof(IComparer<string>), ReadsId(node.Arguments[1], node.Arguments[0]) ? StringComparer.Ordinal : (object)SalesforceCollation.Comparer),
                 // GROUP BY: ignoring the case of ASCII letters only.
                 "GroupBy" when arguments.Count == 2 && generic[1] == typeof(string) => (typeof(IEqualityComparer<string>), SalesforceCaseMapping.GroupKeyComparer),
                 "Distinct" when arguments.Count == 1 && generic[0] == typeof(string) => (typeof(IEqualityComparer<string>), SalesforceCaseMapping.GroupKeyComparer),

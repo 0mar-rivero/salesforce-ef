@@ -40,6 +40,30 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         _isSubquery = true;
     }
 
+    /// <summary>
+    /// A query whose ordering by a <c>??</c> with a constant is sorted on the client (<see cref="SoqlOrdering.Fallback"/>),
+    /// when an operator after it (<c>Distinct</c>, <c>DefaultIfEmpty</c>, a final <c>GroupBy</c>, an aggregate) leaves rows
+    /// the client can't sort (<see cref="SoqlClientSort.SortsOnClient"/>): refused as it's translated, rather than when
+    /// it runs. (A variable's is decided when the query runs.) Returns <paramref name="translated"/>.
+    /// </summary>
+    private static Expression RefuseUnsortedOrderings(Expression expression, Expression translated)
+    {
+        if (translated is ShapedQueryExpression { QueryExpression: SoqlExpression soql }
+            && soql.Orderings.FirstOrDefault(o => o.Fallback is ConstantExpression) is { } client
+            && !SoqlClientSort.SortsOnClient(soql))
+        {
+            throw new InvalidOperationException(Microsoft.EntityFrameworkCore.Diagnostics.CoreStrings.TranslationFailedWithDetails(
+                expression.Print(),
+                $"SOQL can't order by '{client.Field.Name} ?? {SoqlClientSort.Describe(client.Fallback!)}': it orders by fields, with their nulls first or last, "
+                + "and the fallback may sort anywhere among the field's values. Such rows are sorted on the client, which can't be done when Distinct, "
+                + "DefaultIfEmpty, a final GroupBy or an aggregate follows the ordering. Order by the field itself (nulls sort first ascending, last "
+                + "descending), use a fallback below or above every value (?? \"\" for text, ?? DateTime.MinValue, ?? decimal.MaxValue), or sort on the "
+                + "client after AsEnumerable()."));
+        }
+
+        return translated;
+    }
+
     protected override void AddTranslationErrorDetails(string details)
     {
         if (_quiet == 0)
@@ -66,13 +90,15 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (shaped.ShaperExpression is SoqlGroupingExpression { Operations.Count: 0, Rows: { } rows } grouping
             && TranslateFinalGroupBy(rows, grouping) is { } groups)
         {
-            return groups;
+            return RefuseUnsortedOrderings(expression, groups);
         }
 
         if (TranslateClientGroups(shaped) is { } computed)
         {
-            return computed;
+            return RefuseUnsortedOrderings(expression, computed);
         }
+
+        RefuseUnsortedOrderings(expression, shaped);
 
         // Groups returned after an operator of them that couldn't be applied on the client (its lambda reads a navigation,
         // ...): why, rather than that SOQL can't return groups.
@@ -537,17 +563,19 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return null;
         }
 
+        // Long text areas, some computed fields: refused as an ordering by the field is (IsSalesforceSortable(false)).
+        if (SoqlFieldCapabilities.NotSortable(field) is { } notSortable)
+        {
+            AddTranslationErrorDetails(notSortable);
+            return null;
+        }
+
         // The field's own ordering when it's the same: SOQL sends it.
-        var sortable = SoqlFieldCapabilities.NotSortable(field) == null;
         SoqlOrdering? ordering = !SoqlTranslator.MayBeNull(field, soql) || fallback is ConstantExpression { Value: null }
             ? new SoqlOrdering(field, ascending)
             : fallback is ConstantExpression { Value: { } value } && SoqlClientSort.IsBeyondValues(field, value) is { } above
                 ? new SoqlOrdering(field, ascending) { NullsHigh = above }
                 : null;
-        if (ordering != null && !sortable)
-        {
-            ordering = null;
-        }
 
         // A constant that may sort among the values: sorted on the client, so refused where the client can't sort. A variable
         // (also DateTime.MinValue, new DateOnly(...), string.Empty: EF Core makes them query parameters) is sorted on the
@@ -2781,16 +2809,16 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return null;
         }
 
-        // Single's order doesn't matter: an ordering sorted on the client is left out. First's would take the page.
-        if (PagesClientOrdering(soql) is { } pagesClient)
+        // Single's order doesn't matter: the orderings by a ?? are left out (a variable's too, which could otherwise be
+        // refused when the query runs). First's would take the page.
+        if (limit == 2 && soql.Orderings.Any(o => o.Fallback != null))
         {
-            if (limit == 1)
-            {
-                AddTranslationErrorDetails(pagesClient);
-                return null;
-            }
-
             soql = soql.WithOrderings(soql.Orderings.Where(o => o.Fallback == null).ToList());
+        }
+        else if (PagesClientOrdering(soql) is { } pagesClient)
+        {
+            AddTranslationErrorDetails(pagesClient);
+            return null;
         }
 
         source = source.UpdateQueryExpression(soql.WithLimit(Expression.Constant(limit)));

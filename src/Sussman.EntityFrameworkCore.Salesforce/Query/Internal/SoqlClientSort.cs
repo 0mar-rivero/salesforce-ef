@@ -60,6 +60,13 @@ public sealed class SoqlClientSort(int runs, IReadOnlyList<(IComparer<object?> C
     }
 
     /// <summary>
+    /// Whether the client can sort the rows of <paramref name="soql"/> by its orderings: a query of records (not counted,
+    /// aggregated, grouped, a search or a FromSoql query) whose rows nothing pages or computes from after the ordering.
+    /// </summary>
+    public static bool SortsOnClient(SoqlExpression soql)
+        => soql is { ClientOperation: null, IsRaw: false, IsCount: false, IsAggregate: false, IsSearch: false, Limit: null, Offset: null, ClientRowLimit: null, GroupByModifier: null, GroupBy.Count: 0 };
+
+    /// <summary>
     /// Why the client can't sort <paramref name="orderings"/> as their client orderings need (see <see cref="SoqlClientSort"/>), or
     /// null: each client ordering's field must be one it compares (<see cref="KeyComparer"/>), the orderings before the
     /// first one fields whose ties it tells (<see cref="TieComparer"/>), and those between client ones fields it sorts as
@@ -121,8 +128,8 @@ public sealed class SoqlClientSort(int runs, IReadOnlyList<(IComparer<object?> C
     /// <summary>
     /// Whether <paramref name="value"/>, a <c>??</c>'s fallback, sorts below every value <paramref name="field"/> can hold
     /// (false), above them (true), or may sort among them (null): the empty text below any text (Salesforce saves blank
-    /// text as null, checked in an org); numbers of 18 digits or more (Salesforce's number, currency and percent fields
-    /// have at most 18, so <c>decimal.MinValue</c>, <c>long.MaxValue</c>, <c>double.MaxValue</c>, an infinity); dates and
+    /// text as null, checked in an org); numbers of 19 digits or more, 10^18 and beyond (Salesforce's number, currency and percent fields
+    /// hold at most 18 digits, so <c>decimal.MinValue</c>, <c>long.MaxValue</c>, <c>double.MaxValue</c>, an infinity); dates and
     /// date/times before the year 1700 or after 4000 (<c>DateTime.MinValue</c>, <c>DateOnly.MaxValue</c>), outside the
     /// range Salesforce saves. Not for a field with a value converter.
     /// </summary>

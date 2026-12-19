@@ -133,12 +133,15 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     /// An ordering of the groups (<paramref name="key"/>, prepared for LINQ to Objects): by an enum key mapped to a text
     /// field (<see cref="StoredAsTextKey"/>), the text stored for it (<see cref="SalesforceClientGroups.StoredText"/>), as
     /// Salesforce orders the field, not the enum's order; any other key as it is, with <paramref name="picklist"/> the
-    /// order of a string picklist key whose values the model lists (<see cref="PicklistOrderOfKey"/>).
+    /// order of a string picklist key whose values the model lists (<see cref="PicklistOrderOfKey"/>), or ordinal for an
+    /// Id or lookup key.
     /// </summary>
     private LambdaExpression OrderingOfGroups(
         LambdaExpression key, SoqlGroupingExpression grouping, ShapedQueryExpression rows, out IComparer<string?>? picklist)
     {
-        picklist = PicklistOrderOfKey(key, grouping, rows);
+        // An Id or lookup key case-sensitively, as Salesforce orders Ids (seen in an org: ...cZAAR before ...cfAAB), not as text.
+        picklist = (IComparer<string?>?)PicklistOrderOfKey(key, grouping, rows)
+                   ?? (key.ReturnType == typeof(string) && GroupKeyProperty(key, grouping, rows)?.IsSalesforceReference() == true ? StringComparer.Ordinal : null);
         return StoredAsTextKey(key, grouping, rows, out var converter)
             ? Expression.Lambda(
                 Expression.Call(SalesforceClientGroups.StoredTextMethod, Expression.Convert(key.Body, typeof(object)), Expression.Constant(converter, typeof(ValueConverter))),

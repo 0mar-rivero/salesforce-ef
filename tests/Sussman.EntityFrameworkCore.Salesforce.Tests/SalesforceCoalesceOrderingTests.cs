@@ -20,10 +20,10 @@ public class SalesforceCoalesceOrderingTests
         var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["AnnualRevenue"] = 500m, ["Industry"] = "Energy" });
         var big = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Big", ["AnnualRevenue"] = -50m, ["Industry"] = "banking" });
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Blank" });
-        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "a", ["Amount"] = 1m, ["Tier__c"] = 2, ["CloseDate"] = "2026-01-10", ["AccountId"] = acme });
-        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "b", ["Amount"] = 20m, ["Tier__c"] = 0, ["CloseDate"] = "2026-03-01", ["AccountId"] = acme });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "a", ["Amount"] = 1m, ["Tier__c"] = 2, ["Rank__c"] = 2, ["CloseDate"] = "2026-01-10", ["AccountId"] = acme });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "b", ["Amount"] = 20m, ["Tier__c"] = 0, ["Rank__c"] = 0, ["CloseDate"] = "2026-03-01", ["AccountId"] = acme });
         _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "c", ["Amount"] = null, ["Tier__c"] = null, ["CloseDate"] = null, ["AccountId"] = big });
-        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "d", ["Amount"] = 300m, ["Tier__c"] = 1, ["CloseDate"] = "2027-01-01", ["AccountId"] = big });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "d", ["Amount"] = 300m, ["Tier__c"] = 1, ["Rank__c"] = 1, ["CloseDate"] = "2027-01-01", ["AccountId"] = big });
         _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "e", ["Amount"] = null, ["CloseDate"] = "2025-01-01", ["AccountId"] = acme });
         _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Old", ["Birthdate"] = "1980-05-01", ["AccountId"] = acme });
         _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Unknown", ["AccountId"] = acme });
@@ -213,6 +213,75 @@ public class SalesforceCoalesceOrderingTests
         Assert.Contains("could not be translated", grouped.Message);
     }
 
+    [Fact]
+    public async Task The_coalesce_is_compared_in_its_own_type()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // A whole number cast to decimal: the nulls' 2.5 sorts after a 2 (it isn't truncated to 2, a tie), and a variable
+        // above long.MaxValue doesn't overflow.
+        Assert.Equal(["b", "d", "a", "c", "e"], await context.Opportunities.OrderBy(o => (decimal?)o.Rank ?? 2.5m).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+        var big = 50_000_000_000_000_000_000m;
+        Assert.Equal(["b", "d", "a", "c", "e"], await context.Opportunities.OrderBy(o => (decimal?)o.Rank ?? big).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+
+        // A nullable fallback that's null: the field's nulls, first.
+        decimal? none = null;
+        Assert.Equal(["c", "e", "a", "b", "d"], await context.Opportunities.OrderBy(o => o.Amount ?? none).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+        decimal? some = 10m;
+        Assert.Equal(["a", "c", "e", "b", "d"], await context.Opportunities.OrderBy(o => o.Amount ?? some).ThenBy(o => o.Name).Select(o => o.Name).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Operators_after_a_client_sorted_ordering_that_need_SOQL_to_order_fail_translation()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        foreach (var query in new Func<object?>[]
+                 {
+                     () => context.Accounts.OrderBy(a => a.AnnualRevenue ?? 0).Select(a => a.AnnualRevenue).Distinct().ToList(),
+                     () => context.Accounts.OrderBy(a => a.AnnualRevenue ?? 0).Select(a => a.AnnualRevenue).Distinct().ToQueryString(),
+                     () => context.Accounts.Where(a => a.Name == "x").OrderBy(a => a.AnnualRevenue ?? 0).DefaultIfEmpty().ToList(),
+                     () => context.Accounts.OrderBy(a => a.AnnualRevenue ?? 0).GroupBy(a => a.Industry).ToList()
+                 })
+        {
+            var error = Assert.Throws<InvalidOperationException>(query);
+            Assert.Contains("could not be translated", error.Message);
+            Assert.Contains("SOQL can't order by 'AnnualRevenue ?? 0'", error.Message);
+        }
+
+        // Single doesn't need the order, of a variable's either.
+        var date = new DateOnly(1990, 1, 1);
+        Assert.Equal("Old", await context.Contacts.OrderBy(c => c.Birthdate ?? date).Where(c => c.LastName == "Old").Select(c => c.LastName).SingleAsync());
+    }
+
+    [Fact]
+    public void A_coalesce_of_a_field_Salesforce_cant_sort_by_fails_translation()
+    {
+        using var context = CreateContext();
+        var error = Assert.Throws<InvalidOperationException>(() => context.Accounts.OrderBy(a => a.Description ?? "x").ToQueryString());
+        Assert.Contains("Description", error.Message);
+        Assert.Equal(
+            Assert.Throws<InvalidOperationException>(() => context.Accounts.OrderBy(a => a.Description).ToQueryString()).Message.Split("Additional information: ")[1].Split(" Either rewrite")[0],
+            error.Message.Split("Additional information: ")[1].Split(" Either rewrite")[0]);
+    }
+
+    [Fact]
+    public async Task Ids_and_lookups_order_case_sensitively_in_the_in_memory_org_and_in_client_groups()
+    {
+        // Salesforce orders Ids code unit by code unit (seen in an org: ...cZAAR before ...cfAAB), not as text, whose
+        // collation ignores the case of ASCII letters.
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "f", ["AccountId"] = "001g800001R4xcfAAB" });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "z", ["AccountId"] = "001g800001R4xcZAAR" });
+        await using var context = CreateContext();
+
+        Assert.Equal(["z", "f"], await context.Opportunities.OrderBy(o => o.AccountId).Select(o => o.Name).ToListAsync());
+        Assert.Equal(["001g800001R4xcZAAR", "001g800001R4xcfAAB"], (await context.Opportunities.GroupBy(o => o.AccountId).OrderBy(g => g.Key).ToListAsync()).Select(g => g.Key));
+        // Within the runs of rows an Id ordering ties, a ?? is sorted on the client.
+        Assert.Equal(["z", "f"], await context.Opportunities.OrderBy(o => o.AccountId).ThenBy(o => o.Amount ?? 0).Select(o => o.Name).ToListAsync());
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
@@ -226,6 +295,7 @@ public class SalesforceCoalesceOrderingTests
                 b.Property(o => o.Tier).HasSalesforceFieldName("Tier__c").HasConversion<int?>();
                 b.Property(o => o.Rank).HasSalesforceFieldName("Rank__c");
             });
+            modelBuilder.Entity<Account>().Property(a => a.Description).IsSalesforceSortable(false);
         }
     }
 
@@ -235,6 +305,7 @@ public class SalesforceCoalesceOrderingTests
         public string Name { get; set; } = null!;
         public decimal? AnnualRevenue { get; set; }
         public string? Industry { get; set; }
+        public string? Description { get; set; }
         public List<Contact> Contacts { get; set; } = [];
     }
 

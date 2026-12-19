@@ -192,8 +192,12 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 var nullsHigh = ordering.NullsHigh
                                 || (ordering.Fallback is { } fallback && ParameterValueExpression.Evaluate(fallback, parameters) is { } value
                                     && SoqlClientSort.IsBeyondValues(ordering.Field, value) == true);
-                var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : nullsHigh ? 1 : -1 : b == null ? nullsHigh ? -1 : 1 : CompareOrderValues(a, b));
                 var field = ordering.Field is { Function: null, IsAggregate: false } ? ordering.Field : null;
+                // Ids and lookups case-sensitively, code unit by code unit, as Salesforce orders them (seen in an org:
+                // ...cZAAR before ...cfAAB), not as text.
+                var ordinal = field?.Property?.IsSalesforceReference() == true;
+                var comparer = Comparer<object?>.Create((a, b) => a == null ? b == null ? 0 : nullsHigh ? 1 : -1 : b == null ? nullsHigh ? -1 : 1
+                    : ordinal && a is string left && b is string right ? string.CompareOrdinal(left, right) : CompareOrderValues(a, b));
                 var picklist = field == null ? null : OrderedEnumType(field.Property);
                 var listed = field?.Property?.GetSalesforcePicklistValues() is { } values ? new SalesforcePicklistOrder(values) : null;
                 object? Key((Record? Row, List<Record>? Group) r)

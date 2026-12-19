@@ -81,6 +81,16 @@ public class DifferentialInMemoryTests(ITestOutputHelper output)
         Assert.Equal([1, 1], new SalesforceSemanticsQueryable<string>(["Åb", "åb"]).GroupBy(n => n).Select(g => g.Count()).ToList());
         Assert.Equal([2], new SalesforceSemanticsQueryable<string>(["Ab", "aB"]).GroupBy(n => n).Select(g => g.Count()).ToList());
         Assert.True(new SalesforceSemanticsQueryable<string>(["Straße"]).Any(n => new[] { "STRASSE" }.Contains(n)));
+
+        // Ids and lookups order ordinally, as SOQL orders them (seen in an org: ...cZAAR before ...cfAAB), also as a group key.
+        var byAccount = new SalesforceSemanticsQueryable<DiffContact>(
+        [
+            new() { LastName = "f", AccountId = "001g800001R4xcfAAB" },
+            new() { LastName = "z", AccountId = "001g800001R4xcZAAR" }
+        ]);
+        Assert.Equal(["z", "f"], byAccount.OrderBy(c => c.AccountId).Select(c => c.LastName).ToList());
+        Assert.Equal(["001g800001R4xcZAAR", "001g800001R4xcfAAB"], byAccount.GroupBy(c => c.AccountId).OrderBy(g => g.Count()).ThenBy(g => g.Key).Select(g => g.Key).ToList());
+        Assert.Equal(["f", "z"], byAccount.OrderBy(c => c.LastName).Select(c => c.LastName).ToList());
     }
 
     [Fact]
