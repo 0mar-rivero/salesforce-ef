@@ -26,6 +26,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     // While above 0, translation errors aren't reported: a translation is only tried (see FilterRowsByKey).
     private int _quiet;
 
+    // While a filter's counts compared with 0 or 1 are tried as Any (see TranslateWhere).
+    private bool _countsRewritten;
+
     public SalesforceQueryableMethodTranslatingExpressionVisitor(
         QueryableMethodTranslatingExpressionVisitorDependencies dependencies,
         QueryCompilationContext queryCompilationContext)
@@ -258,10 +261,31 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return FilterDefaultIfEmpty(source, predicate);
         }
 
-        // a.Contacts.Count > 0: Any, a semi-join. Other aggregates of the children: on the client.
+        // a.Contacts.Count > 0: Any, a semi-join, when it translates (not when the children are compared with the row's fields,
+        // c.OwnerId != a.OwnerId, which a semi-join can't). Other aggregates of the children, and those: on the client.
         if (!_isSubquery && source.ShaperExpression is not (SoqlGroupingExpression or SoqlClientGroupsExpression))
         {
-            predicate = Expression.Lambda(CountsAsAny(predicate.Body, predicate.Parameters[0]), predicate.Parameters);
+            if (!_countsRewritten && CountsAsAny(predicate.Body, predicate.Parameters[0]) is var any && any != predicate.Body)
+            {
+                ShapedQueryExpression? semiJoin;
+                _quiet++;
+                _countsRewritten = true;
+                try
+                {
+                    semiJoin = TranslateWhere(source, Expression.Lambda(any, predicate.Parameters));
+                }
+                finally
+                {
+                    _quiet--;
+                    _countsRewritten = false;
+                }
+
+                if (semiJoin != null)
+                {
+                    return semiJoin;
+                }
+            }
+
             if (TryFilterByChildAggregates(source, predicate, out var filteredOnClient))
             {
                 return filteredOnClient;
@@ -364,7 +388,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
         // The condition alone, then combined with the query's own.
         var unfiltered = soql.WithClientOperation(null);
-        if (TranslateWhere(source.UpdateQueryExpression(unfiltered.ReplacePredicate(null)), predicate) is not { QueryExpression: SoqlExpression filtered })
+        if (TranslateOperatorPredicate(source.UpdateQueryExpression(unfiltered.ReplacePredicate(null)), predicate, "a Where after DefaultIfEmpty()") is not { QueryExpression: SoqlExpression filtered })
         {
             return null;
         }
@@ -2819,7 +2843,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
         if (predicate != null)
         {
-            source = TranslateWhere(source, predicate)!;
+            source = TranslateOperatorPredicate(source, predicate, limit == 1 ? "First or Last" : "Single")!;
             if (source == null)
             {
                 return null;
@@ -2914,7 +2938,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             }
 
             var unpaged = source.UpdateQueryExpression(soql.WithLimit(null).WithOffset(null).WithOrderings([]));
-            if (TranslateWhere(unpaged, predicate) is not { QueryExpression: SoqlExpression filtered })
+            if (TranslateOperatorPredicate(unpaged, predicate, "Count, Any or All") is not { QueryExpression: SoqlExpression filtered })
             {
                 return null;
             }
@@ -3003,7 +3027,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
         if (predicate != null)
         {
-            source = TranslateWhere(source, predicate)!;
+            source = TranslateOperatorPredicate(source, predicate, "Count, Any or All")!;
             if (source == null)
             {
                 return null;

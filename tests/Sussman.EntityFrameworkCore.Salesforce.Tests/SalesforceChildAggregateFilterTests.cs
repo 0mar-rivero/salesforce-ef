@@ -48,9 +48,9 @@ public class SalesforceChildAggregateFilterTests
         }
 
         _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Orphan" });
-        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Big", ["Amount"] = 100m, ["AccountId"] = acme });
-        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Small", ["Amount"] = 5m, ["AccountId"] = acme });
-        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Mid", ["Amount"] = 50m, ["AccountId"] = beta });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Big", ["Amount"] = 100m, ["Probability"] = 90, ["Deadline"] = "2030-01-01T12:00:00.000+0000", ["AccountId"] = acme });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Small", ["Amount"] = 5m, ["Probability"] = 10, ["Deadline"] = "2029-06-01T00:00:00.000+0000", ["AccountId"] = acme });
+        _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "Mid", ["Amount"] = 50m, ["Probability"] = 50, ["Deadline"] = "2029-01-01T00:00:00.000+0000", ["AccountId"] = beta });
     }
 
     [Fact]
@@ -124,6 +124,56 @@ public class SalesforceChildAggregateFilterTests
     }
 
     [Fact]
+    public void Min_Max_and_Average_of_no_children_are_null()
+    {
+        Seed();
+        using var context = CreateContext();
+
+        // Probability is an int: LINQ to objects' Max throws for a row without children; as on relational providers, it's null,
+        // so a comparison with it is false (true for !=), and it sorts first.
+        Assert.Equal(["Acme"], context.Accounts.Where(a => a.Opportunities.Max(o => o.Probability) > 50).Select(a => a.Name).ToList());
+        Assert.Equal(["Acme", "Delta", "Gamma"], context.Accounts.Where(a => a.Opportunities.Max(o => o.Probability) != 50).Select(a => a.Name).AsEnumerable().Order());
+        Assert.Equal(["Beta"], context.Accounts.Where(a => a.Opportunities.Select(o => o.Probability).Min() >= 50).Select(a => a.Name).ToList());
+        Assert.Equal(["Acme", "Beta"], context.Accounts.Where(a => a.Opportunities.Average(o => o.Probability) == 50).Select(a => a.Name).AsEnumerable().Order());
+        Assert.Equal(["Delta", "Gamma", "Acme", "Beta"],
+            context.Accounts.OrderBy(a => a.Opportunities.Min(o => o.Probability)).ThenBy(a => a.Name).Select(a => a.Name).ToList());
+        Assert.Equal(["Beta", "Acme", "Delta", "Gamma"],
+            context.Accounts.OrderByDescending(a => a.Opportunities.Min(o => o.Probability)).ThenBy(a => a.Name).Select(a => a.Name).ToList());
+
+        // Computed with, it would be refused rather than throw.
+        Assert.Contains("Cast the value to nullable", Assert.Throws<InvalidOperationException>(
+            () => context.Accounts.Where(a => a.Opportunities.Max(o => o.Probability) + 1 > 50).ToList()).Message);
+        Assert.Equal(["Acme"], context.Accounts.Where(a => a.Opportunities.Max(o => (int?)o.Probability) + 1 > 51).Select(a => a.Name).ToList());
+    }
+
+    [Fact]
+    public void Date_times_are_compared_in_UTC()
+    {
+        Seed();
+        using var context = CreateContext();
+
+        // Acme's latest is 12:00 UTC: local times an hour before and after it compare as those instants (on a machine not in UTC,
+        // local ticks would put one of them on the wrong side).
+        var before = new DateTime(2030, 1, 1, 11, 0, 0, DateTimeKind.Utc).ToLocalTime();
+        var after = new DateTime(2030, 1, 1, 13, 0, 0, DateTimeKind.Utc).ToLocalTime();
+        Assert.Equal(["Acme"], context.Accounts.Where(a => a.Opportunities.Max(o => o.Deadline) > before).Select(a => a.Name).ToList());
+        Assert.Equal(["Acme", "Beta"], context.Accounts.Where(a => a.Opportunities.Max(o => o.Deadline) < after).Select(a => a.Name).AsEnumerable().Order());
+        Assert.Equal(["Beta", "Acme", "Gamma"], context.Accounts.Where(a => a.Name != "Delta")
+            .OrderBy(a => a.Opportunities.Max(o => (DateTime?)o.Deadline) ?? after).Select(a => a.Name).ToList());
+    }
+
+    [Fact]
+    public void A_failure_evaluating_the_rows_is_logged()
+    {
+        Seed();
+        using var context = CreateContext();
+        var zero = 0;
+
+        Assert.Throws<DivideByZeroException>(() => context.Accounts.OrderBy(a => a.Contacts.Count() / zero).ToList());
+        Assert.Contains(_log, l => l.Contains("An exception occurred while iterating over the results of a query", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Rows_are_ordered_by_a_count_of_children_on_the_client()
     {
         Seed();
@@ -185,9 +235,7 @@ public class SalesforceChildAggregateFilterTests
                      () => context.Accounts.Where(a => a.Contacts.Count() > 1).Take(1).ToList(),
                      () => context.Accounts.Where(a => a.Contacts.Count() > 1).Skip(1).ToList(),
                      () => context.Accounts.OrderBy(a => a.Contacts.Count()).First(),
-                     () => context.Accounts.First(a => a.Contacts.Count() > 1),
                      () => context.Accounts.Where(a => a.Contacts.Count() > 1).Count(),
-                     () => context.Accounts.Any(a => a.Contacts.Count() > 1),
                      () => context.Accounts.OrderBy(a => a.Contacts.Count()).Last(),
                      () => context.Accounts.Where(a => a.Contacts.Count() > 1).Select(a => a.Industry).Distinct().ToList(),
                      () => context.Accounts.Where(a => a.Contacts.Count() > 1).Max(a => a.Name)!,
@@ -196,6 +244,22 @@ public class SalesforceChildAggregateFilterTests
         {
             var error = Assert.Throws<InvalidOperationException>(query);
             Assert.Contains("only Where, OrderBy/ThenBy and Select can follow", error.Message);
+        }
+
+        // Nor as an operator's own condition, which needs the rows filtered in SOQL (EF Core makes First's and Single's a Where,
+        // refused as above).
+        Assert.Contains("only Where, OrderBy/ThenBy and Select can follow",
+            Assert.Throws<InvalidOperationException>(() => context.Accounts.First(a => a.Contacts.Count() > 2)).Message);
+        foreach (var (query, operation) in new (Func<object>, string)[]
+                 {
+                     (() => context.Accounts.Count(a => a.Contacts.Count() > 2), "Count, Any or All"),
+                     (() => context.Accounts.Any(a => a.Contacts.Count() > 2), "Count, Any or All"),
+                     (() => context.Accounts.All(a => a.Contacts.Count() > 2), "Count, Any or All"),
+                     (() => context.Accounts.OrderBy(a => a.Name).Take(2).Count(a => a.Contacts.Count() > 2), "Count, Any or All"),
+                     (() => context.Accounts.DefaultIfEmpty().Where(a => a.Contacts.Count() > 2).ToList(), "a Where after DefaultIfEmpty()"),
+                 })
+        {
+            Assert.Contains($"not as the condition of {operation}", Assert.Throws<InvalidOperationException>(query).Message);
         }
 
         // Nor is a bulk delete or update of them (EF Core 11 reports its own message for those).
@@ -274,6 +338,8 @@ public class SalesforceChildAggregateFilterTests
         public string Id { get; set; } = null!;
         public string? Name { get; set; }
         public decimal? Amount { get; set; }
+        public int Probability { get; set; }
+        public DateTime Deadline { get; set; }
         public string? AccountId { get; set; }
         public Account? Account { get; set; }
     }

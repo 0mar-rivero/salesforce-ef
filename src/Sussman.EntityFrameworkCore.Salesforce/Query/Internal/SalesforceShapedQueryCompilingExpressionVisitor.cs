@@ -121,7 +121,8 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     Expression.Constant(shaperLambda.Compile()),
                     Expression.Constant(filtered.RowFilters.Select(f => (Func<QueryContext, ValueBuffer, bool>)CompileShaper(soql, f).Compile()).ToArray()),
                     Expression.Constant(filtered.RowOrderings.Select(o => (Func<QueryContext, ValueBuffer, object?>)CompileShaper(soql, o.Key).Compile()).ToArray()),
-                    Expression.Constant(filtered.RowOrderings.Select(o => o.Ascending).ToArray()));
+                    Expression.Constant(filtered.RowOrderings.Select(o => o.Ascending).ToArray()),
+                    Expression.Constant(threadSafetyChecks));
 
             case { Kind: SoqlClientOperationKind.Groups } groupsOperation:
                 var keyAndElement = shaperLambda.ReturnType.GetGenericArguments();

@@ -354,6 +354,10 @@ public class SalesforceChildOuterFieldTests
         // Other counts are computed on the client, as in a projection: the children's owners compared with the row's.
         Assert.Equal(["Acme"], context.Accounts.Where(a => a.Contacts.Count(c => c.OwnerId != a.OwnerId) > 1).Select(a => a.Name).ToList());
         Assert.Equal("SELECT Name, OwnerId, (SELECT OwnerId FROM Contacts) FROM Account", _executedSoql[^1]);
+
+        // Compared with 0, too: a semi-join can't compare with the row's fields.
+        Assert.Equal(["Acme"], context.Accounts.Where(a => a.Contacts.Count(c => c.OwnerId != a.OwnerId) > 0).Select(a => a.Name).ToList());
+        Assert.Equal("SELECT Name, OwnerId, (SELECT OwnerId FROM Contacts) FROM Account", _executedSoql[^1]);
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

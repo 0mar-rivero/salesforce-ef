@@ -42,6 +42,28 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
             + " (Take, Count(), ... of the client sequence).");
 
     /// <summary>
+    /// The condition of an operator (<c>Count(a =&gt; a.Contacts.Count() &gt; 2)</c>, <c>First(...)</c>, a <c>Where</c> after
+    /// <c>DefaultIfEmpty()</c>) as a filter of the rows, refused when it would be evaluated on the client by the children's
+    /// aggregates: the operator needs the rows filtered in SOQL.
+    /// </summary>
+    private ShapedQueryExpression? TranslateOperatorPredicate(ShapedQueryExpression source, LambdaExpression predicate, string operation)
+    {
+        var filtered = TranslateWhere(source, predicate);
+        if (filtered != null && ChildAggregatesOf(filtered) != null && ChildAggregatesOf(source) == null)
+        {
+            AddTranslationErrorDetails(
+                $"SOQL can't filter rows by an aggregate of their children (other than a count compared with 0 or 1, which is Any), so the provider "
+                + "evaluates such a condition on the client, over every row read with its children's subquery, in a Where followed only by Where, "
+                + $"OrderBy/ThenBy and Select: not as the condition of {operation}, which needs the rows filtered in SOQL. Add a roll-up summary field "
+                + "(of a master-detail relationship) and filter by it, or filter with Where and apply the operator on the client "
+                + "(.Where(a => a.Contacts.Count() > 2).AsEnumerable().Count()).");
+            return null;
+        }
+
+        return filtered;
+    }
+
+    /// <summary>
     /// The aggregates of the row's children in <paramref name="expression"/> (<c>a.Contacts.Count()</c>,
     /// <c>a.Opportunities.Sum(o =&gt; o.Amount)</c>, <c>a.Contacts.Any(...)</c>), not those inside them.
     /// </summary>
@@ -217,6 +239,14 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
                        + $"fields, which the client would compare otherwise than Salesforce: write the field's condition separately (&&), or " + ChildAggregateInstead + ".";
             }
 
+            if (!ClientValues.CanPrepare(part, row))
+            {
+                return $"SOQL can't {what} rows by an aggregate of their children, so the provider reads the rows with their children's subquery and "
+                       + "applies it on the client, where a Min, Max or Average of a non-nullable value of a row without children is null (as on EF Core's "
+                       + "relational providers): it's compared (Max(o => o.Probability) > 50) or ordered by as it is, not computed with "
+                       + "(Max(o => o.Probability) + 1 > 50). Cast the value to nullable (Max(o => (int?)o.Probability)), or " + ChildAggregateInstead + ".";
+            }
+
             if (ChildAggregates(part, row).FirstOrDefault(a => !ComparedOnClient(a.Type)) is { } text)
             {
                 return $"SOQL can't {what} rows by an aggregate of their children, so the provider reads the rows with their children's subquery and "
@@ -278,7 +308,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
         if (client.Count > 0)
         {
             // Read as a projection reads them (the children's subquery), as a condition of the value buffer.
-            if (TranslateSelect(current, Expression.Lambda(client.Aggregate(Expression.AndAlso), row)) is not { } projected)
+            var condition = ClientValues.Prepare(client.Aggregate(Expression.AndAlso), row);
+            if (TranslateSelect(current, Expression.Lambda(condition, row)) is not { } projected)
             {
                 return true;
             }
@@ -347,7 +378,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
         }
 
         var current = source.UpdateQueryExpression(soql.WithClientOperation(null));
-        if (TranslateSelect(current, keySelector) is not { QueryExpression: SoqlExpression projected } key)
+        if (TranslateSelect(current, Expression.Lambda(ClientValues.PrepareKey(keySelector.Body, row), row)) is not { QueryExpression: SoqlExpression projected } key)
         {
             return true;
         }
@@ -366,5 +397,152 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
         };
         result = current.UpdateQueryExpression(projected.WithClientOperation(updated));
         return true;
+    }
+    /// <summary>
+    /// The conditions and keys of the children's aggregates as the client evaluates them, as EF Core's relational
+    /// providers evaluate the aggregate's SQL: a <c>Min</c>, <c>Max</c> or <c>Average</c> of a non-nullable value
+    /// (<c>Max(o =&gt; o.Probability)</c>, which LINQ to Objects throws for without children) as its nullable form, null
+    /// for a row without children, so a comparison with it is a lifted one (false for <c>&lt;</c>, <c>&gt;</c>, <c>==</c>,
+    /// true for <c>!=</c>) and an ordering by it puts that row first ascending (and last descending); and date/times
+    /// compared or ordered in UTC (Salesforce returns UTC, a variable may be local: <c>DateTime.Now</c>), as
+    /// <see cref="SoqlClientFilter"/> compares them.
+    /// </summary>
+    internal static class ClientValues
+    {
+        private static readonly MethodInfo UtcMethod = typeof(ClientValues).GetMethod(nameof(Utc), [typeof(DateTime)])!;
+        private static readonly MethodInfo NullableUtcMethod = typeof(ClientValues).GetMethod(nameof(Utc), [typeof(DateTime?)])!;
+
+        public static DateTime Utc(DateTime value)
+            => value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+        public static DateTime? Utc(DateTime? value) => value is { } dateTime ? Utc(dateTime) : null;
+
+        /// <summary>Whether every Min/Max/Average of a non-nullable value is compared or ordered by as it is (see <see cref="Prepare"/>).</summary>
+        public static bool CanPrepare(Expression expression, ParameterExpression row)
+        {
+            var rewriter = new Rewriter(row);
+            rewriter.Visit(Lift(expression, row) ?? expression);
+            return !rewriter.Unprepared;
+        }
+
+        public static Expression Prepare(Expression condition, ParameterExpression row) => new Rewriter(row).Visit(condition)!;
+
+        public static Expression PrepareKey(Expression key, ParameterExpression row)
+        {
+            key = Lift(key, row) ?? new Rewriter(row).Visit(key)!;
+            return (System.Nullable.GetUnderlyingType(key.Type) ?? key.Type) != typeof(DateTime)
+                ? key
+                : Expression.Call(key.Type == typeof(DateTime) ? UtcMethod : NullableUtcMethod, key);
+        }
+
+        /// <summary>A non-nullable Min/Max/Average of the children (or a conversion of one) as its nullable form; null for anything else.</summary>
+        private static Expression? Lift(Expression expression, ParameterExpression row)
+        {
+            if (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked, Operand: var operand } convert
+                && Lift(operand, row) is { } liftedOperand)
+            {
+                return Expression.Convert(liftedOperand, NullableOf(convert.Type));
+            }
+
+            if (expression is not MethodCallExpression { Method.Name: nameof(Queryable.Min) or nameof(Queryable.Max) or nameof(Queryable.Average) } call
+                || !IsChildAggregate(call, row) || !call.Type.IsValueType || System.Nullable.GetUnderlyingType(call.Type) != null)
+            {
+                return null;
+            }
+
+            var type = call.Method.DeclaringType!;
+            var source = call.Arguments[0];
+            if (call.Arguments.Count == 2)
+            {
+                var selector = (LambdaExpression)(call.Arguments[1] is UnaryExpression { NodeType: ExpressionType.Quote } quote ? quote.Operand : call.Arguments[1]);
+                var nullableSelector = Expression.Lambda(Expression.Convert(selector.Body, NullableOf(selector.ReturnType)), selector.Parameters);
+                var element = selector.Parameters[0].Type;
+                var method = call.Method.Name == nameof(Queryable.Average)
+                    ? Overloads(type, call.Method.Name, 2).Select(m => m.IsGenericMethodDefinition ? m.MakeGenericMethod(element) : m)
+                        .Single(m => SelectorReturn(m.GetParameters()[1].ParameterType) == nullableSelector.ReturnType)
+                    : Overloads(type, call.Method.Name, 2).Single(m => m.GetGenericArguments().Length == 2).MakeGenericMethod(element, nullableSelector.ReturnType);
+                return Expression.Call(method, source, type == typeof(Queryable) ? Expression.Quote(nullableSelector) : nullableSelector);
+            }
+
+            // Of the values themselves (a.Opportunities.Select(o => o.Probability).Max()): of them as nullable.
+            var valueType = call.Method.GetParameters()[0].ParameterType.GetGenericArguments()[0];
+            var value = Expression.Parameter(valueType, "value");
+            var toNullable = Expression.Lambda(Expression.Convert(value, NullableOf(valueType)), value);
+            var select = Overloads(type, nameof(Queryable.Select), 2)
+                .First(m => SelectorReturn(m.GetParameters()[1].ParameterType) is { IsGenericParameter: true } && SelectorArity(m.GetParameters()[1].ParameterType) == 2)
+                .MakeGenericMethod(valueType, toNullable.ReturnType);
+            var nullableValues = Expression.Call(select, source, type == typeof(Queryable) ? Expression.Quote(toNullable) : toNullable);
+            var aggregate = call.Method.Name == nameof(Queryable.Average)
+                ? Overloads(type, call.Method.Name, 1).Single(m => !m.IsGenericMethodDefinition && m.GetParameters()[0].ParameterType.GetGenericArguments()[0] == toNullable.ReturnType)
+                : Overloads(type, call.Method.Name, 1).Single(m => m.IsGenericMethodDefinition).MakeGenericMethod(toNullable.ReturnType);
+            return Expression.Call(aggregate, nullableValues);
+        }
+
+        private static IEnumerable<MethodInfo> Overloads(Type type, string name, int parameters)
+            => type.GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == name && m.GetParameters().Length == parameters);
+
+        // Expression<Func<T, R>> or Func<T, R>: R, and the Func's arity.
+        private static Type SelectorReturn(Type parameter) => FuncOf(parameter).GetGenericArguments()[^1];
+
+        private static int SelectorArity(Type parameter) => FuncOf(parameter).GetGenericArguments().Length;
+
+        private static Type FuncOf(Type parameter)
+            => parameter.IsGenericType && parameter.GetGenericTypeDefinition() == typeof(Expression<>) ? parameter.GetGenericArguments()[0] : parameter;
+
+        private static Type NullableOf(Type type)
+            => type.IsValueType && System.Nullable.GetUnderlyingType(type) == null ? typeof(Nullable<>).MakeGenericType(type) : type;
+
+        private sealed class Rewriter(ParameterExpression row) : ExpressionVisitor
+        {
+            public bool Unprepared { get; private set; }
+
+            public override Expression? Visit(Expression? node)
+            {
+                if (node != null && IsChildAggregate(node, row))
+                {
+                    // Not inside a comparison: computed with, where it would throw for a row without children.
+                    if (Lift(node, row) != null)
+                    {
+                        Unprepared = true;
+                    }
+
+                    return node;
+                }
+
+                return base.Visit(node);
+            }
+
+            protected override Expression VisitBinary(BinaryExpression node)
+            {
+                if (node.NodeType is not (ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual or ExpressionType.LessThan
+                    or ExpressionType.LessThanOrEqual or ExpressionType.Equal or ExpressionType.NotEqual))
+                {
+                    return base.VisitBinary(node);
+                }
+
+                var (left, right) = (Lift(node.Left, row), Lift(node.Right, row));
+                var leftOperand = left ?? Visit(node.Left)!;
+                var rightOperand = right ?? Visit(node.Right)!;
+                if (left != null || right != null)
+                {
+                    leftOperand = ToNullable(leftOperand);
+                    rightOperand = ToNullable(rightOperand);
+                }
+
+                if ((System.Nullable.GetUnderlyingType(leftOperand.Type) ?? leftOperand.Type) == typeof(DateTime)
+                    && (System.Nullable.GetUnderlyingType(rightOperand.Type) ?? rightOperand.Type) == typeof(DateTime))
+                {
+                    leftOperand = Expression.Call(leftOperand.Type == typeof(DateTime) ? UtcMethod : NullableUtcMethod, leftOperand);
+                    rightOperand = Expression.Call(rightOperand.Type == typeof(DateTime) ? UtcMethod : NullableUtcMethod, rightOperand);
+                }
+
+                return leftOperand == node.Left && rightOperand == node.Right
+                    ? node
+                    : Expression.MakeBinary(node.NodeType, leftOperand, rightOperand);
+            }
+
+            private static Expression ToNullable(Expression expression)
+                => NullableOf(expression.Type) == expression.Type ? expression : Expression.Convert(expression, NullableOf(expression.Type));
+        }
     }
 }
