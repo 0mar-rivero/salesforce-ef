@@ -728,6 +728,12 @@ internal static class SoqlCorrelatedChildren
                     return CheckComparison(left, right, equality: true);
                 case MethodCallExpression { Method.Name: nameof(Equals), Arguments: [var argument], Object: { } instance }:
                     return CheckComparison(instance, argument, equality: true);
+                // Salesforce rejects LIKE of an Id, so there's no comparison of its to make on the client either.
+                case MethodCallExpression { Object: { } id } like when IsLike(like) && IsIdField(Property(id)):
+                    return $"The children of {relationship} are filtered with {like.Method.Name}() of the Id '{Property(id)!.Name}', which Salesforce "
+                           + "can't filter with LIKE (it rejects LIKE of an Id or a lookup as an INVALID_QUERY_FILTER_OPERATOR), so the provider "
+                           + $"doesn't evaluate it on the client as Salesforce would either: compare the Id with ==, or filter the children on the "
+                           + $"client after the query (select them with a.{relationship}.ToList()).";
                 case MethodCallExpression { Object: { } text } like when IsLike(like):
                     return !compareText
                         ? $"The children of {relationship} are filtered with the enclosing {enclosing.DisplayName()} row's fields, which SOQL "

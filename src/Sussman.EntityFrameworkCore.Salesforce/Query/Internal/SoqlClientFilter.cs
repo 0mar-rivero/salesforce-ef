@@ -389,7 +389,7 @@ public sealed class SoqlClientFilter(SoqlNode condition, bool compareText = fals
                     values[node] = SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Select(v => Literal(inParameter.Field, v)).ToList();
                     break;
 
-                // A null pattern fails, as the query does when it sends one; the pattern is uppercased (also an Id's).
+                // A null pattern fails, as the query does when it sends one; the pattern is uppercased (an Id's LIKE is refused).
                 case SoqlLike like:
                     values[node] = SalesforceCaseMapping.ToUpper(
                         (string?)Literal(like.Field, SalesforceQuerySqlGenerator.ResolveValue(like.Pattern, parameters))
