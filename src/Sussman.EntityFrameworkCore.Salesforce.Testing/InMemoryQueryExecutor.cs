@@ -84,6 +84,9 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
 
         private List<JsonElement> Shape(SoqlExpression soql, List<Record> rows)
         {
+            // A child subquery's ?? orderings, sorted on the client, as they're sent with these values (SoqlOrdering.SortedOnClient).
+            soql = SalesforceQuerySqlGenerator.AsSent(soql, parameters);
+
             // As Salesforce rejects them (MALFORMED_QUERY).
             if (soql.IsAggregate && soql.Projection.Any(f => f.Subquery != null))
             {

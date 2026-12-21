@@ -123,8 +123,9 @@ public static class SalesforceShaperMethods
         => filter.Filter(rows, parameters);
 
     /// <summary>The rows of a merged child subquery in a read's own order (see <see cref="SoqlClientOrdering"/>).</summary>
-    public static IReadOnlyList<ValueBuffer>? SortRows(IReadOnlyList<ValueBuffer>? rows, SoqlClientOrdering ordering)
-        => ordering.Sort(rows);
+    public static IReadOnlyList<ValueBuffer>? SortRows(
+        IReadOnlyList<ValueBuffer>? rows, SoqlClientOrdering ordering, IReadOnlyDictionary<string, object?> parameters)
+        => ordering.Sort(rows, parameters);
 
     /// <summary>The rows of a merged child subquery from the last, for a read in the opposite order.</summary>
     public static IReadOnlyList<ValueBuffer>? ReverseRows(IReadOnlyList<ValueBuffer>? rows)
