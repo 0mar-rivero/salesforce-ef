@@ -26,6 +26,10 @@ public class SalesforceQuerySqlGenerator
 
     public string Generate(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues = null)
     {
+        // As it's sent; without the values (ToQueryString, a log without sensitive data), a constant's ordering as it's sent,
+        // a variable's as written (decided when the query runs).
+        soql = AsSent(soql, parameterValues);
+
         if (soql.RawSoql is { } raw)
         {
             var text = GenerateRaw(raw, soql.RawArguments, parameterValues);
@@ -106,6 +110,45 @@ public class SalesforceQuerySqlGenerator
     }
 
     /// <summary>
+    /// A child subquery whose children are sorted on the client by a <c>??</c> (<see cref="SoqlOrdering.SortedOnClient"/>), as
+    /// it's sent with this execution's values: each such ordering the field's, with its nulls first or last, when the
+    /// fallback's value is below or above every value the field can hold (or null), so SOQL sorts and pages the children
+    /// as LINQ would; otherwise left out, and the <c>LIMIT</c> too (the client sorts every child, then takes its page).
+    /// Not the subqueries inside it (each is sent so as it's generated). The query itself when there's none. Without
+    /// <paramref name="parameterValues"/>, only the orderings whose fallback is a constant (a variable's stays as written).
+    /// </summary>
+    public static SoqlExpression AsSent(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
+    {
+        if (!soql.Orderings.Any(o => o.SortedOnClient))
+        {
+            return soql;
+        }
+
+        var orderings = new List<SoqlOrdering>();
+        var sortedOnClient = false;
+        foreach (var ordering in soql.Orderings)
+        {
+            if (!ordering.SortedOnClient || (parameterValues == null && ordering.Fallback is not ConstantExpression))
+            {
+                orderings.Add(ordering);
+            }
+            else if (ParameterValueExpression.Evaluate(ordering.Fallback!, parameterValues ?? new Dictionary<string, object?>()) is var value
+                     && (value == null ? false : SoqlClientSort.IsBeyondValues(ordering.Field, value)) is { } above)
+            {
+                orderings.Add(new SoqlOrdering(ordering.Field, ordering.IsAscending) { NullsHigh = above });
+            }
+            else
+            {
+                sortedOnClient = true;
+            }
+        }
+
+        // Left out, the orderings after a client one still order the rows the client's ties keep (see SoqlClientSort).
+        var sent = soql.WithOrderings(orderings);
+        return sortedOnClient ? sent.WithLimit(null) : sent;
+    }
+
+    /// <summary>
     /// An ordering as LINQ sorts nulls, lowest: first ascending and last descending. Salesforce sorts nulls first both
     /// ways by default (checked in an org for text, numbers, dates, parents' fields, date functions, aggregates and child
     /// subqueries; only Id and lookup fields put them last descending), so a descending ordering of a value that can be
@@ -126,8 +169,8 @@ public class SalesforceQuerySqlGenerator
                 : throw new InvalidOperationException(
                     $"SOQL can't order by '{ordering.Field.Name} ?? {SoqlClientSort.Describe(fallback)}' with its value ({SoqlClientSort.DescribeValue(value)}): "
                     + "it orders by fields, with their nulls first or last, and the value may sort anywhere among the field's values. The rows are sorted on "
-                    + "the client only when nothing pages them after the ordering (Skip, Take, First, Last, ElementAt), it's not of a child relationship "
-                    + "or a grouped query, and the client can compare the values (text with CompareTextOnClient()). Order by the field itself (nulls sort "
+                    + "the client only when the client can compare the values (text with CompareTextOnClient()), and the query isn't grouped nor paged after "
+                    + "the ordering (Skip, Take, First, Last, ElementAt; a child relationship's children are paged on the client too). Order by the field itself (nulls sort "
                     + "first ascending, last descending), use a value below or above every value (\"\", DateTime.MinValue, decimal.MaxValue), or sort on "
                     + "the client after AsEnumerable()."),
             { NullsHigh: true } => $"{FieldText(ordering.Field, parameterValues)} {(ordering.IsAscending ? "ASC NULLS LAST" : "DESC NULLS FIRST")}",

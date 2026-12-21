@@ -438,6 +438,18 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
         {
             var shapers = collections.Count == 1 ? collections[0].ChildShaper : Expression.Block(collections.Select(c => c.ChildShaper));
             var (child, merged) = MergeChildSubqueries(projection[column].Subquery!, shapers, compareText);
+
+            // The fields the reads sort by on the client (a read ordered by a ??, see SoqlClientOrdering.OfCoalesces), when the
+            // subquery doesn't select them (OrderBy(c => c.Birthdate ?? cutoff).Select(c => c.LastName)): read as optional,
+            // never materialized.
+            foreach (var field in collections.Where(c => c.ClientOrdering != null).SelectMany(c => c.ClientOrdering!.Fields))
+            {
+                if (SoqlClientFilter.IndexOf(child.Projection, field) < 0)
+                {
+                    child = child.WithProjection([..child.Projection, field with { Alias = null, IsOptional = true }], child.Blocks);
+                }
+            }
+
             projection[column] = projection[column] with { Subquery = child };
             for (var i = 0; i < collections.Count; i++)
             {
@@ -591,8 +603,36 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
             for (var i = 0; i < subqueries.Count; i++)
             {
                 var subquery = subqueries[i];
-                if (subquery.Orderings.Count == 0 || Order(subquery) is var own && own == order)
+                if (subquery.Orderings.Count == 0)
                 {
+                    continue;
+                }
+
+                // A read ordered by a ?? sorts its rows on the client (see SoqlClientOrdering.OfCoalesces): over the rows in its
+                // own order, or every ordering when they're in another (not reversed: its client orderings aren't SOQL's).
+                var coalesce = subquery.Orderings.Any(o => o.SortedOnClient);
+                if (Order(subquery) is var own && own == order)
+                {
+                    if (coalesce)
+                    {
+                        clientOrderings[i] = SoqlClientOrdering.OfCoalesces(subquery.Orderings, subquery, compareText, inOrder: true);
+                    }
+
+                    continue;
+                }
+
+                // The opposite order (First and Last of one order): the rows in the merged order, from the last.
+                if (coalesce && Order(subquery.WithOrderings(subquery.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList())) == order)
+                {
+                    clientOrderings[i] = SoqlClientOrdering.OfCoalesces(ordered[0].Orderings, ordered[0], compareText, inOrder: true);
+                    reversed[i] = true;
+                    continue;
+                }
+
+                if (coalesce)
+                {
+                    clientOrderings[i] = SoqlClientOrdering.OfCoalesces(subquery.Orderings, subquery, compareText, inOrder: false)
+                                         ?? throw Refused(order, own, filters: false, SoqlClientOrdering.FullBlocker(subquery.Orderings, compareText)!.Field.Name);
                     continue;
                 }
 
@@ -898,7 +938,11 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
 
             if (collection.ClientOrdering is { } ordering)
             {
-                rows = Expression.Call(SalesforceShaperMethods.SortRowsMethod, rows, Expression.Constant(ordering.Bind(collection.ChildQuery.Projection)));
+                rows = Expression.Call(
+                    SalesforceShaperMethods.SortRowsMethod,
+                    rows,
+                    Expression.Constant(ordering.Bind(collection.ChildQuery.Projection)),
+                    Expression.Property(Microsoft.EntityFrameworkCore.Query.QueryCompilationContext.QueryContextParameter, nameof(QueryContext.Parameters)));
             }
 
             if (collection.IsReversed)

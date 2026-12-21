@@ -179,6 +179,14 @@ public sealed record SoqlOrdering(SoqlField Field, bool IsAscending)
     /// fallback sorts among the field's values isn't known: never sent as SOQL (see <see cref="Internal.SoqlClientSort"/>).
     /// </summary>
     public System.Linq.Expressions.Expression? Fallback { get; init; }
+
+    /// <summary>
+    /// A child subquery's ordering by <see cref="Fallback"/> whose children are sorted on the client
+    /// (<see cref="Internal.SoqlClientOrdering.OfCoalesces"/>): sent when the query runs as the field's ordering with its
+    /// nulls first or last if the fallback's value is below or above every value the field can hold, and otherwise left out
+    /// of the subquery, with its <c>LIMIT</c> (<see cref="Internal.SalesforceQuerySqlGenerator.AsSent"/>).
+    /// </summary>
+    public bool SortedOnClient { get; init; }
 }
 
 /// <summary>

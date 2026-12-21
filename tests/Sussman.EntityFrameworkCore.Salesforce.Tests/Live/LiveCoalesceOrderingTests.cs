@@ -112,16 +112,83 @@ public class LiveCoalesceOrderingTests(ITestOutputHelper output)
         }
     }
 
+    [LiveFact]
+    public async Task Children_ordered_by_a_coalesce_are_sorted_and_paged_as_LINQ_does()
+    {
+        var run = LiveSettings.RecordPrefix + Guid.NewGuid().ToString("N")[..12];
+        await using var services = LiveSettings.CreateServices();
+        var client = services.GetRequiredService<ISalesforceClient>();
+        var account = await client.CreateAsync("Account", new Dictionary<string, object?> { ["Name"] = run + "-acct" });
+        try
+        {
+            // Contacts with and without a birthdate, one on the cutoff (tied with the nulls).
+            foreach (var (name, birthdate) in new[] { ("a", "1980-05-01"), ("b", null), ("c", "1990-01-01"), ("d", "1995-07-04"), ("e", null), ("f", "1985-03-03") })
+            {
+                await client.CreateAsync("Contact", new Dictionary<string, object?> { ["LastName"] = $"{run}-{name}", ["Birthdate"] = birthdate, ["AccountId"] = account });
+            }
+
+            var log = new List<string>();
+            await using var context = new CoalesceContext(new DbContextOptionsBuilder<CoalesceContext>()
+                .UseSalesforce(LiveSettings.CreateConfig())
+                .EnableSensitiveDataLogging()
+                .LogTo(m => { log.Add(m); output.WriteLine(m); }, LogLevel.Information)
+                .Options);
+            var mine = context.Accounts.Where(a => a.Id == account);
+            var rows = await context.Contacts.Where(c => c.AccountId == account).AsNoTracking().ToListAsync();
+            Assert.Equal(6, rows.Count);
+            var cutoff = new DateOnly(1990, 1, 1);
+
+            // Among the values: each parent's children sorted on the client, stably, ties in the following ordering's order.
+            Assert.Equal(rows.OrderBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Select(c => c.LastName),
+                await mine.Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Select(c => c.LastName).ToList()).SingleAsync());
+            Assert.Equal(rows.OrderByDescending(c => c.Birthdate ?? cutoff).ThenByDescending(c => c.LastName).Select(c => c.LastName),
+                await mine.Select(a => a.Contacts.OrderByDescending(c => c.Birthdate ?? cutoff).ThenByDescending(c => c.LastName).Select(c => c.LastName).ToList()).SingleAsync());
+
+            // Paged: every child read, sorted, then the page taken on the client; First and Last of the order merged.
+            log.Clear();
+            Assert.Equal(rows.OrderBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Skip(1).Take(3).Select(c => c.LastName),
+                await mine.Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Skip(1).Take(3).Select(c => c.LastName).ToList()).SingleAsync());
+            Assert.DoesNotContain(log, l => l.Contains("LIMIT 4", StringComparison.Ordinal));
+            var ends = await mine.Select(a => new
+            {
+                First = a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Select(c => c.LastName).First(),
+                Last = a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Select(c => c.LastName).Last()
+            }).SingleAsync();
+            var sorted = rows.OrderBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Select(c => c.LastName).ToList();
+            Assert.Equal((sorted[0], sorted[^1]), (ends.First, ends.Last));
+
+            // A variable above every value: Salesforce's NULLS LAST and LIMIT.
+            log.Clear();
+            var max = DateOnly.MaxValue;
+            Assert.Equal(rows.OrderBy(c => c.Birthdate ?? max).Take(2).Select(c => c.LastName),
+                await mine.Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? max).Take(2).Select(c => c.LastName).ToList()).SingleAsync());
+            Assert.Contains(log, l => l.Contains("ORDER BY Birthdate ASC NULLS LAST LIMIT 2", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await client.DeleteAsync("Account", account); // and its contacts
+        }
+    }
+
     private class CoalesceContext(DbContextOptions options) : DbContext(options)
     {
+        public DbSet<CoalesceAccount> Accounts => Set<CoalesceAccount>();
         public DbSet<CoalesceContact> Contacts => Set<CoalesceContact>();
         public DbSet<CoalesceOpportunity> Opportunities => Set<CoalesceOpportunity>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
+            modelBuilder.Entity<CoalesceAccount>().ToSalesforceObject("Account");
             modelBuilder.Entity<CoalesceContact>().ToSalesforceObject("Contact");
             modelBuilder.Entity<CoalesceOpportunity>().ToSalesforceObject("Opportunity");
         }
+    }
+
+    private class CoalesceAccount
+    {
+        public string Id { get; set; } = null!;
+        public string Name { get; set; } = null!;
+        public List<CoalesceContact> Contacts { get; set; } = [];
     }
 
     private class CoalesceContact
@@ -129,6 +196,8 @@ public class LiveCoalesceOrderingTests(ITestOutputHelper output)
         public string Id { get; set; } = null!;
         public string LastName { get; set; } = null!;
         public DateOnly? Birthdate { get; set; }
+        public string? AccountId { get; set; }
+        public CoalesceAccount? Account { get; set; }
     }
 
     private class CoalesceOpportunity

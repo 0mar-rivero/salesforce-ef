@@ -84,6 +84,9 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
         /// <summary>The records of a query (or of a child relationship subquery, over one parent's children).</summary>
         public List<JsonElement> Run(SoqlExpression soql, IEnumerable<object> source, out int count)
         {
+            // A child subquery's ?? orderings, sorted on the client, as they're sent with these values (SoqlOrdering.SortedOnClient).
+            soql = SalesforceQuerySqlGenerator.AsSent(soql, parameters);
+
             // As Salesforce rejects them.
             if (soql.IsAggregate && soql.Projection.Any(f => f.Subquery != null))
             {

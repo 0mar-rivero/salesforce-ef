@@ -15,6 +15,20 @@ public class SalesforceCoalesceOrderingTests
     private CrmContext CreateContext(bool textOnClient = false)
         => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org, o => o.CompareTextOnClient(textOnClient)).Options);
 
+    // The SOQL sent, with the values of its variables.
+    private CrmContext CreateLoggedContext(List<string> log)
+        => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org).EnableSensitiveDataLogging()
+            .LogTo(m => log.Add(m), [SalesforceEventId.ExecutedQuery], Microsoft.Extensions.Logging.LogLevel.Debug).Options);
+
+    // Big's contacts: one born on the cutoff (1990-01-01), one without a birthdate, one after.
+    private void SeedMore()
+    {
+        var big = _org.Records("Account").Single(a => (string?)a["Name"] == "Big")["Id"];
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Nobody", ["AccountId"] = big });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Zed", ["Birthdate"] = "2001-02-03", ["AccountId"] = big });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Mid", ["Birthdate"] = "1990-01-01", ["AccountId"] = big });
+    }
+
     private void Seed()
     {
         var acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["AnnualRevenue"] = 500m, ["Industry"] = "Energy" });
@@ -25,9 +39,9 @@ public class SalesforceCoalesceOrderingTests
         _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "c", ["Amount"] = null, ["Tier__c"] = null, ["CloseDate"] = null, ["AccountId"] = big });
         _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "d", ["Amount"] = 300m, ["Tier__c"] = 1, ["Rank__c"] = 1, ["CloseDate"] = "2027-01-01", ["AccountId"] = big });
         _org.Add("Opportunity", new Dictionary<string, object?> { ["Name"] = "e", ["Amount"] = null, ["CloseDate"] = "2025-01-01", ["AccountId"] = acme });
-        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Old", ["Birthdate"] = "1980-05-01", ["AccountId"] = acme });
-        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Unknown", ["AccountId"] = acme });
-        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Young", ["Birthdate"] = "1995-07-04", ["AccountId"] = acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Old", ["Birthdate"] = "1980-05-01", ["Title"] = "CEO", ["LastSeen"] = "2026-03-01T10:00:00.000+0000", ["AccountId"] = acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Unknown", ["Title"] = "VP", ["AccountId"] = acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Young", ["Birthdate"] = "1995-07-04", ["LastSeen"] = "2025-06-01T10:00:00.000+0000", ["AccountId"] = acme });
     }
 
     [Fact]
@@ -179,7 +193,7 @@ public class SalesforceCoalesceOrderingTests
     }
 
     [Fact]
-    public async Task Children_order_by_a_coalesce_only_in_SOQL()
+    public async Task Children_order_by_a_fallback_below_or_above_every_value_in_SOQL()
     {
         Seed();
         await using var context = CreateContext();
@@ -189,15 +203,217 @@ public class SalesforceCoalesceOrderingTests
         Assert.Equal(["Unknown", "Old", "Young"], await lowest.SingleAsync());
         Assert.Equal(["Old", "Young", "Unknown"], await context.Accounts.Where(a => a.Name == "Acme")
             .Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? DateOnly.MaxValue).Select(c => c.LastName).ToList()).SingleAsync());
-        var text = context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName ?? "").Select(c => c.LastName).ToList());
-        Assert.Equal("SELECT (SELECT LastName FROM Contacts ORDER BY LastName ASC) FROM Account", text.ToQueryString());
+        var text = context.Accounts.Select(a => a.Contacts.OrderBy(c => c.Title ?? "").Select(c => c.LastName).ToList());
+        Assert.Equal("SELECT (SELECT LastName FROM Contacts ORDER BY Title ASC) FROM Account", text.ToQueryString());
 
-        // A constant that sorts among the values: refused; a variable's value: when the query runs.
-        var constant = Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Contacts.OrderBy(c => c.LastName ?? "M").ToList()).ToList());
-        Assert.Contains("('LastName ?? \"M\"')", constant.Message);
-        var date = new DateOnly(1990, 1, 1);
-        var variable = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts.Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? date).Select(c => c.LastName).ToList()).ToListAsync());
-        Assert.Contains("with its value (1990-01-01)", variable.Message);
+        // A variable's value below or above every value: SOQL's ordering, with its nulls first or last, and its LIMIT.
+        var log = new List<string>();
+        await using var logged = CreateLoggedContext(log);
+        var max = DateOnly.MaxValue;
+        Assert.Equal(["Young"], await logged.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? max).Skip(1).Take(1).Select(c => c.LastName).ToList()).SingleAsync());
+        Assert.Contains("SELECT (SELECT LastName, Birthdate FROM Contacts ORDER BY Birthdate ASC NULLS LAST LIMIT 2) FROM Account", Assert.Single(log));
+    }
+
+    [Fact]
+    public async Task Children_order_by_a_fallback_among_the_values_on_the_client()
+    {
+        Seed();
+        SeedMore();
+        await using var context = CreateContext();
+        var cutoff = new DateOnly(1990, 1, 1);
+
+        // A variable's value among the values (also a constant, or EF Core's parameter of new DateOnly(...)): each parent's
+        // children sorted on the client, stably, as LINQ sorts them.
+        var byDate = context.Accounts.OrderBy(a => a.Name)
+            .Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Select(c => c.LastName).ToList());
+        Assert.Equal([["Old", "Unknown", "Young"], ["Mid", "Nobody", "Zed"], []], await byDate.ToListAsync());
+        Assert.Equal([["Young", "Unknown", "Old"], ["Zed", "Nobody", "Mid"], []], await context.Accounts.OrderBy(a => a.Name)
+            .Select(a => a.Contacts.OrderByDescending(c => c.Birthdate ?? cutoff).ThenByDescending(c => c.LastName).Select(c => c.LastName).ToList()).ToListAsync());
+        Assert.Equal([["Old", "Unknown", "Young"], ["Mid", "Nobody", "Zed"], []], await context.Accounts.OrderBy(a => a.Name)
+            .Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? new DateOnly(1990, 1, 1)).ThenBy(c => c.LastName).Select(c => c.LastName).ToList()).ToListAsync());
+
+        // An ordering before it: the children it ties, sorted.
+        Assert.Equal([["Mid", "Nobody", "Zed"]], await context.Accounts.Where(a => a.Name == "Big")
+            .Select(a => a.Contacts.OrderBy(c => c.AccountId).ThenBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Select(c => c.LastName).ToList()).ToListAsync());
+
+        // The entities, included or projected, and the ordering's field not selected.
+        var contacts = await context.Accounts.Where(a => a.Name == "Acme").Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).ToList()).SingleAsync();
+        Assert.Equal(["Old", "Unknown", "Young"], contacts.Select(c => c.LastName));
+        await using var other = CreateContext();
+        var included = await other.Accounts.Include(a => a.Contacts.OrderByDescending(c => c.Birthdate ?? cutoff)).SingleAsync(a => a.Name == "Acme");
+        Assert.Equal(["Young", "Unknown", "Old"], included.Contacts.Select(c => c.LastName));
+    }
+
+    [Fact]
+    public async Task Children_paged_after_a_client_sorted_ordering_are_paged_on_the_client()
+    {
+        Seed();
+        SeedMore();
+        var log = new List<string>();
+        await using var context = CreateLoggedContext(log);
+        var cutoff = new DateOnly(1990, 1, 1);
+
+        var page = await context.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).Skip(1).Take(1).Select(c => c.LastName).ToList()).SingleAsync();
+        Assert.Equal(["Unknown"], page);
+        // Every child read, in no order (sorted on the client), without the LIMIT the page would have had.
+        Assert.Contains("(SELECT LastName, Birthdate FROM Contacts)", Assert.Single(log));
+
+        var taken = await context.Accounts.OrderBy(a => a.Name)
+            .Select(a => a.Contacts.OrderByDescending(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Take(2).Select(c => c.LastName).ToList()).ToListAsync();
+        Assert.Equal([["Young", "Unknown"], ["Zed", "Mid"], []], taken);
+
+        // Values computed from the page.
+        Assert.Equal(new DateOnly(1980, 5, 1), await context.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).Take(2).Max(c => c.Birthdate)).SingleAsync());
+
+        // One child: First, Last, ElementAt; Single doesn't need the order.
+        var first = await context.Accounts.OrderBy(a => a.Name).Select(a => new
+        {
+            First = a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Select(c => c.LastName).FirstOrDefault(),
+            Last = a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).ThenBy(c => c.LastName).Select(c => c.LastName).LastOrDefault()
+        }).ToListAsync();
+        Assert.Equal([("Old", "Young"), ("Mid", "Zed"), (null, null)], first.Select(r => (r.First, r.Last)));
+        Assert.Equal("Unknown", await context.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).Select(c => c.LastName).ElementAt(1)).SingleAsync());
+        Assert.Equal("Old", await context.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.Where(c => c.LastName == "Old").OrderBy(c => c.Birthdate ?? cutoff).Select(c => c.LastName).Single()).SingleAsync());
+    }
+
+    [Fact]
+    public async Task A_child_read_ordered_by_a_coalesce_merges_with_other_reads_of_the_relationship()
+    {
+        Seed();
+        SeedMore();
+        var cutoff = new DateOnly(1990, 1, 1);
+        await using (var context = CreateContext())
+        {
+            // Another order first: the ?? read sorts every child on the client.
+            var both = await context.Accounts.Where(a => a.Name == "Big").Select(a => new
+            {
+                Count = a.Contacts.Count(),
+                ByDate = a.Contacts.OrderBy(c => c.Birthdate).Select(c => c.LastName).ToList(),
+                ByCutoff = a.Contacts.OrderByDescending(c => c.Birthdate ?? cutoff).Take(1).Select(c => c.LastName).ToList()
+            }).SingleAsync();
+            Assert.Equal(3, both.Count);
+            Assert.Equal(["Nobody", "Mid", "Zed"], both.ByDate);
+            Assert.Equal(["Zed"], both.ByCutoff);
+
+            // The same order twice.
+            var twice = await context.Accounts.Where(a => a.Name == "Acme").Select(a => new
+            {
+                Top = a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).Select(c => c.LastName).First(),
+                All = a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).Select(c => c.LastName).ToList()
+            }).SingleAsync();
+            Assert.Equal("Old", twice.Top);
+            Assert.Equal(["Old", "Unknown", "Young"], twice.All);
+        }
+
+        // The ?? read first: the other read in another order sorts on the client too (text with CompareTextOnClient()).
+        await using (var context = CreateContext(textOnClient: true))
+        {
+            var both = await context.Accounts.Where(a => a.Name == "Big").Select(a => new
+            {
+                ByCutoff = a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).ThenByDescending(c => c.LastName).Select(c => c.LastName).ToList(),
+                ByName = a.Contacts.OrderBy(c => c.LastName).Select(c => c.LastName).ToList()
+            }).SingleAsync();
+            Assert.Equal(["Nobody", "Mid", "Zed"], both.ByCutoff);
+            Assert.Equal(["Mid", "Nobody", "Zed"], both.ByName);
+        }
+
+        await using (var context = CreateContext())
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts.Select(a => new
+            {
+                ByCutoff = a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).Select(c => c.LastName).ToList(),
+                ByName = a.Contacts.OrderBy(c => c.LastName).Select(c => c.LastName).ToList()
+            }).ToListAsync());
+            Assert.Contains("only once in a query", error.Message);
+            Assert.Contains("Here the ordering by LastName isn't", error.Message);
+        }
+    }
+
+    [Fact]
+    public async Task Children_the_client_cant_sort_by_a_coalesce_are_refused()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // Text is sorted on the client only with CompareTextOnClient(): a constant is refused as it's translated, a variable
+        // when the query runs (unless its value is below or above every value).
+        var constant = Assert.Throws<InvalidOperationException>(() => context.Accounts.Select(a => a.Contacts.OrderBy(c => c.Title ?? "M").ToList()).ToList());
+        Assert.Contains("('Title ?? \"M\"')", constant.Message);
+        Assert.Contains("CompareTextOnClient()", constant.Message);
+        var title = "M";
+        var variable = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts.Select(a => a.Contacts.OrderBy(c => c.Title ?? title).Select(c => c.LastName).ToList()).ToListAsync());
+        Assert.Contains("with its value (\"M\")", variable.Message);
+
+        await using var textOnClient = CreateContext(textOnClient: true);
+        Assert.Equal(["Old", "Young", "Unknown"], await textOnClient.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderBy(c => c.Title ?? "M").ThenBy(c => c.LastName).Select(c => c.LastName).ToList()).SingleAsync());
+        Assert.Equal(["Old", "Young", "Unknown"], await textOnClient.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderBy(c => c.Title ?? title).ThenBy(c => c.LastName).Select(c => c.LastName).ToList()).SingleAsync());
+    }
+
+    [Fact]
+    public async Task Single_after_a_page_of_a_client_sorted_ordering_keeps_the_ordering()
+    {
+        Seed();
+        await using var context = CreateContext();
+        var cutoff = new DateOnly(1990, 1, 1);
+
+        // Children: the sorted children's page (Old, Unknown, Young; descending the other way), not a page of unsorted ones.
+        Assert.Equal("Young", await context.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderBy(c => c.Birthdate ?? cutoff).Skip(2).Select(c => c.LastName).SingleOrDefault()).SingleAsync());
+        Assert.Equal("Old", await context.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderByDescending(c => c.Birthdate ?? cutoff).Skip(2).Select(c => c.LastName).Single()).SingleAsync());
+
+        // Top-level: the page is SOQL's, so the ordering is sent (a variable below or above every value) or refused when it runs.
+        var max = decimal.MaxValue;
+        Assert.Equal("Acme", await context.Accounts.Where(a => a.Name != "Big").OrderByDescending(a => a.AnnualRevenue ?? max).Skip(1).Select(a => a.Name).SingleOrDefaultAsync());
+        var among = 5m;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            context.Accounts.Where(a => a.Name != "Big").OrderBy(a => a.AnnualRevenue ?? among).Skip(1).Select(a => a.Name).SingleOrDefaultAsync());
+        Assert.Contains("with its value (5)", error.Message);
+    }
+
+    [Fact]
+    public async Task Other_subqueries_ordered_by_a_coalesce_are_refused_or_need_no_order()
+    {
+        Seed();
+        await using var context = CreateContext(textOnClient: true);
+
+        // A semi-join doesn't need the order; paged, it's refused (SOQL can't page one), as is a SelectMany's page.
+        Assert.Equal(["Acme"], await context.Accounts
+            .Where(a => context.Contacts.OrderBy(c => c.Title ?? "M").Select(c => c.AccountId).Contains(a.Id)).Select(a => a.Name).ToListAsync());
+        Assert.Contains("which SOQL can't page", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts
+            .Where(a => a.Contacts.OrderBy(c => c.Title ?? "M").Take(1).Any(c => c.LastName == "Old")).Select(a => a.Name).ToListAsync())).Message);
+        Assert.Contains("SelectMany over a child relationship", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.Accounts
+            .SelectMany(a => a.Contacts.OrderBy(c => c.Title ?? "M").Take(1)).Select(c => c.LastName).ToListAsync())).Message);
+
+        // A correlated query of the children is their child relationship, sorted and paged on the client.
+        Assert.Equal([["Old"], [], []], await context.Accounts.OrderBy(a => a.Name)
+            .Select(a => context.Contacts.Where(c => c.AccountId == a.Id).OrderBy(c => c.Title ?? "M").Take(1).Select(c => c.LastName).ToList()).ToListAsync());
+        Assert.Equal([2, 0, 0], await context.Accounts.OrderBy(a => a.Name).Select(a => a.Contacts.OrderBy(c => c.Title ?? "M").Skip(1).Count()).ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_child_coalesce_is_compared_in_its_own_type_and_shown_as_sent()
+    {
+        Seed();
+        await using var context = CreateContext(textOnClient: true);
+
+        // A date/time cast to DateTimeOffset (was an InvalidCastException): Young (2025-06), Unknown (null, 2026-01-01), Old (2026-03).
+        var offset = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        Assert.Equal(["Young", "Unknown", "Old"], await context.Accounts.Where(a => a.Name == "Acme")
+            .Select(a => a.Contacts.OrderBy(c => (DateTimeOffset?)c.LastSeen ?? offset).Select(c => c.LastName).ToList()).SingleAsync());
+
+        // ToQueryString shows what's sent: a constant's ordering left out with the LIMIT; a variable's as written.
+        Assert.Equal("SELECT (SELECT LastName, Title FROM Contacts) FROM Account",
+            context.Accounts.Select(a => a.Contacts.OrderBy(c => c.Title ?? "M").Take(2).Select(c => c.LastName).ToList()).ToQueryString());
+        var title = "M";
+        Assert.Contains("ORDER BY Title ?? :title ASC LIMIT", context.Accounts.Select(a => a.Contacts.OrderBy(c => c.Title ?? title).Take(2).Select(c => c.LastName).ToList()).ToQueryString());
     }
 
     [Fact]
@@ -314,6 +530,8 @@ public class SalesforceCoalesceOrderingTests
         public string Id { get; set; } = null!;
         public string LastName { get; set; } = null!;
         public DateOnly? Birthdate { get; set; }
+        public string? Title { get; set; }
+        public DateTime? LastSeen { get; set; }
         public string? AccountId { get; set; }
         public Account? Account { get; set; }
     }

@@ -179,7 +179,7 @@ public sealed class SoqlClientSort(int runs, IReadOnlyList<(IComparer<object?> C
         };
 
     // A null as the lowest value (as LINQ sorts it, and as the provider sends its orderings), or the highest (NullsHigh).
-    private static IComparer<object?> WithNulls(IComparer<object> comparer, bool nullsHigh)
+    internal static IComparer<object?> WithNulls(IComparer<object> comparer, bool nullsHigh)
         => Comparer<object?>.Create((x, y) => x == null || y == null
             ? x == null ? y == null ? 0 : nullsHigh ? 1 : -1 : nullsHigh ? -1 : 1
             : comparer.Compare(x, y));
@@ -210,7 +210,7 @@ public sealed class SoqlClientSort(int runs, IReadOnlyList<(IComparer<object?> C
     /// (<see cref="SalesforceCollation"/>) and string picklists whose values the model lists in their order. Not Ids,
     /// enums or values with a converter. Null for others.
     /// </summary>
-    private static IComparer<object>? KeyComparer(SoqlField field, bool compareText)
+    internal static IComparer<object>? KeyComparer(SoqlField field, bool compareText)
     {
         if (field is not { IsPlainField: true, Arguments: null, PolymorphicType: null, RecordTypes: null, Function: null, IsAggregate: false, Property: { } property }
             || property.GetTypeMapping().Converter != null

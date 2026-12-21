@@ -67,6 +67,44 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         return translated;
     }
 
+    /// <summary>
+    /// A subquery ordered by a <c>??</c> with a constant that the client doesn't sort (<see cref="SoqlOrdering.Fallback"/>
+    /// without <see cref="SoqlOrdering.SortedOnClient"/>): only a child relationship's children are sorted (and paged) on the
+    /// client, so in another subquery (a semi-join, a query of another object in a projection or a <c>SelectMany</c>) the
+    /// ordering, and a page after it (which a subquery doesn't refuse as it's translated, see <see cref="PagesClientOrdering"/>),
+    /// can't be sent. Refused as it's translated, rather than when it runs.
+    /// </summary>
+    private static void RefuseUnsortedSubqueries(Expression expression, ShapedQueryExpression shaped)
+    {
+        if (shaped.QueryExpression is not SoqlExpression soql || Unsorted(soql, nested: false) is not { } client)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException(Microsoft.EntityFrameworkCore.Diagnostics.CoreStrings.TranslationFailedWithDetails(
+            expression.Print(),
+            $"SOQL can't order by '{client.Field.Name} ?? {SoqlClientSort.Describe(client.Fallback!)}': it orders by fields, with their nulls first or last, "
+            + "and the fallback may sort anywhere among the field's values. Such rows are sorted on the client only at the top level (not paged) "
+            + "and as a child relationship's children, not in this subquery. Order by the field itself (nulls sort first ascending, last "
+            + "descending), use a fallback below or above every value (?? \"\" for text, ?? DateTime.MinValue, ?? decimal.MaxValue), or sort "
+            + "on the client after AsEnumerable()."));
+
+        // The first such ordering of the query's subqueries (the query's own, top-level, see RefuseUnsortedOrderings), or null.
+        static SoqlOrdering? Unsorted(SoqlExpression query, bool nested)
+            => (nested && query.Orderings.FirstOrDefault(o => o is { Fallback: ConstantExpression, SortedOnClient: false }) is { } own ? own : null)
+               ?? query.Projection.Where(f => f.Subquery != null).Select(f => Unsorted(f.Subquery!, nested: true)).FirstOrDefault(o => o != null)
+               ?? InNode(query.Predicate) ?? InNode(query.Having);
+
+        static SoqlOrdering? InNode(SoqlNode? node)
+            => node switch
+            {
+                SoqlSemiJoin semiJoin => Unsorted(semiJoin.Subquery, nested: true),
+                SoqlBinary binary => InNode(binary.Left) ?? InNode(binary.Right),
+                SoqlNot not => InNode(not.Operand),
+                _ => null
+            };
+    }
+
     protected override void AddTranslationErrorDetails(string details)
     {
         if (_quiet == 0)
@@ -89,6 +127,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         {
             return translated;
         }
+
+        RefuseUnsortedSubqueries(expression, shaped);
 
         if (shaped.ShaperExpression is SoqlGroupingExpression { Operations.Count: 0, Rows: { } rows } grouping
             && TranslateFinalGroupBy(rows, grouping) is { } groups)
@@ -666,9 +706,13 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         return source.UpdateQueryExpression(soql.WithOrderings(orderings));
     }
 
-    /// <summary>Why a page (Skip, Take, First, Last, ElementAt) can't follow an ordering sorted on the client, or null.</summary>
-    private static string? PagesClientOrdering(SoqlExpression soql)
-        => soql.Orderings.FirstOrDefault(o => o.Fallback is ConstantExpression) is { } client
+    /// <summary>
+    /// Why a page (Skip, Take, First, Last, ElementAt) can't follow an ordering sorted on the client, or null. Of a
+    /// subquery, the page is taken where it's used: of children sorted on the client, by the client too (see
+    /// TranslateCollection); elsewhere (a semi-join) the subquery's own rules refuse a page.
+    /// </summary>
+    private string? PagesClientOrdering(SoqlExpression soql)
+        => !_isSubquery && soql.Orderings.FirstOrDefault(o => o.Fallback is ConstantExpression) is { } client
             ? $"SOQL can't order by '{client.Field.Name} ?? {SoqlClientSort.Describe(client.Fallback!)}': it orders by fields, with their nulls first or last, and the fallback may "
               + "sort anywhere among the field's values. Such rows are sorted on the client, so Skip, Take, First, Last or ElementAt can't follow "
               + "(Salesforce would take the page in another order). Order by the field itself (nulls sort first ascending, last descending), use a "
@@ -1465,17 +1509,20 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 return Expression.Constant(null, type);
             }
 
-            // a.Contacts.OrderBy(c => c.Birthdate ?? 0): the children aren't sorted on the client (a SOQL ordering by the
-            // field, or by a fallback below or above every value, is; a variable's is decided when the query runs).
-            if (child.Orderings.FirstOrDefault(o => o.Fallback is ConstantExpression) is { } clientOrdering)
+            // a.Contacts.OrderBy(c => c.Birthdate ?? cutoff): SOQL orders by fields, so the children are sorted on the client
+            // (each parent's, stably as LINQ sorts), their page taken there too (see SalesforceQuerySqlGenerator.AsSent: a
+            // fallback below or above every value is sent as the field's ordering with its nulls first or last, LIMIT
+            // included). Where the client can't sort them, a constant was refused as the ordering was translated; a variable is
+            // decided when the query runs.
+            SoqlClientOrdering? clientOrdering = null;
+            if (child.Orderings.Any(o => o.Fallback != null))
             {
-                visitor.AddTranslationErrorDetails(
-                    $"SOQL can't order the children ({navigation.GetSalesforceChildRelationshipName()}) by '{clientOrdering.Field.Name} ?? {SoqlClientSort.Describe(clientOrdering.Fallback!)}': "
-                    + "it orders by fields, with their nulls first or last, and the fallback may sort anywhere among the field's values. Order them by the "
-                    + "field itself (nulls sort first ascending, last descending), use a fallback below or above every value (?? \"\" for text, "
-                    + "?? DateTime.MinValue, ?? decimal.MaxValue), or select the children and sort them on the client.");
-                Failed = true;
-                return Expression.Constant(null, type);
+                var compareText = visitor.ComparesTextOnClient;
+                if (SoqlClientSort.Blocker(child.Orderings, compareText) == null)
+                {
+                    child = child.WithOrderings(child.Orderings.Select(o => o.Fallback != null ? o with { SortedOnClient = true } : o).ToList());
+                    clientOrdering = SoqlClientOrdering.OfCoalesces(child.Orderings, child, compareText, inOrder: true);
+                }
             }
 
             // Skip and Take of the children are applied to the rows on the client: Salesforce allows OFFSET in a child
@@ -1498,7 +1545,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 elementType ?? navigation.TargetEntityType.ClrType,
                 type,
                 clientOffset,
-                clientLimit);
+                clientLimit,
+                clientOrdering: clientOrdering);
         }
 
         /// <summary>
@@ -1581,6 +1629,13 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                     break;
 
                 default:
+                    // Single's order doesn't matter: the orderings by a ?? are left out (they'd read every child, to sort them on the
+                    // client), unless a page comes before it (Skip(2).Single() is of the sorted children's page).
+                    if (kind == nameof(Queryable.Single) && !child.HasLimitOrOffset && child.Orderings.Any(o => o.Fallback != null))
+                    {
+                        child = child.WithOrderings(child.Orderings.Where(o => o.Fallback == null).ToList());
+                    }
+
                     var rows = Expression.Constant(kind == nameof(Queryable.Single) ? 2 : 1);
                     limit = child.Limit == null ? rows : Min(rows, child.Limit);
                     break;
@@ -2881,8 +2936,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         }
 
         // Single's order doesn't matter: the orderings by a ?? are left out (a variable's too, which could otherwise be
-        // refused when the query runs). First's would take the page.
-        if (limit == 2 && soql.Orderings.Any(o => o.Fallback != null))
+        // refused when the query runs), unless a page comes before it (Skip(1).Single() takes the ordering's page). First's
+        // would take the page.
+        if (limit == 2 && !soql.HasLimitOrOffset && soql.Orderings.Any(o => o.Fallback != null))
         {
             soql = soql.WithOrderings(soql.Orderings.Where(o => o.Fallback == null).ToList());
         }
