@@ -428,6 +428,34 @@ public class SalesforceChildAggregateFilterTests
     }
 
     [Fact]
+    public async Task A_condition_after_a_large_client_page_is_counted_in_several_queries()
+    {
+        // 1,500 accounts without contacts: the page's Ids don't fit in one query's URL (about 16,000 characters), so the
+        // count is split into several queries of the Ids (as a long Contains() list is), their counts summed.
+        Seed();
+        for (var i = 0; i < 1500; i++)
+        {
+            _org.Add("Account", new Dictionary<string, object?> { ["Name"] = $"Bulk{i:0000}", ["Industry"] = i % 3 == 0 ? "Tech" : "Retail" });
+        }
+
+        await using var context = CreateContext();
+        var page = context.Accounts.OrderBy(a => a.Contacts.Count()).ThenBy(a => a.Name).Skip(1);
+
+        // Without contacts, by name: Bulk0000 (skipped) ... Bulk1499, Delta; then Beta, Gamma, Acme. Tech: 500 Bulk ones, Acme, Beta.
+        Assert.Equal(500 - 1 + 2, page.Count(a => a.Industry == "Tech"));
+        var counts = Queries().Where(q => q.StartsWith("SELECT COUNT() FROM Account WHERE", StringComparison.Ordinal)).ToList();
+        Assert.True(counts.Count > 1, $"{counts.Count} count queries");
+        Assert.All(counts, q => Assert.True(q.Length < SalesforceQuerySqlGeneratorMaxLength, $"{q.Length} characters"));
+        Assert.True(await page.AnyAsync(a => a.Name == "Bulk1499"));
+        Assert.False(page.Any(a => a.Name == "Bulk0000"));
+        Assert.False(page.All(a => a.Industry == "Tech"));
+        Assert.True(page.All(a => a.Industry != null || a.Name == "Delta"));
+        Assert.True(page.Select(a => a.Name).Contains("Acme"));
+    }
+
+    private const int SalesforceQuerySqlGeneratorMaxLength = 16_000;
+
+    [Fact]
     public void The_query_string_says_what_is_done_on_the_client()
     {
         Seed();
