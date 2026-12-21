@@ -235,14 +235,20 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         => ReplacingExpressionVisitor.Replace(lambda.Parameters[0], shaper, lambda.Body);
 
     /// <summary>A query whose rows are entities or projections, onto which filters and orderings can be composed.</summary>
-    private bool TryGetComposable(ShapedQueryExpression source, out SoqlExpression soql)
+    private bool TryGetComposable(ShapedQueryExpression source, out SoqlExpression soql, bool allowConditionalGroups = false)
     {
         if (ChildAggregatesOf(source) != null)
         {
             ReportAfterChildAggregates();
         }
 
-        if (source.QueryExpression is SoqlExpression { IsCount: false, IsRaw: false, ClientOperation: null } soqlExpression
+        if (ConditionalGroupsOf(source) != null && !allowConditionalGroups)
+        {
+            ReportAfterConditionalGroups();
+        }
+
+        if (source.QueryExpression is SoqlExpression { IsCount: false, IsRaw: false } soqlExpression
+            && (soqlExpression.ClientOperation == null || (allowConditionalGroups && ConditionalGroupsOf(source) != null))
             && source.ShaperExpression is not SoqlGroupingExpression
             && (soqlExpression.GroupBy.Count > 0 || !soqlExpression.IsAggregate))
         {
@@ -301,6 +307,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return FilterDefaultIfEmpty(source, predicate);
         }
 
+        if (NotAfterConditionalGroupsPage(source) == null)
+        {
+            return null;
+        }
+
         // a.Contacts.Count > 0: Any, a semi-join, when it translates (not when the children are compared with the row's fields,
         // c.OwnerId != a.OwnerId, which a semi-join can't). Other aggregates of the children, and those: on the client.
         if (!_isSubquery && source.ShaperExpression is not (SoqlGroupingExpression or SoqlClientGroupsExpression))
@@ -341,7 +352,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 return null;
             }
         }
-        else if (!TryGetComposable(source, out _) || ((SoqlExpression)source.QueryExpression).HasLimitOrOffset)
+        else if (!TryGetComposable(source, out _, allowConditionalGroups: true) || ((SoqlExpression)source.QueryExpression).HasLimitOrOffset)
         {
             return null;
         }
@@ -393,6 +404,12 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             }
 
             soql = soql.WithCorrelation(outer, inner);
+        }
+
+        // Where(x => x.Won > 2) of conditional aggregates, read from other queries: on the client.
+        if (soql.GroupBy.Count > 0 && ReadsConditionalAggregate(translated))
+        {
+            return FilterConditionalGroups(source, soql, translated);
         }
 
         return translated switch
@@ -504,6 +521,19 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return deferred;
         }
 
+        if (NotAfterConditionalGroupsPage(source) == null)
+        {
+            return null;
+        }
+
+        // An OrderBy of groups ordered on the client replaces their orderings there too.
+        var conditionalGroups = ConditionalGroupsOf(source);
+        if (conditionalGroups != null && !thenBy)
+        {
+            source = WithConditionalGroups(source, conditionalGroups with { GroupOrderings = [] });
+            conditionalGroups = ConditionalGroupsOf(source);
+        }
+
         // OrderByDescending(a => a.Contacts.Count): sorted on the client.
         if (!_isSubquery && source.ShaperExpression is not SoqlGroupingExpression
             && TryOrderByChildAggregates(source, keySelector, ascending, thenBy, out var orderedOnClient))
@@ -522,7 +552,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 return null;
             }
         }
-        else if (!TryGetComposable(source, out soql) || soql.HasLimitOrOffset || (thenBy && soql.Orderings.Count == 0 && !soql.IsOrderedByConstant))
+        else if (!TryGetComposable(source, out soql, allowConditionalGroups: true) || soql.HasLimitOrOffset
+                 || (thenBy && soql.Orderings.Count == 0 && !soql.IsOrderedByConstant && conditionalGroups is not { GroupOrderings.Count: > 0 }))
         {
             return null;
         }
@@ -620,6 +651,12 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
             translator.ReportUnmappedMembers(key);
             return null;
+        }
+
+        // By a conditional aggregate, read from other queries: on the client.
+        if (soql.GroupBy.Count > 0 && OrderConditionalGroups(source, soql, field, ascending, thenBy, out var refused) is var onClient && (onClient != null || refused))
+        {
+            return onClient;
         }
 
         var ordering = new SoqlOrdering(field, ascending);
@@ -728,6 +765,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return IsValue(count) ? ComposeOnGroups(groups, result => SalesforceClientGroups.Call(nameof(Enumerable.Take), result, count)) : null;
         }
 
+        if (ConditionalGroupsOf(source) is { } conditionalGroups)
+        {
+            return PageConditionalGroups(source, conditionalGroups, count, skip: false);
+        }
+
         if (source.QueryExpression is SoqlExpression paged && PagesClientOrdering(paged) is { } pagesClient)
         {
             AddTranslationErrorDetails(pagesClient);
@@ -751,6 +793,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (ClientGroups(source, convert: true) is { } groups)
         {
             return IsValue(count) ? ComposeOnGroups(groups, result => SalesforceClientGroups.Call(nameof(Enumerable.Skip), result, count)) : null;
+        }
+
+        if (ConditionalGroupsOf(source) is { } conditionalGroups)
+        {
+            return PageConditionalGroups(source, conditionalGroups, count, skip: true);
         }
 
         if (source.QueryExpression is SoqlExpression paged && PagesClientOrdering(paged) is { } pagesClient)
@@ -800,10 +847,29 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             // A Select reading the groups' elements (not only their key and aggregates), which GROUP BY can't compute,
             // after the groups' Where or OrderBy is applied on the client with them, as it is after Take. Without those,
             // or reading only aggregates, it's GROUP BY's (and refused when that can't compute it).
-            if (grouping.Operations.Count > 0 && SalesforceClientGroups.ReadsElementsBeyondAggregates(selector)
-                && ClientGroups(source, convert: true) is { } converted)
+            // (Conditional aggregates, g.Where(o => o.IsWon).Count(), are GROUP BY's too, from other queries of the groups.)
+            if (grouping.Operations.Count > 0 && SalesforceClientGroups.ReadsElementsBeyondAggregates(selector))
             {
-                return ComposeOnGroups(converted, nameof(Enumerable.Select), selector)!;
+                ShapedQueryExpression? grouped;
+                _quiet++;
+                try
+                {
+                    grouped = TranslateGroupSelect(soql, grouping, Body(selector, grouping));
+                }
+                finally
+                {
+                    _quiet--;
+                }
+
+                if (grouped != null)
+                {
+                    return grouped;
+                }
+
+                if (ClientGroups(source, convert: true) is { } converted)
+                {
+                    return ComposeOnGroups(converted, nameof(Enumerable.Select), selector)!;
+                }
             }
 
             return TranslateGroupSelect(soql, grouping, Body(selector, grouping))!;
@@ -2083,7 +2149,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     /// </summary>
     private ShapedQueryExpression? TranslateGroupSelect(SoqlExpression soql, SoqlGroupingExpression grouping, Expression body)
     {
-        var rewriter = new GroupSelectRewriter(soql, grouping, Translator(soql));
+        var rewriter = new GroupSelectRewriter(soql, grouping, Translator(soql), _isSubquery);
         var shaper = rewriter.Visit(body)!;
 
         // The groups' filters and orderings written before the Select, over the same aggregates and key fields.
@@ -2093,6 +2159,15 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (rewriter.Failed || HasSubquery(shaper))
         {
             return null;
+        }
+
+        // Conditional aggregates are joined with their groups by the key, so every field of it is selected.
+        if (rewriter.HasConditions)
+        {
+            foreach (var field in soql.GroupBy)
+            {
+                rewriter.AddGroupField(field, field.ProviderClrType);
+            }
         }
 
         ShapedQueryExpression? result = new(soql.AsAggregate(rewriter.Items), shaper);
@@ -2117,7 +2192,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             ? source.UpdateShaperExpression(grouping.WithOperation(operation))
             : null;
 
-    private sealed class GroupSelectRewriter(SoqlExpression soql, SoqlGroupingExpression grouping, SoqlTranslator translator)
+    private sealed class GroupSelectRewriter(SoqlExpression soql, SoqlGroupingExpression grouping, SoqlTranslator translator, bool isSubquery)
         : ExpressionVisitor
     {
         public List<SoqlField> Items { get; } = [];
@@ -2180,12 +2255,23 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             var source = StripAsQueryable(node.Arguments[0]);
             LambdaExpression? selector = node.Arguments.Count == 2 ? SoqlTranslator.StripQuote(node.Arguments[1]) as LambdaExpression : null;
 
-            // g.Select(x => x.Amount).Sum()
+            // g.Select(x => x.Amount).Sum(), g.Where(o => o.IsWon).Select(o => o.Amount).Sum()
+            var predicate = node.Arguments.Count == 2 ? selector : null;
             if (source is MethodCallExpression { Method.Name: nameof(Enumerable.Select), Arguments.Count: 2 } select
-                && StripAsQueryable(select.Arguments[0]) == grouping
+                && IsGroupOrItsRows(StripAsQueryable(select.Arguments[0]))
                 && node.Arguments.Count == 1)
             {
                 selector = SoqlTranslator.StripQuote(select.Arguments[1]) as LambdaExpression;
+                source = StripAsQueryable(select.Arguments[0]);
+            }
+
+            // g.Where(o => o.IsWon).Count(): an aggregate of the rows that match.
+            LambdaExpression? condition = null;
+            if (source is MethodCallExpression { Method.Name: nameof(Enumerable.Where), Arguments: [var whereSource, var wherePredicate] }
+                && StripAsQueryable(whereSource) == grouping
+                && SoqlTranslator.StripQuote(wherePredicate) is LambdaExpression { Parameters.Count: 1 } where)
+            {
+                condition = where;
                 source = grouping;
             }
 
@@ -2196,19 +2282,72 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
             switch (method.Name)
             {
-                case nameof(Enumerable.Count) or nameof(Enumerable.LongCount) when node.Arguments.Count == 1:
+                // g.Count(o => o.IsWon), g.Where(o => o.IsWon).Count()
+                case nameof(Enumerable.Count) or nameof(Enumerable.LongCount):
                 {
+                    // g.Where(a).Count(b): the rows matching both.
+                    if (condition != null && predicate != null)
+                    {
+                        condition = Expression.Lambda(
+                            Expression.AndAlso(condition.Body, ReplacingExpressionVisitor.Replace(predicate.Parameters[0], condition.Parameters[0], predicate.Body)),
+                            condition.Parameters);
+                        predicate = null;
+                    }
+
+                    if (!TryCondition(condition ?? predicate, method.Name, out var countCondition))
+                    {
+                        return node;
+                    }
+
                     var key = soql.EntityType.FindPrimaryKey()?.Properties[0];
-                    return AddAggregate(new SoqlField(key?.GetSalesforceFieldName() ?? "Id", Unwrap(node.Type), null), "COUNT", node.Type);
+                    return AddAggregate(new SoqlField(key?.GetSalesforceFieldName() ?? "Id", Unwrap(node.Type), null), "COUNT", node.Type, countCondition);
                 }
 
                 case nameof(Enumerable.Sum) or nameof(Enumerable.Min) or nameof(Enumerable.Max) or nameof(Enumerable.Average)
                     when selector != null:
                 {
                     var element = ReplacingExpressionVisitor.Replace(selector.Parameters[0], grouping.ElementSelector, selector.Body);
+                    SoqlNode? aggregateCondition = null;
                     if (method.Name == nameof(Enumerable.Sum))
                     {
                         element = SumOperand(element);
+
+                        // g.Sum(o => o.IsWon ? o.Amount : 0): the field's SUM over the rows that match (the others add 0); of 1, their COUNT.
+                        if (condition == null && SoqlTranslator.StripConvert(element) is ConditionalExpression branches
+                            && (IsZero(branches.IfFalse) || IsZero(branches.IfTrue)))
+                        {
+                            var test = IsZero(branches.IfFalse) ? branches.Test : Expression.Not(branches.Test);
+                            var summed = SumOperand(IsZero(branches.IfFalse) ? branches.IfTrue : branches.IfFalse);
+                            if (!TryCondition(Expression.Lambda(test, selector.Parameters[0]), method.Name, out var sumCondition))
+                            {
+                                return node;
+                            }
+
+                            if (SoqlTranslator.StripConvert(summed) is ConstantExpression { Value: { } one } && IsOne(one))
+                            {
+                                var key = soql.EntityType.FindPrimaryKey()?.Properties[0];
+                                return AddAggregate(new SoqlField(key?.GetSalesforceFieldName() ?? "Id", Unwrap(node.Type), null), "COUNT", node.Type, sumCondition);
+                            }
+
+                            element = summed;
+                            aggregateCondition = sumCondition;
+                        }
+                    }
+
+                    if (condition != null && !TryCondition(condition, method.Name, out aggregateCondition))
+                    {
+                        return node;
+                    }
+
+                    // Min, Max and Average of no rows: LINQ throws for a value type, and is null for a nullable one.
+                    if (aggregateCondition != null && method.Name != nameof(Enumerable.Sum) && node.Type.IsValueType && Nullable.GetUnderlyingType(node.Type) == null)
+                    {
+                        translator.Report(
+                            $"A group's {method.Name} of the rows that match a condition is computed by another query of the groups, where a group none of whose rows "
+                            + $"match has no {method.Name}: LINQ throws for a {node.Type.Name}. Read it as nullable, which is null for those groups "
+                            + $"(g.Where(...).{method.Name}(o => (decimal?)o.Amount)).");
+                        Failed = true;
+                        return node;
                     }
 
                     if (translator.TranslateField(element) is not { IsPlainField: true } field)
@@ -2235,22 +2374,106 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                     return AddAggregate(
                         field with { ProviderClrType = function is "SUM" or "AVG" ? Unwrap(node.Type) : Unwrap(field.ProviderClrType) },
                         function,
-                        node.Type);
+                        node.Type,
+                        aggregateCondition);
                 }
-
-                // g.Count(o => o.IsWon): SOQL's aggregates take no condition (nor a CASE to count with).
-                case nameof(Enumerable.Count) or nameof(Enumerable.LongCount):
-                    translator.Report(
-                        "SOQL's COUNT takes no condition, so a group's Count(predicate) can't be sent: group by the condition too "
-                        + "(GroupBy(o => new { o.AccountId, o.IsWon }) with Count()), filter the rows before GroupBy when every aggregate has "
-                        + "the same condition, or count on the client after AsEnumerable().");
-                    Failed = true;
-                    return node;
 
                 default:
                     Failed = true;
                     return node;
             }
+        }
+
+        /// <summary>Whether the query reads conditional aggregates, from other queries of the groups (see <see cref="SoqlConditionalAggregates"/>).</summary>
+        public bool HasConditions => Items.Any(i => i.Condition != null);
+
+        private bool IsGroupOrItsRows(Expression expression)
+            => expression == grouping
+               || (expression is MethodCallExpression { Method.Name: nameof(Enumerable.Where), Arguments: [var inner, _] } && StripAsQueryable(inner) == grouping);
+
+        private static bool IsZero(Expression expression)
+            => SoqlTranslator.StripConvert(expression) is ConstantExpression { Value: { } value } && IsNumber(value, 0);
+
+        private static bool IsOne(object value) => IsNumber(value, 1);
+
+        private static bool IsNumber(object value, decimal number)
+            => value is not (bool or char) && (value.GetType().IsPrimitive || value is decimal)
+               && Convert.ToDecimal(value, System.Globalization.CultureInfo.InvariantCulture) == number;
+
+        /// <summary>
+        /// The condition of an aggregate of the rows that match it, as SOQL's <c>WHERE</c> (null when it always holds), or
+        /// false (with why) when it can't be sent: what a <c>Where</c> of the rows can't filter by, a condition comparing the
+        /// rows with an enclosing query's, or a group that isn't read on its own (<c>ROLLUP</c>/<c>CUBE</c>, a subquery).
+        /// </summary>
+        private bool TryCondition(LambdaExpression? lambda, string method, out SoqlNode? condition)
+        {
+            condition = null;
+            if (lambda == null)
+            {
+                return true;
+            }
+
+            // GroupBy(o => new { }) or a constant key: one group of every row, which SOQL aggregates without GROUP BY.
+            if (soql.GroupBy.Count == 0)
+            {
+                translator.Report(
+                    $"A group's {method} of the rows that match a condition is computed by another query of the groups, joined with them by their key, "
+                    + "which a GroupBy by a constant or an empty key doesn't have. Aggregate the rows that match directly "
+                    + "(context.Opportunities.Count(o => o.IsWon), .Where(o => o.IsWon).Sum(o => o.Amount)), or group by a field.");
+                Failed = true;
+                return false;
+            }
+
+            if (soql.GroupByModifier != null || isSubquery)
+            {
+                translator.Report(
+                    $"A group's {method} of the rows that match a condition is computed by another query of the groups, whose WHERE adds the condition "
+                    + "(SOQL's aggregates take none), joined with the groups by their key: "
+                    + (isSubquery ? "not in a subquery or another query's projection. Run the grouped query on its own" : $"not with GROUP BY {soql.GroupByModifier}, whose subtotal rows have no key to join by. Group without subtotals")
+                    + ", or aggregate on the client after AsEnumerable().");
+                Failed = true;
+                return false;
+            }
+
+            var body = ReplacingExpressionVisitor.Replace(lambda.Parameters[0], grouping.ElementSelector, lambda.Body);
+            var translated = translator.TranslatePredicate(body);
+            if (translated == null || translator.Correlation != null)
+            {
+                if (translated == null)
+                {
+                    translator.ReportUnmappedMembers(body);
+                }
+
+                translator.Report(
+                    $"A group's {method} of the rows that match a condition sends the condition as SOQL's WHERE, in another query of the groups, so it "
+                    + $"takes a condition a Where of the rows can (not '{lambda}'): compute the condition in a formula field, or aggregate on the client after AsEnumerable().");
+                Failed = true;
+                return false;
+            }
+
+            if (SoqlTranslator.Fields(translated).Any(f => f.Function == "FORMAT"))
+            {
+                translator.Report("EF.Functions.Format (FORMAT) can only be selected: SOQL doesn't filter by formatted values. Filter by the field itself.");
+                Failed = true;
+                return false;
+            }
+
+            if (SoqlFieldCapabilities.FindNotFilterable(translated) is { } notFilterable)
+            {
+                translator.Report(SoqlFieldCapabilities.NotFilterableMessage(notFilterable));
+                Failed = true;
+                return false;
+            }
+
+            if (SemiJoinProblem(soql.Predicate is { } existing ? new SoqlBinary("AND", existing, translated) : translated) is { } problem)
+            {
+                translator.Report(problem);
+                Failed = true;
+                return false;
+            }
+
+            condition = translated is SoqlBool { Value: true } ? null : translated;
+            return true;
         }
 
         /// <summary>EF Core rewrites <c>g.Count()</c> as <c>g.AsQueryable().Count()</c>.</summary>
@@ -2265,7 +2488,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return expression;
         }
 
-        private Expression AddAggregate(SoqlField field, string function, Type type)
+        private Expression AddAggregate(SoqlField field, string function, Type type, SoqlNode? condition = null)
         {
             var item = field with
             {
@@ -2274,7 +2497,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 Alias = "a" + Items.Count,
                 Property = null,
                 FunctionOf = field.Property,
-                IsOptional = true
+                IsOptional = true,
+                Condition = condition
             };
 
             // The same aggregate twice (in the Select and a filter of the groups) is selected once.
@@ -2923,11 +3147,29 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
         if (predicate != null)
         {
+            // FirstOrDefault(x => x.Won > 2) of conditional aggregates: filtered on the client, as a Where.
+            if (NotAfterConditionalGroupsPage(source) == null)
+            {
+                return null;
+            }
+
             source = TranslateOperatorPredicate(source, predicate, limit == 1 ? "First or Last" : "Single")!;
             if (source == null)
             {
                 return null;
             }
+        }
+
+        // Of groups filtered or ordered on the client: taken there.
+        if (ConditionalGroupsOf(source) is { } conditionalGroups)
+        {
+            if (PageConditionalGroups(source, conditionalGroups, Expression.Constant(limit), skip: false) is not { } page)
+            {
+                return null;
+            }
+
+            return (page.ShaperExpression.Type == returnType ? page : page.UpdateShaperExpression(Expression.Convert(page.ShaperExpression, returnType)))
+                .UpdateResultCardinality(returnDefaultOnEmpty ? ResultCardinality.SingleOrDefault : ResultCardinality.Single);
         }
 
         if (TryGetComposable(source, out var soql) ? soql.Limit != null : !TryGetComposableRaw(source, "First/Single", (c, raw) => c.Limit == null && raw.Limit == null, out soql))
@@ -3131,7 +3373,13 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 Expression.Constant(null));
         }
 
-        // Counting groups (or distinct values): the grouped query's number of rows.
+        // Counting groups (or distinct values): the grouped query's number of rows (not of groups filtered on the client).
+        if (ConditionalGroupsOf(source) != null)
+        {
+            ReportAfterConditionalGroups();
+            return null;
+        }
+
         if (source.QueryExpression is SoqlExpression { GroupBy.Count: > 0, IsCount: false, HasLimitOrOffset: false } grouped)
         {
             var rowCount = grouped.AsRowCount();

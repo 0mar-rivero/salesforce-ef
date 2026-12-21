@@ -830,18 +830,6 @@ public class SalesforceClientOperationTests
     }
 
     [Fact]
-    public async Task A_group_s_conditional_count_is_refused_saying_what_to_write()
-    {
-        await using var context = CreateContext();
-
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Opportunities
-            .GroupBy(o => o.Name).Select(g => new { g.Key, Won = g.Count(o => o.IsWon), All = g.Count() }).ToListAsync());
-
-        Assert.Contains("SOQL's COUNT takes no condition", exception.Message);
-        Assert.Contains("GroupBy(o => new { o.AccountId, o.IsWon })", exception.Message);
-    }
-
-    [Fact]
     public async Task A_filter_of_a_final_GroupBy_s_groups_on_their_key_filters_the_rows_in_SOQL()
     {
         Seed();
