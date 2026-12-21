@@ -79,6 +79,9 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
             return new SalesforceQueryResult(records.Count, true, null, records);
         }
 
+        /// <summary>The most rows of an aggregate query, which Salesforce returns in one response.</summary>
+        internal const int MaxAggregateRows = 2_000;
+
         private IEnumerable<Record> Filter(IEnumerable<Record> rows, SoqlExpression soql)
             => soql.Predicate == null ? rows : rows.Where(r => Test(soql.Predicate, soql, r, null) == true);
 
@@ -111,7 +114,17 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                     .Where(g => soql.Having == null || Test(soql.Having, soql, g.FirstOrDefault(), g) == true)
                     .Select(g => (Row: g.FirstOrDefault(), Group: (List<Record>?)g))
                     .ToList();
-                return Page(Order(results, soql), soql).Select(r => Serialize(soql, r.Row, r.Group)).ToList();
+                var page = Page(Order(results, soql), soql).ToList();
+
+                // Checked in an org: an aggregate query isn't paged (queryMore), so one of more rows than a response holds
+                // (2,000) fails, whatever its LIMIT says (a LIMIT of 2,000 or less keeps it within one).
+                if (page.Count > MaxAggregateRows)
+                {
+                    throw new Sussman.Salesforce.SalesforceApiException(System.Net.HttpStatusCode.BadRequest,
+                        [new Sussman.Salesforce.SalesforceError("EXCEEDED_ID_LIMIT", "Aggregate query does not support queryMore(), use LIMIT to restrict the results to a single batch")], null);
+                }
+
+                return page.Select(r => Serialize(soql, r.Row, r.Group)).ToList();
             }
 
             var ordered = Order(rows.Select(r => (Row: (Record?)r, Group: (List<Record>?)null)).ToList(), soql);

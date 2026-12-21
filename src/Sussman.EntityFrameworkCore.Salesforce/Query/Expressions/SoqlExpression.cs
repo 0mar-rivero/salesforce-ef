@@ -636,7 +636,7 @@ public enum SoqlClientOperationKind
     /// <c>Select(g =&gt; new { g.Key, Won = g.Count(o =&gt; o.IsWon) })</c>), which is read from another query (see
     /// <see cref="SoqlField.Condition"/>): every group is read, then filtered, sorted and paged on the client
     /// (<see cref="SoqlClientOperation.GroupFilters"/>, <see cref="SoqlClientOperation.GroupOrderings"/>,
-    /// <see cref="SoqlClientOperation.GroupOffset"/>, <see cref="SoqlClientOperation.GroupLimit"/>) before they're shaped.
+    /// <see cref="SoqlClientOperation.GroupOffset"/>, <see cref="SoqlClientOperation.GroupLimits"/>) before they're shaped.
     /// Only <c>Where</c>, <c>OrderBy</c>/<c>ThenBy</c>, <c>Skip</c>/<c>Take</c>, <c>First</c> and <c>Select</c> can follow.
     /// </summary>
     ConditionalGroups
@@ -718,8 +718,8 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
     /// <summary>For <c>ConditionalGroups</c>: the groups skipped on the client, after the filters and orderings (a constant or a parameter).</summary>
     public Expression? GroupOffset { get; init; }
 
-    /// <summary>For <c>ConditionalGroups</c>: the most groups returned, after <see cref="GroupOffset"/>.</summary>
-    public Expression? GroupLimit { get; init; }
+    /// <summary>For <c>ConditionalGroups</c>: the most groups returned, after <see cref="GroupOffset"/>: the smallest of these (<c>Take(5).First()</c>).</summary>
+    public IReadOnlyList<Expression> GroupLimits { get; init; } = [];
 }
 
 /// <summary>

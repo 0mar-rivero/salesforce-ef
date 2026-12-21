@@ -78,13 +78,13 @@ public class SalesforceGroupConditionalAggregateTests
         });
         Assert.Equal(expected.OrderBy(x => x.Key), actual.OrderBy(x => x.Key));
 
-        System.IO.File.WriteAllLines(System.Environment.GetEnvironmentVariable("CGA_OUT") ?? "nul", Queries());
+        // The groups' query, then one per condition (the aggregates under the same condition in one).
         Assert.Equal(
             [
+                "SELECT AccountId g0, COUNT(Id) a1, SUM(Amount) a6 FROM Opportunity GROUP BY AccountId",
                 "SELECT AccountId g0, COUNT(Id) a2, SUM(Amount) a4 FROM Opportunity WHERE (IsWon = TRUE) GROUP BY AccountId",
                 "SELECT AccountId g0, COUNT(Id) a3 FROM Opportunity WHERE (Amount > 1000) GROUP BY AccountId",
-                "SELECT AccountId g0, SUM(Amount) a5 FROM Opportunity WHERE (IsWon = FALSE) GROUP BY AccountId",
-                "SELECT AccountId g0, COUNT(Id) a1, SUM(Amount) a6 FROM Opportunity GROUP BY AccountId"
+                "SELECT AccountId g0, SUM(Amount) a5 FROM Opportunity WHERE (IsWon = FALSE) GROUP BY AccountId"
             ],
             Queries());
     }
@@ -141,17 +141,21 @@ public class SalesforceGroupConditionalAggregateTests
             .Where(x => x.Won > 0 && x.All > 1)
             .ToListAsync();
         Assert.Equal(["Acme", "Beta"], actual.Select(x => Name(x.Key)).Order());
-        Assert.Contains("HAVING (COUNT(Id) > 1)", Queries()[^1]);
+        Assert.Contains("HAVING (COUNT(Id) > 1)", Queries()[0]);
+        // The groups filtered in SOQL: the condition's query reads only theirs.
+        Assert.Contains("IsWon = TRUE", Queries()[1]);
+        Assert.Contains("AccountId IN ('", Queries()[1]);
 
         // Written before the Select, and with a sum: a sum of nulls is 0.
         var minimum = 1000m;
+        _log.Clear();
         var big = await context.Opportunities.GroupBy(o => o.AccountId)
             .Where(g => g.Sum(o => o.IsWon ? o.Amount : 0) >= minimum || g.Count(o => o.Amount == null) == 1)
             .Select(g => g.Key)
             .ToListAsync();
         Assert.Equal(_rows.GroupBy(o => o.AccountId).Where(g => g.Sum(o => o.IsWon ? o.Amount : 0) >= minimum || g.Count(o => o.Amount == null) == 1).Select(g => g.Key).Order(),
             big.Order());
-        Assert.DoesNotContain("HAVING", Queries()[^1]);
+        Assert.DoesNotContain("HAVING", Queries()[0]);
 
         // A condition SOQL can't send in the condition's query: what to write instead.
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.AccountId)
@@ -177,25 +181,30 @@ public class SalesforceGroupConditionalAggregateTests
             .OrderByDescending(x => x.Won).ThenBy(x => x.Key, StringComparer.Ordinal)
             .Skip(1).Take(2);
         Assert.Equal(expected, top);
-        Assert.EndsWith("GROUP BY AccountId ORDER BY AccountId ASC", Queries()[^1]);
+        Assert.EndsWith("GROUP BY AccountId ORDER BY AccountId ASC", Queries()[0]);
 
         // Orderings of sums before it are sorted with it; First is taken on the client.
+        _log.Clear();
         var first = await context.Opportunities.GroupBy(o => o.AccountId)
             .OrderByDescending(g => g.Sum(o => o.Amount)).ThenBy(g => g.Count(o => o.IsWon))
             .Select(g => new { g.Key, Total = g.Sum(o => o.Amount) })
             .FirstAsync();
         Assert.Equal(_rows.GroupBy(o => o.AccountId).OrderByDescending(g => g.Sum(o => o.Amount)).ThenBy(g => g.Count(o => o.IsWon)).First().Key, first.Key);
-        Assert.DoesNotContain("ORDER BY", Queries()[^1]);
-        Assert.DoesNotContain("LIMIT", Queries()[^1]);
+        Assert.DoesNotContain("ORDER BY", Queries()[0]);
+        Assert.DoesNotContain("LIMIT", Queries()[0]);
 
-        // Without anything done on the client, the page is SOQL's (the condition's query reads every group).
+        // Without anything done on the client, the page is SOQL's, and the condition's query reads the page's groups (a null key
+        // as a null check).
+        _log.Clear();
         var page = await context.Opportunities.GroupBy(o => o.AccountId)
             .Select(g => new { g.Key, Won = g.Count(o => o.IsWon) })
             .OrderBy(x => x.Key).Take(2)
             .ToListAsync();
         Assert.Equal(_rows.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Count(o => o.IsWon) }).OrderBy(x => x.Key, StringComparer.Ordinal).Take(2), page);
-        Assert.Contains("ORDER BY AccountId ASC LIMIT ", Queries()[^1]);
-        Assert.DoesNotContain("LIMIT", Queries()[^2]);
+        Assert.Contains("ORDER BY AccountId ASC LIMIT ", Queries()[0]);
+        Assert.DoesNotContain("LIMIT", Queries()[1]);
+        Assert.Contains("AccountId IN ('", Queries()[1]);
+        Assert.Contains("OR (AccountId = null)", Queries()[1]);
 
         // An ordering by the key before one by a conditional aggregate, or by a conditional maximum: refused.
         var afterKey = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.AccountId)
@@ -232,6 +241,101 @@ public class SalesforceGroupConditionalAggregateTests
     }
 
     [Fact]
+    public async Task First_with_a_condition_and_after_Take_and_Count_of_a_Where_translate()
+    {
+        Seed();
+        await using var context = CreateContext();
+        var groups = _rows.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Count(o => o.IsWon) }).ToList();
+
+        // FirstOrDefault with a condition of a conditional aggregate: filtered and taken on the client.
+        var first = await context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Count(o => o.IsWon) })
+            .FirstOrDefaultAsync(x => x.Won > 1);
+        Assert.Equal(groups.First(x => x.Won > 1), first);
+        Assert.Null(await context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Count(o => o.IsWon) })
+            .FirstOrDefaultAsync(x => x.Won > 5));
+
+        // Take(n).First(): the fewest of the two; Take(n).Take(m) too.
+        var top = await context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Count(o => o.IsWon) })
+            .OrderByDescending(x => x.Won).ThenBy(x => x.Key).Take(5).FirstAsync();
+        Assert.Equal(groups.OrderByDescending(x => x.Won).ThenBy(x => x.Key, StringComparer.Ordinal).First(), top);
+        var taken = await context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Count(o => o.IsWon) })
+            .OrderBy(x => x.Won).ThenBy(x => x.Key).Take(3).Take(2).ToListAsync();
+        Assert.Equal(groups.OrderBy(x => x.Won).ThenBy(x => x.Key, StringComparer.Ordinal).Take(3).Take(2), taken);
+
+        // g.Where(a).Count(b): the rows matching both.
+        var both = await context.Opportunities.GroupBy(o => o.AccountId)
+            .Select(g => new { g.Key, WonBig = g.Where(o => o.IsWon).Count(o => o.Amount > 1000) }).ToListAsync();
+        Assert.Equal(_rows.GroupBy(o => o.AccountId).Select(g => new { g.Key, WonBig = g.Where(o => o.IsWon).Count(o => o.Amount > 1000) }).OrderBy(x => x.Key),
+            both.OrderBy(x => x.Key));
+    }
+
+    [Fact]
+    public async Task Sums_of_doubles_are_compared_and_ordered_as_doubles()
+    {
+        foreach (var (account, score, won) in new[] { ("a", 1e20, true), ("a", 1e20, true), ("b", 5.0, true), ("b", 1e20, false), ("c", -1e20, true) })
+        {
+            var id = _org.Add("Opportunity", new Dictionary<string, object?> { ["AccountId"] = account, ["IsWon"] = won, ["Score"] = score });
+            _rows.Add(new Opportunity { Id = id, AccountId = account, IsWon = won, Score = score });
+        }
+
+        await using var context = CreateContext();
+        var limit = 1e19;
+
+        // As doubles: NaN (which a decimal can't hold) is a value no comparison but != holds for.
+        var big = await context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Sum(o => o.IsWon ? o.Score : 0) })
+            .Where(x => x.Won > limit).ToListAsync();
+        Assert.Equal(["a"], big.Select(x => x.Key));
+        var ordered = await context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Sum(o => o.IsWon ? o.Score : 0) })
+            .OrderBy(x => x.Won).Select(x => x.Key).ToListAsync();
+        Assert.Equal(_rows.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Sum(o => o.IsWon ? o.Score : 0) }).OrderBy(x => x.Won).Select(x => x.Key), ordered);
+        var nan = double.NaN;
+        Assert.Equal(["a", "b", "c"], (await context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Sum(o => o.IsWon ? o.Score : 0) })
+            .Where(x => x.Won != nan).Select(x => x.Key).ToListAsync()).Order());
+    }
+
+    [Fact]
+    public async Task The_conditions_queries_read_only_the_groups_filtered_or_paged_in_SOQL()
+    {
+        // More groups than an aggregate query returns (2,000): the groups' query fails as Salesforce's does.
+        for (var i = 0; i < 2100; i++)
+        {
+            _org.Add("Opportunity", new Dictionary<string, object?> { ["AccountId"] = $"001{i:D15}", ["IsWon"] = i % 3 == 0, ["Amount"] = i });
+        }
+
+        await using var context = CreateContext();
+        var exceeded = await Assert.ThrowsAsync<Sussman.Salesforce.SalesforceApiException>(() => context.Opportunities.GroupBy(o => o.AccountId)
+            .Select(g => new { g.Key, Won = g.Count(o => o.IsWon) }).ToListAsync());
+        Assert.Equal("EXCEEDED_ID_LIMIT", exceeded.ErrorCode);
+
+        // A page of them: the conditions' queries read the page's groups, in queries short enough for a request.
+        _log.Clear();
+        var page = await context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Won = g.Count(o => o.IsWon) })
+            .OrderByDescending(x => x.Key).Take(1500).ToListAsync();
+        Assert.Equal(1500, page.Count);
+        Assert.Equal(Enumerable.Range(600, 1500).Reverse().Select(i => (Key: $"001{i:D15}", Won: i % 3 == 0 ? 1 : 0)), page.Select(x => (x.Key!, x.Won)));
+        Assert.True(Queries().Count > 2);
+        Assert.All(Queries().Skip(1), q => Assert.Contains("AccountId IN (", q));
+        Assert.All(Queries(), q => Assert.True(q.Length < 10_000));
+
+        // Filtered by HAVING.
+        _log.Clear();
+        var filtered = await context.Opportunities.GroupBy(o => o.AccountId).Where(g => g.Sum(o => o.Amount) < 3)
+            .Select(g => new { g.Key, Won = g.Count(o => o.IsWon) }).ToListAsync();
+        Assert.Equal([1, 0, 0], filtered.OrderBy(x => x.Key).Select(x => x.Won));
+        Assert.Contains("AccountId IN (", Queries()[1]);
+    }
+
+    [Fact]
+    public async Task Conditional_aggregates_of_one_group_of_every_row_are_refused()
+    {
+        await using var context = CreateContext();
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Opportunities.GroupBy(o => new { })
+            .Select(g => new { Won = g.Count(o => o.IsWon) }).Where(x => x.Won > 1).ToListAsync());
+        Assert.Contains("a GroupBy by a constant or an empty key", refused.Message);
+    }
+
+    [Fact]
     public async Task ToQueryString_shows_every_query()
     {
         await using var context = CreateContext();
@@ -260,5 +364,6 @@ public class SalesforceGroupConditionalAggregateTests
         public decimal? Amount { get; set; }
         public int? Probability { get; set; }
         public DateOnly? CloseDate { get; set; }
+        public double? Score { get; set; }
     }
 }

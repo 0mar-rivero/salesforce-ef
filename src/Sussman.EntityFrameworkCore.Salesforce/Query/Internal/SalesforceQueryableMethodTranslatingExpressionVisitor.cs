@@ -2283,8 +2283,17 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             switch (method.Name)
             {
                 // g.Count(o => o.IsWon), g.Where(o => o.IsWon).Count()
-                case nameof(Enumerable.Count) or nameof(Enumerable.LongCount) when condition == null || predicate == null:
+                case nameof(Enumerable.Count) or nameof(Enumerable.LongCount):
                 {
+                    // g.Where(a).Count(b): the rows matching both.
+                    if (condition != null && predicate != null)
+                    {
+                        condition = Expression.Lambda(
+                            Expression.AndAlso(condition.Body, ReplacingExpressionVisitor.Replace(predicate.Parameters[0], condition.Parameters[0], predicate.Body)),
+                            condition.Parameters);
+                        predicate = null;
+                    }
+
                     if (!TryCondition(condition ?? predicate, method.Name, out var countCondition))
                     {
                         return node;
@@ -2402,6 +2411,17 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             if (lambda == null)
             {
                 return true;
+            }
+
+            // GroupBy(o => new { }) or a constant key: one group of every row, which SOQL aggregates without GROUP BY.
+            if (soql.GroupBy.Count == 0)
+            {
+                translator.Report(
+                    $"A group's {method} of the rows that match a condition is computed by another query of the groups, joined with them by their key, "
+                    + "which a GroupBy by a constant or an empty key doesn't have. Aggregate the rows that match directly "
+                    + "(context.Opportunities.Count(o => o.IsWon), .Where(o => o.IsWon).Sum(o => o.Amount)), or group by a field.");
+                Failed = true;
+                return false;
             }
 
             if (soql.GroupByModifier != null || isSubquery)
@@ -3125,8 +3145,23 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return source.UpdateResultCardinality(returnDefaultOnEmpty ? ResultCardinality.SingleOrDefault : ResultCardinality.Single);
         }
 
+        if (predicate != null)
+        {
+            // FirstOrDefault(x => x.Won > 2) of conditional aggregates: filtered on the client, as a Where.
+            if (NotAfterConditionalGroupsPage(source) == null)
+            {
+                return null;
+            }
+
+            source = TranslateOperatorPredicate(source, predicate, limit == 1 ? "First or Last" : "Single")!;
+            if (source == null)
+            {
+                return null;
+            }
+        }
+
         // Of groups filtered or ordered on the client: taken there.
-        if (ConditionalGroupsOf(source) is { } conditionalGroups && predicate == null)
+        if (ConditionalGroupsOf(source) is { } conditionalGroups)
         {
             if (PageConditionalGroups(source, conditionalGroups, Expression.Constant(limit), skip: false) is not { } page)
             {
@@ -3135,15 +3170,6 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
             return (page.ShaperExpression.Type == returnType ? page : page.UpdateShaperExpression(Expression.Convert(page.ShaperExpression, returnType)))
                 .UpdateResultCardinality(returnDefaultOnEmpty ? ResultCardinality.SingleOrDefault : ResultCardinality.Single);
-        }
-
-        if (predicate != null)
-        {
-            source = TranslateOperatorPredicate(source, predicate, limit == 1 ? "First or Last" : "Single")!;
-            if (source == null)
-            {
-                return null;
-            }
         }
 
         if (TryGetComposable(source, out var soql) ? soql.Limit != null : !TryGetComposableRaw(source, "First/Single", (c, raw) => c.Limit == null && raw.Limit == null, out soql))

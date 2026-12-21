@@ -23,6 +23,9 @@ public sealed class SalesforceSearchBatch
     /// <summary>Whether queries are being captured (here or by another context's batch): nothing may reach Salesforce.</summary>
     internal bool IsCapturing => _captured != null || Active.Value is { _captured: not null };
 
+    /// <summary>Whether queries are being captured or replayed as part of a batch: their requests mustn't depend on what earlier ones returned.</summary>
+    internal bool IsBatching => IsCapturing || _queryReplay != null;
+
     /// <summary>
     /// Captures or replays a batch of a running query; false when no batch is in progress. While capturing, nothing
     /// reaches Salesforce, whatever the query is. A <paramref name="followUp"/> query (reading a wide object's other

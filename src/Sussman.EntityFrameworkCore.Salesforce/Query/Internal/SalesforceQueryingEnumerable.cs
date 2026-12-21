@@ -190,17 +190,43 @@ public class SalesforceQueryingEnumerable<T>(
         /// </summary>
         private async Task<IEnumerable<ValueBuffer>> ReadConditionalGroupsAsync(bool async)
         {
+            var groups = await ReadAllAsync(_soql, async).ConfigureAwait(false);
             var queries = SoqlConditionalAggregates.Queries(_soql);
+
+            // The groups filtered or paged in SOQL: their conditions' queries restricted to those groups' keys. In a batch of
+            // queries (or a query plan) the requests can't depend on the groups read: every group's.
+            var independent = _queryContext.SearchBatch.IsBatching || SalesforceExplainScope.Current != null;
             var results = new List<IReadOnlyList<ValueBuffer>>();
             foreach (var query in queries)
             {
-                results.Add(await ReadAllAsync(query.Query, async).ConfigureAwait(false));
+                var rows = new List<ValueBuffer>();
+                IEnumerable<SoqlExpression> parts = independent || !SoqlConditionalAggregates.IsRestricted(_soql)
+                    ? [query.Query]
+                    : groups.Count == 0 ? [] : SoqlConditionalAggregates.Restricted(_soql, query, groups);
+                foreach (var part in parts)
+                {
+                    try
+                    {
+                        rows.AddRange(await ReadAllAsync(part, async).ConfigureAwait(false));
+                    }
+                    catch (Sussman.Salesforce.SalesforceApiException exception) when (exception.ErrorCode == "EXCEEDED_ID_LIMIT")
+                    {
+                        throw new InvalidOperationException(
+                            $"A query of the groups' rows that match a conditional aggregate's condition ({new SalesforceQuerySqlGenerator().Generate(part)}) "
+                            + "returned more groups than an aggregate query can (over 2,000: Salesforce doesn't page aggregate queries), so the conditional "
+                            + "aggregates can't be read. Filter the rows before GroupBy, group by fewer values, or page the groups (Take) after an ordering by "
+                            + "the key or another aggregate, which restricts the conditions' queries to the page's groups.",
+                            exception);
+                    }
+                }
+
+                results.Add(rows);
             }
 
-            var groups = SoqlConditionalAggregates.Fill(_soql, queries, results, await ReadAllAsync(_soql, async).ConfigureAwait(false));
+            var filled = SoqlConditionalAggregates.Fill(_soql, queries, results, groups);
             return _soql.ClientOperation is { Kind: SoqlClientOperationKind.ConditionalGroups } operation
-                ? SoqlConditionalAggregates.Apply(_soql, operation, groups, _queryContext.Parameters).ToList()
-                : groups;
+                ? SoqlConditionalAggregates.Apply(_soql, operation, filled, _queryContext.Parameters).ToList()
+                : filled;
         }
 
         /// <summary>Every row of a query: its batches, and their further pages.</summary>

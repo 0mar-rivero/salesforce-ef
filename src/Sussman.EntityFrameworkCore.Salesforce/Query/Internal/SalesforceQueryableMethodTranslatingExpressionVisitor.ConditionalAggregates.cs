@@ -34,7 +34,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     /// <summary>The source without its client operation (to compose onto in SOQL), or with <paramref name="operation"/>.</summary>
     private static ShapedQueryExpression WithConditionalGroups(ShapedQueryExpression source, SoqlClientOperation? operation)
         => source.UpdateQueryExpression(((SoqlExpression)source.QueryExpression).WithClientOperation(
-            operation is { GroupFilters.Count: 0, GroupOrderings.Count: 0, GroupOffset: null, GroupLimit: null } ? null : operation));
+            operation is { GroupFilters.Count: 0, GroupOrderings.Count: 0, GroupOffset: null, GroupLimits.Count: 0 } ? null : operation));
 
     /// <summary>A condition of the groups that reads a conditional aggregate.</summary>
     private static bool ReadsConditionalAggregate(SoqlNode node) => SoqlTranslator.Fields(node).Any(f => f.Condition != null);
@@ -126,7 +126,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     /// <summary>Refuses (null) composing onto groups paged on the client; otherwise the source.</summary>
     private ShapedQueryExpression? NotAfterConditionalGroupsPage(ShapedQueryExpression source)
     {
-        if (ConditionalGroupsOf(source) is { GroupOffset: null, GroupLimit: null } or null)
+        if (ConditionalGroupsOf(source) is { GroupOffset: null, GroupLimits.Count: 0 } or null)
         {
             return source;
         }
@@ -137,17 +137,20 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
         return null;
     }
 
-    /// <summary><c>Skip</c>/<c>Take</c>/<c>First</c> of groups filtered or ordered on the client: on the client.</summary>
+    /// <summary>
+    /// <c>Skip</c>/<c>Take</c>/<c>First</c> of groups filtered or ordered on the client: on the client. Takes after takes
+    /// keep the fewest groups (<c>Take(5).First()</c>); a <c>Skip</c> after a <c>Take</c> or another <c>Skip</c> is refused.
+    /// </summary>
     private ShapedQueryExpression? PageConditionalGroups(ShapedQueryExpression source, SoqlClientOperation operation, Expression count, bool skip)
     {
-        if (!IsValue(count) || operation.GroupLimit != null || (skip && operation.GroupOffset != null))
+        if (!IsValue(count) || (skip && (operation.GroupLimits.Count > 0 || operation.GroupOffset != null)))
         {
             AddTranslationErrorDetails(
-                "A page of groups filtered or ordered by a conditional aggregate is taken on the client, with one Skip then one Take of a constant or "
-                + "a variable: " + ConditionalGroupsInstead + ".");
+                "A page of groups filtered or ordered by a conditional aggregate is taken on the client, with one Skip, then Take or First, of a constant "
+                + "or a variable: " + ConditionalGroupsInstead + ".");
             return null;
         }
 
-        return WithConditionalGroups(source, skip ? operation with { GroupOffset = count } : operation with { GroupLimit = count });
+        return WithConditionalGroups(source, skip ? operation with { GroupOffset = count } : operation with { GroupLimits = [..operation.GroupLimits, count] });
     }
 }

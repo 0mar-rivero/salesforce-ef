@@ -66,6 +66,87 @@ public static class SoqlConditionalAggregates
         return queries;
     }
 
+    /// <summary>
+    /// Whether a condition's query must be restricted to the groups the groups' query returned: when those are filtered
+    /// (<c>HAVING</c>) or paged in SOQL, the condition's query would read every group, which can be more than an aggregate
+    /// query returns (checked in an org: over 2,000 groups is an <c>EXCEEDED_ID_LIMIT</c>, "Aggregate query does not
+    /// support queryMore(), use LIMIT to restrict the results to a single batch").
+    /// </summary>
+    public static bool IsRestricted(SoqlExpression soql) => soql.Having != null || soql.HasLimitOrOffset;
+
+    // Text of the values in one IN list of a restricted condition's query, well within a request's length.
+    private const int MaxRestrictionLength = 6_000;
+
+    /// <summary>
+    /// A condition's query restricted to the groups read (see <see cref="IsRestricted"/>): by the values of the key's first
+    /// field (not a function of one), in as many queries as the list's length needs; the rows of other groups it may read
+    /// (of a key of several fields) are left out by the join. The query as it is when the key has no such field.
+    /// </summary>
+    public static IEnumerable<SoqlExpression> Restricted(SoqlExpression soql, ConditionQuery query, IReadOnlyList<ValueBuffer> groups)
+    {
+        var keyIndexes = KeyIndexes(soql);
+        var position = soql.GroupBy.ToList().FindIndex(f => f is { Function: null, IsPlainField: true, Arguments: null });
+        if (position < 0)
+        {
+            yield return query.Query;
+            yield break;
+        }
+
+        var field = soql.GroupBy[position];
+        var property = field.Property is { } p && p.GetTypeMapping().Converter == null ? p : null;
+        var values = new List<object>();
+        var seen = new HashSet<object>(new ValueComparer());
+        var hasNull = false;
+        foreach (var group in groups)
+        {
+            switch (group[keyIndexes[position]])
+            {
+                case null:
+                    hasNull = true;
+                    break;
+                case var value when seen.Add(value):
+                    values.Add(value);
+                    break;
+            }
+        }
+
+        var chunk = new List<SoqlValue>();
+        var length = 0;
+        foreach (var value in values)
+        {
+            var size = Convert.ToString(value, CultureInfo.InvariantCulture)!.Length + 4;
+            if (chunk.Count > 0 && length + size > MaxRestrictionLength)
+            {
+                yield return query.Query.WithPredicate(new SoqlIn(field, chunk));
+                chunk = [];
+                length = 0;
+            }
+
+            chunk.Add(new SoqlValue(System.Linq.Expressions.Expression.Constant(value), property));
+            length += size;
+        }
+
+        // A null key: as a null check, not in the list.
+        var isNull = new SoqlBinary("=", field, new SoqlValue(System.Linq.Expressions.Expression.Constant(null), property));
+        if (chunk.Count > 0)
+        {
+            yield return query.Query.WithPredicate(hasNull ? new SoqlBinary("OR", new SoqlIn(field, chunk), isNull) : new SoqlIn(field, chunk));
+        }
+        else if (hasNull)
+        {
+            yield return query.Query.WithPredicate(isNull);
+        }
+    }
+
+    private sealed class ValueComparer : IEqualityComparer<object>
+    {
+        public new bool Equals(object? x, object? y)
+            => x is string a && y is string b ? SalesforceCaseMapping.GroupKeyComparer.Equals(a, b) : object.Equals(x, y);
+
+        public int GetHashCode(object value)
+            => value is string text ? SalesforceCaseMapping.GroupKeyComparer.GetHashCode(text) : value.GetHashCode();
+    }
+
     /// <summary>The indexes of the group's key fields in its value buffers.</summary>
     public static int[] KeyIndexes(SoqlExpression soql)
         => soql.GroupBy.Select(g => IndexOf(soql, g)).ToArray();
@@ -148,13 +229,13 @@ public static class SoqlConditionalAggregates
         {
             var orderings = operation.GroupOrderings;
             var ordered = orderings[0].IsAscending
-                ? result.OrderBy(g => Number(soql, orderings[0].Field, g))
-                : result.OrderByDescending(g => Number(soql, orderings[0].Field, g));
+                ? result.OrderBy(g => Number(soql, orderings[0].Field, g), NumberComparer.Instance)
+                : result.OrderByDescending(g => Number(soql, orderings[0].Field, g), NumberComparer.Instance);
             foreach (var ordering in orderings.Skip(1))
             {
                 ordered = ordering.IsAscending
-                    ? ordered.ThenBy(g => Number(soql, ordering.Field, g))
-                    : ordered.ThenByDescending(g => Number(soql, ordering.Field, g));
+                    ? ordered.ThenBy(g => Number(soql, ordering.Field, g), NumberComparer.Instance)
+                    : ordered.ThenByDescending(g => Number(soql, ordering.Field, g), NumberComparer.Instance);
             }
 
             result = ordered;
@@ -165,9 +246,10 @@ public static class SoqlConditionalAggregates
             result = result.Skip(Integer(offset, parameters));
         }
 
-        if (operation.GroupLimit is { } limit)
+        // Take(5).First(): the smallest of the limits.
+        if (operation.GroupLimits.Count > 0)
         {
-            result = result.Take(Integer(limit, parameters));
+            result = result.Take(operation.GroupLimits.Min(l => Integer(l, parameters)));
         }
 
         return result;
@@ -195,8 +277,25 @@ public static class SoqlConditionalAggregates
     /// <summary>A count or a sum, which LINQ never reads as null (a sum of nulls is 0).</summary>
     public static bool IsNumber(SoqlField field) => field is { IsAggregate: true, Function: "COUNT" or "SUM" };
 
-    private static decimal Number(SoqlExpression soql, SoqlField field, ValueBuffer group)
-        => group[IndexOfField(soql, field)] is { } value ? Convert.ToDecimal(value, CultureInfo.InvariantCulture) : 0m;
+    /// <summary>A count or a sum as LINQ reads it (a sum of nulls is 0): a double as a double (which a decimal can't always hold), any other number as a decimal.</summary>
+    private static object Number(SoqlExpression soql, SoqlField field, ValueBuffer group)
+        => group[IndexOfField(soql, field)] switch
+        {
+            null => 0m,
+            var value when value is double or float => Convert.ToDouble(value, CultureInfo.InvariantCulture),
+            var value => Convert.ToDecimal(value, CultureInfo.InvariantCulture)
+        };
+
+    /// <summary>Orders numbers as LINQ orders their type: doubles as doubles (NaN first), the others as decimals.</summary>
+    private sealed class NumberComparer : IComparer<object>
+    {
+        public static readonly NumberComparer Instance = new();
+
+        public int Compare(object? x, object? y)
+            => x is double || y is double
+                ? Convert.ToDouble(x, CultureInfo.InvariantCulture).CompareTo(Convert.ToDouble(y, CultureInfo.InvariantCulture))
+                : Convert.ToDecimal(x, CultureInfo.InvariantCulture).CompareTo(Convert.ToDecimal(y, CultureInfo.InvariantCulture));
+    }
 
     private static int IndexOfField(SoqlExpression soql, SoqlField field)
     {
@@ -241,14 +340,29 @@ public static class SoqlConditionalAggregates
     }
 
     // As C# compares a number with a nullable one: a null is equal only to null (never to a count or a sum), and no range holds.
-    private static bool Compare(decimal left, object? right, string op)
+    // Doubles as C# compares them (no comparison with NaN holds but !=), without a decimal's range.
+    private static bool Compare(object left, object? right, string op)
     {
         if (right == null)
         {
             return op == "!=";
         }
 
-        var comparison = left.CompareTo(Convert.ToDecimal(right, CultureInfo.InvariantCulture));
+        if (left is double || right is double or float)
+        {
+            var (l, r) = (Convert.ToDouble(left, CultureInfo.InvariantCulture), Convert.ToDouble(right, CultureInfo.InvariantCulture));
+            return op switch
+            {
+                "=" => l == r,
+                "!=" => l != r,
+                "<" => l < r,
+                "<=" => l <= r,
+                ">" => l > r,
+                _ => l >= r
+            };
+        }
+
+        var comparison = ((decimal)left).CompareTo(Convert.ToDecimal(right, CultureInfo.InvariantCulture));
         return op switch
         {
             "=" => comparison == 0,
