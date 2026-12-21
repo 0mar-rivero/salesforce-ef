@@ -566,10 +566,10 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
                 }
             }
 
-            // A lookup that isn't a foreign key in the model (its object isn't scaffolded) and isn't named as lookups are
-            // (OwnerId), e.g. Partner__c: its values are compared as Ids on the client (CompareTextOnClient).
-            foreach (var property in Properties.Where(p => p.Field.Type == "reference" && !foreignKeys.Contains(p) && p.Type == "string?"
-                                                           && !p.Field.Name.EndsWith("Id", StringComparison.Ordinal)))
+            // A lookup that isn't a foreign key in the model (its object isn't scaffolded), e.g. Partner__c or OwnerId when User
+            // isn't: its values are compared as Ids (with their case; CompareTextOnClient too), which the provider doesn't do on
+            // a guess from the name alone.
+            foreach (var property in Properties.Where(p => p.Field.Type == "reference" && !foreignKeys.Contains(p) && p.Type is "string" or "string?"))
             {
                 property.Add(".IsSalesforceReference()", UseDataAnnotations);
             }

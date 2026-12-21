@@ -1803,6 +1803,12 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                         yield return (pattern.Value.Syntax.GetLocation(), reason);
                         break;
 
+                    // EF.Functions.Like(a.Id, "001%"): Salesforce rejects LIKE of an Id.
+                    case IInvocationOperation { TargetMethod: { Name: "Like", ContainingType.Name: "DbFunctionsExtensions" } } like
+                        when like.Arguments.Length >= 2 && Reads(like.Arguments[1].Value, parameter) && IsIdProperty(Unwrap(like.Arguments[1].Value)):
+                        yield return (like.Arguments[1].Value.Syntax.GetLocation(), IdLike("EF.Functions.Like"));
+                        break;
+
                     // a.Name.Trim().Contains("x"), a.Name.Equals(a.Site), string.Equals(a.Name, a.Site)
                     case IInvocationOperation { TargetMethod: { ContainingType.SpecialType: SpecialType.System_String, Name: var name } } call when StringMethods.Contains(name):
                     {
@@ -1811,11 +1817,7 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                         if (name is "StartsWith" or "EndsWith" or "Contains" && call.Instance is { } searched && Reads(searched, parameter)
                             && IsIdProperty(Unwrap(searched)))
                         {
-                            yield return (searched.Syntax.GetLocation(),
-                                $"Salesforce can't filter an Id or a lookup with LIKE (it rejects one as an INVALID_QUERY_FILTER_OPERATOR), so {name}() of an Id "
-                                + "can't be translated: compare the Id with ==, test the object a polymorphic lookup points to with is, or " + OnTheClient
-                                + " (the analyzer takes a property named ...Id for an Id or lookup, as the provider does unless the model marks it as text "
-                                + "with IsSalesforceReference(false), which the analyzer can't see)");
+                            yield return (searched.Syntax.GetLocation(), IdLike($"{name}()"));
                         }
                         else if (operands.Count(o => Reads(o, parameter)) > 1)
                         {
@@ -1832,6 +1834,13 @@ public sealed class SalesforceQueryAnalyzer : DiagnosticAnalyzer
                 }
             }
         }
+
+        // LIKE of a property the analyzer takes for an Id by its name.
+        private static string IdLike(string method)
+            => $"Salesforce can't filter an Id or a lookup with LIKE (it rejects one as an INVALID_QUERY_FILTER_OPERATOR), so {method} of an Id "
+               + "can't be translated: compare the Id with ==, test the object a polymorphic lookup points to with is, or " + OnTheClient
+               + " (the analyzer can't see the model: it takes a property named ...Id for an Id or lookup, and misses a lookup named otherwise, "
+               + "Partner__c; a text field named ...Id is marked with IsSalesforceReference(false))";
 
         /// <summary>
         /// Whether a comparison (<c>a.CompareTo(b)</c>) is compared for equality: <c>== 0</c> or <c>!= 0</c>, which the provider

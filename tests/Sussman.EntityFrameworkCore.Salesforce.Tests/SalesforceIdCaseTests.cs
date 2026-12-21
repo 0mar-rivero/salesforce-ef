@@ -21,7 +21,7 @@ public class SalesforceIdCaseTests
     {
         _acme = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["OwnerId"] = "005000000000001AAA" });
         _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Beta", ["OwnerId"] = null });
-        _org.Add("Contact", new Dictionary<string, object?> { ["Id"] = ContactId, ["LastName"] = "Doe", ["AccountId"] = _acme });
+        _org.Add("Contact", new Dictionary<string, object?> { ["Id"] = ContactId, ["LastName"] = "Doe", ["AccountId"] = _acme, ["OwnerId"] = "005000000000001AAA" });
         _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Roe", ["AccountId"] = _acme });
         _org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Poe", ["AccountId"] = null });
     }
@@ -132,7 +132,6 @@ public class SalesforceIdCaseTests
         Assert.Contains("Contains() of it", Error(c => c.AccountId!.Contains("000", StringComparison.InvariantCultureIgnoreCase)));
         Assert.Contains("EF.Functions.Like of it", Error(c => EF.Functions.Like(c.AccountId!, "001%")));
         Assert.Contains("'Account.Id' is an Id", Error(c => c.Account!.Id.StartsWith("001")));
-        Assert.Contains("IsSalesforceReference(false)", Error(c => c.Id.StartsWith("003")));
 
         // A text field named like a lookup, marked as text, is text.
         Assert.EndsWith("WHERE JigsawContactId LIKE 'x%'", context.Contacts.Where(c => c.JigsawContactId!.StartsWith("x")).ToQueryString());
@@ -156,9 +155,94 @@ public class SalesforceIdCaseTests
         var row = await query.SingleAsync();
         Assert.Equal((2, 1, 1, 0), (row.All, row.Doe, row.NotDoe, row.None));
 
+        // Compared with the row's fields on the client, also with a comparison ignoring case (as SOQL translates it).
+        var owners = await context.Accounts.OrderBy(a => a.Name).Select(a => new
+        {
+            SameOwner = a.Contacts.Count(c => c.OwnerId!.Equals(a.OwnerId, StringComparison.OrdinalIgnoreCase)),
+            SameOwnerStatic = a.Contacts.Count(c => string.Equals(c.OwnerId, a.OwnerId, StringComparison.InvariantCultureIgnoreCase)),
+            NamedAfter = a.Contacts.Count(c => c.LastName!.Equals(a.Name, StringComparison.OrdinalIgnoreCase)),
+        }).ToListAsync();
+        Assert.Equal([(1, 1, 0), (0, 0, 0)], owners.Select(o => (o.SameOwner, o.SameOwnerStatic, o.NamedAfter)));
+
         // Compared with the row's Id on the client: StartsWith of an Id is refused there too.
         Assert.Contains("which Salesforce can't filter with LIKE", Assert.Throws<InvalidOperationException>(() =>
             context.Accounts.Select(a => a.Contacts.Count(c => c.OwnerId!.StartsWith(a.OwnerId!))).ToList()).Message);
+    }
+
+    [Fact]
+    public async Task An_Id_compared_ordinally_equals_only_its_18_characters()
+    {
+        await using var context = CreateContext();
+
+        // LINQ's ordinal comparison of the 18-character Id with its 15-character form is false; == keeps Salesforce's
+        // matching of either form.
+        var shortId = ContactId[..15];
+        Assert.Equal(0, await context.Contacts.CountAsync(c => c.Id.Equals(shortId, StringComparison.Ordinal)));
+        Assert.Equal(3, await context.Contacts.CountAsync(c => !c.Id.Equals(shortId, StringComparison.Ordinal)));
+        Assert.Equal(0, await context.Contacts.CountAsync(c => string.Equals(c.Id, "003g8000012F0m1", StringComparison.Ordinal)));
+        Assert.EndsWith("WHERE (Id = null)", context.Contacts.Where(c => c.Id.Equals("003g8000012F0m1", StringComparison.Ordinal)).ToQueryString());
+        Assert.Equal(1, await context.Contacts.CountAsync(c => c.Id == shortId));
+        // An 18-character value whose suffix doesn't encode its case isn't an Id either; the Id itself is.
+        var mixed = ContactId[..15].ToLowerInvariant() + ContactId[15..];
+        Assert.Equal(0, await context.Contacts.CountAsync(c => c.Id.Equals(mixed, StringComparison.Ordinal)));
+        var id = ContactId;
+        Assert.Equal(1, await context.Contacts.CountAsync(c => c.Id.Equals(id, StringComparison.Ordinal)));
+        string? none = null;
+        Assert.Equal(1, await context.Contacts.CountAsync(c => c.AccountId!.Equals(none, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void A_field_taken_for_a_lookup_only_by_its_name_is_refused_where_lookups_and_text_differ()
+    {
+        using var context = CreateContext();
+
+        string Error(System.Linq.Expressions.Expression<Func<Contact, bool>> filter)
+            => Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(filter).ToList()).Message;
+
+        Assert.Contains("'LegacyId' is taken for a lookup only because its name ends in Id", Error(c => c.LegacyId!.Equals("x", StringComparison.OrdinalIgnoreCase)));
+        Assert.Contains("IsSalesforceReference(false)", Error(c => c.LegacyId!.Equals("x", StringComparison.Ordinal)));
+        Assert.Contains("Mark the property with IsSalesforceReference()", Error(c => c.LegacyId!.StartsWith("x")));
+        Assert.Contains("only because its name ends in Id", Error(c => EF.Functions.Like(c.LegacyId!, "x%")));
+
+        // == stays as it was (the same SOQL for a lookup and text); marked lookups follow the Id rules.
+        Assert.EndsWith("WHERE (LegacyId = 'x')", context.Contacts.Where(c => c.LegacyId == "x").ToQueryString());
+        Assert.EndsWith("WHERE (OwnerId = '005000000000001AAA')",
+            context.Contacts.Where(c => c.OwnerId!.Equals("005000000000001aaa", StringComparison.OrdinalIgnoreCase)).ToQueryString());
+    }
+
+    [Fact]
+    public void LIKE_of_an_Id_is_refused_whatever_the_comparison_and_the_pattern()
+    {
+        using var context = CreateContext();
+
+        string Error(System.Linq.Expressions.Expression<Func<Contact, bool>> filter)
+            => Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(filter).ToList()).Message;
+
+        // A case-sensitive comparison doesn't say to ignore case; a field as the pattern doesn't hide the Id.
+        var ordinal = Error(c => c.OwnerId!.StartsWith("005", StringComparison.Ordinal));
+        Assert.Contains("can't filter an Id or a lookup with LIKE", ordinal);
+        Assert.DoesNotContain("OrdinalIgnoreCase", ordinal);
+        Assert.Contains("can't filter an Id or a lookup with LIKE", Error(c => c.OwnerId!.StartsWith(c.LastName!)));
+    }
+
+    [Fact]
+    public async Task The_in_memory_org_matches_Ids_in_split_IN_lists_and_semi_joins_with_their_case()
+    {
+        var org = new InMemorySalesforceOrg();
+        var acme = org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Beta" });
+        // A lookup holding another case of the Id (Salesforce would have saved the Id): not the account's child.
+        org.Add("Contact", new Dictionary<string, object?> { ["LastName"] = "Doe", ["AccountId"] = acme.ToLowerInvariant() });
+        await using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(org).Options);
+
+        Assert.Equal(0, await context.Accounts.CountAsync(a => a.Contacts.Any()));
+
+        // A list long enough to be split into several queries (SoqlInLiterals).
+        var many = Enumerable.Range(100, 2000).Select(i => $"001{i:D12}AAA").ToList();
+        var lowered = many.Append(acme.ToLowerInvariant()).ToList();
+        var exact = many.Append(acme).ToList();
+        Assert.Equal(0, await context.Accounts.CountAsync(a => lowered.Contains(a.Id)));
+        Assert.Equal(["Acme"], await context.Accounts.Where(a => exact.Contains(a.Id)).Select(a => a.Name).ToListAsync());
     }
 
     [Fact]
@@ -180,6 +264,10 @@ public class SalesforceIdCaseTests
         Assert.Null(SalesforceClientText.IdIgnoringCase("003g8000012F0m1AAB", "Id")); // B sets the bit of the 11th character, the digit 2
         Assert.Null(SalesforceClientText.IdIgnoringCase("003g8000012F0m1AA6", "Id"));
         Assert.True(SalesforceClientText.MatchesIdIgnoringCase(null, "Id"));
+        Assert.Equal(ContactId, SalesforceClientText.ExactId(ContactId));
+        Assert.Null(SalesforceClientText.ExactId(ContactId[..15]));
+        Assert.Null(SalesforceClientText.ExactId(ContactId.ToLowerInvariant()));
+        Assert.True(SalesforceClientText.MatchesExactId(null));
         Assert.False(SalesforceClientText.MatchesIdIgnoringCase("x", "Id"));
         Assert.Throws<InvalidOperationException>(() => SalesforceClientText.IdIgnoringCase(ContactId[..15], "Id"));
     }
@@ -190,7 +278,11 @@ public class SalesforceIdCaseTests
         public DbSet<Contact> Contacts => Set<Contact>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
-            => modelBuilder.Entity<Contact>().Property(c => c.JigsawContactId).IsSalesforceReference(false);
+        {
+            modelBuilder.Entity<Contact>().Property(c => c.JigsawContactId).IsSalesforceReference(false);
+            modelBuilder.Entity<Contact>().Property(c => c.OwnerId).IsSalesforceReference();
+            modelBuilder.Entity<Account>().Property(a => a.OwnerId).IsSalesforceReference();
+        }
     }
 
     private class Account
@@ -209,5 +301,8 @@ public class SalesforceIdCaseTests
         public Account? Account { get; set; }
         public string? JigsawContactId { get; set; }
         public string? OwnerId { get; set; }
+
+        // Unmarked: taken for a lookup only by its name.
+        public string? LegacyId { get; set; }
     }
 }

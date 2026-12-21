@@ -82,6 +82,10 @@ public class LiveIdCaseTests(ITestOutputHelper output)
             Assert.Equal([contactId], await context.Contacts.Where(c => string.Equals(c.AccountId, account, StringComparison.InvariantCultureIgnoreCase))
                 .Select(c => c.Id).ToListAsync());
             Assert.Empty(await context.Contacts.Where(c => c.Id == lower).ToListAsync());
+            // Ordinally, only the 18 characters; == matches the 15-character form, as Salesforce does.
+            var shortId = contactId[..15];
+            Assert.Empty(await context.Contacts.Where(c => c.Id.Equals(shortId, StringComparison.Ordinal)).ToListAsync());
+            Assert.Single(await context.Contacts.Where(c => c.Id == shortId).ToListAsync());
             var garbage = "abc";
             Assert.Empty(await context.Contacts.Where(c => c.Id.Equals(garbage, StringComparison.OrdinalIgnoreCase)).ToListAsync());
         }
@@ -95,7 +99,13 @@ public class LiveIdCaseTests(ITestOutputHelper output)
     {
         public DbSet<IdContact> Contacts => Set<IdContact>();
 
-        protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<IdContact>().ToSalesforceObject("Contact");
+        // AccountId is a lookup without the Account entity: marked, so that the Id rules apply to it.
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<IdContact>(b =>
+            {
+                b.ToSalesforceObject("Contact");
+                b.Property(c => c.AccountId).IsSalesforceReference();
+            });
     }
 
     private class IdContact

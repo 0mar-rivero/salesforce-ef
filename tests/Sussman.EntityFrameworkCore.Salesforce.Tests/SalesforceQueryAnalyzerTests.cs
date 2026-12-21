@@ -214,6 +214,7 @@ public class SalesforceQueryAnalyzerTests
     [InlineData("context.Accounts.Where(a => a.OwnerId!.ToUpperInvariant().StartsWith(\"005\")).ToList();", "SFEF102", "ToUpperInvariant() of an Id")]
     [InlineData("context.Accounts.Where(a => a.OwnerId!.StartsWith(\"005\")).ToList();", "SFEF102", "Salesforce can't filter an Id or a lookup with LIKE")]
     [InlineData("context.Accounts.Where(a => a.Id.Contains(\"x\", StringComparison.OrdinalIgnoreCase)).ToList();", "SFEF102", "Contains() of an Id can't be translated")]
+    [InlineData("context.Accounts.Where(a => EF.Functions.Like(a.OwnerId, \"005%\")).ToList();", "SFEF102", "EF.Functions.Like of an Id can't be translated")]
     [InlineData("context.Accounts.Where(a => Math.Abs(a.NumberOfEmployees) > 3).ToList();", "SFEF102", "math functions")]
     [InlineData("await context.Accounts.AnyAsync(a => (a.Site == null ? a.Name!.Trim() : a.Site) == \"x\");", "SFEF102", "string.Trim()")]
     [InlineData("context.Set<Account>().Where(a => a.Name == a.Site).ToList();", "SFEF102", "another field")]

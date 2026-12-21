@@ -181,6 +181,20 @@ public static partial class SalesforceClientText
         return new string(characters);
     }
 
+    public static readonly MethodInfo ExactIdMethod = typeof(SalesforceClientText).GetMethod(nameof(ExactId))!;
+    public static readonly MethodInfo MatchesExactIdMethod = typeof(SalesforceClientText).GetMethod(nameof(MatchesExactId))!;
+
+    /// <summary>
+    /// The value, when a record's Id can equal it ordinally (<c>a.Id.Equals(value, StringComparison.Ordinal)</c>): the
+    /// records' Ids Salesforce returns have 18 characters, the last three encoding the case of the others, so only such a
+    /// value can; null for any other (a 15-character Id, which <c>==</c> matches as Salesforce does, isn't equal to the
+    /// 18-character Id ordinally) or a null.
+    /// </summary>
+    public static string? ExactId(string? value) => value is { Length: 18 } && ShortId(value) != null ? value : null;
+
+    /// <summary>Whether a record's Id can equal <paramref name="value"/> ordinally (<see cref="ExactId"/>); a null too.</summary>
+    public static bool MatchesExactId(string? value) => value == null || ExactId(value) != null;
+
     /// <summary>Whether a record's Id can equal <paramref name="value"/> ignoring case (<see cref="IdIgnoringCase"/>); a null too.</summary>
     public static bool MatchesIdIgnoringCase(string? value, string field) => value == null || IdIgnoringCase(value, field) != null;
 

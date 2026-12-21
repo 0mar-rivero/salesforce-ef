@@ -219,6 +219,8 @@ public class SalesforceRecordTypeTests
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.Entity<EnterpriseAccount>().ToSalesforceObject("Account").HasSalesforceRecordType("Enterprise");
+            // A lookup to RecordType, which isn't mapped: marked, as ValidateSalesforceModelAsync asks.
+            modelBuilder.Entity<EnterpriseAccount>().Property(a => a.RecordTypeId).IsSalesforceReference();
             modelBuilder.Entity<Account>().HasMany(a => a.Partners).WithOne().HasForeignKey(c => c.AccountId);
             modelBuilder.Entity<Account>().Navigation(a => a.Partners).HasSalesforceRelationshipName("Contacts");
             modelBuilder.Entity<PartnerContact>().ToSalesforceObject("Contact").HasSalesforceRecordType("Partner");

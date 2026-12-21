@@ -242,6 +242,8 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 SoqlIn @in => In(Value(@in.Field, soql, row, group), @in.Values.Select(v => Normalize(SalesforceQuerySqlGenerator.ResolveValue(v, parameters)))),
                 SoqlInParameter inParameter => In(Value(inParameter.Field, soql, row, group),
                     SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Select(Normalize)),
+                SoqlInLiterals idLiterals when IsId(idLiterals.Field)
+                    => idLiterals.Literals.Any(l => SameId(Value(idLiterals.Field, soql, row, group), l == "null" ? null : l.Trim('\''))),
                 SoqlInLiterals literals => literals.Literals.Contains(SalesforceQuerySqlGenerator.FormatLiteral(Value(literals.Field, soql, row, group)),
                     StringComparer.OrdinalIgnoreCase),
                 SoqlIncludes includes => Includes(includes, Value(includes.Field, soql, row, group) as string),
@@ -396,7 +398,8 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         {
             var outer = Value(semiJoin.Field, soql, row, null);
             var child = semiJoin.Subquery;
-            return Filter(org.RecordsOf(child.ObjectName, false), child).Any(r => AreEqual(outer, Value(child.Projection[0], child, r, null)));
+            return Filter(org.RecordsOf(child.ObjectName, false), child)
+                .Any(r => Value(child.Projection[0], child, r, null) is var inner && (IsId(semiJoin.Field) ? SameId(outer, inner) : AreEqual(outer, inner)));
         }
 
         // Type = T AND filter, or (for a filter a null satisfies) Type != T OR filter.
