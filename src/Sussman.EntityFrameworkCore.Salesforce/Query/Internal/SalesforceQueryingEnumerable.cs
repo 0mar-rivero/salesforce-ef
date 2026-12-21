@@ -39,7 +39,12 @@ public class SalesforceQueryingEnumerable<T>(
     public IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default)
         => new Enumerator(this, cancellationToken);
 
-    public string ToQueryString() => new SalesforceQuerySqlGenerator().Generate(_soqlExpression);
+    /// <summary>The query, and the queries of its conditional aggregates (see <see cref="SoqlConditionalAggregates"/>).</summary>
+    public string ToQueryString()
+        => SoqlConditionalAggregates.Has(_soqlExpression)
+            ? string.Join(Environment.NewLine,
+                SoqlConditionalAggregates.Queries(_soqlExpression).Select(q => q.Query).Prepend(_soqlExpression).Select(q => new SalesforceQuerySqlGenerator().Generate(q)))
+            : new SalesforceQuerySqlGenerator().Generate(_soqlExpression);
 
     private sealed class Enumerator(SalesforceQueryingEnumerable<T> enumerable, CancellationToken cancellationToken)
         : IEnumerator<T>, IAsyncEnumerator<T>
@@ -97,6 +102,14 @@ public class SalesforceQueryingEnumerable<T>(
             {
                 _queryContext.InitializeStateManager(enumerable._standAloneStateManager);
                 StartBulkQuery();
+                _batches = Enumerable.Empty<SoqlBatch>().GetEnumerator();
+            }
+
+            // Groups with conditional aggregates: every group read, joined with the queries of the conditions' rows.
+            if (_batches == null && SoqlConditionalAggregates.Has(_soql))
+            {
+                _queryContext.InitializeStateManager(enumerable._standAloneStateManager);
+                _rows = (await ReadConditionalGroupsAsync(async).ConfigureAwait(false)).GetEnumerator();
                 _batches = Enumerable.Empty<SoqlBatch>().GetEnumerator();
             }
 
@@ -169,6 +182,46 @@ public class SalesforceQueryingEnumerable<T>(
                 var records = _wide == null ? _page.Records : await AddWideFieldsAsync(_page.Records, _wide, async).ConfigureAwait(false);
                 _rows = (await ReadRowsAsync(records, _soql, async).ConfigureAwait(false)).GetEnumerator();
             }
+        }
+
+        /// <summary>
+        /// The groups of a query with conditional aggregates (see <see cref="SoqlConditionalAggregates"/>): each condition's
+        /// query, then the groups', joined by the key, and filtered, sorted and paged on the client when they're by those.
+        /// </summary>
+        private async Task<IEnumerable<ValueBuffer>> ReadConditionalGroupsAsync(bool async)
+        {
+            var queries = SoqlConditionalAggregates.Queries(_soql);
+            var results = new List<IReadOnlyList<ValueBuffer>>();
+            foreach (var query in queries)
+            {
+                results.Add(await ReadAllAsync(query.Query, async).ConfigureAwait(false));
+            }
+
+            var groups = SoqlConditionalAggregates.Fill(_soql, queries, results, await ReadAllAsync(_soql, async).ConfigureAwait(false));
+            return _soql.ClientOperation is { Kind: SoqlClientOperationKind.ConditionalGroups } operation
+                ? SoqlConditionalAggregates.Apply(_soql, operation, groups, _queryContext.Parameters).ToList()
+                : groups;
+        }
+
+        /// <summary>Every row of a query: its batches, and their further pages.</summary>
+        private async Task<List<ValueBuffer>> ReadAllAsync(SoqlExpression soql, bool async)
+        {
+            var rows = new List<ValueBuffer>();
+            foreach (var batch in new SalesforceQuerySqlGenerator().GenerateBatches(soql, _queryContext.Parameters))
+            {
+                var page = await ExecuteAsync(batch, async).ConfigureAwait(false);
+                rows.AddRange(await ReadRowsAsync(page.Records, soql, async).ConfigureAwait(false));
+                while (page is { Done: false, NextRecordsUrl: { Length: > 0 } next })
+                {
+                    var stopwatch = Stopwatch.StartNew();
+                    page = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(next, ct), (s, ct) => s.GetNextRecords(next, ct), async)
+                        .ConfigureAwait(false);
+                    _queryContext.CommandLogger.ExecutedNextRecords(page.Records.Count, stopwatch.Elapsed);
+                    rows.AddRange(await ReadRowsAsync(page.Records, soql, async).ConfigureAwait(false));
+                }
+            }
+
+            return rows;
         }
 
         /// <summary>

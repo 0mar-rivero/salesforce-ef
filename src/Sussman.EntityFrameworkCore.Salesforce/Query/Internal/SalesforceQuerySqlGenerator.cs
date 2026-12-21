@@ -629,6 +629,12 @@ public class SalesforceQuerySqlGenerator
 
         foreach (var field in soql.Projection)
         {
+            // Read from the query of the rows matching its condition (SoqlConditionalAggregates).
+            if (field.Condition != null)
+            {
+                continue;
+            }
+
             if (field is { PolymorphicType: { } type, PolymorphicPath: { } path, IsPlainField: true })
             {
                 // TYPEOF can't select the parent's record type: it's loaded as the hierarchy's root type.
@@ -683,7 +689,10 @@ public class SalesforceQuerySqlGenerator
 
     /// <summary>A field as written in SOQL, with its arguments' values (<c>DISTANCE(Location__c, GEOLOCATION(1.5, 2.5), 'km')</c>).</summary>
     private static string FieldText(SoqlField field, IReadOnlyDictionary<string, object?>? parameterValues)
-        => field.Arguments == null
+        => field.Condition != null
+            ? throw new InvalidOperationException(
+                $"The conditional aggregate {field.Expression} can't be sent in a query's clauses: it's read from another query of the groups.")
+            : field.Arguments == null
             ? field.Expression
             : string.Format(CultureInfo.InvariantCulture, field.Expression, field.Arguments.Select(a => Argument(a, parameterValues)).ToArray<object?>());
 

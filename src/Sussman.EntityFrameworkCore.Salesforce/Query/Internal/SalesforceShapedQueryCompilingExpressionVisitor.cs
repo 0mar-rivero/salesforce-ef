@@ -169,6 +169,10 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     ? ComputeFromRows(queryContext, withDefault, typeof(SalesforceDefaultIfEmptyEnumerable<>).MakeGenericType(shaperLambda.ReturnType), shaperLambda.ReturnType, computed)
                     : withDefault;
 
+            // Filtered, sorted and paged as the groups are read (SalesforceQueryingEnumerable, SoqlConditionalAggregates).
+            case { Kind: SoqlClientOperationKind.ConditionalGroups }:
+                return rows;
+
             case { Kind: SoqlClientOperationKind.Aggregate, RowsResult: { } rowsResult }:
                 return ComputeFromRows(queryContext, rows, rows.Type, shaperLambda.ReturnType, rowsResult);
 

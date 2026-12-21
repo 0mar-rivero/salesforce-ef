@@ -68,6 +68,13 @@ public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Pro
     /// </summary>
     public IReadOnlyList<SoqlValue>? Arguments { get; init; }
 
+    /// <summary>
+    /// For an aggregate of a group's rows that match a condition (<c>g.Count(o =&gt; o.IsWon)</c>): the condition. SOQL's
+    /// aggregates take none, so the field isn't selected by its own query: it's read from another query of the groups,
+    /// whose <c>WHERE</c> adds the condition, and joined with its group by the key (see <see cref="Internal.SoqlConditionalAggregates"/>).
+    /// </summary>
+    public SoqlNode? Condition { get; init; }
+
     public bool IsPlainField => Function == null && Subquery == null;
 
     /// <summary>Name of the property holding the value in a JSON record.</summary>
@@ -373,6 +380,13 @@ public class SoqlExpression : Expression
         return copy;
     }
 
+    public SoqlExpression WithoutHaving()
+    {
+        var copy = Copy();
+        copy.Having = null;
+        return copy;
+    }
+
     public SoqlExpression WithGroupBy(IReadOnlyList<SoqlField> groupBy, string? modifier = null)
     {
         var copy = Copy();
@@ -615,7 +629,17 @@ public enum SoqlClientOperationKind
     /// filtered and sorted on the client (<see cref="SoqlClientOperation.RowFilters"/>, <see cref="SoqlClientOperation.RowOrderings"/>)
     /// before they're shaped. Only <c>Where</c>, <c>OrderBy</c>/<c>ThenBy</c> and <c>Select</c> can follow.
     /// </summary>
-    ChildAggregates
+    ChildAggregates,
+
+    /// <summary>
+    /// Groups filtered or ordered by a conditional aggregate (<c>Where(x =&gt; x.Won &gt; 2)</c> after
+    /// <c>Select(g =&gt; new { g.Key, Won = g.Count(o =&gt; o.IsWon) })</c>), which is read from another query (see
+    /// <see cref="SoqlField.Condition"/>): every group is read, then filtered, sorted and paged on the client
+    /// (<see cref="SoqlClientOperation.GroupFilters"/>, <see cref="SoqlClientOperation.GroupOrderings"/>,
+    /// <see cref="SoqlClientOperation.GroupOffset"/>, <see cref="SoqlClientOperation.GroupLimit"/>) before they're shaped.
+    /// Only <c>Where</c>, <c>OrderBy</c>/<c>ThenBy</c>, <c>Skip</c>/<c>Take</c>, <c>First</c> and <c>Select</c> can follow.
+    /// </summary>
+    ConditionalGroups
 }
 
 /// <summary>See <see cref="SoqlExpression.ClientOperation"/>.</summary>
@@ -678,6 +702,24 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
 
     /// <summary>For <c>ChildAggregates</c>: a <c>ThenBy</c> of a field (sent as SOQL's <c>ORDER BY</c>) follows <see cref="RowOrderings"/>.</summary>
     public bool FieldOrderingsFollow { get; init; }
+
+    /// <summary>
+    /// For <c>ConditionalGroups</c>: conditions of the groups evaluated on the client, comparisons of counts and sums
+    /// (a sum of nulls as 0, as LINQ's) with values, all of them to hold.
+    /// </summary>
+    public IReadOnlyList<SoqlNode> GroupFilters { get; init; } = [];
+
+    /// <summary>
+    /// For <c>ConditionalGroups</c>: orderings of the groups by counts and sums (a sum of nulls as 0), sorted on the client
+    /// with a stable sort over the groups in the query's own <c>ORDER BY</c> (the orderings written after them).
+    /// </summary>
+    public IReadOnlyList<SoqlOrdering> GroupOrderings { get; init; } = [];
+
+    /// <summary>For <c>ConditionalGroups</c>: the groups skipped on the client, after the filters and orderings (a constant or a parameter).</summary>
+    public Expression? GroupOffset { get; init; }
+
+    /// <summary>For <c>ConditionalGroups</c>: the most groups returned, after <see cref="GroupOffset"/>.</summary>
+    public Expression? GroupLimit { get; init; }
 }
 
 /// <summary>
