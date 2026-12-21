@@ -85,6 +85,21 @@ public static class DifferentialCatalogue
         yield return new("Contacts: FirstName.Contains(\" \")", s => s.Contacts.Where(c => c.FirstName!.Contains(" ")).Select(c => c.LastName));
         yield return new("Contacts: FirstName.StartsWith(\"a\", OrdinalIgnoreCase)",
             s => s.Contacts.Where(c => c.FirstName!.StartsWith("a", StringComparison.OrdinalIgnoreCase)).Select(c => c.LastName));
+        // Ids compared ignoring case: the one Id that equals the value ignoring case (Salesforce matches Ids with their case).
+        yield return new("Contacts: AccountId.Equals(an Id in uppercase, OrdinalIgnoreCase)", s =>
+        {
+            var id = s.Accounts.OrderBy(a => a.Name).Select(a => a.Id).First().ToUpperInvariant();
+            return s.Contacts.Where(c => c.AccountId!.Equals(id, StringComparison.OrdinalIgnoreCase)).Select(c => c.LastName);
+        });
+        yield return new("Contacts: !string.Equals(Id, an Id in lowercase, InvariantCultureIgnoreCase)", s =>
+        {
+            var id = s.Contacts.OrderBy(c => c.LastName).Select(c => c.Id).First().ToLowerInvariant();
+            return s.Contacts.Where(c => !string.Equals(c.Id, id, StringComparison.InvariantCultureIgnoreCase)).Select(c => c.LastName);
+        });
+        yield return new("Contacts: AccountId.StartsWith(\"001\")", s => s.Contacts.Where(c => c.AccountId!.StartsWith("001")).Select(c => c.LastName))
+        {
+            Refused = "Salesforce rejects LIKE of an Id or a lookup (INVALID_QUERY_FILTER_OPERATOR, checked in an org): StartsWith, EndsWith and Contains of one are refused (docs/querying.md)."
+        };
         yield return new("Accounts: Site.Contains(\"%\")", s => s.Accounts.Where(a => a.Site!.Contains("%")).Select(a => a.Name));
         yield return new("Accounts: Site.StartsWith(\"_\")", s => s.Accounts.Where(a => a.Site!.StartsWith("_")).Select(a => a.Name));
         yield return new("Accounts: Site.StartsWith(\"acme\")", s => s.Accounts.Where(a => a.Site!.StartsWith("acme")).Select(a => a.Name));

@@ -74,11 +74,11 @@ public static partial class SalesforceClientText
 
     /// <summary>
     /// SOQL's <c>a = b</c> of Ids: an 18-character Id is its 15-character form followed by three characters encoding the
-    /// case of its letters, and Salesforce matches either form (checked in an org: an 18-character Id matches its first 15
-    /// characters, and not its 18 characters in lowercase, whose suffix doesn't encode them). So two Ids are compared as
-    /// the 15-character Ids they are, ordinally; values that aren't Ids (15 letters and digits, or 18 with a valid suffix:
-    /// a text field named like a reference field) are compared as text, and an Id
-    /// with a value that isn't one differs from it.
+    /// case of its letters, and Salesforce matches either form, exactly (checked in an org: an 18-character Id matches its
+    /// first 15 characters, and not its 18 characters in lowercase, nor its first 15 in lowercase with its suffix, nor its
+    /// first 15 with another suffix). So two Ids are compared as the 15-character Ids they are, ordinally; values that
+    /// aren't Ids (15 letters and digits, or 18 whose suffix encodes the case of the first 15: a text field named like a
+    /// reference field) are compared as text, and an Id with a value that isn't one differs from it.
     /// </summary>
     public static bool AreSameId(string? a, string? b)
         => a == null || b == null
@@ -93,24 +93,73 @@ public static partial class SalesforceClientText
 
     private const string SuffixCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
 
-    // The 15-character Id: the Id itself, or an 18-character one's first 15 characters with the case its suffix encodes
-    // (a bit per character, five to each suffix character); null for anything else (not an Id).
+    // The 15-character Id: the Id itself, or an 18-character one's first 15 characters when its suffix encodes their case;
+    // null for anything else (not an Id).
     private static string? ShortId(string id)
+        => id.Length is not (15 or 18) || !id.All(char.IsAsciiLetterOrDigit)
+            ? null
+            : id.Length == 15 || string.Equals(id[15..], Suffix(id.AsSpan(0, 15)), StringComparison.Ordinal)
+                ? id[..15]
+                : null;
+
+    // The suffix of a 15-character Id: a bit per character, set for an uppercase letter, five to each suffix character.
+    private static string Suffix(ReadOnlySpan<char> id)
     {
-        if (id.Length is not (15 or 18) || !id.All(char.IsAsciiLetterOrDigit))
+        Span<char> suffix = stackalloc char[3];
+        for (var block = 0; block < 3; block++)
+        {
+            var bits = 0;
+            for (var bit = 0; bit < 5; bit++)
+            {
+                if (char.IsAsciiLetterUpper(id[block * 5 + bit]))
+                {
+                    bits |= 1 << bit;
+                }
+            }
+
+            suffix[block] = SuffixCharacters[bits];
+        }
+
+        return new string(suffix);
+    }
+
+    public static readonly MethodInfo IdIgnoringCaseMethod = typeof(SalesforceClientText).GetMethod(nameof(IdIgnoringCase))!;
+    public static readonly MethodInfo MatchesIdIgnoringCaseMethod = typeof(SalesforceClientText).GetMethod(nameof(MatchesIdIgnoringCase))!;
+
+    /// <summary>
+    /// The Id that equals <paramref name="value"/> ignoring case, as <c>a.Id.Equals(value, StringComparison.OrdinalIgnoreCase)</c>
+    /// asks, or null when no Id can (or the value is null). Salesforce returns 18-character Ids, and no two of them are
+    /// equal ignoring case: their last three characters encode the case of the first 15 (a bit per character, set for an
+    /// uppercase letter), so the value's suffix, uppercased, says which case its letters have. A value whose suffix can't
+    /// encode them (a character other than A-Z and 0-5, a bit set for a digit), or that isn't 18 letters and digits,
+    /// equals no Id. A 15-character value fails: the Ids that equal it ignoring case are of several records (the case of
+    /// each letter is part of the Id), and Salesforce matches a 15-character Id with its case.
+    /// </summary>
+    public static string? IdIgnoringCase(string? value, string field)
+    {
+        if (value == null)
         {
             return null;
         }
 
-        if (id.Length == 15)
+        if (value.Length == 15 && value.All(char.IsAsciiLetterOrDigit))
         {
-            return id;
+            throw new InvalidOperationException(
+                $"'{field}' is compared ignoring case with the 15-character Id '{value}', which the Ids of several records equal ignoring "
+                + "case (the case of an Id's letters is part of it, and Salesforce matches an Id with its case): compare with == (Salesforce "
+                + "matches a 15-character Id with its 18-character form, with case), or pass the 18-character Id, whose last three "
+                + "characters say which record it is whatever the case.");
         }
 
-        var characters = id[..15].ToCharArray();
+        if (value.Length != 18 || !value.All(char.IsAsciiLetterOrDigit))
+        {
+            return null;
+        }
+
+        var characters = value.ToUpperInvariant().ToCharArray();
         for (var block = 0; block < 3; block++)
         {
-            var bits = SuffixCharacters.IndexOf(id[15 + block], StringComparison.Ordinal);
+            var bits = SuffixCharacters.IndexOf(characters[15 + block], StringComparison.Ordinal);
             if (bits < 0)
             {
                 return null;
@@ -119,12 +168,35 @@ public static partial class SalesforceClientText
             for (var bit = 0; bit < 5; bit++)
             {
                 var i = block * 5 + bit;
-                characters[i] = (bits & (1 << bit)) != 0 ? char.ToUpperInvariant(characters[i]) : char.ToLowerInvariant(characters[i]);
+                var upper = (bits & (1 << bit)) != 0;
+                if (upper && !char.IsAsciiLetter(characters[i]))
+                {
+                    return null;
+                }
+
+                characters[i] = upper ? characters[i] : char.ToLowerInvariant(characters[i]);
             }
         }
 
         return new string(characters);
     }
+
+    public static readonly MethodInfo ExactIdMethod = typeof(SalesforceClientText).GetMethod(nameof(ExactId))!;
+    public static readonly MethodInfo MatchesExactIdMethod = typeof(SalesforceClientText).GetMethod(nameof(MatchesExactId))!;
+
+    /// <summary>
+    /// The value, when a record's Id can equal it ordinally (<c>a.Id.Equals(value, StringComparison.Ordinal)</c>): the
+    /// records' Ids Salesforce returns have 18 characters, the last three encoding the case of the others, so only such a
+    /// value can; null for any other (a 15-character Id, which <c>==</c> matches as Salesforce does, isn't equal to the
+    /// 18-character Id ordinally) or a null.
+    /// </summary>
+    public static string? ExactId(string? value) => value is { Length: 18 } && ShortId(value) != null ? value : null;
+
+    /// <summary>Whether a record's Id can equal <paramref name="value"/> ordinally (<see cref="ExactId"/>); a null too.</summary>
+    public static bool MatchesExactId(string? value) => value == null || ExactId(value) != null;
+
+    /// <summary>Whether a record's Id can equal <paramref name="value"/> ignoring case (<see cref="IdIgnoringCase"/>); a null too.</summary>
+    public static bool MatchesIdIgnoringCase(string? value, string field) => value == null || IdIgnoringCase(value, field) != null;
 
     /// <summary>
     /// SOQL's <c>value LIKE pattern</c> for <c>StartsWith</c>, <c>EndsWith</c> and <c>Contains</c> (the pattern's text

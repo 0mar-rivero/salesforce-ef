@@ -155,10 +155,13 @@ public class SalesforceOrgValidationTests
         var issues = result.Issues.Select(i => i.ToString()).ToList();
 
         // One warning for the entity's unmarked fields that can't be grouped (CreatedDate is marked by convention,
-        // Probability by hand), complex members by their path; Name and Location.City are marked but groupable. Lookups and
-        // text aren't told apart without CompareTextOnClient.
+        // Probability by hand), complex members by their path; Name and Location.City are marked but groupable. A string
+        // taken for a lookup only by its name (OwnerId, a lookup; LegacyId, text) is reported in every mode: comparisons that
+        // differ for lookups and text are refused on that guess.
         Assert.False(result.HasErrors);
-        Assert.Equal(10, issues.Count);
+        Assert.Equal(12, issues.Count);
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.OwnerId:") && i.Contains("only by its name") && i.Contains("IsSalesforceReference()"));
+        Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.LegacyId:") && i.Contains("is a text field") && i.Contains("IsSalesforceReference(false)"));
         Assert.Contains(issues, i => i.StartsWith(
                                          "Warning: Opportunity: Salesforce can't group by Amount, Quantity ('TotalOpportunityQuantity'), Location.Latitude ('DeliveryLatitude') ")
                                      && i.Contains("IsSalesforceGroupable(false)"));
@@ -185,8 +188,8 @@ public class SalesforceOrgValidationTests
 
         var issues = (await context.Database.ValidateSalesforceModelAsync()).Issues.Select(i => i.ToString()).ToList();
 
-        // Partner__c is a lookup the name doesn't tell; LegacyId text named as one; OwnerId is told by its name.
-        Assert.Equal(12, issues.Count);
+        // Partner__c is a lookup the name doesn't tell; LegacyId text named as one; OwnerId a lookup told only by its name.
+        Assert.Equal(13, issues.Count);
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.Partner:") && i.Contains("is a lookup") && i.Contains("IsSalesforceReference()"));
         Assert.Contains(issues, i => i.StartsWith("Warning: Opportunity.LegacyId:") && i.Contains("is a text field") && i.Contains("IsSalesforceReference(false)"));
     }
@@ -244,6 +247,7 @@ public class SalesforceOrgValidationTests
                     b.Property(o => o.Stage).IsSalesforcePicklist(false);
                     b.Property(o => o.Partner).IsSalesforceReference();
                     b.Property(o => o.LegacyId).IsSalesforceReference(false);
+                    b.Property(o => o.OwnerId).IsSalesforceReference();
                     b.Property(o => o.Description).IsSalesforceFilterable(false).IsSalesforceSortable(false);
                     b.Property(o => o.HasOpenActivity).IsSalesforceFilterable(false).IsSalesforceSortable(false);
                     b.Property(o => o.Comments).IsSalesforceFilterable(false);

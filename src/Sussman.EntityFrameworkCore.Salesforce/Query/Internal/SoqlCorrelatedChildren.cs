@@ -728,6 +728,17 @@ internal static class SoqlCorrelatedChildren
                     return CheckComparison(left, right, equality: true);
                 case MethodCallExpression { Method.Name: nameof(Equals), Arguments: [var argument], Object: { } instance }:
                     return CheckComparison(instance, argument, equality: true);
+                // a.Equals(b, StringComparison.OrdinalIgnoreCase), string.Equals(a, b, ...): of text, as SOQL translates them.
+                case MethodCallExpression { Method.Name: nameof(Equals), Arguments: [var argument, var ignoring], Object: { } instance } when IgnoresCase(ignoring):
+                    return CheckComparison(instance, argument, equality: true);
+                case MethodCallExpression { Method.Name: nameof(Equals), Arguments: [var left, var right, var ignoring], Object: null } when IgnoresCase(ignoring):
+                    return CheckComparison(left, right, equality: true);
+                // Salesforce rejects LIKE of an Id, so there's no comparison of its to make on the client either.
+                case MethodCallExpression { Object: { } id } like when IsLike(like) && IsIdField(Property(id)):
+                    return $"The children of {relationship} are filtered with {like.Method.Name}() of the Id '{Property(id)!.Name}', which Salesforce "
+                           + "can't filter with LIKE (it rejects LIKE of an Id or a lookup as an INVALID_QUERY_FILTER_OPERATOR), so the provider "
+                           + $"doesn't evaluate it on the client as Salesforce would either: compare the Id with ==, or filter the children on the "
+                           + $"client after the query (select them with a.{relationship}.ToList()).";
                 case MethodCallExpression { Object: { } text } like when IsLike(like):
                     return !compareText
                         ? $"The children of {relationship} are filtered with the enclosing {enclosing.DisplayName()} row's fields, which SOQL "
@@ -848,6 +859,13 @@ internal static class SoqlCorrelatedChildren
         /// (what SOQL translates): all compared on the client as Salesforce compares text (<see cref="SalesforceClientText"/>),
         /// whichever is written.
         /// </summary>
+        // A StringComparison ignoring case, written in the query.
+        private static bool IgnoresCase(Expression comparison)
+            => comparison is ConstantExpression
+            {
+                Value: StringComparison.OrdinalIgnoreCase or StringComparison.InvariantCultureIgnoreCase or StringComparison.CurrentCultureIgnoreCase
+            };
+
         public static bool IsLike(MethodCallExpression call)
             => call.Method.DeclaringType == typeof(string)
                && call.Method.Name is nameof(string.StartsWith) or nameof(string.EndsWith) or nameof(string.Contains)
@@ -876,10 +894,12 @@ internal static class SoqlCorrelatedChildren
                 }
 
                 // a.Equals(b), string.Equals(a, b), object.Equals(a, b), a.Equals((object)b): of text, compared as text.
+                // Also with a comparison ignoring case (as SOQL translates it): text ignoring case as Salesforce does, and Ids as
+                // Ids (the Ids Salesforce returns are equal ignoring case only when they're equal).
                 if (node.Method.Name == nameof(Equals)
-                    && (node is { Object: { } instance, Arguments: [var argument] }
+                    && (node is { Object: { } instance, Arguments: [var argument, ..] } && node.Arguments.Count <= 2 && node.Arguments.Skip(1).All(IgnoresCase)
                         ? Equal(Text(instance), Text(argument))
-                        : node is { Object: null, Arguments: [var first, var second] }
+                        : node is { Object: null, Arguments: [var first, var second, ..] } && node.Arguments.Count <= 3 && node.Arguments.Skip(2).All(IgnoresCase)
                             ? Equal(Text(first), Text(second))
                             : null) is { } equal)
                 {

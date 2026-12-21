@@ -230,12 +230,20 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 SoqlNot not => !Test(not.Operand, soql, row, group),
                 SoqlBinary { Left: SoqlField field, Right: SoqlDateLiteral literal } dated
                     => DateCompare(dated.Operator, Value(field, soql, row, group), Literal(literal)),
+                // Ids as Salesforce matches them: with their case, an 18-character Id also by its 15-character form (checked in an org).
+                SoqlBinary { Operator: "=" or "!=", Left: SoqlField idField, Right: SoqlValue } idComparison when IsId(idField)
+                    => SameId(Value(idField, soql, row, group), Operand(idComparison.Right)) == (idComparison.Operator == "="),
                 SoqlBinary { Left: SoqlField field } comparison
                     => Compare(comparison.Operator, Value(field, soql, row, group), Operand(comparison.Right), IsText(field, comparison.Right)),
                 SoqlLike like => Like(like, Value(like.Field, soql, row, group)),
+                SoqlIn @in when IsId(@in.Field) => @in.Values.Any(v => SameId(Value(@in.Field, soql, row, group), Normalize(SalesforceQuerySqlGenerator.ResolveValue(v, parameters)))),
+                SoqlInParameter inParameter when IsId(inParameter.Field)
+                    => SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Any(v => SameId(Value(inParameter.Field, soql, row, group), Normalize(v))),
                 SoqlIn @in => In(Value(@in.Field, soql, row, group), @in.Values.Select(v => Normalize(SalesforceQuerySqlGenerator.ResolveValue(v, parameters)))),
                 SoqlInParameter inParameter => In(Value(inParameter.Field, soql, row, group),
                     SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Select(Normalize)),
+                SoqlInLiterals idLiterals when IsId(idLiterals.Field)
+                    => idLiterals.Literals.Any(l => SameId(Value(idLiterals.Field, soql, row, group), l == "null" ? null : l.Trim('\''))),
                 SoqlInLiterals literals => literals.Literals.Contains(SalesforceQuerySqlGenerator.FormatLiteral(Value(literals.Field, soql, row, group)),
                     StringComparer.OrdinalIgnoreCase),
                 SoqlIncludes includes => Includes(includes, Value(includes.Field, soql, row, group) as string),
@@ -244,6 +252,15 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 SoqlSumComparison sum => SumComparison(sum, Value((SoqlField)sum.Comparison.Left, soql, row, group)),
                 _ => throw new NotSupportedException($"The in-memory org can't evaluate the condition '{node.GetType().Name}'.")
             };
+
+        // An Id or a lookup (a key, a foreign key, marked, or a field named as Salesforce's lookups are), stored as text.
+        private static bool IsId(SoqlField field)
+            => field is { Function: null, IsAggregate: false }
+               && (Nullable.GetUnderlyingType(field.ProviderClrType) ?? field.ProviderClrType) == typeof(string)
+               && (field.Property is { } property ? property.IsSalesforceReference() : field.Name.EndsWith("Id", StringComparison.Ordinal));
+
+        private static bool SameId(object? stored, object? value)
+            => stored is string or null && value is string or null ? SalesforceClientText.AreSameId((string?)stored, (string?)value) : AreEqual(stored, value);
 
         // LINQ's Sum, as the provider writes the comparison (checked in an org): a group of nulls (a null SUM) is 0, and a
         // comparison with null is false (true for !=); Negated is the opposite.
@@ -381,7 +398,8 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         {
             var outer = Value(semiJoin.Field, soql, row, null);
             var child = semiJoin.Subquery;
-            return Filter(org.RecordsOf(child.ObjectName, false), child).Any(r => AreEqual(outer, Value(child.Projection[0], child, r, null)));
+            return Filter(org.RecordsOf(child.ObjectName, false), child)
+                .Any(r => Value(child.Projection[0], child, r, null) is var inner && (IsId(semiJoin.Field) ? SameId(outer, inner) : AreEqual(outer, inner)));
         }
 
         // Type = T AND filter, or (for a filter a null satisfies) Type != T OR filter.

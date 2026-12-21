@@ -235,11 +235,14 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
                 return false;
             }
 
+            // A key or a foreign key (CustomerID, which the fixture maps as the Id and lets LIKE through for: a real org rejects
+            // LIKE of an Id) with its case, as the Ids it stands for are matched; other text ignoring case, as LIKE matches it.
+            var comparison = like.Field.Property?.IsSalesforceReference() == true ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
             return like.Kind switch
             {
-                SoqlLikeKind.StartsWith => text.StartsWith(pattern, StringComparison.OrdinalIgnoreCase),
-                SoqlLikeKind.EndsWith => text.EndsWith(pattern, StringComparison.OrdinalIgnoreCase),
-                SoqlLikeKind.Contains => text.Contains(pattern, StringComparison.OrdinalIgnoreCase),
+                SoqlLikeKind.StartsWith => text.StartsWith(pattern, comparison),
+                SoqlLikeKind.EndsWith => text.EndsWith(pattern, comparison),
+                SoqlLikeKind.Contains => text.Contains(pattern, comparison),
                 // EF.Functions.Like: % any characters, _ one; \%, \_ and \\ are the characters themselves.
                 _ => Regex.IsMatch(
                     text,

@@ -45,6 +45,13 @@ public class NorthwindQuerySalesforceFixture<TModelCustomizer> : NorthwindQueryF
         // lookup and its child relationship (Customer, Orders). The other relationships use int, uint and composite keys,
         // which no Salesforce relationship can, so they're removed and their navigations ignored.
         modelBuilder.Entity<Customer>().Property(c => c.CustomerID).HasSalesforceFieldName("Id");
+
+        // Northwind's suite filters customers by their key (c.CustomerID.StartsWith("A")) in a few hundred tests, mostly to
+        // test something else (includes, projections, subqueries). A real org rejects LIKE of an Id, and the provider refuses
+        // it; Northwind's keys ("ALFKI") aren't Salesforce Ids, so this model annotation (SoqlTranslator's
+        // SpecificationLikeOfKeysAnnotation, internal, for this fixture only) lets LIKE of a key or a foreign key through, and
+        // InMemorySoqlExecutor evaluates it with case, as LINQ does. Ids' other rules (Equals ignoring case) still apply.
+        modelBuilder.HasAnnotation("Sussman:Specification:LikeOfKeys", true);
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
             foreach (var foreignKey in entityType.GetDeclaredForeignKeys().Where(fk => fk.Properties is not [{ ClrType: var type }] || type != typeof(string)).ToList())

@@ -848,7 +848,7 @@ public class SalesforceScaffolderTests
     }
 
     [Fact]
-    public async Task Marks_fields_Salesforce_can_t_group_by_and_lookups_their_names_don_t_tell()
+    public async Task Marks_fields_Salesforce_can_t_group_by_and_lookups_that_aren_t_foreign_keys()
     {
         var context = (await ScaffoldAsync()).Single(f => f.FileName == "CrmContext.cs").Content;
 
@@ -864,7 +864,8 @@ public class SalesforceScaffolderTests
         // A lookup to an object that isn't scaffolded, not named as lookups are, and text named as they are.
         Assert.Contains("b.Property(e => e.ManagerId).HasSalesforceFieldName(\"Manager__c\").IsSalesforceReference();", context);
         Assert.Contains("b.Property(e => e.JigsawCompanyId).ValueGeneratedOnAddOrUpdate().IsSalesforceReference(false);", context);
-        Assert.DoesNotContain("e.OwnerId).IsSalesforceReference", context);
+        // OwnerId too, a lookup to User, which isn't scaffolded: the provider doesn't apply the Id rules on a guess from a name.
+        Assert.Contains("b.Property(e => e.OwnerId).IsSalesforceReference();", context);
         Assert.DoesNotContain("e.ParentId).HasSalesforceFieldName(\"Parent__c\").IsSalesforceReference", context);
 
         await using var compiled = CreateContext(Compile(await ScaffoldAsync()), "Crm.Models.CrmContext");

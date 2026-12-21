@@ -288,7 +288,21 @@ public static partial class SalesforceDatabaseFacadeExtensions
         // Lookups' values are compared as Ids on the client, and text ignoring case (CompareTextOnClient): a string the model
         // takes for the other kind (IsSalesforceReference: unmarked, by its name) is compared differently from Salesforce.
         var isReferenceField = field.Type is "reference" or "id";
-        if (comparesTextOnClient && clrType == typeof(string) && property.IsSalesforceReference() != isReferenceField
+
+        // A string taken for a lookup only by its name (unmarked, not a key or a foreign key): comparisons that differ for
+        // lookups and text (Equals with a StringComparison, StartsWith, EndsWith, Contains) are refused on that guess.
+        if (clrType == typeof(string) && property.FindAnnotation(SalesforceAnnotationNames.Reference) == null && !property.IsPrimaryKey()
+            && !property.IsForeignKey() && property.IsSalesforceReference() && (isReferenceField || IsTextField(field.Type) || field.Type == "picklist"))
+        {
+            issues.Add(Warning(entityType, property.Name, isReferenceField
+                ? $"'{field.Name}' is a lookup, and the property is taken for one only by its name, so its Equals with a StringComparison and its "
+                  + "StartsWith, EndsWith and Contains are refused on that guess. Mark it with IsSalesforceReference() or [SalesforceReference] "
+                  + "(or map it as a foreign key)."
+                : $"'{field.Name}' is a text field (Salesforce type '{field.Type}'), but the property is taken for a lookup by its name (it ends in "
+                  + "'Id'), so its Equals with a StringComparison and its StartsWith, EndsWith and Contains are refused, and CompareTextOnClient() "
+                  + "compares it as a record Id. Mark it with IsSalesforceReference(false) or [SalesforceReference(false)]."));
+        }
+        else if (comparesTextOnClient && clrType == typeof(string) && property.IsSalesforceReference() != isReferenceField
             && (isReferenceField || IsTextField(field.Type) || field.Type == "picklist"))
         {
             issues.Add(Warning(entityType, property.Name, isReferenceField
