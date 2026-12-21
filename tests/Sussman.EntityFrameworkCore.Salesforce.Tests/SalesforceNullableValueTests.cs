@@ -247,6 +247,22 @@ public class SalesforceNullableValueTests
         Assert.Equal(["Orphan", "Young"], await Born(c => (c.Birthdate ?? cutoff).Year > 1990).ToListAsync());
         Assert.Equal(["Old", "Unknown"], await Born(c => 1990 >= (c.Birthdate ?? cutoff).Year).ToListAsync());
 
+        // Regression: a nullable fallback's member was read when the query was translated or run, throwing for a null
+        // fallback ("Nullable object must have a value") whatever the rows. A null fallback now leaves the null fields
+        // compared as their member is (not > 1990, != 1995), as .Value of a nullable field is in a condition.
+        DateOnly? maybe = null;
+        Assert.Equal(["Orphan", "Young"], await Born(c => (c.Birthdate ?? maybe).Value.Year > 1990).ToListAsync());
+        Assert.Equal(["Old", "Orphan", "Unknown"], await Born(c => (c.Birthdate ?? maybe).Value.Year != 1995).ToListAsync());
+        Assert.Equal(["Old", "Orphan", "Unknown"], await Born(c => (c.Birthdate ?? (DateOnly?)null).Value.Year != 1995).ToListAsync());
+        maybe = new DateOnly(1999, 1, 1);
+        Assert.Equal(["Orphan", "Unknown", "Young"], await Born(c => (c.Birthdate ?? maybe).Value.Year > 1990).ToListAsync());
+
+        // Regression: a member of a value type compared with null (never true in C#) was sent as CALENDAR_YEAR(...) = null.
+        var never = Born(c => (int?)(c.Birthdate ?? cutoff).Year == null);
+        Assert.DoesNotContain("CALENDAR_YEAR", never.ToQueryString());
+        Assert.Empty(await never.ToListAsync());
+        Assert.Equal(4, (await Born(c => (int?)(c.Birthdate ?? cutoff).Year != null).ToListAsync()).Count);
+
         // Date/times: their date functions, and a fallback's parts as LINQ reads them.
         var june = Born(c => c.ReviewedAt.GetValueOrDefault().Month == 6);
         Assert.Equal("SELECT LastName FROM Contact WHERE (CALENDAR_MONTH(Reviewed_At__c) = 6) ORDER BY LastName ASC", june.ToQueryString());
@@ -285,9 +301,15 @@ public class SalesforceNullableValueTests
         var member = Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(c => c.Birthdate.GetValueOrDefault().DayOfWeek == DayOfWeek.Monday).ToQueryString());
         Assert.Contains("a member of a ?? of a field", member.Message);
         Assert.Contains("Year, Month, Day", member.Message);
+        Assert.Contains("the provider sends as SOQL date functions", member.Message);
         var ordered = Assert.Throws<InvalidOperationException>(() => context.Contacts.OrderBy(c => c.Birthdate.GetValueOrDefault().Year).ToQueryString());
         Assert.Contains("can't order by a member of a ??", ordered.Message);
+        Assert.Contains("Order by the ?? itself", ordered.Message);
         Assert.Contains("AsEnumerable()", ordered.Message);
+        // Months of different dates interleave: ordering by the ?? isn't ordering by its month.
+        var byMonth = Assert.Throws<InvalidOperationException>(() => context.Contacts.OrderBy(c => c.Birthdate.GetValueOrDefault().Month).ToQueryString());
+        Assert.Contains("can't order by a member of a ??", byMonth.Message);
+        Assert.DoesNotContain("Order by the ?? itself", byMonth.Message);
         var grouped = Assert.Throws<InvalidOperationException>(() => context.Contacts.GroupBy(c => c.Birthdate.GetValueOrDefault().Year).Select(g => new { g.Key, Count = g.Count() }).ToQueryString());
         Assert.Contains("can't group by a ?? of a field, or a member of one", grouped.Message);
         Assert.Contains("can't group by a ?? of a field", Assert.Throws<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.Amount ?? 5).Select(g => g.Key).ToQueryString()).Message);

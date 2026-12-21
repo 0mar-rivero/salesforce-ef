@@ -1148,10 +1148,22 @@ public class SoqlTranslator(
             var comparedConstant = StripConvert(rightExpression) as ConstantExpression;
             var isMember = StripConvert(leftExpression) != coalesce;
 
-            // Never null: (x ?? c) == null is false, != null true.
-            if (!isMember && comparedConstant is { Value: null } && op is "=" or "!=" && StripConvert(coalesce.Right) is ConstantExpression { Value: not null })
+            // Never null: (x ?? c) == null is false, != null true; so is a member of a value type ((x ?? c).Year == null).
+            if (comparedConstant is { Value: null } && op is "=" or "!="
+                && (isMember
+                    ? StripConvert(leftExpression).Type is { IsValueType: true } memberType && Nullable.GetUnderlyingType(memberType) == null
+                    : StripConvert(coalesce.Right) is ConstantExpression { Value: not null }))
             {
                 return new SoqlBool(op == "!=");
+            }
+
+            // A member of a fallback that may be null ((c.Birthdate ?? p).Value.Year with p null) isn't read when it is:
+            // a null field then compares as the field's member does (a null isn't > 1990, and is != 1990), as .Value of a
+            // nullable field does in a condition, where LINQ would throw.
+            if (isMember && (!coalesce.Right.Type.IsValueType || Nullable.GetUnderlyingType(coalesce.Right.Type) != null))
+            {
+                fallbackComparison = Expression.Condition(
+                    Expression.Equal(coalesce.Right, Expression.Constant(null, coalesce.Right.Type)), Expression.Constant(op == "!="), fallbackComparison);
             }
 
             var fallbackMatches = TranslateValueCondition(fallbackComparison);
@@ -1165,10 +1177,12 @@ public class SoqlTranslator(
             var isNotNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), "!=");
             if (fallbackMatches == null || direct == null || isNull == null || isNotNull == null)
             {
-                // A member SOQL has no function for ((c.Birthdate ?? cutoff).DayOfWeek).
-                // (string.Length says it has no function of its own.)
-                var isLength = StripConvert(leftExpression) is MemberExpression { Member.Name: nameof(string.Length), Expression.Type: var lengthOf } && lengthOf == typeof(string);
-                if (isMember && direct == null && !isLength && Untranslatable(leftExpression) is { } member)
+                // A member the provider doesn't send as a date function ((c.Birthdate ?? cutoff).DayOfWeek); not when the
+                // field's comparison failed for another reason, which it reported. (string.Length says why itself.)
+                var untranslatedMember = StripConvert(leftExpression) is MemberExpression { Member: var memberInfo, Expression.Type: var memberOf }
+                                         && DatePartFunction(memberInfo) == null
+                                         && !(memberInfo.Name == nameof(string.Length) && memberOf == typeof(string));
+                if (isMember && direct == null && untranslatedMember && Untranslatable(leftExpression) is { } member)
                 {
                     reportError?.Invoke(member);
                 }
@@ -1344,9 +1358,9 @@ public class SoqlTranslator(
                    + "aggregate: write it with || and == null (c.ReviewedAt == null || c.ReviewedAt < EF.Functions.DateLiteral(\"TODAY\")), or evaluate it on the client.",
             MemberExpression { Expression: { } coalesced } when CoalesceOf(coalesced) != null
                 => "SOQL has no fallback for a null field, so a member of a ?? of a field (or of GetValueOrDefault(), e.g. c.Birthdate.GetValueOrDefault().Year) "
-                   + "translates only compared with a value (a constant or a variable: c.Birthdate.GetValueOrDefault().Year > 1990), and only for the members SOQL "
-                   + "has functions for (a date's Year, Month, Day, DayOfYear, Hour and Date): compare such a member with a value, or evaluate it on the client "
-                   + "after AsEnumerable().",
+                   + "translates only compared with a value (a constant or a variable: c.Birthdate.GetValueOrDefault().Year > 1990), and only for the members the "
+                   + "provider sends as SOQL date functions (a date's Year, Month, Day, DayOfYear, Hour and Date; not others, such as DayOfWeek): compare such a "
+                   + "member with a value, or evaluate it on the client after AsEnumerable().",
             _ => null
         };
     }

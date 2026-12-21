@@ -506,10 +506,14 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         // (CALENDAR_YEAR), and has no fallback for the nulls.
         if (SoqlTranslator.CoalesceOf(key) is { } memberOf && memberOf != SoqlTranslator.StripConvert(key))
         {
+            // Only a date's year and date order as the date itself does (months, days and hours of different dates interleave).
+            var ordersAsTheDate = SoqlTranslator.StripConvert(key) is MemberExpression { Member.Name: nameof(DateTime.Year) or nameof(DateTime.Date) };
             AddTranslationErrorDetails(
                 "SOQL can't order by a member of a ?? of a field (c.Birthdate.GetValueOrDefault().Year): it orders rows by fields, not by their parts (a date's Year, Month, Day), "
-                + "and has no fallback for a null field. Order by the ?? itself (OrderBy(c => c.Birthdate ?? cutoff), which orders the years the same), "
-                + "or sort on the client after AsEnumerable().");
+                + "and has no fallback for a null field. "
+                + (ordersAsTheDate
+                    ? "Order by the ?? itself (OrderBy(c => c.Birthdate ?? cutoff), whose order is also an order by its year and date), or sort on the client after AsEnumerable()."
+                    : "Sort on the client after AsEnumerable()."));
             return null;
         }
 
