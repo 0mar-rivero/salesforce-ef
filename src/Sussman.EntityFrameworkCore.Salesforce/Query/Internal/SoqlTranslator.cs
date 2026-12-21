@@ -1111,8 +1111,9 @@ public class SoqlTranslator(
 
         // 0 > string.Compare(...), "None" == (a.Industry ?? "None"), limit > o.Amount.GetValueOrDefault(): as written the
         // other way round.
-        if ((StripConvert(leftExpression) is ConstantExpression && StripConvert(rightExpression) is MethodCallExpression or BinaryExpression { NodeType: ExpressionType.Coalesce })
-            || (StripConvert(rightExpression) is BinaryExpression { NodeType: ExpressionType.Coalesce } && StripConvert(leftExpression) is not BinaryExpression { NodeType: ExpressionType.Coalesce }
+        // 1990 < c.Birthdate.GetValueOrDefault().Year too.
+        if ((StripConvert(leftExpression) is ConstantExpression && (StripConvert(rightExpression) is MethodCallExpression or BinaryExpression { NodeType: ExpressionType.Coalesce } || CoalesceOf(rightExpression) != null))
+            || (CoalesceOf(rightExpression) != null && CoalesceOf(leftExpression) == null
                 && ParameterValueExpression.IsQueryIndependent(leftExpression) && !ParameterValueExpression.IsQueryIndependent(rightExpression)))
         {
             return TranslateComparison(rightExpression, leftExpression, Mirror(op));
@@ -1132,36 +1133,53 @@ public class SoqlTranslator(
 
         // (a.Industry ?? "None") == "None": Industry = 'None' OR Industry = null. (o.Amount ?? 0) < limit, as
         // o.Amount.GetValueOrDefault() < limit is written: a non-null field compared, and a null one only if the fallback
-        // matches, decided now for constants or when the query runs for parameters.
-        if (op is "=" or "!=" or "<" or "<=" or ">" or ">=" && StripConvert(leftExpression) is BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce
+        // matches, decided now for constants or when the query runs for parameters. A member of the ?? the same way
+        // ((c.Birthdate ?? cutoff).Year > 1990: CALENDAR_YEAR(Birthdate) > 1990, and a null field if cutoff.Year > 1990).
+        if (op is "=" or "!=" or "<" or "<=" or ">" or ">=" && CoalesceOf(leftExpression) is { } coalesce
             && ParameterValueExpression.IsQueryIndependent(coalesce.Right) && ParameterValueExpression.IsQueryIndependent(rightExpression)
             // A value only SOQL knows (EF.Functions.DateLiteral("TODAY")) can't be compared with the fallback now.
             && !CallsDbFunction(coalesce.Right) && !CallsDbFunction(rightExpression)
             && Resolve(coalesce.Left) is { IsOuter: false }
             // Whether a null field, read as the fallback, matches. Not for text ranges, which Salesforce orders by its own
             // collation.
-            && (op is "=" or "!=" || Unwrap(coalesce.Type) != typeof(string))
+            && (op is "=" or "!=" || Unwrap(StripConvert(leftExpression).Type) != typeof(string))
             && FallbackComparison(ReplacingExpressionVisitor.Replace(coalesce, coalesce.Right, leftExpression), rightExpression, op) is { } fallbackComparison)
         {
             var comparedConstant = StripConvert(rightExpression) as ConstantExpression;
+            var isMember = StripConvert(leftExpression) != coalesce;
 
             // Never null: (x ?? c) == null is false, != null true.
-            if (comparedConstant is { Value: null } && op is "=" or "!=" && StripConvert(coalesce.Right) is ConstantExpression { Value: not null })
+            if (!isMember && comparedConstant is { Value: null } && op is "=" or "!=" && StripConvert(coalesce.Right) is ConstantExpression { Value: not null })
             {
                 return new SoqlBool(op == "!=");
             }
 
             var fallbackMatches = TranslateValueCondition(fallbackComparison);
-            var direct = TranslateComparison(coalesce.Left, rightExpression, op);
+            // The member of the field itself: (c.Birthdate ?? cutoff).Year as ((DateOnly)c.Birthdate).Year, CALENDAR_YEAR(Birthdate).
+            var direct = isMember
+                ? TranslateComparison(
+                    ReplacingExpressionVisitor.Replace(coalesce, coalesce.Left.Type == coalesce.Type ? coalesce.Left : Expression.Convert(coalesce.Left, coalesce.Type), leftExpression),
+                    rightExpression, op)
+                : TranslateComparison(coalesce.Left, rightExpression, op);
             var isNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), "=");
             var isNotNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), "!=");
             if (fallbackMatches == null || direct == null || isNull == null || isNotNull == null)
             {
+                // A member SOQL has no function for ((c.Birthdate ?? cutoff).DayOfWeek).
+                // (string.Length says it has no function of its own.)
+                var isLength = StripConvert(leftExpression) is MemberExpression { Member.Name: nameof(string.Length), Expression.Type: var lengthOf } && lengthOf == typeof(string);
+                if (isMember && direct == null && !isLength && Untranslatable(leftExpression) is { } member)
+                {
+                    reportError?.Invoke(member);
+                }
+
                 return null;
             }
 
             // Compared with a value that isn't null, SOQL leaves the nulls out of =, < and the other ranges, and keeps them
             // in != (as LINQ's lifted operators do).
+            // A date function of a null field too (checked in an org: CALENDAR_YEAR(Birthdate) != 1990 keeps the contacts
+            // without a birthdate, > 1990 leaves them out).
             var comparedNotNull = comparedConstant is { Value: not null };
             return fallbackMatches switch
             {
@@ -1321,12 +1339,14 @@ public class SoqlTranslator(
                 => $"SOQL has no math functions in filters: {Instead}.",
             BinaryExpression { NodeType: ExpressionType.Coalesce }
                 => "SOQL has no fallback for a null field: a ?? of a field (or GetValueOrDefault()) translates only compared with a value (a constant or a variable, "
-                   + "with ==, != and, for numbers, dates and times, <, <=, >, >=, e.g. a.NumberOfEmployees.GetValueOrDefault() < 50), not with another field, "
-                   + "a date literal or a function, nor in a member, OrderBy, a GroupBy key or an aggregate: write it with || and == null "
-                   + "(a.Birthdate == null || a.Birthdate.Value.Year > 1990), or evaluate it on the client.",
-            MemberExpression { Expression: { } coalesced } when StripConvert(coalesced) is BinaryExpression { NodeType: ExpressionType.Coalesce }
+                   + "with ==, != and, for numbers, dates and times, <, <=, >, >=, e.g. a.NumberOfEmployees.GetValueOrDefault() < 50, also of a date's part, "
+                   + "c.Birthdate.GetValueOrDefault().Year > 1990), not with another field, a date literal or a function, nor in OrderBy, a GroupBy key or an "
+                   + "aggregate: write it with || and == null (c.ReviewedAt == null || c.ReviewedAt < EF.Functions.DateLiteral(\"TODAY\")), or evaluate it on the client.",
+            MemberExpression { Expression: { } coalesced } when CoalesceOf(coalesced) != null
                 => "SOQL has no fallback for a null field, so a member of a ?? of a field (or of GetValueOrDefault(), e.g. c.Birthdate.GetValueOrDefault().Year) "
-                   + "can't be translated: write it with || and == null (c.Birthdate == null || c.Birthdate.Value.Year > 1990), or use .Value (a null doesn't match).",
+                   + "translates only compared with a value (a constant or a variable: c.Birthdate.GetValueOrDefault().Year > 1990), and only for the members SOQL "
+                   + "has functions for (a date's Year, Month, Day, DayOfYear, Hour and Date): compare such a member with a value, or evaluate it on the client "
+                   + "after AsEnumerable().",
             _ => null
         };
     }
@@ -2453,6 +2473,25 @@ public class SoqlTranslator(
             ExpressionType.LessThanOrEqual => "<=",
             _ => null
         };
+
+    /// <summary>
+    /// The <c>??</c> an operand is, or whose member it is (<c>(c.Birthdate ?? cutoff).Year</c>,
+    /// <c>c.Birthdate.GetValueOrDefault().Month</c>), or null.
+    /// </summary>
+    internal static BinaryExpression? CoalesceOf(Expression expression)
+    {
+        var operand = StripConvert(expression);
+        while (operand is MemberExpression { Expression: { } instance })
+        {
+            operand = StripConvert(instance);
+        }
+
+        // Not a member of a read the shaper defaults (a polymorphic parent's non-nullable member): the member of the read.
+        return operand is BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce
+               && (operand == StripConvert(expression) || coalesce.Right is not DefaultExpression)
+            ? coalesce
+            : null;
+    }
 
     private static bool CallsDbFunction(Expression expression)
     {
