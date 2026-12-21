@@ -43,6 +43,12 @@ public static class DifferentialCatalogue
         yield return new("Contacts: Birthdate in [1990, 2000)", s => s.Contacts.Where(c => c.Birthdate >= born1990 && c.Birthdate < born2000).Select(c => c.LastName));
         yield return new("Contacts: !(Birthdate in [1990, 2000))", s => s.Contacts.Where(c => !(c.Birthdate >= born1990 && c.Birthdate < born2000)).Select(c => c.LastName));
         yield return new("Contacts: Birthdate != 1990-05-17", s => s.Contacts.Where(c => c.Birthdate != new DateOnly(1990, 5, 17)).Select(c => c.LastName));
+        // A member of a ?? (docs/querying.md): the field's date function, and the nulls when the fallback's member matches.
+        yield return new("Contacts: Birthdate.GetValueOrDefault().Year > 1990", s => s.Contacts.Where(c => c.Birthdate.GetValueOrDefault().Year > 1990).Select(c => c.LastName));
+        yield return new("Contacts: Birthdate.GetValueOrDefault().Year != 1990", s => s.Contacts.Where(c => c.Birthdate.GetValueOrDefault().Year != 1990).Select(c => c.LastName));
+        yield return new("Contacts: (Birthdate ?? 2000).Year == 2000", s => s.Contacts.Where(c => (c.Birthdate ?? born2000).Year == 2000).Select(c => c.LastName));
+        yield return new("Contacts: !((Birthdate ?? 1990).Month == 1)", s => s.Contacts.Where(c => !((c.Birthdate ?? born1990).Month == 1)).Select(c => c.LastName));
+        yield return new("Contacts: (Birthdate ?? 2010-01-01).Day <= 4", s => s.Contacts.Where(c => (c.Birthdate ?? new DateOnly(2010, 1, 1)).Day <= 4).Select(c => c.LastName));
         yield return new("Opportunities: CloseDate > d ? IsPrivate : IsClosed", s => s.Opportunities.Where(o => o.CloseDate > close ? o.IsPrivate : o.IsClosed).Select(o => o.Name));
         yield return new("Accounts: NumberOfEmployees > 0", s => s.Accounts.Where(a => a.NumberOfEmployees > 0).Select(a => a.Name));
         yield return new("Accounts: !(NumberOfEmployees > 0)", s => s.Accounts.Where(a => !(a.NumberOfEmployees > 0)).Select(a => a.Name));

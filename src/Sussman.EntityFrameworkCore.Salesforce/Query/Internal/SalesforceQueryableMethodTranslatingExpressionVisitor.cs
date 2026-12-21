@@ -502,6 +502,21 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return TranslateCoalesceOrdering(source, soql, translator, coalesce, ascending, thenBy);
         }
 
+        // OrderBy(c => c.Birthdate.GetValueOrDefault().Year): SOQL orders rows by fields, not by functions of them
+        // (CALENDAR_YEAR), and has no fallback for the nulls.
+        if (SoqlTranslator.CoalesceOf(key) is { } memberOf && memberOf != SoqlTranslator.StripConvert(key))
+        {
+            // Only a date's year and date order as the date itself does (months, days and hours of different dates interleave).
+            var ordersAsTheDate = SoqlTranslator.StripConvert(key) is MemberExpression { Member.Name: nameof(DateTime.Year) or nameof(DateTime.Date) };
+            AddTranslationErrorDetails(
+                "SOQL can't order by a member of a ?? of a field (c.Birthdate.GetValueOrDefault().Year): it orders rows by fields, not by their parts (a date's Year, Month, Day), "
+                + "and has no fallback for a null field. "
+                + (ordersAsTheDate
+                    ? "Order by the ?? itself (OrderBy(c => c.Birthdate ?? cutoff), whose order is also an order by its year and date), or sort on the client after AsEnumerable()."
+                    : "Sort on the client after AsEnumerable()."));
+            return null;
+        }
+
         var field = translator.TranslateField(key);
 
         // Ordering by a polymorphic parent's field (t.WhatAccount.Name) would sort records whose parent is of another type
@@ -1932,6 +1947,16 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 return @new.Arguments.All(a => CollectKeyFields(a, translator, fields));
             case MemberInitExpression init:
                 return init.Bindings.All(b => b is MemberAssignment assignment && CollectKeyFields(assignment.Expression, translator, fields));
+        }
+
+        // GroupBy(c => c.Birthdate.GetValueOrDefault().Year), GroupBy(o => o.Amount ?? 0): SOQL groups the nulls on their own.
+        if (SoqlTranslator.CoalesceOf(key) is { } coalesce && coalesce.Right is not DefaultExpression)
+        {
+            translator.Report(
+                "SOQL can't group by a ?? of a field, or a member of one (c.Birthdate.GetValueOrDefault().Year): GROUP BY has no fallback for a null field, and puts the records "
+                + "without one in a group of their own (a null key). Group by the field itself (c.Birthdate, or c.Birthdate.Value.Year, whose null key "
+                + "holds the records without one) and combine that group with the fallback's on the client, or group on the client after AsEnumerable().");
+            return false;
         }
 
         if (translator.Resolve(key) is not { IsOuter: false } reference || reference.Field.Subquery != null || reference.Field.IsAggregate)
