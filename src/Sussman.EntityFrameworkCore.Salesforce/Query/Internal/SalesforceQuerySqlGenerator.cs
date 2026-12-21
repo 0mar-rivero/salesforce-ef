@@ -26,10 +26,9 @@ public class SalesforceQuerySqlGenerator
 
     public string Generate(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues = null)
     {
-        if (parameterValues != null)
-        {
-            soql = AsSent(soql, parameterValues);
-        }
+        // As it's sent; without the values (ToQueryString, a log without sensitive data), a constant's ordering as it's sent,
+        // a variable's as written (decided when the query runs).
+        soql = AsSent(soql, parameterValues);
 
         if (soql.RawSoql is { } raw)
         {
@@ -115,9 +114,10 @@ public class SalesforceQuerySqlGenerator
     /// it's sent with this execution's values: each such ordering the field's, with its nulls first or last, when the
     /// fallback's value is below or above every value the field can hold (or null), so SOQL sorts and pages the children
     /// as LINQ would; otherwise left out, and the <c>LIMIT</c> too (the client sorts every child, then takes its page).
-    /// Not the subqueries inside it (each is sent so as it's generated). The query itself when there's none.
+    /// Not the subqueries inside it (each is sent so as it's generated). The query itself when there's none. Without
+    /// <paramref name="parameterValues"/>, only the orderings whose fallback is a constant (a variable's stays as written).
     /// </summary>
-    public static SoqlExpression AsSent(SoqlExpression soql, IReadOnlyDictionary<string, object?> parameterValues)
+    public static SoqlExpression AsSent(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues)
     {
         if (!soql.Orderings.Any(o => o.SortedOnClient))
         {
@@ -128,11 +128,11 @@ public class SalesforceQuerySqlGenerator
         var sortedOnClient = false;
         foreach (var ordering in soql.Orderings)
         {
-            if (!ordering.SortedOnClient)
+            if (!ordering.SortedOnClient || (parameterValues == null && ordering.Fallback is not ConstantExpression))
             {
                 orderings.Add(ordering);
             }
-            else if (ParameterValueExpression.Evaluate(ordering.Fallback!, parameterValues) is var value
+            else if (ParameterValueExpression.Evaluate(ordering.Fallback!, parameterValues ?? new Dictionary<string, object?>()) is var value
                      && (value == null ? false : SoqlClientSort.IsBeyondValues(ordering.Field, value)) is { } above)
             {
                 orderings.Add(new SoqlOrdering(ordering.Field, ordering.IsAscending) { NullsHigh = above });

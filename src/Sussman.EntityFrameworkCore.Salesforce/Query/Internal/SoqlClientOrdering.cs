@@ -29,6 +29,7 @@ public sealed class SoqlClientOrdering
     // For orderings by a ??: the sort (SoqlClientSort's), and each key's fallback (null for a field's own value).
     private readonly SoqlClientSort? _sort;
     private readonly IReadOnlyList<System.Linq.Expressions.Expression?> _fallbacks = [];
+    private readonly IReadOnlyList<Func<object, object>?> _toKeyType = [];
 
     /// <summary>The orderings, each with whether its nulls sort first (ascending, or descending of a field that's never null).</summary>
     public SoqlClientOrdering(IReadOnlyList<(SoqlOrdering Ordering, bool NullsFirst)> orderings, bool compareText)
@@ -45,6 +46,7 @@ public sealed class SoqlClientOrdering
         _keys = ordering._keys;
         _sort = ordering._sort;
         _fallbacks = ordering._fallbacks;
+        _toKeyType = ordering._toKeyType;
         _indexes = indexes;
     }
 
@@ -54,6 +56,7 @@ public sealed class SoqlClientOrdering
         _keys = [];
         _sort = sort;
         _fallbacks = orderings.Select(o => o.Ordering.Fallback).ToList();
+        _toKeyType = orderings.Select(o => o.Ordering.Fallback is { } fallback ? ToKeyType(o.Ordering.Field, fallback.Type) : null).ToList();
     }
 
     /// <summary>
@@ -141,7 +144,7 @@ public sealed class SoqlClientOrdering
         {
             var fallbacks = _fallbacks.Select(f => f == null ? null : ParameterValueExpression.Evaluate(f, parameters)).ToArray();
             return _sort.Sort(rows.Select(row => new SalesforceSortedRow<ValueBuffer>(
-                indexes.Select((index, i) => _fallbacks[i] is { } fallback ? Coalesce(row[index], fallback.Type, fallbacks[i]) : row[index]).ToArray(),
+                indexes.Select((index, i) => _fallbacks[i] == null ? row[index] : row[index] is { } value ? _toKeyType[i]?.Invoke(value) ?? value : fallbacks[i]).ToArray(),
                 row)).ToList());
         }
 
@@ -165,17 +168,23 @@ public sealed class SoqlClientOrdering
         return ordered!.ToList();
     }
 
-    // field ?? fallback in the ??'s own type, the fallback's (a cast of the field, (decimal?)a.NumberOfEmployees ?? 2.5m, reads
-    // the field's own: the translator strips the cast).
-    private static object? Coalesce(object? value, Type type, object? fallback)
+    // field ?? fallback in the ??'s own type, the fallback's, converted as C# converts the field to it (a cast of the field,
+    // (decimal?)a.NumberOfEmployees ?? 2.5m, reads the field's own type: the translator strips the cast; DateTime to
+    // DateTimeOffset), as the top-level sort reads it. Null when the types are the same.
+    private static Func<object, object>? ToKeyType(SoqlField field, Type fallbackType)
     {
-        if (value == null)
+        var fieldType = Nullable.GetUnderlyingType(field.ProviderClrType) ?? field.ProviderClrType;
+        var keyType = Nullable.GetUnderlyingType(fallbackType) ?? fallbackType;
+        if (fieldType == keyType)
         {
-            return fallback;
+            return null;
         }
 
-        type = Nullable.GetUnderlyingType(type) ?? type;
-        return value.GetType() == type || value is not IConvertible ? value : Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+        var value = System.Linq.Expressions.Expression.Parameter(typeof(object), "value");
+        return System.Linq.Expressions.Expression.Lambda<Func<object, object>>(
+            System.Linq.Expressions.Expression.Convert(
+                System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Convert(value, fieldType), keyType), typeof(object)),
+            value).Compile(preferInterpretation: true);
     }
 
     // How the values of a field (not null) are ordered as Salesforce orders them, or null.
