@@ -14,14 +14,16 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 /// here. With a condition, it's counted by Salesforce over the page's Ids
 /// (<c>SELECT COUNT() ... WHERE condition AND Id IN (...)</c>), so that it has SOQL's semantics, as in any filter. A page
 /// of distinct values or groups has no Ids: its rows are tested on the client, by a condition evaluated as Salesforce
-/// does (<see cref="SoqlClientOperation.ClientFilter"/>).
+/// does (<see cref="SoqlClientOperation.ClientFilter"/>). The page is SOQL's, or one taken on the client after a filter or
+/// ordering by the children's aggregates (<see cref="SalesforceChildAggregateRowsEnumerable{T}"/>).
 /// </summary>
-public sealed class SalesforcePageCountEnumerable<TRow, TResult>(
+public sealed class SalesforcePageCountEnumerable<TRows, TRow, TResult>(
     SalesforceQueryContext queryContext,
-    SalesforceQueryingEnumerable<TRow> rows,
+    TRows rows,
     SoqlClientOperation operation,
     bool threadSafetyChecksEnabled)
     : IEnumerable<TResult>, IAsyncEnumerable<TResult>, IQueryingEnumerable
+    where TRows : IEnumerable<TRow>, IAsyncEnumerable<TRow>, IQueryingEnumerable
 {
     public IEnumerator<TResult> GetEnumerator()
     {
@@ -375,8 +377,8 @@ public sealed class SalesforceClientSortedEnumerable<T>(SalesforceQueryingEnumer
 /// Rows filtered or ordered by aggregates of their children (see <see cref="SoqlClientOperationKind.ChildAggregates"/>):
 /// the value buffers read (with the children's subqueries, all their pages), those matching every filter, sorted by the
 /// keys (a stable sort, over the rows in the query's own <c>ORDER BY</c>), then shaped, so the rows filtered out aren't
-/// materialized nor tracked, then paged (<see cref="SalesforceClientPage"/>, and <c>Last</c>'s last row). Without orderings
-/// (or <c>Last</c>), the rows are shaped as they're read, and no more are read once the page is taken. The filters, keys and shaper run as
+/// materialized nor tracked, then paged (<see cref="SalesforceClientPage"/>, and <c>Last</c>'s last row). Without orderings,
+/// the rows are shaped as they're read (for <c>Last</c>, only the last kept), and no more are read once the page is taken. The filters, keys and shaper run as
 /// the query's own shaper does: inside the concurrency detector's critical section, their failures logged.
 /// </summary>
 public sealed class SalesforceChildAggregateRowsEnumerable<T>(
@@ -401,6 +403,7 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
 
         var read = new List<(ValueBuffer Row, object?[] Keys)>();
         var (skipped, taken) = (0, 0);
+        ValueBuffer? lastRow = null;
         foreach (var row in rows)
         {
             if (Read(row, CancellationToken.None) is not { } matched)
@@ -408,7 +411,7 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
                 continue;
             }
 
-            if (keys.Length > 0 || last)
+            if (keys.Length > 0)
             {
                 read.Add((row, matched));
             }
@@ -418,13 +421,32 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
             }
             else
             {
-                // In the order read: shaped as read, and no more read once the page is taken.
-                yield return Shape(row, CancellationToken.None);
-                if (++taken == limit)
+                // In the order read: shaped as read (Last keeps only the latest), and no more read once the page is taken.
+                taken++;
+                if (last)
                 {
-                    yield break;
+                    lastRow = row;
+                }
+                else
+                {
+                    yield return Shape(row, CancellationToken.None);
+                }
+
+                if (taken == limit)
+                {
+                    break;
                 }
             }
+        }
+
+        if (keys.Length == 0)
+        {
+            if (lastRow is { } final)
+            {
+                yield return Shape(final, CancellationToken.None);
+            }
+
+            yield break;
         }
 
         foreach (var row in Page(Sort(read), offset, limit))
@@ -445,6 +467,7 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
 
         var read = new List<(ValueBuffer Row, object?[] Keys)>();
         var (skipped, taken) = (0, 0);
+        ValueBuffer? lastRow = null;
         await foreach (var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             if (Read(row, cancellationToken) is not { } matched)
@@ -452,7 +475,7 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
                 continue;
             }
 
-            if (keys.Length > 0 || last)
+            if (keys.Length > 0)
             {
                 read.Add((row, matched));
             }
@@ -462,12 +485,32 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
             }
             else
             {
-                yield return Shape(row, cancellationToken);
-                if (++taken == limit)
+                // In the order read: shaped as read (Last keeps only the latest), and no more read once the page is taken.
+                taken++;
+                if (last)
                 {
-                    yield break;
+                    lastRow = row;
+                }
+                else
+                {
+                    yield return Shape(row, cancellationToken);
+                }
+
+                if (taken == limit)
+                {
+                    break;
                 }
             }
+        }
+
+        if (keys.Length == 0)
+        {
+            if (lastRow is { } final)
+            {
+                yield return Shape(final, cancellationToken);
+            }
+
+            yield break;
         }
 
         foreach (var row in Page(Sort(read), offset, limit))
@@ -531,9 +574,9 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
     // so ties keep the order the rows were read in (the query's ORDER BY: the orderings written after the aggregates').
     private IEnumerable<ValueBuffer> Sort(List<(ValueBuffer Row, object?[] Keys)> read)
     {
-        if (read.Count == 0 || keys.Length == 0)
+        if (read.Count == 0)
         {
-            return read.Select(r => r.Row);
+            return [];
         }
 
         var order = ascending[0]
@@ -550,7 +593,28 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
         return order.Select(r => r.Row);
     }
 
-    public string ToQueryString() => rows.ToQueryString();
+    /// <summary>The query, and what's done on the client after it.</summary>
+    public string ToQueryString()
+    {
+        var steps = new List<string>();
+        if (filters.Length > 0)
+        {
+            steps.Add("filtered by the children's aggregates");
+        }
+
+        if (keys.Length > 0)
+        {
+            steps.Add("sorted by the children's aggregates");
+        }
+
+        steps.AddRange(paging.Select(p => p.Method));
+        if (last)
+        {
+            steps.Add("Last");
+        }
+
+        return steps.Count == 0 ? rows.ToQueryString() : rows.ToQueryString() + Environment.NewLine + "-- then on the client: " + string.Join(", ", steps);
+    }
 }
 
 /// <summary>

@@ -731,6 +731,13 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
 
     /// <summary>For <c>ChildAggregates</c>: <c>Last</c>, the last row of the sorted (and paged) rows.</summary>
     public bool RowsLast { get; init; }
+
+    /// <summary>
+    /// For <c>ChildAggregates</c> paged on the client and followed by <c>Count</c>, <c>LongCount</c>, <c>Any</c> or <c>All</c>
+    /// with a condition (<c>Take(10).Any(a =&gt; a.Industry == "Tech")</c>): the count of the page's rows that match it, by
+    /// Salesforce over their Ids (<see cref="CountQuery"/> and <see cref="IdField"/>), as after a page SOQL takes.
+    /// </summary>
+    public SoqlClientOperation? PageCount { get; init; }
 }
 
 /// <summary>

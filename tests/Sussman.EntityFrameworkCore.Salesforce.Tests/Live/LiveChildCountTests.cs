@@ -83,6 +83,10 @@ public class LiveChildCountTests(ITestOutputHelper output)
             Assert.True(await ours.AnyAsync(a => a.Contacts.Count() > Many - 1));
             Assert.False(await ours.AnyAsync(a => a.Contacts.Count() > Many));
             Assert.True(await ours.AllAsync(a => a.Contacts.Count() <= Many));
+            // A condition after the client's page: counted by Salesforce over the page's Ids.
+            Assert.True(await byCount.Take(2).AnyAsync(a => a.Name == prefix + "three"));
+            Assert.Equal(1, await byCount.Take(2).CountAsync(a => a.Name.EndsWith("-many")));
+            Assert.False(await byCount.Skip(2).Select(a => a.Name).ContainsAsync(prefix + "many"));
         }
         finally
         {

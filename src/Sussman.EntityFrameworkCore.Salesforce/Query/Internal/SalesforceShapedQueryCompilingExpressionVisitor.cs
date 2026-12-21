@@ -135,6 +135,15 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     Expression.Constant(paging),
                     Expression.Constant(filtered.RowsLast),
                     Expression.Constant(threadSafetyChecks));
+                // A condition counted over the page's Ids by Salesforce (Take(10).Any(a => a.Industry == "Tech")).
+                if (filtered.PageCount is { } pageCount)
+                {
+                    return Expression.New(
+                        typeof(SalesforcePageCountEnumerable<,,>).MakeGenericType(childAggregateRowsType, shaperLambda.ReturnType, PageCountResultType(pageCount.Kind))
+                            .GetConstructors()[0],
+                        queryContext, childAggregateRows, Expression.Constant(pageCount), Expression.Constant(threadSafetyChecks));
+                }
+
                 // Counted or aggregated after them (Count(), Any(), Sum(a => a.AnnualRevenue)).
                 return filtered.RowsResult is { } fromRows
                     ? ComputeFromRows(queryContext, childAggregateRows, childAggregateRowsType, shaperLambda.ReturnType, fromRows)
@@ -193,20 +202,22 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                 return ComputeFromRows(queryContext, rows, rows.Type, shaperLambda.ReturnType, rowsResult);
 
             case { } operation:
-                var resultType = operation.Kind switch
-                {
-                    SoqlClientOperationKind.Count => typeof(int),
-                    SoqlClientOperationKind.LongCount => typeof(long),
-                    _ => typeof(bool)
-                };
                 return Expression.New(
-                    typeof(SalesforcePageCountEnumerable<,>).MakeGenericType(shaperLambda.ReturnType, resultType).GetConstructors()[0],
+                    typeof(SalesforcePageCountEnumerable<,,>).MakeGenericType(rows.Type, shaperLambda.ReturnType, PageCountResultType(operation.Kind)).GetConstructors()[0],
                     queryContext, rows, Expression.Constant(operation), Expression.Constant(threadSafetyChecks));
 
             default:
                 return rows;
         }
     }
+
+    private static Type PageCountResultType(SoqlClientOperationKind kind)
+        => kind switch
+        {
+            SoqlClientOperationKind.Count => typeof(int),
+            SoqlClientOperationKind.LongCount => typeof(long),
+            _ => typeof(bool)
+        };
 
     /// <summary>What's computed from the rows on the client (see <see cref="SoqlClientOperation.RowsResult"/>).</summary>
     private Expression ComputeFromRows(Expression queryContext, Expression rows, Type rowsType, Type rowType, LambdaExpression rowsResult)

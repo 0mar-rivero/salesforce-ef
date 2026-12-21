@@ -2674,9 +2674,17 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     /// </summary>
     private ShapedQueryExpression? TranslateRowsAggregate(ShapedQueryExpression source, LambdaExpression? selector, Type resultType, string function)
     {
-        // Of rows filtered or ordered by their children's aggregates (and paged) on the client: there too.
-        if (!_isSubquery && ChildAggregatesOf(source) is { RowsResult: null })
+        // Of rows filtered or ordered by their children's aggregates (and paged) on the client: there too, not sorted when
+        // nothing pages them (unless SOQL's ORDER BY defines a page read before the filter).
+        if (!_isSubquery && ChildAggregatesOf(source) is { RowsResult: null, PageCount: null } aggregates)
         {
+            if (!IsPagedOnClient(aggregates))
+            {
+                var unsorted = (SoqlExpression)source.QueryExpression;
+                source = source.UpdateQueryExpression(
+                    (unsorted.HasLimitOrOffset ? unsorted : unsorted.WithOrderings([])).WithClientOperation(aggregates with { RowOrderings = [] }));
+            }
+
             return TranslateClientAggregate(source, selector, resultType, function);
         }
 
@@ -2739,7 +2747,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (SalesforceClientGroups.Aggregate(name, rows, null, resultType) is not { } result)
         {
             AddTranslationErrorDetails(
-                $"{name} of a page, of a GROUP BY's values or after DefaultIfEmpty() is computed on the client, which can't compute it of "
+                $"{name} of a page, of a GROUP BY's values, after DefaultIfEmpty() or after a filter or ordering by the children's aggregates is computed on the client, which can't compute it of "
                 + $"{SalesforceClientGroups.DisplayName(values.Type)}: aggregate a number, date or text.");
             return null;
         }

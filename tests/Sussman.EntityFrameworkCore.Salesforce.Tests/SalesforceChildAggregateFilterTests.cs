@@ -321,6 +321,9 @@ public class SalesforceChildAggregateFilterTests
         Assert.Equal("SELECT Id, AnnualRevenue, Industry, Name, (SELECT Id FROM Contacts) FROM Account ORDER BY Name DESC NULLS LAST", Queries()[^1]);
         Assert.Equal("Acme", context.Accounts.OrderBy(a => a.Name).Last(a => a.Contacts.Count() > 2).Name);
         Assert.Null(context.Accounts.OrderBy(a => a.Contacts.Count()).LastOrDefault(a => a.Contacts.Count() > 5));
+        Assert.Equal("Gamma", context.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Skip(1).Last().Name);
+        Assert.Equal("Acme", context.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Take(1).Last().Name);
+        Assert.Null(context.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Skip(2).LastOrDefault());
 
         // ElementAt, in the order.
         Assert.Equal("Gamma", context.Accounts.OrderByDescending(a => a.Contacts.Count()).ElementAt(1).Name);
@@ -357,7 +360,24 @@ public class SalesforceChildAggregateFilterTests
         Assert.Equal(1, context.Accounts.OrderBy(a => a.Name).Take(2).Count(a => a.Contacts.Count() > 2));
         Assert.Equal("SELECT (SELECT Id FROM Contacts) FROM Account ORDER BY Name ASC LIMIT ?", Queries()[^1]);
 
-        // Aggregates of the rows.
+        // Conditions after a page taken on the client: counted by Salesforce over the page's Ids, with SOQL's semantics.
+        var page = context.Accounts.OrderByDescending(a => a.Contacts.Count()).ThenBy(a => a.Name).Take(2);
+        Assert.True(page.Any(a => a.Industry == "retail"));
+        Assert.Matches(@"^SELECT COUNT\(\) FROM Account WHERE \(\(Industry = 'retail'\) AND Id IN \('\w+', '\w+'\)\)$", Queries()[^1]);
+        Assert.False(page.All(a => a.Industry == "Tech"));
+        Assert.Equal(1, await page.CountAsync(a => a.Industry == "Tech"));
+        Assert.Equal(1L, page.LongCount(a => a.AnnualRevenue > 5));
+        Assert.True(context.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Take(1).Select(a => a.Name).Contains("Acme"));
+        Assert.False(context.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Take(1).Select(a => a.Name).Contains("Gamma"));
+        Assert.False(page.Skip(2).Any(a => a.Industry == "Tech"));
+        Assert.Contains("counted by Salesforce over the page's Ids, where it can't be an aggregate of the children",
+            Assert.Throws<InvalidOperationException>(() => page.Count(a => a.Contacts.Count() > 2)).Message);
+
+        // Aggregates of the rows (not sorted when they aren't paged).
+        Assert.Equal(13m, context.Accounts.OrderBy(a => a.Contacts.Count()).Where(a => a.Contacts.Count() > 1).Sum(a => a.AnnualRevenue));
+        Assert.Equal("SELECT AnnualRevenue, (SELECT Id FROM Contacts) FROM Account", Queries()[^1]);
+        Assert.Equal(13m, context.Accounts.OrderBy(a => a.Contacts.Count()).ThenBy(a => a.Name).Sum(a => a.AnnualRevenue));
+        Assert.Equal("SELECT AnnualRevenue FROM Account", Queries()[^1]);
         Assert.Equal(13m, context.Accounts.Where(a => a.Contacts.Count() > 1).Sum(a => a.AnnualRevenue));
         Assert.Equal(10m, await context.Accounts.Where(a => a.Contacts.Count() > 1).MaxAsync(a => a.AnnualRevenue));
         Assert.Equal(3m, context.Accounts.OrderBy(a => a.Contacts.Count()).Take(3).Max(a => a.AnnualRevenue));
@@ -373,10 +393,11 @@ public class SalesforceChildAggregateFilterTests
                  {
                      () => context.Accounts.Where(a => a.Contacts.Count() > 1).Select(a => a.Industry).Distinct().ToList(),
                      () => context.Accounts.Where(a => a.Contacts.Count() > 1).GroupBy(a => a.Industry).Select(g => g.Count()).ToList(),
+                     () => context.Accounts.Where(a => a.Contacts.Count() > 1).DefaultIfEmpty().ToList(),
                  })
         {
             var error = Assert.Throws<InvalidOperationException>(query);
-            Assert.Contains("not Distinct, GroupBy, a join or set operation", error.Message);
+            Assert.Contains("can't apply Distinct, GroupBy, DefaultIfEmpty, OfType, SelectMany, a join or a set operation after them", error.Message);
         }
 
         // A filter or ordering after a page taken on the client.
@@ -385,7 +406,6 @@ public class SalesforceChildAggregateFilterTests
                      () => context.Accounts.OrderBy(a => a.Contacts.Count()).Take(2).Where(a => a.Industry == "Tech").ToList(),
                      () => context.Accounts.OrderBy(a => a.Contacts.Count()).Take(2).Where(a => a.Contacts.Count() > 1).ToList(),
                      () => context.Accounts.Where(a => a.Contacts.Count() > 1).Skip(1).OrderBy(a => a.Name).ToList(),
-                     () => context.Accounts.OrderBy(a => a.Contacts.Count()).Take(2).Count(a => a.Industry == "Tech"),
                  })
         {
             Assert.Contains("before Skip/Take", Assert.Throws<InvalidOperationException>(query).Message);
@@ -405,6 +425,20 @@ public class SalesforceChildAggregateFilterTests
             .Where(x => x.Contacts > 1).OrderByDescending(x => x.Contacts).Select(x => x.Account.Industry).Distinct());
         Assert.Equal(2, context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Count() > 1).Select(g => g.Key).ToList().Count);
         Assert.EndsWith("FROM Contact GROUP BY AccountId HAVING (COUNT(Id) > 1)", Queries()[^1]);
+    }
+
+    [Fact]
+    public void The_query_string_says_what_is_done_on_the_client()
+    {
+        Seed();
+        using var context = CreateContext();
+
+        Assert.Equal(
+            "SELECT Name, (SELECT Id FROM Contacts) FROM Account ORDER BY Name ASC" + Environment.NewLine
+            + "-- then on the client: filtered by the children's aggregates, Skip, Take",
+            context.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Skip(1).Take(2).Select(a => a.Name).ToQueryString());
+        Assert.EndsWith("-- then on the client: sorted by the children's aggregates, Skip",
+            context.Accounts.OrderBy(a => a.Contacts.Count()).Select(a => a.Name).Skip(1).ToQueryString());
     }
 
     [Fact]
@@ -436,6 +470,7 @@ public class SalesforceChildAggregateFilterTests
 
         Assert.Equal(["Acme"], await context.Accounts.Where(a => a.Contacts.Count > 2).Select(a => a.Name).Take(1).ToListAsync());
         Assert.True(await context.Accounts.AnyAsync(a => a.Contacts.Count > 2));
+        Assert.Equal("Acme", await context.Accounts.Where(a => a.Contacts.Count > 2).OrderBy(a => a.Name).Take(1).Select(a => a.Name).LastAsync());
         await client.DidNotReceive().GetNextRecordsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
 
         Assert.Equal("Gamma", (await context.Accounts.OrderByDescending(a => a.Contacts.Count).Select(a => a.Name).FirstAsync()));
