@@ -114,15 +114,31 @@ public partial class SalesforceShapedQueryCompilingExpressionVisitor(
                     Expression.Constant((Func<QueryContext, ValueBuffer, ValueBuffer>)(static (_, valueBuffer) => valueBuffer)),
                     Expression.Constant(standAloneStateManager),
                     Expression.Constant(threadSafetyChecks));
-                return Expression.New(
-                    typeof(SalesforceChildAggregateRowsEnumerable<>).MakeGenericType(shaperLambda.ReturnType).GetConstructors()[0],
+                // The page taken after them: each count or index read from the execution's parameters.
+                var paging = filtered.RowsPaging
+                    .Select(p => new SalesforceClientPage(
+                        p.Method,
+                        Expression.Lambda<Func<QueryContext, int>>(
+                            new ParameterReader(QueryCompilationContext.QueryContextParameter).Visit(
+                                p.Count.Type == typeof(int) ? p.Count : Expression.Convert(p.Count, typeof(int)))!,
+                            QueryCompilationContext.QueryContextParameter).Compile()))
+                    .ToArray();
+                var childAggregateRowsType = typeof(SalesforceChildAggregateRowsEnumerable<>).MakeGenericType(shaperLambda.ReturnType);
+                Expression childAggregateRows = Expression.New(
+                    childAggregateRowsType.GetConstructors()[0],
                     queryContext,
                     buffers,
                     Expression.Constant(shaperLambda.Compile()),
                     Expression.Constant(filtered.RowFilters.Select(f => (Func<QueryContext, ValueBuffer, bool>)CompileShaper(soql, f).Compile()).ToArray()),
                     Expression.Constant(filtered.RowOrderings.Select(o => (Func<QueryContext, ValueBuffer, object?>)CompileShaper(soql, o.Key).Compile()).ToArray()),
                     Expression.Constant(filtered.RowOrderings.Select(o => o.Ascending).ToArray()),
+                    Expression.Constant(paging),
+                    Expression.Constant(filtered.RowsLast),
                     Expression.Constant(threadSafetyChecks));
+                // Counted or aggregated after them (Count(), Any(), Sum(a => a.AnnualRevenue)).
+                return filtered.RowsResult is { } fromRows
+                    ? ComputeFromRows(queryContext, childAggregateRows, childAggregateRowsType, shaperLambda.ReturnType, fromRows)
+                    : childAggregateRows;
 
             case { Kind: SoqlClientOperationKind.Groups } groupsOperation:
                 var keyAndElement = shaperLambda.ReturnType.GetGenericArguments();

@@ -410,10 +410,13 @@ public static class DifferentialCatalogue
         yield return new("Accounts: Where Opportunities.Sum(Amount) < 0", s => s.Accounts.Where(a => a.Opportunities.Sum(o => o.Amount) < 0).Select(a => a.Name));
         yield return new("Accounts: OrderByDescending Contacts.Count(), ThenBy Name",
             s => s.Accounts.OrderByDescending(a => a.Contacts.Count()).ThenBy(a => a.Name).Select(a => new { a.Name, Contacts = a.Contacts.Count() })) { Ordered = true };
-        yield return new("Accounts: Where Contacts.Count() > 1, Take(2)", s => s.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Take(2).Select(a => a.Name))
-        {
-            Refused = "Filtered by the children's count on the client, after reading every row: nothing can page the rows after it (docs/querying.md)."
-        };
+        // Paged, counted and aggregated after them, on the client.
+        yield return new("Accounts: Where Contacts.Count() > 1, Take(2)", s => s.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Take(2).Select(a => a.Name)) { Ordered = true };
+        yield return new("Accounts: OrderByDescending Contacts.Count(), ThenBy Name, Skip(1).Take(3)",
+            s => s.Accounts.OrderByDescending(a => a.Contacts.Count()).ThenBy(a => a.Name).Skip(1).Take(3).Select(a => a.Name)) { Ordered = true };
+        yield return new("Accounts: OrderBy Contacts.Count(), ThenBy Name, Last", s => s.Accounts.OrderBy(a => a.Contacts.Count()).ThenBy(a => a.Name).Select(a => a.Name).Last());
+        yield return new("Accounts: Count(Contacts.Count() > 1)", s => s.Accounts.Count(a => a.Contacts.Count() > 1));
+        yield return new("Accounts: Where Contacts.Count() > 1, Sum(AnnualRevenue)", s => s.Accounts.Where(a => a.Contacts.Count() > 1).Sum(a => a.AnnualRevenue));
 
         // Children compared with the enclosing row's fields, on the client (#119).
         yield return new("Accounts: Contacts whose manager is on the account", s => s.Accounts.Select(a => new { a.Name, Count = a.Contacts.Count(c => c.ReportsTo!.AccountId == a.Id) }))

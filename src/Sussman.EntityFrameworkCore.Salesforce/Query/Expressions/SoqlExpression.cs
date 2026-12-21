@@ -627,7 +627,8 @@ public enum SoqlClientOperationKind
     /// The rows filtered or ordered by aggregates of their children (<c>Where(a =&gt; a.Contacts.Count &gt; 2)</c>,
     /// <c>OrderByDescending(a =&gt; a.Contacts.Count)</c>), which SOQL can't: read with their children's subqueries and
     /// filtered and sorted on the client (<see cref="SoqlClientOperation.RowFilters"/>, <see cref="SoqlClientOperation.RowOrderings"/>)
-    /// before they're shaped. Only <c>Where</c>, <c>OrderBy</c>/<c>ThenBy</c> and <c>Select</c> can follow.
+    /// before they're shaped, then paged (<see cref="SoqlClientOperation.RowsPaging"/>) and counted or aggregated
+    /// (<see cref="SoqlClientOperation.RowsResult"/>) there too.
     /// </summary>
     ChildAggregates,
 
@@ -683,7 +684,7 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
     public LambdaExpression? GroupsResult { get; init; }
 
     /// <summary>
-    /// For <c>Aggregate</c>, and <c>DefaultIfEmpty</c> followed by an aggregate SOQL can't compute: what's computed from the
+    /// For <c>Aggregate</c>, <c>ChildAggregates</c> followed by a count or an aggregate, and <c>DefaultIfEmpty</c> followed by an aggregate SOQL can't compute: what's computed from the
     /// rows (with the default row) on the client (<c>rows =&gt; new[] { rows.Max() }</c>), a sequence of one value.
     /// </summary>
     public LambdaExpression? RowsResult { get; init; }
@@ -720,6 +721,16 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
 
     /// <summary>For <c>ConditionalGroups</c>: the most groups returned, after <see cref="GroupOffset"/>: the smallest of these (<c>Take(5).First()</c>).</summary>
     public IReadOnlyList<Expression> GroupLimits { get; init; } = [];
+
+    /// <summary>
+    /// For <c>ChildAggregates</c>: the page taken of the rows filtered and sorted on the client, in the order written:
+    /// <c>Skip</c>, <c>Take</c> or <c>ElementAt</c> (<see cref="System.Linq.Queryable"/>'s method name) and its count or
+    /// index (a constant or a query parameter). SOQL then reads every row, with no <c>LIMIT</c> or <c>OFFSET</c>.
+    /// </summary>
+    public IReadOnlyList<(string Method, Expression Count)> RowsPaging { get; init; } = [];
+
+    /// <summary>For <c>ChildAggregates</c>: <c>Last</c>, the last row of the sorted (and paged) rows.</summary>
+    public bool RowsLast { get; init; }
 }
 
 /// <summary>

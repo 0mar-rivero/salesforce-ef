@@ -10,8 +10,8 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
 /// <summary>
 /// Filters and orderings of the rows by aggregates of their children (<c>Where(a =&gt; a.Contacts.Count &gt; 1)</c>,
 /// <c>OrderByDescending(a =&gt; a.Contacts.Count)</c>), which SOQL can't express: a count compared with 0 or 1 is a
-/// semi-join (<c>Any</c>), other aggregates are read with the rows and applied on the client, when nothing pages the rows
-/// after them.
+/// semi-join (<c>Any</c>), other aggregates are read with the rows and applied on the client, and so are the pages,
+/// counts and aggregates after them.
 /// </summary>
 public class SalesforceChildAggregateFilterTests
 {
@@ -252,42 +252,148 @@ public class SalesforceChildAggregateFilterTests
     }
 
     [Fact]
-    public void Paging_or_counting_after_it_is_refused_saying_what_to_write()
+    public void Pages_after_it_are_taken_on_the_client()
+    {
+        Seed();
+        using var context = CreateContext();
+
+        // Every candidate row is read (no LIMIT or OFFSET), then filtered and paged.
+        Assert.Equal(["Acme"], context.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Take(1).Select(a => a.Name).ToList());
+        Assert.Equal("SELECT Name, (SELECT Id FROM Contacts) FROM Account ORDER BY Name ASC", Queries()[^1]);
+        Assert.Equal(["Gamma"], context.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Skip(1).Select(a => a.Name).ToList());
+
+        // After an ordering by the aggregate: sorted, then paged (Skip without Take, Take then Skip, variables).
+        var byCount = context.Accounts.OrderByDescending(a => a.Contacts.Count()).ThenBy(a => a.Name);
+        Assert.Equal(["Gamma", "Beta"], byCount.Skip(1).Take(2).Select(a => a.Name).ToList());
+        Assert.Equal("SELECT Name, (SELECT Id FROM Contacts) FROM Account ORDER BY Name ASC", Queries()[^1]);
+        Assert.Equal(["Beta", "Delta"], byCount.Skip(2).Select(a => a.Name).ToList());
+        Assert.Equal(["Gamma"], byCount.Take(2).Skip(1).Select(a => a.Name).ToList());
+        var (skip, take) = (1, 1);
+        Assert.Equal(["Gamma"], byCount.Skip(skip).Take(take).Select(a => a.Name).ToList());
+        (skip, take) = (3, 5);
+        Assert.Equal(["Delta"], byCount.Skip(skip).Take(take).Select(a => a.Name).ToList());
+        Assert.Empty(byCount.Take(0).ToList());
+        Assert.Empty(byCount.Skip(4).ToList());
+
+        // A page before it, in SOQL, and one after it, on the client.
+        Assert.Equal(["Gamma"], context.Accounts.OrderBy(a => a.Name).Take(4).Where(a => a.Contacts.Count() > 1).Skip(1).Select(a => a.Name).ToList());
+        Assert.Equal("SELECT Name, (SELECT Id FROM Contacts) FROM Account ORDER BY Name ASC LIMIT ?", Queries()[^1]);
+    }
+
+    [Fact]
+    public async Task Ties_keep_the_order_of_the_orderings_after_it()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        // Opportunities: Acme 2, Beta 1, Gamma and Delta none: a stable sort, over the rows in the ThenBy's order, as LINQ sorts.
+        var byOpportunities = context.Accounts.OrderBy(a => a.Opportunities.Count());
+        Assert.Equal("Delta", (await byOpportunities.ThenBy(a => a.Name).FirstAsync()).Name);
+        Assert.Equal("Gamma", (await byOpportunities.ThenByDescending(a => a.Name).FirstAsync()).Name);
+        Assert.Equal(["Gamma", "Beta"], await byOpportunities.ThenBy(a => a.Name).Skip(1).Take(2).Select(a => a.Name).ToListAsync());
+        Assert.Equal(["Delta", "Beta"], await byOpportunities.ThenByDescending(a => a.Name).Skip(1).Take(2).Select(a => a.Name).ToListAsync());
+    }
+
+    [Fact]
+    public async Task First_Single_Last_and_ElementAt_after_it()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        Assert.Equal("Delta", context.Accounts.OrderBy(a => a.Contacts.Count()).First().Name);
+        Assert.Equal("Acme", (await context.Accounts.OrderByDescending(a => a.Contacts.Count()).FirstAsync()).Name);
+        Assert.Equal("Acme", context.Accounts.First(a => a.Contacts.Count() > 2).Name);
+        Assert.Null(await context.Accounts.FirstOrDefaultAsync(a => a.Contacts.Count() > 3));
+        Assert.Equal("Acme", context.Accounts.Where(a => a.Industry == "Tech").First(a => a.Contacts.Count() > 2).Name);
+        Assert.Equal("SELECT Id, AnnualRevenue, Industry, Name, (SELECT Id FROM Contacts) FROM Account WHERE (Industry = 'Tech')", Queries()[^1]);
+
+        // Single reads up to two matches, and throws for two.
+        Assert.Equal("Acme", context.Accounts.Single(a => a.Contacts.Count() > 2).Name);
+        Assert.Null(context.Accounts.OrderBy(a => a.Contacts.Count()).SingleOrDefault(a => a.Contacts.Count() > 5));
+        Assert.Throws<InvalidOperationException>(() => context.Accounts.Single(a => a.Contacts.Count() > 1));
+
+        // Last: of the rows sorted on the client, or the first in SOQL's reversed ordering.
+        Assert.Equal("Acme", context.Accounts.OrderBy(a => a.Contacts.Count()).Last().Name);
+        Assert.Equal("Acme", context.Accounts.OrderBy(a => a.Opportunities.Count()).ThenBy(a => a.Name).Last().Name);
+        Assert.Equal("Gamma", context.Accounts.OrderByDescending(a => a.Opportunities.Count()).ThenBy(a => a.Name).Last().Name);
+        Assert.Equal("Beta", context.Accounts.OrderByDescending(a => a.Contacts.Count()).Take(3).Last().Name);
+        Assert.Equal("Gamma", context.Accounts.Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Name).Last().Name);
+        Assert.Equal("SELECT Id, AnnualRevenue, Industry, Name, (SELECT Id FROM Contacts) FROM Account ORDER BY Name DESC NULLS LAST", Queries()[^1]);
+        Assert.Equal("Acme", context.Accounts.OrderBy(a => a.Name).Last(a => a.Contacts.Count() > 2).Name);
+        Assert.Null(context.Accounts.OrderBy(a => a.Contacts.Count()).LastOrDefault(a => a.Contacts.Count() > 5));
+
+        // ElementAt, in the order.
+        Assert.Equal("Gamma", context.Accounts.OrderByDescending(a => a.Contacts.Count()).ElementAt(1).Name);
+        Assert.Equal("Delta", context.Accounts.OrderByDescending(a => a.Contacts.Count()).Select(a => a.Name).ElementAt(3));
+        Assert.Null(context.Accounts.OrderByDescending(a => a.Contacts.Count()).ElementAtOrDefault(4));
+        var index = -1;
+        Assert.Null(context.Accounts.OrderByDescending(a => a.Contacts.Count()).ElementAtOrDefault(index));
+
+        // Without an order, there's no last or n-th row.
+        Assert.Contains("Last needs an order", Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(a => a.Contacts.Count() > 1).Last()).Message);
+        Assert.Contains("ElementAt needs an order", Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(a => a.Contacts.Count() > 1).ElementAt(1)).Message);
+    }
+
+    [Fact]
+    public async Task Counts_and_aggregates_after_it()
+    {
+        Seed();
+        await using var context = CreateContext();
+
+        Assert.Equal(2, context.Accounts.Where(a => a.Contacts.Count() > 1).Count());
+        Assert.Equal("SELECT (SELECT Id FROM Contacts) FROM Account", Queries()[^1]);
+        Assert.Equal(2, await context.Accounts.CountAsync(a => a.Contacts.Count() > 1));
+        Assert.Equal(1L, context.Accounts.Where(a => a.Industry == "Tech").LongCount(a => a.Contacts.Count() > 2));
+        Assert.True(context.Accounts.Any(a => a.Contacts.Count() > 2));
+        Assert.False(await context.Accounts.AnyAsync(a => a.Contacts.Count() > 3));
+        Assert.True(context.Accounts.Where(a => a.Contacts.Count() > 1).Any());
+        Assert.True(context.Accounts.All(a => a.Contacts.Count() < 4));
+        Assert.False(context.Accounts.All(a => a.Contacts.Count() < 3));
+        Assert.Equal(3, context.Accounts.OrderBy(a => a.Contacts.Count()).Skip(1).Count());
+        Assert.True(context.Accounts.Where(a => a.Contacts.Count() > 1).Select(a => a.Name).Contains("Gamma"));
+        Assert.False(context.Accounts.Where(a => a.Contacts.Count() > 1).Select(a => a.Name).Contains("Beta"));
+
+        // Of a page before it (in SOQL): the page's rows that match.
+        Assert.Equal(1, context.Accounts.OrderBy(a => a.Name).Take(2).Count(a => a.Contacts.Count() > 2));
+        Assert.Equal("SELECT (SELECT Id FROM Contacts) FROM Account ORDER BY Name ASC LIMIT ?", Queries()[^1]);
+
+        // Aggregates of the rows.
+        Assert.Equal(13m, context.Accounts.Where(a => a.Contacts.Count() > 1).Sum(a => a.AnnualRevenue));
+        Assert.Equal(10m, await context.Accounts.Where(a => a.Contacts.Count() > 1).MaxAsync(a => a.AnnualRevenue));
+        Assert.Equal(3m, context.Accounts.OrderBy(a => a.Contacts.Count()).Take(3).Max(a => a.AnnualRevenue));
+    }
+
+    [Fact]
+    public void What_can_not_follow_it_is_refused_saying_what_to_write()
     {
         Seed();
         using var context = CreateContext();
 
         foreach (var query in new Func<object>[]
                  {
-                     () => context.Accounts.Where(a => a.Contacts.Count() > 1).Take(1).ToList(),
-                     () => context.Accounts.Where(a => a.Contacts.Count() > 1).Skip(1).ToList(),
-                     () => context.Accounts.OrderBy(a => a.Contacts.Count()).First(),
-                     () => context.Accounts.Where(a => a.Contacts.Count() > 1).Count(),
-                     () => context.Accounts.OrderBy(a => a.Contacts.Count()).Last(),
                      () => context.Accounts.Where(a => a.Contacts.Count() > 1).Select(a => a.Industry).Distinct().ToList(),
-                     () => context.Accounts.Where(a => a.Contacts.Count() > 1).Max(a => a.Name)!,
                      () => context.Accounts.Where(a => a.Contacts.Count() > 1).GroupBy(a => a.Industry).Select(g => g.Count()).ToList(),
                  })
         {
             var error = Assert.Throws<InvalidOperationException>(query);
-            Assert.Contains("only Where, OrderBy/ThenBy and Select can follow", error.Message);
+            Assert.Contains("not Distinct, GroupBy, a join or set operation", error.Message);
         }
 
-        // Nor as an operator's own condition, which needs the rows filtered in SOQL (EF Core makes First's and Single's a Where,
-        // refused as above).
-        Assert.Contains("only Where, OrderBy/ThenBy and Select can follow",
-            Assert.Throws<InvalidOperationException>(() => context.Accounts.First(a => a.Contacts.Count() > 2)).Message);
-        foreach (var (query, operation) in new (Func<object>, string)[]
+        // A filter or ordering after a page taken on the client.
+        foreach (var query in new Func<object>[]
                  {
-                     (() => context.Accounts.Count(a => a.Contacts.Count() > 2), "Count, Any or All"),
-                     (() => context.Accounts.Any(a => a.Contacts.Count() > 2), "Count, Any or All"),
-                     (() => context.Accounts.All(a => a.Contacts.Count() > 2), "Count, Any or All"),
-                     (() => context.Accounts.OrderBy(a => a.Name).Take(2).Count(a => a.Contacts.Count() > 2), "Count, Any or All"),
-                     (() => context.Accounts.DefaultIfEmpty().Where(a => a.Contacts.Count() > 2).ToList(), "a Where after DefaultIfEmpty()"),
+                     () => context.Accounts.OrderBy(a => a.Contacts.Count()).Take(2).Where(a => a.Industry == "Tech").ToList(),
+                     () => context.Accounts.OrderBy(a => a.Contacts.Count()).Take(2).Where(a => a.Contacts.Count() > 1).ToList(),
+                     () => context.Accounts.Where(a => a.Contacts.Count() > 1).Skip(1).OrderBy(a => a.Name).ToList(),
+                     () => context.Accounts.OrderBy(a => a.Contacts.Count()).Take(2).Count(a => a.Industry == "Tech"),
                  })
         {
-            Assert.Contains($"not as the condition of {operation}", Assert.Throws<InvalidOperationException>(query).Message);
+            Assert.Contains("before Skip/Take", Assert.Throws<InvalidOperationException>(query).Message);
         }
+
+        // A condition of an operator that needs the rows filtered in SOQL.
+        Assert.Contains("not as the condition of a Where after DefaultIfEmpty()", Assert.Throws<InvalidOperationException>(
+            () => context.Accounts.DefaultIfEmpty().Where(a => a.Contacts.Count() > 2).ToList()).Message);
 
         // Nor is a bulk delete or update of them (EF Core 11 reports its own message for those).
         Assert.Throws<InvalidOperationException>(() => context.Accounts.Where(a => a.Contacts.Count() > 1).ExecuteDelete());
@@ -295,15 +401,45 @@ public class SalesforceChildAggregateFilterTests
         Assert.Equal(4, context.Accounts.Count());
 
         // What the message suggests: the aggregate projected, then the client; or the children grouped by parent (HAVING).
-        Assert.Equal("Acme", context.Accounts.Select(a => new { Account = a, Contacts = a.Contacts.Count() }).AsEnumerable()
-            .Where(x => x.Contacts > 1).OrderByDescending(x => x.Contacts).First().Account.Name);
+        Assert.Equal(["Tech", "Retail"], context.Accounts.Select(a => new { Account = a, Contacts = a.Contacts.Count() }).AsEnumerable()
+            .Where(x => x.Contacts > 1).OrderByDescending(x => x.Contacts).Select(x => x.Account.Industry).Distinct());
         Assert.Equal(2, context.Contacts.GroupBy(c => c.AccountId).Where(g => g.Count() > 1).Select(g => g.Key).ToList().Count);
         Assert.EndsWith("FROM Contact GROUP BY AccountId HAVING (COUNT(Id) > 1)", Queries()[^1]);
+    }
 
-        // A page before it is filtered and sorted on the client.
-        Assert.Equal(["Gamma", "Acme"],
-            context.Accounts.OrderBy(a => a.Name).Take(4).Where(a => a.Contacts.Count() > 1).OrderBy(a => a.Contacts.Count()).Select(a => a.Name).ToList());
-        Assert.Equal("SELECT Name, (SELECT Id FROM Contacts) FROM Account ORDER BY Name ASC LIMIT ?", Queries()[^1]);
+    [Fact]
+    public void Rows_skipped_are_not_tracked()
+    {
+        Seed();
+        using var context = CreateContext();
+
+        var accounts = context.Accounts.OrderByDescending(a => a.Contacts.Count()).Skip(1).Take(1).ToList();
+
+        Assert.Equal("Gamma", Assert.Single(accounts).Name);
+        Assert.Single(context.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public async Task Reading_stops_once_the_page_is_taken_when_nothing_is_sorted_on_the_client()
+    {
+        // Two pages of accounts: the first has a match, so Take(1) reads no further; an ordering by the aggregate reads them all.
+        var client = Substitute.For<ISalesforceClient>();
+        client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_ => JsonSerializer.Deserialize<SalesforceQueryResult>("""
+            {"totalSize":3,"done":false,"nextRecordsUrl":"/next-accounts","records":[
+              {"Name":"Acme","Contacts":{"totalSize":3,"done":true,"records":[{"Id":"003A"},{"Id":"003B"},{"Id":"003C"}]}},
+              {"Name":"Beta","Contacts":null}]}
+            """)!);
+        client.GetNextRecordsAsync("/next-accounts", Arg.Any<CancellationToken>()).Returns(_ => JsonSerializer.Deserialize<SalesforceQueryResult>("""
+            {"totalSize":3,"done":true,"records":[{"Name":"Gamma","Contacts":{"totalSize":4,"done":true,"records":[{"Id":"003D"},{"Id":"003E"},{"Id":"003F"},{"Id":"003G"}]}}]}
+            """)!);
+        await using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>().UseSalesforce(client).Options);
+
+        Assert.Equal(["Acme"], await context.Accounts.Where(a => a.Contacts.Count > 2).Select(a => a.Name).Take(1).ToListAsync());
+        Assert.True(await context.Accounts.AnyAsync(a => a.Contacts.Count > 2));
+        await client.DidNotReceive().GetNextRecordsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+
+        Assert.Equal("Gamma", (await context.Accounts.OrderByDescending(a => a.Contacts.Count).Select(a => a.Name).FirstAsync()));
+        await client.Received(1).GetNextRecordsAsync("/next-accounts", Arg.Any<CancellationToken>());
     }
 
     [Fact]

@@ -375,7 +375,8 @@ public sealed class SalesforceClientSortedEnumerable<T>(SalesforceQueryingEnumer
 /// Rows filtered or ordered by aggregates of their children (see <see cref="SoqlClientOperationKind.ChildAggregates"/>):
 /// the value buffers read (with the children's subqueries, all their pages), those matching every filter, sorted by the
 /// keys (a stable sort, over the rows in the query's own <c>ORDER BY</c>), then shaped, so the rows filtered out aren't
-/// materialized nor tracked. Without orderings, the rows are shaped as they're read. The filters, keys and shaper run as
+/// materialized nor tracked, then paged (<see cref="SalesforceClientPage"/>, and <c>Last</c>'s last row). Without orderings
+/// (or <c>Last</c>), the rows are shaped as they're read, and no more are read once the page is taken. The filters, keys and shaper run as
 /// the query's own shaper does: inside the concurrency detector's critical section, their failures logged.
 /// </summary>
 public sealed class SalesforceChildAggregateRowsEnumerable<T>(
@@ -385,28 +386,48 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
     Func<QueryContext, ValueBuffer, bool>[] filters,
     Func<QueryContext, ValueBuffer, object?>[] keys,
     bool[] ascending,
+    SalesforceClientPage[] paging,
+    bool last,
     bool threadSafetyChecksEnabled)
     : IEnumerable<T>, IAsyncEnumerable<T>, IQueryingEnumerable
 {
     public IEnumerator<T> GetEnumerator()
     {
+        var (offset, limit) = SalesforceClientPage.Window(paging, queryContext);
+        if (limit == 0)
+        {
+            yield break;
+        }
+
         var read = new List<(ValueBuffer Row, object?[] Keys)>();
+        var (skipped, taken) = (0, 0);
         foreach (var row in rows)
         {
-            if (Read(row, CancellationToken.None) is { } matched)
+            if (Read(row, CancellationToken.None) is not { } matched)
             {
-                if (keys.Length == 0)
+                continue;
+            }
+
+            if (keys.Length > 0 || last)
+            {
+                read.Add((row, matched));
+            }
+            else if (skipped < offset)
+            {
+                skipped++;
+            }
+            else
+            {
+                // In the order read: shaped as read, and no more read once the page is taken.
+                yield return Shape(row, CancellationToken.None);
+                if (++taken == limit)
                 {
-                    yield return Shape(row, CancellationToken.None);
-                }
-                else
-                {
-                    read.Add((row, matched));
+                    yield break;
                 }
             }
         }
 
-        foreach (var row in Sort(read))
+        foreach (var row in Page(Sort(read), offset, limit))
         {
             yield return Shape(row, CancellationToken.None);
         }
@@ -416,26 +437,55 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
 
     public async IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default)
     {
+        var (offset, limit) = SalesforceClientPage.Window(paging, queryContext);
+        if (limit == 0)
+        {
+            yield break;
+        }
+
         var read = new List<(ValueBuffer Row, object?[] Keys)>();
+        var (skipped, taken) = (0, 0);
         await foreach (var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
-            if (Read(row, cancellationToken) is { } matched)
+            if (Read(row, cancellationToken) is not { } matched)
             {
-                if (keys.Length == 0)
+                continue;
+            }
+
+            if (keys.Length > 0 || last)
+            {
+                read.Add((row, matched));
+            }
+            else if (skipped < offset)
+            {
+                skipped++;
+            }
+            else
+            {
+                yield return Shape(row, cancellationToken);
+                if (++taken == limit)
                 {
-                    yield return Shape(row, cancellationToken);
-                }
-                else
-                {
-                    read.Add((row, matched));
+                    yield break;
                 }
             }
         }
 
-        foreach (var row in Sort(read))
+        foreach (var row in Page(Sort(read), offset, limit))
         {
             yield return Shape(row, cancellationToken);
         }
+    }
+
+    /// <summary>The page of the sorted rows, and with <c>Last</c> its last row.</summary>
+    private IEnumerable<ValueBuffer> Page(IEnumerable<ValueBuffer> sorted, int offset, int? limit)
+    {
+        var page = sorted.Skip(offset);
+        if (limit is { } count)
+        {
+            page = page.Take(count);
+        }
+
+        return last ? page.TakeLast(1) : page;
     }
 
     /// <summary>The row's keys when it matches every filter (none without orderings), or null.</summary>
@@ -477,12 +527,13 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
         }
     }
 
-    // Null first ascending, as LINQ orders a nullable value (and the provider's orderings elsewhere).
+    // Null first ascending, as LINQ orders a nullable value (and the provider's orderings elsewhere); stably, as LINQ sorts,
+    // so ties keep the order the rows were read in (the query's ORDER BY: the orderings written after the aggregates').
     private IEnumerable<ValueBuffer> Sort(List<(ValueBuffer Row, object?[] Keys)> read)
     {
-        if (read.Count == 0)
+        if (read.Count == 0 || keys.Length == 0)
         {
-            return [];
+            return read.Select(r => r.Row);
         }
 
         var order = ascending[0]
@@ -500,4 +551,49 @@ public sealed class SalesforceChildAggregateRowsEnumerable<T>(
     }
 
     public string ToQueryString() => rows.ToQueryString();
+}
+
+/// <summary>
+/// One <c>Skip</c>, <c>Take</c> or <c>ElementAt</c> taken on the client (see <see cref="SoqlClientOperation.RowsPaging"/>),
+/// its count or index read from the execution's parameters.
+/// </summary>
+public sealed class SalesforceClientPage(string method, Func<QueryContext, int> count)
+{
+    public string Method { get; } = method;
+    public Func<QueryContext, int> Count { get; } = count;
+
+    /// <summary>
+    /// The rows the pages keep, as LINQ to Objects takes them: how many are skipped, and how many taken after them (null for
+    /// all). A negative count skips or takes none; a negative <c>ElementAt</c> index is no row.
+    /// </summary>
+    public static (int Offset, int? Limit) Window(IReadOnlyList<SalesforceClientPage> pages, QueryContext queryContext)
+    {
+        var (offset, limit) = (0, (int?)null);
+        foreach (var page in pages)
+        {
+            var count = page.Count(queryContext);
+            switch (page.Method)
+            {
+                case nameof(Queryable.Take):
+                    limit = Math.Min(limit ?? int.MaxValue, Math.Max(count, 0));
+                    break;
+                case nameof(Queryable.ElementAt) when count < 0:
+                    limit = 0;
+                    break;
+                default:
+                    // Skip, and ElementAt(n): skip n, then take one.
+                    count = Math.Max(count, 0);
+                    offset = (int)Math.Min((long)offset + count, int.MaxValue);
+                    limit = limit is { } taken ? Math.Max(taken - count, 0) : null;
+                    if (page.Method == nameof(Queryable.ElementAt))
+                    {
+                        limit = Math.Min(limit ?? int.MaxValue, 1);
+                    }
+
+                    break;
+            }
+        }
+
+        return (offset, limit);
+    }
 }
