@@ -10,15 +10,13 @@ Package IDs, assemblies and namespaces match (`Sussman.*`). As is usual for EF C
 
 The types (configuration, clients, results) are in the `Sussman.*` namespaces of the [package table](../README.md#packages).
 
-**Breaking change before the first release:** code built from this repository earlier used `Salesforce.*` namespaces (`Salesforce.EntityFrameworkCore`, `Salesforce.Rest`, ...). Switch them to the `Sussman.*` ones in the [package table](../README.md#packages), and drop the usings that only brought in the entry points: those now come with `Microsoft.EntityFrameworkCore` and `Microsoft.Extensions.DependencyInjection`. The `dotnet ef dbcontext scaffold` provider argument is `Sussman.EntityFrameworkCore.Salesforce`.
-
 ### One version for all the packages
 
 The packages are released together and only work with each other's exact version (they share internals), so give every `Sussman.*` package the same version. A project that references only the provider gets matching versions of the rest. One place for the version keeps them together, e.g. a property in `Directory.Build.props`:
 
 ```xml
 <PropertyGroup>
-  <SalesforceVersion>0.1.0</SalesforceVersion>
+  <SalesforceVersion>0.1.0-preview.12</SalesforceVersion>   <!-- the latest on NuGet.org -->
 </PropertyGroup>
 <ItemGroup>
   <PackageReference Include="Sussman.EntityFrameworkCore.Salesforce" Version="$(SalesforceVersion)" />
@@ -34,23 +32,26 @@ Packages of `0.1.0-preview.11` and earlier are the exception: they accept any la
 
 ### The API clients
 
-None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection:
+None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection. The provider brings the REST, Bulk and SOAP clients; add the packages of the others you use (`dotnet add package Sussman.Salesforce.Tooling --prerelease`):
 
 ```csharp
 builder.Services.AddSalesforce()      // the "Salesforce" configuration section: domain, authentication, resilience
-    .AddRestClient()                  // ISalesforceClient
-    .AddBulkClient()                  // ISalesforceBulkClient
-    .AddPubSubClient()                // ISalesforcePubSubClient
-    .AddToolingClient()               // ISalesforceToolingClient
-    .AddGraphQLClient()               // ISalesforceGraphQLClient
-    .AddReportsClient();              // ISalesforceReportsClient
+    .AddRestClient()                  // ISalesforceClient           Sussman.Salesforce.Rest
+    .AddBulkClient()                  // ISalesforceBulkClient       Sussman.Salesforce.Bulk
+    .AddSoapClient()                  // ISalesforceSoapClient       Sussman.Salesforce.Soap
+    .AddPubSubClient()                // ISalesforcePubSubClient     Sussman.Salesforce.PubSub
+    .AddToolingClient()               // ISalesforceToolingClient    Sussman.Salesforce.Tooling
+    .AddGraphQLClient()               // ISalesforceGraphQLClient    Sussman.Salesforce.GraphQL
+    .AddReportsClient();              // ISalesforceReportsClient    Sussman.Salesforce.Reports
 ```
+
+Each client's types are in the namespace named like its package. So are many of its methods, which are extension methods: without `using Sussman.Salesforce.Tooling;`, `tooling.RunTestsAsync(...)` doesn't compile. The snippets on the other pages leave these usings out.
 
 ## Create an External Client App / Connected App
 
 Create a Connected App (or External Client App) with OAuth enabled and the `api` scope, then pick a flow:
 
-- **Client credentials** (`Flow: ClientCredentials`): enable *Client Credentials Flow* and set a *Run As* user; queries and saves run as that user. Needs the consumer key and secret, and your **My Domain** URL (e.g. `https://yourdomain.my.salesforce.com`) as `DomainUrl`.
+- **Client credentials** (`Flow: ClientCredentials`): enable *Client Credentials Flow* and set a *Run As* user; queries and saves run as that user, who needs API access and permission for the objects and fields the model maps. Needs the consumer key and secret, and your **My Domain** URL (e.g. `https://yourdomain.my.salesforce.com`) as `DomainUrl`.
 - **JWT bearer** (`Flow: JwtBearer`): enable *Use digital signatures* and upload a certificate; pre-authorize the user (*Admin approved users are pre-authorized*). Needs the consumer key, the username to act as, and the certificate's private key (`PrivateKey` as PEM text, or `PrivateKeyFile`). `DomainUrl` may be your My Domain or `https://login.salesforce.com`; requests are sent to the `instance_url` Salesforce returns. The JWT audience defaults to `https://test.salesforce.com` for sandbox domains and `https://login.salesforce.com` otherwise (override with `Audience`).
 
 Keep secrets and keys out of source control, e.g. with `dotnet user-secrets` or environment variables. The configuration is validated on first use, and every problem is reported at once.
@@ -99,6 +100,9 @@ Option C: pass your own `ISalesforceClient`, e.g. one using a different authenti
 By default every call runs as the integration user. In a web app, calls can instead run as the user making the request, so Salesforce applies their permissions and sharing and records show them as the creator. Register an `ISalesforceUserContext` that reads the current request; it's read on every call, so register it as a singleton:
 
 ```csharp
+using Microsoft.AspNetCore.Authentication;     // GetTokenAsync
+using Sussman.Salesforce.Authentication;       // ISalesforceUserContext, SalesforceToken
+
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton<ISalesforceUserContext, SignedInSalesforceUser>();
 

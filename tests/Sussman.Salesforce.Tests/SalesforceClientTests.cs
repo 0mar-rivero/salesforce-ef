@@ -233,6 +233,18 @@ public class SalesforceClientTests
     }
 
     [Fact]
+    public async Task Describing_an_object_the_org_lacks_names_it()
+    {
+        var (client, _) = CreateClient(_ => Json(HttpStatusCode.NotFound, """[{"errorCode":"NOT_FOUND","message":"The requested resource does not exist"}]"""));
+
+        var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => client.DescribeAsync("Invoice__c"));
+
+        Assert.Equal(HttpStatusCode.NotFound, exception.StatusCode);
+        Assert.Equal("NOT_FOUND", exception.ErrorCode);
+        Assert.Contains("The org has no object 'Invoice__c', or the API user can't see it", exception.Message);
+    }
+
+    [Fact]
     public async Task Graph_request_wraps_subrequests_in_one_graph()
     {
         var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK, """

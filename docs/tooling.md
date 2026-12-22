@@ -3,7 +3,9 @@
 `Sussman.Salesforce.Tooling` changes the org's setup from code, e.g. in a deployment step or test fixture:
 
 ```csharp
-var tooling = services.GetRequiredService<ISalesforceToolingClient>();
+using Sussman.Salesforce.Tooling;
+
+var tooling = services.GetRequiredService<ISalesforceToolingClient>();   // AddSalesforce().AddToolingClient()
 
 // Change Data Capture for an object (idempotent), and back off.
 await tooling.EnableChangeDataCaptureAsync("Invoice__c");

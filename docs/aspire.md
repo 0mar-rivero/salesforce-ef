@@ -1,6 +1,6 @@
 # .NET Aspire
 
-In an Aspire AppHost, the org is a resource whose connection projects reference:
+In an Aspire AppHost, the org is a resource whose connection projects reference. Add `Sussman.Aspire.Hosting.Salesforce` to the AppHost; `AddDotnetProject` is Aspire's own, in the `Aspire.Hosting.Dotnet` package:
 
 ```csharp
 // AppHost (Sussman.Aspire.Hosting.Salesforce; AddSalesforce is in Aspire.Hosting)

@@ -3,7 +3,9 @@
 `Sussman.Salesforce.Reports` runs the org's reports, so numbers match what users see in Salesforce:
 
 ```csharp
-var reports = services.GetRequiredService<ISalesforceReportsClient>();
+using Sussman.Salesforce.Reports;
+
+var reports = services.GetRequiredService<ISalesforceReportsClient>();   // AddSalesforce().AddReportsClient()
 
 // Run with filters added to the report's own (for this run only).
 var result = await reports.RunReportAsync(reportId, new SalesforceReportRunOptions

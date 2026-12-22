@@ -6,6 +6,8 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 
 - The packages include their documentation comments, so IDEs show them for each type, method and parameter (IntelliSense). Before, none did.
 - Clearer errors: the messages of failed saves, `ExecuteUpdate`/`ExecuteDelete` and bulk operations, and Salesforce's errors with a hint, end the cause's sentence before what follows it (`REQUIRED_FIELD_MISSING: Required fields are missing: [Name] (fields: Name). No changes were saved by this request.`).
+- Also clearer: describing or scaffolding an object the org doesn't have, or the API user can't see, names it (`DescribeAsync`, `salesforce-ef`, `dotnet ef dbcontext scaffold`); a JWT private key file that can't be read is an `InvalidOperationException` naming the setting, with the `IOException` or `UnauthorizedAccessException` inside; Bulk API calls over an in-memory org say that it has no Bulk API, not that a client is missing.
+- Documentation: the pages say which package and `using`s their snippets need.
 
 ## 0.1.0-preview.12
 

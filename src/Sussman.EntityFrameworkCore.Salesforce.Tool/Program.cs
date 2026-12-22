@@ -7,8 +7,8 @@ const string Usage = """
     Usage: salesforce-ef scaffold --objects <Account,Contact,...> [options]
            salesforce-ef scaffold --all-custom [--objects <...>] [options]
 
-    Generates entity classes and a DbContext from the org's metadata. Regenerating replaces only the files that are
-    still as generated: edited files are kept (and listed), unless --force.
+    Generates entity classes and a DbContext from the org's metadata. Regenerating replaces the files that are still
+    as generated. If one was edited, it is listed and nothing is written: pass --merge, --force or --keep-edited.
 
     Options:
       --objects <names>        Comma-separated API names of the objects to scaffold. Patterns match the org's objects
@@ -192,7 +192,7 @@ if (skipped > 0)
 Console.WriteLine($"""
 
     Register the context with:
-      services.AddSalesforceClient();
+      services.AddSalesforce().AddRestClient();
       services.AddDbContext<{options.ContextName}>(o => o.UseSalesforce());
     Customize the model in a partial class's OnModelCreatingPartial, so regenerating doesn't overwrite your changes.
     """);

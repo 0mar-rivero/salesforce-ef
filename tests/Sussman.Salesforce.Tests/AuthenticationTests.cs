@@ -25,6 +25,27 @@ public class AuthenticationTests
         => Json(HttpStatusCode.OK, $$"""{"access_token":"jwt-token","instance_url":"{{instanceUrl}}","token_type":"Bearer"}""");
 
     [Fact]
+    public async Task A_private_key_file_that_cannot_be_read_fails_naming_the_setting()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "salesforce.key");
+        await using var services = new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://login.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig
+                {
+                    Flow = SalesforceAuthenticationFlow.JwtBearer, ClientId = "consumer-key", Username = "integration@acme.com", PrivateKeyFile = path
+                };
+            }).Services.BuildServiceProvider();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => services.GetRequiredService<ISalesforceClient>().ExecuteSoqlAsync("SELECT Id FROM Account"));
+
+        Assert.Contains("Salesforce:Authentication:PrivateKeyFile", exception.Message);
+        Assert.IsAssignableFrom<IOException>(exception.InnerException);
+    }
+
+    [Fact]
     public void Jwt_assertion_is_signed_with_RS256_and_has_the_required_claims()
     {
         var now = new DateTimeOffset(2024, 1, 15, 10, 30, 0, TimeSpan.Zero);

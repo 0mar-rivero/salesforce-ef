@@ -502,8 +502,30 @@ public class InMemoryOrgTests
 
         Assert.Contains("FromSoql queries can't be evaluated by the in-memory org",
             (await Assert.ThrowsAsync<NotSupportedException>(() => context.Accounts.FromSoql($"SELECT Id FROM Account").ToListAsync())).Message);
-        Assert.Contains("isn't available in the in-memory Salesforce org",
+        Assert.Contains("Not available in the in-memory Salesforce org",
             (await Assert.ThrowsAsync<NotSupportedException>(() => context.Database.ValidateSalesforceModelAsync())).Message);
+        // Not that a Bulk API client is missing, which passing one wouldn't solve.
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        Assert.Contains("the Bulk API. Test it against a sandbox",
+            (await Assert.ThrowsAsync<NotSupportedException>(() => context.Accounts.WithBulkApi().ExecuteDeleteAsync())).Message);
+        Assert.Contains("the Bulk API. Test it against a sandbox",
+            (await Assert.ThrowsAsync<NotSupportedException>(() => context.Accounts.WithBulkApi().ToListAsync())).Message);
+    }
+
+    [Fact]
+    public async Task UseBulkApi_works_below_its_threshold_and_says_that_there_is_no_Bulk_API_above_it()
+    {
+        await using var context = new CrmContext(
+            new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org, o => o.UseBulkApi(minimumRecords: 2)).Options);
+        context.Accounts.Add(new Account { Name = "One" });
+        await context.SaveChangesAsync();
+        Assert.Single(_org.Records("Account"));
+
+        context.Accounts.AddRange(new Account { Name = "Two" }, new Account { Name = "Three" });
+        var exception = await Assert.ThrowsAnyAsync<Exception>(() => context.SaveChangesAsync());
+
+        Assert.Contains("the Bulk API. Test it against a sandbox", exception.ToString());
+        Assert.Single(_org.Records("Account"));
     }
 
     [Fact]

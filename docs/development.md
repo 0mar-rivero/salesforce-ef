@@ -68,7 +68,13 @@ dotnet pack salesforce-ef.slnx --configuration Release --output artifacts
 python eng/check-package-versions.py artifacts
 ```
 
+The same script checks that each library has its documentation file (`.xml`) beside it, for IntelliSense (`GenerateDocumentationFile` in `Directory.Build.props`).
+
 So all the packages are released together, with one version, also when only one changed.
+
+## Documentation links
+
+CI checks the links between the Markdown files, their anchors included, and that `README.md`, which NuGet.org shows, has only absolute ones: `python eng/check-doc-links.py`.
 
 ## Releasing
 
