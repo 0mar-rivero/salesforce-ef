@@ -35,11 +35,11 @@ public sealed partial class SalesforceConfigValidator : IValidateOptions<Salesfo
 
             switch (auth.Flow)
             {
-                case AuthenticationFlowType.ClientCredentials when string.IsNullOrWhiteSpace(auth.ClientSecret):
+                case SalesforceAuthenticationFlow.ClientCredentials when string.IsNullOrWhiteSpace(auth.ClientSecret):
                     failures.Add("Salesforce:Authentication:ClientSecret is required for the ClientCredentials flow.");
                     break;
 
-                case AuthenticationFlowType.JwtBearer:
+                case SalesforceAuthenticationFlow.JwtBearer:
                     if (string.IsNullOrWhiteSpace(auth.Username))
                     {
                         failures.Add("Salesforce:Authentication:Username is required for the JwtBearer flow.");

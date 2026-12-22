@@ -31,7 +31,7 @@ public static class SalesforceDbContextOptionsExtensions
     {
         ArgumentNullException.ThrowIfNull(configure);
 
-        var config = new SalesforceConfig { DomainUrl = "", Authentication = null };
+        var config = new SalesforceConfig();
         configure(config);
 
         return optionsBuilder.UseSalesforce(config, salesforceOptionsAction);

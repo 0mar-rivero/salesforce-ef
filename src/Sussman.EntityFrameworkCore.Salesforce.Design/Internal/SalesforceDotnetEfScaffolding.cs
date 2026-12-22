@@ -113,7 +113,7 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
         {
             authentication = new SalesforceAuthenticationConfig
             {
-                Flow = AuthenticationFlowType.JwtBearer, ClientId = clientId, Username = username,
+                Flow = SalesforceAuthenticationFlow.JwtBearer, ClientId = clientId, Username = username,
                 PrivateKeyFile = Setting("PrivateKeyFile") ?? throw new OperationException("The JWT bearer flow (Username=...) needs PrivateKeyFile in the connection string.")
             };
         }
@@ -121,7 +121,7 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
         {
             authentication = new SalesforceAuthenticationConfig
             {
-                Flow = AuthenticationFlowType.ClientCredentials, ClientId = clientId,
+                Flow = SalesforceAuthenticationFlow.ClientCredentials, ClientId = clientId,
                 ClientSecret = Environment.GetEnvironmentVariable("SALESFORCE_CLIENT_SECRET") is { Length: > 0 } secret
                     ? secret
                     : throw new OperationException("Set SALESFORCE_CLIENT_SECRET to the connected app's consumer secret (or use the JWT bearer flow: Username=...;PrivateKeyFile=...).")

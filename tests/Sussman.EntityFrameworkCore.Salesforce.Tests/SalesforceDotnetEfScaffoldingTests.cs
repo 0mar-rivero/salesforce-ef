@@ -101,7 +101,7 @@ public class SalesforceDotnetEfScaffoldingTests
         Assert.Contains("public string? BillingCity", model.AdditionalFiles[0].Code);
         Assert.Equal("https://acme.my.salesforce.com", _config!.DomainUrl);
         Assert.Equal("62.0", _config.ApiVersion);
-        Assert.Equal(AuthenticationFlowType.JwtBearer, _config.Authentication!.Flow);
+        Assert.Equal(SalesforceAuthenticationFlow.JwtBearer, _config.Authentication!.Flow);
         _owner.Received(1).Dispose();
     }
 

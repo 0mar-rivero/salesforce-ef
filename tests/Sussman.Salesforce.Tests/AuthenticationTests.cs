@@ -86,7 +86,7 @@ public class AuthenticationTests
                 c.DomainUrl = "https://login.salesforce.com";
                 c.Authentication = new SalesforceAuthenticationConfig
                 {
-                    Flow = AuthenticationFlowType.JwtBearer,
+                    Flow = SalesforceAuthenticationFlow.JwtBearer,
                     ClientId = "consumer-key",
                     Username = "integration@acme.com",
                     PrivateKey = PrivateKeyPem
@@ -139,7 +139,7 @@ public class AuthenticationTests
                 c.DomainUrl = "https://login.salesforce.com";
                 c.Authentication = new SalesforceAuthenticationConfig
                 {
-                    Flow = AuthenticationFlowType.JwtBearer, ClientId = "consumer-key", Username = "integration@acme.com", PrivateKey = PrivateKeyPem
+                    Flow = SalesforceAuthenticationFlow.JwtBearer, ClientId = "consumer-key", Username = "integration@acme.com", PrivateKey = PrivateKeyPem
                 };
                 c.Resilience.RetryDelay = TimeSpan.FromMilliseconds(1);
             }).Services
@@ -189,7 +189,7 @@ public class AuthenticationTests
             {
                 c.DomainUrl = "http://not-https.example.com";
                 c.ApiVersion = "v67";
-                c.Authentication = new SalesforceAuthenticationConfig { Flow = AuthenticationFlowType.JwtBearer };
+                c.Authentication = new SalesforceAuthenticationConfig { Flow = SalesforceAuthenticationFlow.JwtBearer };
             }).Services
             .BuildServiceProvider();
 

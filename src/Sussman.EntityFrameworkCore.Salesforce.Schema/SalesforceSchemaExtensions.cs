@@ -191,7 +191,7 @@ public static partial class SalesforceSchemaExtensions
         return extension?.Config?.ApiVersion
                ?? (application?.GetService(typeof(Microsoft.Extensions.Options.IOptions<Sussman.Salesforce.Configuration.SalesforceConfig>))
                    as Microsoft.Extensions.Options.IOptions<Sussman.Salesforce.Configuration.SalesforceConfig>)?.Value.ApiVersion
-               ?? new Sussman.Salesforce.Configuration.SalesforceConfig { DomainUrl = "", Authentication = null }.ApiVersion;
+               ?? new Sussman.Salesforce.Configuration.SalesforceConfig().ApiVersion;
     }
 
     /// <summary>What's missing, and the metadata creating it.</summary>

@@ -125,11 +125,11 @@ services.AddSalesforceClient(config =>
     config.Authentication = username != null
         ? new SalesforceAuthenticationConfig
         {
-            Flow = AuthenticationFlowType.JwtBearer, ClientId = clientId, Username = username, PrivateKeyFile = privateKeyFile
+            Flow = SalesforceAuthenticationFlow.JwtBearer, ClientId = clientId, Username = username, PrivateKeyFile = privateKeyFile
         }
         : new SalesforceAuthenticationConfig
         {
-            Flow = AuthenticationFlowType.ClientCredentials, ClientId = clientId, ClientSecret = clientSecret
+            Flow = SalesforceAuthenticationFlow.ClientCredentials, ClientId = clientId, ClientSecret = clientSecret
         };
 });
 

@@ -21,13 +21,13 @@ public class UserContextAndHealthTests
     private readonly List<string?> _dataAuthorizations = [];
     private Func<HttpRequestMessage, HttpResponseMessage> _respond = _ => Json(HttpStatusCode.OK, """{"totalSize":0,"done":true,"records":[]}""");
 
-    private ServiceProvider BuildServices(AuthenticationFlowType flow, Action<IServiceCollection>? configure = null)
+    private ServiceProvider BuildServices(SalesforceAuthenticationFlow flow, Action<IServiceCollection>? configure = null)
     {
         var services = new ServiceCollection()
             .AddSalesforceClient(c =>
             {
                 c.DomainUrl = "https://acme.my.salesforce.com";
-                c.Authentication = flow == AuthenticationFlowType.JwtBearer
+                c.Authentication = flow == SalesforceAuthenticationFlow.JwtBearer
                     ? new SalesforceAuthenticationConfig { Flow = flow, ClientId = "key", Username = "integration@acme.com", PrivateKey = PrivateKeyPem }
                     : new SalesforceAuthenticationConfig { Flow = flow, ClientId = "key", ClientSecret = "secret" };
                 c.Resilience.MaxRetryAttempts = 0;
@@ -68,7 +68,7 @@ public class UserContextAndHealthTests
     public async Task Each_request_acts_as_its_user_with_tokens_cached_per_user()
     {
         var user = new TestUserContext();
-        await using var services = BuildServices(AuthenticationFlowType.JwtBearer, s => s.AddSingleton<ISalesforceUserContext>(user));
+        await using var services = BuildServices(SalesforceAuthenticationFlow.JwtBearer, s => s.AddSingleton<ISalesforceUserContext>(user));
 
         // One client, as a singleton or a pooled context would hold it: the user is read on every call.
         var client = services.GetRequiredService<ISalesforceClient>();
@@ -87,7 +87,7 @@ public class UserContextAndHealthTests
     {
         _respond = _ => Json(HttpStatusCode.OK, """{"DailyApiRequests":{"Max":15000,"Remaining":14000}}""");
         var user = new TestUserContext { Current = "jane@acme.com" };
-        await using var services = BuildServices(AuthenticationFlowType.JwtBearer,
+        await using var services = BuildServices(SalesforceAuthenticationFlow.JwtBearer,
             s => s.AddSingleton<ISalesforceUserContext>(user).AddHealthChecks().AddSalesforce());
 
         var report = await services.GetRequiredService<HealthCheckService>().CheckHealthAsync();
@@ -100,7 +100,7 @@ public class UserContextAndHealthTests
     public async Task A_token_the_user_supplies_is_used_as_is_and_not_refreshed()
     {
         _respond = _ => Json(HttpStatusCode.Unauthorized, """[{"message":"Session expired or invalid","errorCode":"INVALID_SESSION_ID"}]""");
-        await using var services = BuildServices(AuthenticationFlowType.ClientCredentials, s => s.AddSingleton<ISalesforceUserContext>(
+        await using var services = BuildServices(SalesforceAuthenticationFlow.ClientCredentials, s => s.AddSingleton<ISalesforceUserContext>(
             new TestUserContext { Token = new SalesforceToken("user-session", "https://acme.my.salesforce.com") }));
 
         var exception = await Assert.ThrowsAsync<SalesforceApiException>(() =>
@@ -114,7 +114,7 @@ public class UserContextAndHealthTests
     [Fact]
     public async Task Acting_as_a_user_needs_the_JWT_bearer_flow()
     {
-        await using var services = BuildServices(AuthenticationFlowType.ClientCredentials, s => s.AddSingleton<ISalesforceUserContext>(
+        await using var services = BuildServices(SalesforceAuthenticationFlow.ClientCredentials, s => s.AddSingleton<ISalesforceUserContext>(
             new TestUserContext { Current = "jane@acme.com" }));
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -126,7 +126,7 @@ public class UserContextAndHealthTests
     [Fact]
     public async Task Synchronous_calls_act_as_the_user_too()
     {
-        await using var services = BuildServices(AuthenticationFlowType.JwtBearer, s => s.AddSingleton<ISalesforceUserContext>(
+        await using var services = BuildServices(SalesforceAuthenticationFlow.JwtBearer, s => s.AddSingleton<ISalesforceUserContext>(
             new TestUserContext { Current = "jane@acme.com" }));
 
         ((ISalesforceSyncClient)services.GetRequiredService<ISalesforceClient>()).ExecuteSoql("SELECT Id FROM Account");
@@ -143,7 +143,7 @@ public class UserContextAndHealthTests
         _respond = request => request.RequestUri!.AbsolutePath.EndsWith("/limits")
             ? Json(HttpStatusCode.OK, limits)
             : Json(HttpStatusCode.NotFound, "[]");
-        await using var services = BuildServices(AuthenticationFlowType.ClientCredentials, s => s.AddHealthChecks().AddSalesforce());
+        await using var services = BuildServices(SalesforceAuthenticationFlow.ClientCredentials, s => s.AddHealthChecks().AddSalesforce());
 
         var report = await services.GetRequiredService<HealthCheckService>().CheckHealthAsync();
 
@@ -156,7 +156,7 @@ public class UserContextAndHealthTests
     public async Task Health_check_fails_when_Salesforce_rejects_the_call()
     {
         _respond = _ => Json(HttpStatusCode.Forbidden, """[{"message":"API is disabled for this user","errorCode":"API_DISABLED_FOR_ORG"}]""");
-        await using var services = BuildServices(AuthenticationFlowType.ClientCredentials,
+        await using var services = BuildServices(SalesforceAuthenticationFlow.ClientCredentials,
             s => s.AddHealthChecks().AddSalesforce(failureStatus: HealthStatus.Degraded, tags: ["ready"]));
 
         var report = await services.GetRequiredService<HealthCheckService>().CheckHealthAsync();

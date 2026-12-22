@@ -77,7 +77,7 @@ public static class LiveSettings
             DomainUrl = Required(DomainUrlVariable),
             Authentication = new SalesforceAuthenticationConfig
             {
-                Flow = AuthenticationFlowType.ClientCredentials,
+                Flow = SalesforceAuthenticationFlow.ClientCredentials,
                 ClientId = Required(ClientIdVariable),
                 ClientSecret = Required(ClientSecretVariable)
             }
@@ -102,7 +102,7 @@ public static class LiveSettings
         var config = CreateConfig();
         config.Authentication = new SalesforceAuthenticationConfig
         {
-            Flow = AuthenticationFlowType.JwtBearer,
+            Flow = SalesforceAuthenticationFlow.JwtBearer,
             ClientId = Required(ClientIdVariable),
             Username = Required(JwtUsernameVariable),
             PrivateKeyFile = Required(JwtPrivateKeyFileVariable)
