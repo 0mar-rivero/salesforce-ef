@@ -81,7 +81,7 @@ public sealed class SalesforceBuilder
 
         Services.AddSingleton<ApiClientRegistration<TClient>>();
 
-        // Handler order (outermost first): limit tracking -> tracing -> timeout translation -> retries/timeouts -> authentication.
+        // Handler order (outermost first): limit tracking -> tracing -> timeout translation -> retries/timeouts -> response body -> authentication.
         // Retries therefore go through authentication again, and limits are read from the final response.
         // Every handler below supports synchronous Send, so synchronous calls can use synchronous I/O.
         var client = Services.AddHttpClient(HttpClientName<TClient>(), (sp, c) =>
@@ -147,6 +147,7 @@ public sealed class SalesforceBuilder
             });
         });
 
+        client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceResponseBodyHandler>(sp));
         client.AddHttpMessageHandler(ActivatorUtilities.GetServiceOrCreateInstance<SalesforceAuthDelegatingHandler>);
         return client;
     }

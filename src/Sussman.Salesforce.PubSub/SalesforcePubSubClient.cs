@@ -475,11 +475,22 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
     /// A gRPC call's failure as a <see cref="SalesforcePubSubException"/>; canceled by the caller's token, as an
     /// <see cref="OperationCanceledException"/>, like other APIs.
     /// </summary>
-    private static async Task<T> TranslatedAsync<T>(string action, Func<Task<T>> call, CancellationToken cancellationToken)
+    /// <summary>
+    /// Runs a call (true: with a new token). When its token is rejected, signs in and runs it once more: such a call did nothing.
+    /// After any other failure a publish may have been applied, so it isn't repeated.
+    /// </summary>
+    private static async Task<T> TranslatedAsync<T>(string action, Func<bool, Task<T>> call, CancellationToken cancellationToken)
     {
         try
         {
-            return await call().ConfigureAwait(false);
+            try
+            {
+                return await call(false).ConfigureAwait(false);
+            }
+            catch (RpcException e) when (e.StatusCode == StatusCode.Unauthenticated && !cancellationToken.IsCancellationRequested)
+            {
+                return await call(true).ConfigureAwait(false);
+            }
         }
         catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled && cancellationToken.IsCancellationRequested)
         {
@@ -492,23 +503,23 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
     }
 
     public Task<SalesforceTopicInfo> GetTopicAsync(string topicName, CancellationToken cancellationToken = default)
-        => TranslatedAsync($"Reading the topic '{topicName}'", () => GetTopicCoreAsync(topicName, cancellationToken), cancellationToken);
+        => TranslatedAsync($"Reading the topic '{topicName}'", refresh => GetTopicCoreAsync(topicName, refresh, cancellationToken), cancellationToken);
 
-    private async Task<SalesforceTopicInfo> GetTopicCoreAsync(string topicName, CancellationToken cancellationToken)
+    private async Task<SalesforceTopicInfo> GetTopicCoreAsync(string topicName, bool refreshToken, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(topicName);
         var topic = await Grpc.GetTopicAsync(
-            new TopicRequest { TopicName = topicName }, await HeadersAsync(false, cancellationToken).ConfigureAwait(false),
+            new TopicRequest { TopicName = topicName }, await HeadersAsync(refreshToken, cancellationToken).ConfigureAwait(false),
             cancellationToken: cancellationToken).ConfigureAwait(false);
         return new SalesforceTopicInfo(topic.TopicName, topic.SchemaId, topic.CanPublish, topic.CanSubscribe);
     }
 
     public Task<IReadOnlyList<SalesforcePublishResult>> PublishAsync(
         string topicName, IReadOnlyList<IReadOnlyDictionary<string, object?>> events, CancellationToken cancellationToken = default)
-        => TranslatedAsync($"Publishing to '{topicName}'", () => PublishCoreAsync(topicName, events, cancellationToken), cancellationToken);
+        => TranslatedAsync($"Publishing to '{topicName}'", refresh => PublishCoreAsync(topicName, events, refresh, cancellationToken), cancellationToken);
 
     private async Task<IReadOnlyList<SalesforcePublishResult>> PublishCoreAsync(
-        string topicName, IReadOnlyList<IReadOnlyDictionary<string, object?>> events, CancellationToken cancellationToken)
+        string topicName, IReadOnlyList<IReadOnlyDictionary<string, object?>> events, bool refreshToken, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(topicName);
         ArgumentNullException.ThrowIfNull(events);
@@ -517,7 +528,7 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
             return [];
         }
 
-        var headers = await HeadersAsync(false, cancellationToken).ConfigureAwait(false);
+        var headers = await HeadersAsync(refreshToken, cancellationToken).ConfigureAwait(false);
         var topic = await Grpc.GetTopicAsync(new TopicRequest { TopicName = topicName }, headers, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         var schema = await SchemaAsync(topic.SchemaId, headers, cancellationToken).ConfigureAwait(false);

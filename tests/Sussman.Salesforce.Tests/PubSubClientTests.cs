@@ -406,6 +406,54 @@ public class PubSubClientTests
         Assert.Equal(publishCancellation.Token, exception.CancellationToken);
     }
 
+    /// <summary>A rejected token: nothing was done, so the call is made once more after signing in again.</summary>
+    [Theory]
+    [InlineData("topic", StatusCode.Unauthenticated, 1, true)]
+    [InlineData("topic", StatusCode.Unauthenticated, 2, false)]
+    [InlineData("publish's topic", StatusCode.Unauthenticated, 1, true)]
+    [InlineData("publish", StatusCode.Unauthenticated, 1, true)]
+    [InlineData("publish", StatusCode.Unauthenticated, 2, false)]
+    [InlineData("publish", StatusCode.Unavailable, 1, false)]
+    [InlineData("publish", StatusCode.DeadlineExceeded, 1, false)]
+    [InlineData("publish", StatusCode.Internal, 1, false)]
+    public async Task Only_a_rejected_token_makes_a_call_again(string fails, StatusCode status, int times, bool succeeds)
+    {
+        _tokens.GetTokenAsync(Arg.Any<ISalesforceUserContext?>(), true, Arg.Any<CancellationToken>())
+            .Returns(new SalesforceToken { AccessToken = "new", InstanceUrl = "https://x.my.salesforce.com", Id = "https://login.salesforce.com/id/00D/005" });
+        var tokens = new List<string>();
+        AsyncUnaryCall<T> Answer<T>(NSubstitute.Core.CallInfo call, bool failing, T value)
+        {
+            if (!failing)
+            {
+                return Unary(value);
+            }
+
+            tokens.Add(call.Arg<Metadata>().Single(e => e.Key == "accesstoken").Value);
+            return tokens.Count <= times ? FailedCall<T>(new RpcException(new Status(status, "no"))) : Unary(value);
+        }
+
+        _grpc.GetTopicAsync(Arg.Any<TopicRequest>(), Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
+            .Returns(call => Answer(call, fails != "publish", new TopicInfo { TopicName = "/event/E__e", SchemaId = "s1" }));
+        _grpc.PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
+            .Returns(call => Answer(call, fails == "publish", new PublishResponse()));
+
+        Task CallAsync() => fails == "topic"
+            ? CreateClient().GetTopicAsync("/event/E__e")
+            : CreateClient().PublishAsync("/event/E__e", [new Dictionary<string, object?> { ["Name"] = "a" }]);
+
+        if (succeeds)
+        {
+            await CallAsync();
+        }
+        else
+        {
+            Assert.Equal(status.ToString(), (await Assert.ThrowsAsync<SalesforcePubSubException>(CallAsync)).StatusCode?.ToString());
+        }
+
+        Assert.Equal(status == StatusCode.Unauthenticated ? 2 : 1, tokens.Count);
+        Assert.Equal(status == StatusCode.Unauthenticated ? "new" : tokens[0], tokens[^1]);
+    }
+
     [Fact]
     public void Published_events_get_their_creator_or_an_actionable_error()
     {

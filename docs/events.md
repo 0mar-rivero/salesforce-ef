@@ -12,7 +12,7 @@ await foreach (var e in pubSub.SubscribeAsync("/data/AccountChangeEvent", new Sa
 await pubSub.PublishAsync("/event/Order_Shipped__e", [new Dictionary<string, object?> { ["Order_Number__c"] = "42" }]);
 ```
 
-A subscription asks for events in batches of `BatchSize`, and resumes after the last event delivered when the connection drops or the session expires (up to `MaxReconnectAttempts` in a row). The org Id the API needs comes from the access token; set `SalesforcePubSubOptions.TenantId` if yours doesn't carry it.
+A subscription asks for events in batches of `BatchSize`, and resumes after the last event delivered when the connection drops or the session expires (up to `MaxReconnectAttempts` in a row). The org Id the API needs comes from the access token; set `SalesforcePubSubOptions.TenantId` if yours doesn't carry it. `PublishAsync` and `GetTopicAsync` sign in again and repeat the call once when their token is rejected; a publish that fails otherwise isn't repeated, as its events may have been published.
 
 With `Sussman.EntityFrameworkCore.Salesforce.PubSub`, an entity's changes arrive typed, mapped through the model (field names, converters, enums, compound fields mapped flat):
 

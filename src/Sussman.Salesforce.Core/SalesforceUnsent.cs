@@ -34,4 +34,19 @@ internal static class SalesforceUnsent
 
     /// <summary>Whether the failure is known to have come before the request was sent.</summary>
     public static bool Contains(Exception exception) => Failures.TryGetValue(exception, out _);
+
+    /// <summary>
+    /// Whether the failed request may have been applied: no answer came, or not one that says. Not when Salesforce refused it, nor when
+    /// it was never sent (no connection, or signing in for it failed).
+    /// </summary>
+    public static bool MayHaveBeenApplied(Exception exception) => exception switch
+    {
+        _ when Contains(exception) => false,
+        // An error without Salesforce's reasons is a gateway's, which may have lost Salesforce's answer.
+        SalesforceApiException api => api.Errors.Count == 0 && (int?)api.StatusCode is 408 or >= 500,
+        HttpRequestException network => network.HttpRequestError
+            is not (HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError or HttpRequestError.SecureConnectionError),
+        SalesforceException or TimeoutException => true,
+        _ => false
+    };
 }

@@ -39,12 +39,6 @@ Checked in a developer org; each fails with an error saying what to write instea
 ### Publishing
 A version tag runs the Release workflow, which publishes to NuGet.org with trusted publishing after an approval in the `nuget` environment, and creates the GitHub release ([Releasing](docs/development.md#releasing)); 0.1.0-preview.1 to 0.1.0-preview.11 went out this way. The live-tests workflow runs weekly, but skips the tests until the `SALESFORCE_DOMAIN_URL`, `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` repository secrets are set (they aren't yet). Possible later: package signing.
 
-### Failures whose outcome isn't known
-Left from the exceptions' review ([Errors](docs/errors.md)):
-- A bulk job that started and whose status or results then can't be read because of a network error or a 5xx (not a timeout): `SaveChanges` reports its records as not processed, so saving again may insert them twice. Mark them as after a timeout.
-- A response whose body stalls after its headers has no timeout of its own.
-- `PublishAsync` and `GetTopicAsync` of the Pub/Sub client don't sign in again when the token is rejected (`Unauthenticated`), as subscriptions do.
-
 ### The public API before 0.1.0
 At the 0.1.0 release: move the recorded API to the shipped files, and set `PackageValidationBaselineVersion` once it's on NuGet.org ([Releasing](docs/development.md#releasing)).
 

@@ -171,6 +171,200 @@ public class SalesforceRequestFailureTests
         }
     }
 
+    /// <summary>The headers came, and the body never does.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_stalled_body_is_a_timeout_of_the_query_or_save(bool async)
+    {
+        _respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StalledStream()) };
+        await using var services = BuildServices(timeout: TimeSpan.FromSeconds(1));
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+
+        await Assert.ThrowsAsync<TimeoutException>(async () => _ = async ? await context.Accounts.ToListAsync() : context.Accounts.ToList());
+
+        context.Accounts.Add(new Account { Name = "A" });
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => SaveAsync(context, async));
+        Assert.IsType<TimeoutException>(exception.InnerException);
+        Assert.Contains("may or may not have been saved", exception.Message);
+    }
+
+    /// <summary>Never returns from a read until it's canceled or disposed, as a connection's.</summary>
+    private sealed class StalledStream : Stream
+    {
+        private readonly ManualResetEventSlim _disposed = new();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            _disposed.Wait();
+            throw new IOException("disposed");
+        }
+
+        protected override void Dispose(bool disposing) => _disposed.Set();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private static HttpResponseMessage Csv(string content)
+        => new(HttpStatusCode.OK) { Content = new StringContent(content, System.Text.Encoding.UTF8, "text/csv") };
+
+    /// <summary>
+    /// A refused record that can't be matched to its entity: it wasn't saved when the results account for every record,
+    /// and otherwise it can't be told from one whose outcome is unknown.
+    /// </summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(0, true)]
+    public async Task A_refused_record_that_isn_t_matched_can_be_saved_again_if_all_are_accounted_for(int unprocessed, bool unknown)
+    {
+        BulkJobFailing("none", "");
+        var respond = _respond;
+        _respond = r => r.RequestUri!.AbsolutePath.EndsWith("failedResults/", StringComparison.Ordinal)
+                ? Csv("\"sf__Id\",\"sf__Error\",\"Name\"\n\"\",\"INVALID_FIELD:no:Name\",\"changed by Salesforce\"\n")
+            : r.RequestUri.AbsolutePath.EndsWith("unprocessedrecords/", StringComparison.Ordinal) ? Csv("\"Name\"\n" + (unprocessed == 1 ? "\"C\"\n" : ""))
+            : respond(r);
+        await using var services = BuildServices(bulkThreshold: 2);
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+        context.Accounts.AddRange(new Account { Name = "A" }, new Account { Name = "B" }, new Account { Name = "C" });
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("INVALID_FIELD:no", exception.Message);
+        Assert.Equal(unknown, exception.Message.Contains("2 record(s) have an unknown outcome"));
+        Assert.Equal(2, context.ChangeTracker.Entries().Count(e => e.State == EntityState.Added));
+    }
+
+    /// <summary>A bulk job that ran, then failed at a phase with a network error or a 503.</summary>
+    private void BulkJobFailing(string phase, string how)
+        => _respond = r =>
+        {
+            var path = r.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/query", StringComparison.Ordinal))
+            {
+                return Json("""{"totalSize":1,"done":true,"records":[{"attributes":{"type":"Account"},"Id":"001000000000001AAA"}]}""");
+            }
+
+            var at = r.Method == HttpMethod.Put ? "upload"
+                : r.Method == HttpMethod.Get && path.EndsWith("/750J/", StringComparison.Ordinal) ? "state"
+                : path.TrimEnd('/').Split('/')[^1];
+            return at == phase
+                ? how == "503" ? Json("Service Unavailable", HttpStatusCode.ServiceUnavailable) : throw new HttpRequestException(HttpRequestError.ResponseEnded, "network")
+                : at switch
+                {
+                    "successfulResults" => Csv("\"sf__Id\",\"sf__Created\",\"Name\"\n\"001000000000001AAA\",\"true\",\"A\"\n"),
+                    "failedResults" => Csv("\"sf__Id\",\"sf__Error\",\"Name\"\n"),
+                    "unprocessedrecords" => Csv("\"Name\"\n"),
+                    _ => Json("""{"id":"750J","state":"JobComplete"}""")
+                };
+        };
+
+    [Theory]
+    [InlineData("upload", "network", true, 0)]
+    [InlineData("state", "network", true, 2)]
+    [InlineData("state", "503", false, 2)]
+    [InlineData("successfulResults", "503", true, 2)]
+    [InlineData("failedResults", "network", true, 1)]     // the first record is known to be saved
+    [InlineData("unprocessedrecords", "network", false, 1)]
+    public async Task A_bulk_save_never_sends_again_what_a_started_job_may_have_saved(string phase, string how, bool async, int unknown)
+    {
+        BulkJobFailing(phase, how);
+        await using var services = BuildServices(bulkThreshold: 2, timeout: TimeSpan.FromMinutes(1));
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+        var first = new Account { Name = "A" };
+        context.Accounts.AddRange(first, new Account { Name = "B" });
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => SaveAsync(context, async));
+
+        Assert.IsType<SalesforceBulkException>(exception.InnerException);
+        Assert.Contains("750J", exception.Message);
+        Assert.Equal(unknown > 0, exception.Message.Contains($"{unknown} record(s) have an unknown outcome"));
+        Assert.Equal(unknown == 1 ? EntityState.Unchanged : EntityState.Added, context.Entry(first).State);
+        Assert.Equal(unknown == 1 ? "001000000000001AAA" : null, unknown == 1 ? first.Id : null);
+
+        // Saving again is refused before anything is sent, unless the job never started.
+        _requests.Clear();
+        if (unknown > 0)
+        {
+            Assert.Contains("outcome is unknown", (await Assert.ThrowsAsync<InvalidOperationException>(() => SaveAsync(context, async))).Message);
+            Assert.Empty(_requests);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<DbUpdateException>(() => SaveAsync(context, async));
+            Assert.NotEmpty(_requests);
+        }
+    }
+
+    /// <summary>Results that were read, but don't mention every record: not proof that the others weren't saved.</summary>
+    [Fact]
+    public async Task Records_missing_from_a_bulk_job_s_results_have_an_unknown_outcome()
+    {
+        BulkJobFailing("none", "");
+        await using var services = BuildServices(bulkThreshold: 2);
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+        context.Accounts.AddRange(new Account { Name = "A" }, new Account { Name = "B" }, new Account { Name = "C" });
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("2 record(s) have an unknown outcome", exception.Message);
+    }
+
+    [Theory]
+    [InlineData("insert", "state", "network")]
+    [InlineData("insert", "successfulResults", "503")]
+    [InlineData("upsert", "state", "503")]
+    [InlineData("upsert", "failedResults", "network")]
+    [InlineData("update", "state", "network")]
+    [InlineData("update", "successfulResults", "503")]
+    [InlineData("delete", "state", "503")]
+    [InlineData("delete", "failedResults", "network")]
+    [InlineData("update sync", "state", "network")]
+    [InlineData("delete sync", "successfulResults", "503")]
+    public async Task Bulk_methods_say_that_a_started_job_s_outcome_isn_t_known(string method, string phase, string how)
+    {
+        BulkJobFailing(phase, how);
+        await using var services = BuildServices(timeout: TimeSpan.FromMinutes(1));
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+        var accounts = context.Accounts;
+        var account = new Account { Name = "A" };
+        var imported = new Imported { Name = "A" };
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(async () => _ = method switch
+        {
+            "insert" => await accounts.BulkInsertAsync([account]),
+            "upsert" => await context.Imports.BulkUpsertAsync([imported]),
+            "update" => await accounts.WithBulkApi().ExecuteUpdateAsync(s => s.SetProperty(a => a.Name, "A")),
+            "delete" => await accounts.WithBulkApi().ExecuteDeleteAsync(),
+            "update sync" => accounts.WithBulkApi().ExecuteUpdate(s => s.SetProperty(a => a.Name, "A")),
+            _ => accounts.WithBulkApi().ExecuteDelete()
+        });
+
+        Assert.Contains("Whether job 750J processed", exception.Message);
+        Assert.Contains("750J", Assert.IsType<SalesforceBulkException>(exception.InnerException).PartialResult.JobIds);
+        // An inserted record whose result was read has its Id.
+        Assert.Equal(method is "insert" or "upsert" && phase == "failedResults" ? "001000000000001AAA" : null, account.Id ?? imported.Id);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -453,6 +647,16 @@ public class SalesforceRequestFailureTests
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
+        public DbSet<Imported> Imports => Set<Imported>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<Imported>().Property(i => i.Name).IsSalesforceExternalId();
+    }
+
+    private class Imported
+    {
+        public string Id { get; set; } = null!;
+        public string? Name { get; set; }
     }
 
     private class Account

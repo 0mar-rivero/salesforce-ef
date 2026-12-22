@@ -33,8 +33,8 @@ public static class LiveSettings
     public const string OrgSetupVariable = "SALESFORCE_LIVE_ORG_SETUP";
 
     /// <summary>
-    /// Whether tests may change the org's setup (create a field and a permission set, deploy Apex and an approval
-    /// process, toggle Change Data Capture): yes unless <c>SALESFORCE_LIVE_ORG_SETUP=0</c>.
+    /// Whether tests may change the org's setup (create fields and a permission set, deploy Apex and an approval
+    /// process, turn debug logs on, toggle Change Data Capture): yes unless <c>SALESFORCE_LIVE_ORG_SETUP=0</c>.
     /// </summary>
     public static bool OrgSetupEnabled => Enabled && Environment.GetEnvironmentVariable(OrgSetupVariable) != "0";
 
@@ -2771,7 +2771,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.True(counts.ContainsKey("Account"));
     }
 
-    [LiveFact]
+    [LiveOrgSetupFact]
     public async Task Apex_tests_run_with_their_results_and_coverage()
     {
         // A throwaway class and its test (one passing, one failing method), deployed for this test and deleted after (as approved).
@@ -2810,7 +2810,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
     }
 
-    [LiveFact]
+    [LiveOrgSetupFact]
     public async Task Debug_logs_are_turned_on_read_and_deleted()
     {
         await using var services = LiveSettings.CreateServices();

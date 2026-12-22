@@ -94,10 +94,14 @@ public sealed record SalesforceResilienceConfig
     /// <summary>Base delay of the exponential backoff between retries.</summary>
     public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>Timeout of a single HTTP attempt. SOQL queries over large objects can be slow, so this is generous.</summary>
+    /// <summary>
+    /// Timeout of a single HTTP attempt, including the response's body. SOQL queries over large objects can be slow, so this is
+    /// generous. For content read as it arrives (files and binary fields, bulk jobs' results), which can take as long as it needs, it's the longest time
+    /// without receiving anything.
+    /// </summary>
     public TimeSpan AttemptTimeout { get; set; } = TimeSpan.FromMinutes(2);
 
-    /// <summary>Timeout of a request including all retries.</summary>
+    /// <summary>Timeout of a request including all retries (of content read as it arrives: until it starts).</summary>
     public TimeSpan TotalTimeout { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>
