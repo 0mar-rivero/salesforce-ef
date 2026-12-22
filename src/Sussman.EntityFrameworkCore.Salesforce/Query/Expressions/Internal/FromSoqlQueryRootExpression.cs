@@ -4,17 +4,17 @@ using Microsoft.EntityFrameworkCore.Query;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 
-/// <summary>
-/// Query root for <c>FromSoql</c>: a hand-written SOQL query whose rows are materialized as the entity type.
-/// <see cref="Format"/> holds <c>{0}</c>-style placeholders for <see cref="Arguments"/>, which EF Core turns into query
-/// parameters (like captured variables), so one compiled query serves every argument value.
-/// </summary>
 /// <summary>Holds a FromSoql argument so that it is extracted as a query parameter.</summary>
 public sealed class FromSoqlArgument(object? value)
 {
     public readonly object? Value = value;
 }
 
+/// <summary>
+/// Query root for <c>FromSoql</c>: a hand-written SOQL query whose rows are materialized as the entity type.
+/// <see cref="Format"/> holds <c>{0}</c>-style placeholders for <see cref="Arguments"/>, which EF Core turns into query
+/// parameters (like captured variables), so one compiled query serves every argument value.
+/// </summary>
 public sealed class FromSoqlQueryRootExpression : EntityQueryRootExpression
 {
     public FromSoqlQueryRootExpression(IAsyncQueryProvider queryProvider, IEntityType entityType, string format, IReadOnlyList<Expression> arguments)

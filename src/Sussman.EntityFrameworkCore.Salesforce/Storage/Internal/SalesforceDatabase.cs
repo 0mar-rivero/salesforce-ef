@@ -649,7 +649,7 @@ public class SalesforceDatabase(
             }
             catch (Exception e) when (SalesforceRequestFailure.Is(e))
             {
-                throw new DbUpdateException($"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{SalesforceRequestFailure.OutcomeNote(e)}{EarlierChangesNote(saved)}", e, [entry]);
+                throw new DbUpdateException($"Saving changes to Salesforce failed: {SalesforceMessages.Sentence(Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message)}{SalesforceRequestFailure.OutcomeNote(e)}{EarlierChangesNote(saved)}", e, [entry]);
             }
 
             commandLogger.ExecutedSave(batch.Select(o => o.Describe(commandLogger.ShouldLogSensitiveData())).ToList(), stopwatch.Elapsed);
@@ -687,7 +687,7 @@ public class SalesforceDatabase(
             catch (Exception e) when (SalesforceRequestFailure.Is(e))
             {
                 throw new DbUpdateException(
-                    $"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{SalesforceRequestFailure.OutcomeNote(e)}{EarlierChangesNote(saved)}",
+                    $"Saving changes to Salesforce failed: {SalesforceMessages.Sentence(Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message)}{SalesforceRequestFailure.OutcomeNote(e)}{EarlierChangesNote(saved)}",
                     e,
                     batch.Select(o => o.Entry).ToList());
             }
@@ -946,7 +946,7 @@ public class SalesforceDatabase(
             catch (Exception e) when (SalesforceRequestFailure.Is(e))
             {
                 throw new DbUpdateException(
-                    $"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{SalesforceRequestFailure.OutcomeNote(e)}{EarlierChangesNote(saved)}",
+                    $"Saving changes to Salesforce failed: {SalesforceMessages.Sentence(Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message)}{SalesforceRequestFailure.OutcomeNote(e)}{EarlierChangesNote(saved)}",
                     e,
                     batch.Select(o => o.Entry).ToList());
             }

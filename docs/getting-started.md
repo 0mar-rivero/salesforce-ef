@@ -30,6 +30,8 @@ When only some of them are updated, restore reports it:
 - **`NU1107` (version conflict) or `NU1605` (downgrade):** restore fails. Update the other `Sussman.*` packages to the same version. Don't install `Sussman.Salesforce.Core` directly, as `NU1107` suggests: that only turns the error into the warning below.
 - **`NU1608` (version outside of dependency constraint):** a warning, but the app can fail at run time with a `MissingMethodException`. Fix it the same way. `<WarningsAsErrors>$(WarningsAsErrors);NU1608</WarningsAsErrors>` makes it an error.
 
+Packages of `0.1.0-preview.11` and earlier are the exception: they accept any later version of the others, so restore says nothing about one left behind, such as `Sussman.EntityFrameworkCore.Salesforce.Testing` in a test project, and it fails at run time (`MissingMethodException`, `MethodAccessException`). `dotnet list package --include-transitive` lists every version in use. What to change in the code is in the [changelog](../CHANGELOG.md).
+
 ### The API clients
 
 None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection:

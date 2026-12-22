@@ -152,7 +152,7 @@ public sealed record SalesforceBulkQueryOptions
 public interface ISalesforceBulkClient
 {
     /// <summary>
-    /// Runs an ingest job over the records (field name → value, as for <see cref="ISalesforceClient.CreateAsync"/>) and
+    /// Runs an ingest job over the records (field name → value, as for <c>ISalesforceClient.CreateAsync</c>) and
     /// waits for it to finish. A null value clears the field (<c>#N/A</c>), except for inserts, where it's left out.
     /// Data larger than one job takes (about 100 MB of CSV) is split into several jobs.
     /// </summary>
@@ -388,7 +388,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
 
         // The jobs that finished before the failure were applied: report them with it.
         SalesforceBulkException Partial(Exception e, bool outcomeUnknown, string note)
-            => new($"The bulk {job.Operation.ToString().ToLowerInvariant()} of {job.ObjectName} records failed: {e.Message} {note} "
+            => new($"The bulk {job.Operation.ToString().ToLowerInvariant()} of {job.ObjectName} records failed: {SalesforceMessages.Sentence(e.Message)} {note} "
                    + (successful.Count + failed.Count > 0
                        ? $"{successful.Count + failed.Count} records are known to have been processed ({successful.Count} successfully) by "
                          + $"{string.Join(", ", jobIds)}, which weren't undone."

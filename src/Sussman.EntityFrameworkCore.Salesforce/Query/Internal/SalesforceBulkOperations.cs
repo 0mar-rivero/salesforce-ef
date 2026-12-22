@@ -49,7 +49,7 @@ public static class SalesforceBulkOperations
             // Every page is read before anything is written.
             throw new DbUpdateException(
                 $"{(operation.Kind == SoqlBulkOperationKind.Delete ? "Deleting" : "Updating")} {operation.IdQuery.ObjectName} records failed "
-                + $"while reading which ones match: {e.Message} No records were changed.", e);
+                + $"while reading which ones match: {SalesforceMessages.Sentence(e.Message)} No records were changed.", e);
         }
         var ids = matches.Select(m => m.Id).ToList();
 
@@ -182,7 +182,7 @@ public static class SalesforceBulkOperations
 
     private static DbUpdateException Failure(SoqlBulkOperationExpression operation, string objectName, int done, Exception e)
         => new(
-            $"{(operation.Kind == SoqlBulkOperationKind.Delete ? "Deleting" : "Updating")} {objectName} records failed: {e.Message}"
+            $"{(operation.Kind == SoqlBulkOperationKind.Delete ? "Deleting" : "Updating")} {objectName} records failed: {SalesforceMessages.Sentence(e.Message)}"
             + (done > 0
                 ? $" {done} record(s) were already {(operation.Kind == SoqlBulkOperationKind.Delete ? "deleted" : "updated")} by earlier "
                   + $"requests ({SalesforceClient.MaxCollectionRecords} records each) and were not rolled back."
@@ -219,7 +219,7 @@ public static class SalesforceBulkOperations
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 throw new InvalidOperationException(
-                    $"Computing '{setter.Property.Name}' ({setter.Computed.Description}) for record '{id}' failed: {e.Message} No records were changed.", e);
+                    $"Computing '{setter.Property.Name}' ({setter.Computed.Description}) for record '{id}' failed: {SalesforceMessages.Sentence(e.Message)} No records were changed.", e);
             }
             finally
             {

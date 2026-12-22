@@ -119,6 +119,7 @@ public class SalesforceRequestFailureTests
         var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
 
         Assert.IsType<HttpRequestException>(exception.InnerException);
+        Assert.StartsWith("Saving changes to Salesforce failed: network.", exception.Message);   // a sentence, whatever follows it
         Assert.Equal(unknown, exception.Message.Contains("may or may not have been saved"));
     }
 
