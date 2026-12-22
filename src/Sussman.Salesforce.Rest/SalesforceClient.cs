@@ -154,6 +154,8 @@ public interface ISalesforceClient
     /// <summary>
     /// Opens the content of a record's binary field (<c>sobjects/{Object}/{Id}/{Field}</c>, e.g. a ContentVersion's
     /// <c>VersionData</c>) as a stream, without loading it into memory. Dispose the stream to release the connection.
+    /// Reading it throws an <see cref="IOException"/> when the connection breaks off, and a <see cref="TimeoutException"/> when nothing arrives
+    /// for <c>Resilience.AttemptTimeout</c>.
     /// </summary>
     Task<Stream> OpenBlobAsync(string objectName, string id, string fieldName, CancellationToken cancellationToken = default);
 
@@ -850,17 +852,32 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         // Read as it arrives: a large file may take longer than a request's timeout.
         using var response = await SendAsync(request, sync, cancellationToken, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
         using var buffer = new MemoryStream();
-        if (sync)
+        try
         {
-            using var stream = response.Content.ReadAsStream(cancellationToken);
-            stream.CopyTo(buffer);
+            if (sync)
+            {
+                // A synchronous read takes no token: disposing the response ends it.
+                using var registration = cancellationToken.UnsafeRegister(static r => ((HttpResponseMessage)r!).Dispose(), response);
+                using var stream = response.Content.ReadAsStream(cancellationToken);
+                stream.CopyTo(buffer);
+            }
+            else
+            {
+                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+            }
         }
-        else
+        catch (Exception e) when (sync && cancellationToken.IsCancellationRequested)
         {
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+            throw new OperationCanceledException("Reading the response was canceled.", e, cancellationToken);
+        }
+        catch (IOException e)
+        {
+            throw SalesforceResponseBodyHandler.BrokenOff(e);
         }
 
+        // Disposed, it may look like its end.
+        cancellationToken.ThrowIfCancellationRequested();
         return buffer.ToArray();
     }
 

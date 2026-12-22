@@ -17,6 +17,8 @@ await using var content = await context.ContentVersions.OpenBinaryAsync(version.
 await content.CopyToAsync(destination);
 ```
 
+Reading the stream throws an `IOException` when the connection breaks off, and a `TimeoutException` when nothing arrives for `Resilience.AttemptTimeout` (2 minutes): what was read so far isn't the whole file.
+
 `AddWithBinaryAsync` creates the record immediately, not in `SaveChanges`; the binary property stays null, and store-generated fields (such as `ContentDocumentId`) aren't read back, so query them if needed. A streamed upload is sent once: it isn't retried, even after an expired session (the next request gets a new token). The stream stays open (it's the caller's), the entity must be new and untracked, and parents must already be saved. Uploads use `Resilience.UploadTimeout` (1 hour) instead of the per-request timeouts.
 
 `UpdateBinaryAsync` replaces an existing record's content the same way, e.g. `await context.Attachments.UpdateBinaryAsync(id, a => a.Body, file, "q3.pdf")`; if the record is tracked, its store-generated values (a `LastModifiedDate` concurrency token) are read back. A ContentVersion's content can't be replaced (Salesforce refuses it): add a new ContentVersion with its `ContentDocumentId` instead.

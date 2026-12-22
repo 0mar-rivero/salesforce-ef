@@ -222,6 +222,36 @@ public class SalesforceRequestFailureTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    private static HttpResponseMessage Csv(string content)
+        => new(HttpStatusCode.OK) { Content = new StringContent(content, System.Text.Encoding.UTF8, "text/csv") };
+
+    /// <summary>
+    /// A refused record that can't be matched to its entity: it wasn't saved when the results account for every record,
+    /// and otherwise it can't be told from one whose outcome is unknown.
+    /// </summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(0, true)]
+    public async Task A_refused_record_that_isn_t_matched_can_be_saved_again_if_all_are_accounted_for(int unprocessed, bool unknown)
+    {
+        BulkJobFailing("none", "");
+        var respond = _respond;
+        _respond = r => r.RequestUri!.AbsolutePath.EndsWith("failedResults/", StringComparison.Ordinal)
+                ? Csv("\"sf__Id\",\"sf__Error\",\"Name\"\n\"\",\"INVALID_FIELD:no:Name\",\"changed by Salesforce\"\n")
+            : r.RequestUri.AbsolutePath.EndsWith("unprocessedrecords/", StringComparison.Ordinal) ? Csv("\"Name\"\n" + (unprocessed == 1 ? "\"C\"\n" : ""))
+            : respond(r);
+        await using var services = BuildServices(bulkThreshold: 2);
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+        context.Accounts.AddRange(new Account { Name = "A" }, new Account { Name = "B" }, new Account { Name = "C" });
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("INVALID_FIELD:no", exception.Message);
+        Assert.Equal(unknown, exception.Message.Contains("2 record(s) have an unknown outcome"));
+        Assert.Equal(2, context.ChangeTracker.Entries().Count(e => e.State == EntityState.Added));
+    }
+
     /// <summary>A bulk job that ran, then failed at a phase with a network error or a 503.</summary>
     private void BulkJobFailing(string phase, string how)
         => _respond = r =>
@@ -239,8 +269,9 @@ public class SalesforceRequestFailureTests
                 ? how == "503" ? Json("Service Unavailable", HttpStatusCode.ServiceUnavailable) : throw new HttpRequestException(HttpRequestError.ResponseEnded, "network")
                 : at switch
                 {
-                    "successfulResults" => Json("\"sf__Id\",\"sf__Created\",\"Name\"\n\"001000000000001AAA\",\"true\",\"A\"\n"),
-                    "failedResults" => Json("\"sf__Id\",\"sf__Error\",\"Name\"\n"),
+                    "successfulResults" => Csv("\"sf__Id\",\"sf__Created\",\"Name\"\n\"001000000000001AAA\",\"true\",\"A\"\n"),
+                    "failedResults" => Csv("\"sf__Id\",\"sf__Error\",\"Name\"\n"),
+                    "unprocessedrecords" => Csv("\"Name\"\n"),
                     _ => Json("""{"id":"750J","state":"JobComplete"}""")
                 };
         };
@@ -292,7 +323,6 @@ public class SalesforceRequestFailureTests
         await using var scope = services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
         context.Accounts.AddRange(new Account { Name = "A" }, new Account { Name = "B" }, new Account { Name = "C" });
-        // The stub's unprocessed records: a header and no rows.
         var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
 
         Assert.Contains("2 record(s) have an unknown outcome", exception.Message);

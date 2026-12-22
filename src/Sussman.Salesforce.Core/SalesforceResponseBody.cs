@@ -85,12 +85,16 @@ internal sealed class SalesforceResponseBodyHandler(IOptions<SalesforceConfig> o
             if (e is IOException)
             {
                 // As HttpClient reports a body that breaks off.
-                throw new HttpRequestException((e as HttpIOException)?.HttpRequestError ?? HttpRequestError.Unknown, "Error while copying content to a stream.", e);
+                throw BrokenOff((IOException)e);
             }
 
             throw;
         }
     }
+
+    /// <summary>A body that broke off while the library read it, as <see cref="HttpClient"/> reports it.</summary>
+    public static HttpRequestException BrokenOff(IOException exception)
+        => new((exception as HttpIOException)?.HttpRequestError ?? HttpRequestError.Unknown, $"Salesforce's response broke off: {exception.Message}", exception);
 
     private HttpResponseMessage Watched(HttpResponseMessage response)
     {
@@ -151,7 +155,8 @@ internal sealed class SalesforceResponseBodyHandler(IOptions<SalesforceConfig> o
 /// </summary>
 internal sealed class InactivityTimeoutStream(Stream inner, IDisposable connection, TimeSpan timeout) : Stream
 {
-    private CancellationTokenSource _timer = new();
+    private readonly CancellationTokenSource _timer = new();
+    private bool _canceled;
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
@@ -164,7 +169,8 @@ internal sealed class InactivityTimeoutStream(Stream inner, IDisposable connecti
         }
         catch (Exception e) when (timer.IsCancellationRequested)
         {
-            throw cancellationToken.IsCancellationRequested
+            _canceled = cancellationToken.IsCancellationRequested;
+            throw _canceled
                 ? new OperationCanceledException("Reading the response was canceled.", e, cancellationToken)
                 : TimedOut(e);
         }
@@ -201,10 +207,11 @@ internal sealed class InactivityTimeoutStream(Stream inner, IDisposable connecti
 
     private CancellationTokenSource Start()
     {
+        // The timer fired, or a read was canceled, perhaps just as data arrived: the connection is closed, and the rest of the
+        // body must not look like its end.
         if (!_timer.TryReset())
         {
-            _timer.Dispose();
-            _timer = new CancellationTokenSource();
+            throw _canceled ? new IOException("The response can't be read further: an earlier read was canceled.") : TimedOut(null);
         }
 
         _timer.CancelAfter(timeout);

@@ -23,7 +23,7 @@ public sealed class StalledResponseTests : IDisposable
     /// <summary>
     /// A response: its status, its body's parts, the time before each part after the first, and whether the rest never comes.
     /// </summary>
-    private sealed record Answer(string[] Parts, bool Stalls = false, int DelayMs = 0, string Status = "200 OK", string Type = "application/json");
+    private sealed record Answer(string[] Parts, bool Stalls = false, int DelayMs = 0, string Status = "200 OK", string Type = "application/json", bool Breaks = false);
 
     private Func<string, Answer> _respond = _ => new Answer([EmptyResult]);
 
@@ -89,7 +89,7 @@ public sealed class StalledResponseTests : IDisposable
                 answer = _respond(headers[0]);
             }
 
-            var size = answer.Parts.Sum(p => p.Length) + (answer.Stalls ? 1000 : 0);
+            var size = answer.Parts.Sum(p => p.Length) + (answer.Stalls || answer.Breaks ? 1000 : 0);
             await stream.WriteAsync(Encoding.Latin1.GetBytes(
                 $"HTTP/1.1 {answer.Status}\r\nContent-Type: {answer.Type}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"), _stop.Token);
             for (var i = 0; i < answer.Parts.Length; i++)
@@ -233,6 +233,79 @@ public sealed class StalledResponseTests : IDisposable
         Assert.Equal(cancellation.Token, exception.CancellationToken);
     }
 
+    /// <summary>The connection closes before the content's end.</summary>
+    [Fact]
+    public async Task A_download_that_breaks_off_is_a_network_error_and_an_open_stream_an_IOException()
+    {
+        _respond = _ => new Answer(["a,b\n1,2\n"], Breaks: true, Type: "application/octet-stream");
+        await using var services = BuildServices();
+        var client = services.GetRequiredService<ISalesforceClient>();
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.DownloadBlobAsync("sobjects/Document/015A/Body"));
+        Assert.Throws<HttpRequestException>(() => ((ISalesforceSyncClient)client).DownloadBlob("sobjects/Document/015A/Body"));
+        await Assert.ThrowsAsync<HttpRequestException>(async () =>
+        {
+            await foreach (var _ in client.ReadEventLogFileAsync("0ATA"))
+            {
+            }
+        });
+
+        await using var stream = await client.OpenBlobAsync("ContentVersion", "068A", "VersionData");
+        await Assert.ThrowsAnyAsync<IOException>(() => stream.CopyToAsync(Stream.Null));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_canceled_download_stops_during_its_content(bool async)
+    {
+        _respond = _ => new Answer(["abc"], Stalls: true, Type: "application/octet-stream");
+        await using var services = BuildServices(TimeSpan.FromMinutes(1));
+        var client = services.GetRequiredService<ISalesforceClient>();
+        using var cancellation = new CancellationTokenSource(Short);
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => _ = async
+            ? await client.DownloadBlobAsync("sobjects/Document/015A/Body", cancellation.Token)
+            : ((ISalesforceSyncClient)client).DownloadBlob("sobjects/Document/015A/Body", cancellation.Token));
+
+        Assert.Equal(cancellation.Token, exception.CancellationToken);
+    }
+
+    /// <summary>Data that arrives as the time runs out, on a connection closed by it: what follows isn't the content's end.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_read_after_the_time_ran_out_does_not_look_like_the_end(bool async)
+    {
+        await using var stream = new InactivityTimeoutStream(new LateStream(), Stream.Null, TimeSpan.FromMilliseconds(50));
+        var buffer = new byte[10];
+        async Task<int> ReadAsync() => async ? await stream.ReadAsync(buffer) : stream.Read(buffer);
+
+        Assert.Equal(1, await ReadAsync());
+        await Assert.ThrowsAsync<TimeoutException>(ReadAsync);
+        await Assert.ThrowsAsync<TimeoutException>(ReadAsync);
+    }
+
+    /// <summary>Returns a byte long after the timeout, then nothing.</summary>
+    private sealed class LateStream : MemoryStream
+    {
+        private bool _read;
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (_read)
+            {
+                return 0;
+            }
+
+            _read = true;
+            Thread.Sleep(1000);
+            return 1;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => new(Read(buffer.Span));
+    }
+
     /// <summary>A download longer than the timeout, with data (or a slow consumer) in between.</summary>
     [Theory]
     [InlineData(true)]
@@ -304,8 +377,8 @@ public sealed class StalledResponseTests : IDisposable
     {
         var reads = 0;
         _respond = r => r.Contains("successfulResults") ? new Answer(["\"sf__Id\",\"sf__Created\",\"Name\"\n\"001A\",\"true\",\"a\"\n"], Stalls: ++reads <= stalls, Type: "text/csv")
-            : r.Contains("failedResults") ? new Answer(["\"sf__Id\",\"sf__Error\",\"Name\"\n"])
-            : r.Contains("unprocessed") ? new Answer(["\"Name\"\n"])
+            : r.Contains("failedResults") ? new Answer(["\"sf__Id\",\"sf__Error\",\"Name\"\n"], Type: "text/csv")
+            : r.Contains("unprocessed") ? new Answer(["\"Name\"\n"], Type: "text/csv")
             : new Answer(["""{"id":"750A","state":"JobComplete"}"""]);
         await using var services = BuildServices();
 

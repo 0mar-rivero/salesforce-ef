@@ -13,7 +13,7 @@ Exception
 │  └─ SalesforcePubSubException             a Pub/Sub API call or subscription failed (StatusCode: gRPC's name for it)
 ├─ TimeoutException                         no answer in time (SalesforceConfig.Resilience)
 │  └─ SalesforceOperationTimeoutException   work that goes on in Salesforce (OperationId)
-├─ HttpRequestException                     Salesforce couldn't be reached
+├─ HttpRequestException                     Salesforce couldn't be reached, or its response broke off
 ├─ OperationCanceledException               the caller's token was canceled
 └─ DbUpdateException                        EF Core: a write failed; the cause is the InnerException
    ├─ DbUpdateConcurrencyException          the record was changed or deleted since it was read
@@ -32,6 +32,7 @@ Exception
 | Any of them, called wrongly (a missing setting, an entity that isn't saved, LINQ without a translation) | `ArgumentException`, `InvalidOperationException` or `NotSupportedException`: the code's to fix, so don't catch them |
 
 - **`SalesforceApiException.StatusCode` is null** when the error didn't come as an HTTP error: a record refused inside a successful response, or a request the client didn't send because of the API budget (`ErrorCode` is `SalesforceErrorCodes.ApiBudgetExceeded`, see [Connections](connections.md#retries-timeouts-and-api-limits)).
+- **Streams you read yourself** (`OpenBinaryAsync`, `OpenFileAsync`, `OpenBlobAsync`) throw what streams do: an `IOException` when the connection breaks off. When nothing arrives for `Resilience.AttemptTimeout`, they throw a `TimeoutException`. Neither can be read further: open the content again.
 - **Other libraries' exceptions** (Polly's `TimeoutRejectedException`, gRPC's `RpcException`, `JsonException`) are only inner exceptions, for diagnosis. Exceptions of resilience strategies an app adds itself, such as a circuit breaker, aren't translated, except for timeouts.
 - **Secrets:** the exceptions this library makes don't include tokens, client secrets or a request's URL. Salesforce's own messages, and `SalesforceApiException.RawBody`, can quote the values that were sent: think of that before showing them to users.
 
@@ -87,7 +88,7 @@ The last filter is the same for every write: `SaveChanges`, a partial save (whos
 
 Bulk jobs, asynchronous reports, dashboard refreshes, deployments, metadata retrieves and Apex test runs go on in Salesforce when the client stops waiting (the options' `Timeout`, or a status check without an answer). They throw a `SalesforceOperationTimeoutException`, whose `OperationId` is the job's, run's or deployment's Id to look it up with; a dashboard refresh has no Id of its own, so it's the dashboard's.
 
-`RunBulkJobAsync` puts it inside its `SalesforceBulkException` when the job isn't done within `Timeout`. If one of its requests fails before the job is done, it tries to stop the job.
+`RunBulkJobAsync` puts it inside its `SalesforceBulkException` when the job isn't done within `Timeout`. If one of its requests fails, or the call is canceled, before the job's data is closed, it aborts the job. Later the job may be running, and it's left to finish: aborting it would leave some of its records applied.
 
 Salesforce processes a job's records once its data is uploaded and the job closed. When a later request fails, after the retries of a read, the `SalesforceBulkException`'s message says that it isn't known whether the job processed its records: check it in Setup > Bulk Data Load Jobs, by the last Id in `PartialResult.JobIds`, before sending them again. When the job was never started, the message says that none of its records were processed.
 

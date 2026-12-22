@@ -199,9 +199,22 @@ public static class SalesforceEventLogExtensions
         await using (stream.ConfigureAwait(false))
         {
             using var reader = new StreamReader(stream);
-            await foreach (var row in ReadRowsAsync(reader, cancellationToken).ConfigureAwait(false))
+            await using var rows = ReadRowsAsync(reader, cancellationToken).GetAsyncEnumerator(cancellationToken);
+            while (true)
             {
-                yield return row;
+                try
+                {
+                    if (!await rows.MoveNextAsync().ConfigureAwait(false))
+                    {
+                        break;
+                    }
+                }
+                catch (IOException e)
+                {
+                    throw SalesforceResponseBodyHandler.BrokenOff(e);
+                }
+
+                yield return rows.Current;
             }
         }
     }
