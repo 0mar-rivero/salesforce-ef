@@ -16,14 +16,14 @@ public static class SalesforceDbContextOptionsExtensions
     /// Uses Salesforce, resolving <see cref="ISalesforceClient"/> from the application's service provider
     /// (register it with <c>services.AddSalesforceClient()</c> and the context with <c>AddDbContext</c>).
     /// </summary>
-    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseCompositeGraphForLargeSaves()</c>.</param>
+    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseBulkApi()</c>.</param>
     public static DbContextOptionsBuilder UseSalesforce(
         this DbContextOptionsBuilder optionsBuilder,
         Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction = null)
         => ApplyExtension(optionsBuilder, extension => extension, salesforceOptionsAction);
 
     /// <summary>Uses Salesforce with connection and authentication settings configured in code.</summary>
-    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseCompositeGraphForLargeSaves()</c>.</param>
+    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseBulkApi()</c>.</param>
     public static DbContextOptionsBuilder UseSalesforce(
         this DbContextOptionsBuilder optionsBuilder,
         Action<SalesforceConfig> configure,
@@ -38,7 +38,7 @@ public static class SalesforceDbContextOptionsExtensions
     }
 
     /// <summary>Uses Salesforce with the given connection and authentication settings.</summary>
-    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseCompositeGraphForLargeSaves()</c>.</param>
+    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseBulkApi()</c>.</param>
     public static DbContextOptionsBuilder UseSalesforce(
         this DbContextOptionsBuilder optionsBuilder,
         SalesforceConfig config,
@@ -51,7 +51,7 @@ public static class SalesforceDbContextOptionsExtensions
     }
 
     /// <summary>Uses Salesforce through the given client, e.g. one with a custom authentication handler.</summary>
-    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseCompositeGraphForLargeSaves()</c>.</param>
+    /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseBulkApi()</c>.</param>
     public static DbContextOptionsBuilder UseSalesforce(
         this DbContextOptionsBuilder optionsBuilder,
         ISalesforceClient client,

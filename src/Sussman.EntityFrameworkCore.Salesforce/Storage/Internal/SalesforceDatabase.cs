@@ -149,6 +149,7 @@ public class SalesforceDatabase(
 
         var batches = Batch(ordered, SalesforceClient.MaxCompositeSubrequests, countRefreshes: true, StartsNewRequest);
         var options = contextOptions.FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>();
+        var graphUsage = options?.CompositeGraphUsage ?? SalesforceCompositeGraphUsage.WhenSaveFits;
 
         // Large: doesn't fit one composite request by size (not just split to order deletes).
         var isLarge = batches.Count > 1
@@ -161,34 +162,34 @@ public class SalesforceDatabase(
                || e.SharedIdentityEntry != null && GetConcurrencyHeaders(e.SharedIdentityEntry) != null;
 
         var conditional = isLarge && ordered.Any(IsChecked);
-        if (conditional && options?.UseCompositeGraph == true && partial == null)
+        if (conditional && graphUsage == SalesforceCompositeGraphUsage.Always && partial == null)
         {
             var checkedEntry = ordered.First(IsChecked);
             var change = checkedEntry.SharedIdentityEntry != null ? "replaced" : checkedEntry.EntityState.ToString().ToLowerInvariant();
             throw new InvalidOperationException(
-                $"Nothing was saved: UseCompositeGraphForLargeSaves() can't save changes checked for concurrency (e.g. the "
+                $"Nothing was saved: UseCompositeGraphs(SalesforceCompositeGraphUsage.Always) can't save changes checked for concurrency (e.g. the "
                 + $"'{checkedEntry.EntityType.DisplayName()}' being {change}), since Salesforce's Composite Graph API doesn't take the "
                 + "conditional requests that check them. Save those changes separately, or turn graphs off for this context "
-                + "(UseCompositeGraphForLargeSaves(false)).");
+                + "(UseCompositeGraphs(SalesforceCompositeGraphUsage.Never)).");
         }
 
         // A graph holds chains of up to 15 records referencing the one before (a parent inserted with its children, ...):
         // 16 fail, verified against an org.
         var tooDeep = isLarge && GraphDepth(ordered) > SalesforceClient.MaxGraphDepth;
-        if (tooDeep && options?.UseCompositeGraph == true && partial == null)
+        if (tooDeep && graphUsage == SalesforceCompositeGraphUsage.Always && partial == null)
         {
             throw new InvalidOperationException(
-                $"Nothing was saved: UseCompositeGraphForLargeSaves() can't save records that reference each other more than "
+                $"Nothing was saved: UseCompositeGraphs(SalesforceCompositeGraphUsage.Always) can't save records that reference each other more than "
                 + $"{SalesforceClient.MaxGraphDepth} deep (a hierarchy of new parents and children, ...): Salesforce's Composite Graph API "
-                + "doesn't take deeper chains. Save the hierarchy in parts, or turn graphs off for this context (UseCompositeGraphForLargeSaves(false)).");
+                + "doesn't take deeper chains. Save the hierarchy in parts, or turn graphs off for this context (UseCompositeGraphs(SalesforceCompositeGraphUsage.Never)).");
         }
 
-        // A large save goes out as all-or-nothing composite graphs: always with UseCompositeGraphForLargeSaves(), and by
+        // A large save goes out as all-or-nothing composite graphs: always with UseCompositeGraphs(SalesforceCompositeGraphUsage.Always), and by
         // default when it fits one graph (500 operations), so that it's atomic in one request. Not by default for binary
         // content (kept on composite requests, whose size limit is documented for it), or before API version 50.0.
         var graphs = isLarge && !conditional && !tooDeep
-                     && (options?.UseCompositeGraph == true
-                         || options?.UseCompositeGraph == null && !HasBinaryContent(ordered) && SupportsGraphs(options))
+                     && (graphUsage == SalesforceCompositeGraphUsage.Always
+                         || graphUsage == SalesforceCompositeGraphUsage.WhenSaveFits && !HasBinaryContent(ordered) && SupportsGraphs(options))
             ? Batch(ordered, SalesforceClient.MaxGraphNodes, countRefreshes: false, StartsNewRequest)
             : null;
         List<SaveGroup> groups;
@@ -200,7 +201,7 @@ public class SalesforceDatabase(
                 ? PlanCollections(ordered, StartsNewRequest)
                 : batches.Select(b => new SaveGroup(SaveKind.Composite, b)).ToList();
         }
-        else if (graphs != null && options?.UseCompositeGraph == true)
+        else if (graphs != null && graphUsage == SalesforceCompositeGraphUsage.Always)
         {
             groups = graphs.Select(b => new SaveGroup(SaveKind.Graph, b)).ToList();
         }

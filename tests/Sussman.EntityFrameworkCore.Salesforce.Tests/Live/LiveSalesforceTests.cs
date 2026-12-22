@@ -1515,7 +1515,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     {
         // 15 inserts with read-backs exceed one composite request (25), so they go out as one graph.
         await using var context = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
-            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseCompositeGraphForLargeSaves())
+            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseCompositeGraphs(SalesforceCompositeGraphUsage.Always))
             .LogTo(output.WriteLine, LogLevel.Information)
             .Options);
 
@@ -1605,7 +1605,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
 
         // Asked for graphs: fails before sending anything, rather than as Salesforce's rejection of the graph.
         await using var graphs = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
-            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseCompositeGraphForLargeSaves())
+            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseCompositeGraphs(SalesforceCompositeGraphUsage.Always))
             .Options);
         var reloaded = await graphs.Accounts.Where(a => a.Name!.StartsWith(_runName + "-checked-")).ToListAsync();
         reloaded.ForEach(a => a.Description = "in a graph");
@@ -1618,7 +1618,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         // 25 accounts with read-backs and 25 contacts exceed one composite request: collections, parents first (graphs
         // turned off: by default, a save this size is one graph).
         await using var context = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
-            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseCompositeGraphForLargeSaves(false))
+            .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseCompositeGraphs(SalesforceCompositeGraphUsage.Never))
             .LogTo(output.WriteLine, LogLevel.Information)
             .Options);
         var accounts = Enumerable.Range(0, 25).Select(i => new LiveAccount { Name = $"{_runName}-coll-{i}" }).ToList();

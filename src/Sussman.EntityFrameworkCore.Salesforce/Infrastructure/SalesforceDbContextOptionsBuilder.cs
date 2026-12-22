@@ -16,10 +16,10 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     /// </summary>
     /// <remarks>
     /// Each request is all-or-nothing either way; neither mode makes a save spanning several requests atomic. Saves that
-    /// fit one graph are sent as one, unless <see cref="UseCompositeGraphForLargeSaves"/> is turned off. Upserts,
+    /// fit one graph are sent as one, unless <see cref="UseCompositeGraphs"/> turns graphs off. Upserts,
     /// concurrency-checked changes and replaced records use composite requests.
     /// </remarks>
-    public virtual SalesforceDbContextOptionsBuilder UseSObjectCollectionsForLargeSaves(bool enabled = true)
+    public virtual SalesforceDbContextOptionsBuilder UseSObjectCollections(bool enabled = true)
         => Update(extension => extension.WithSObjectCollections(enabled));
 
     /// <summary>
@@ -109,27 +109,29 @@ public class SalesforceDbContextOptionsBuilder(DbContextOptionsBuilder optionsBu
     }
 
     /// <summary>
-    /// Whether saves that don't fit one composite request (25 operations) go out as Composite Graphs, which Salesforce
-    /// applies all-or-nothing for up to 500 operations each. By default, a save that fits one graph is sent as one (so it's
-    /// atomic) and larger ones through sObject Collections; <c>true</c> sends larger saves as several graphs too (each
-    /// atomic, not together), and <c>false</c> never uses graphs.
+    /// When saves that don't fit one composite request (25 operations) go out as Composite Graphs, which Salesforce applies
+    /// all-or-nothing for up to 500 operations each. By default (<see cref="SalesforceCompositeGraphUsage.WhenSaveFits"/>), a
+    /// save that fits one graph is sent as one (so it's atomic) and larger ones through sObject Collections;
+    /// <see cref="SalesforceCompositeGraphUsage.Always"/> sends larger saves as several graphs too (each atomic, not
+    /// together), and <see cref="SalesforceCompositeGraphUsage.Never"/> doesn't use graphs.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Not in a graph by default, as Salesforce doesn't take them there or limits them: concurrency-checked updates and
     /// deletes (conditional requests), chains of more than 15 records referencing each other (a deep hierarchy of new
-    /// records), binary content, and API versions before 50.0. Asked for with <c>true</c>, the first two fail the save
-    /// before anything is sent. <c>UseBulkApi(n)</c> takes precedence over the default when one of its jobs would run.
-    /// </remarks>
-    /// <remarks>
+    /// records), binary content, and API versions before 50.0. With <see cref="SalesforceCompositeGraphUsage.Always"/>, the
+    /// first two fail the save before anything is sent. <c>UseBulkApi(n)</c> takes precedence over the default when one of
+    /// its jobs would run.
+    /// </para>
+    /// <para>
     /// Store-generated values (e.g. <c>LastModifiedDate</c>) are read back after the graph commits, in separate
     /// requests. Requires API version 50.0 or later.
+    /// </para>
     /// </remarks>
-    public virtual SalesforceDbContextOptionsBuilder UseCompositeGraphForLargeSaves(bool enabled = true)
-    {
-        var extension = OptionsBuilder.Options.FindExtension<SalesforceOptionsExtension>() ?? new SalesforceOptionsExtension();
-        ((IDbContextOptionsBuilderInfrastructure)OptionsBuilder).AddOrUpdateExtension(extension.WithCompositeGraph(enabled));
-        return this;
-    }
+    public virtual SalesforceDbContextOptionsBuilder UseCompositeGraphs(SalesforceCompositeGraphUsage usage)
+        => Enum.IsDefined(usage)
+            ? Update(extension => extension.WithCompositeGraphs(usage))
+            : throw new ArgumentOutOfRangeException(nameof(usage), usage, "Pass one of SalesforceCompositeGraphUsage's values.");
 
     /// <summary>
     /// Saves binary (<c>byte[]</c>) content of at least <paramref name="minimumBytes"/> in multipart requests of its own

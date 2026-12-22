@@ -134,7 +134,7 @@ public class SalesforceDeleteTests
     public async Task A_long_chain_of_deleted_records_does_not_overflow_the_stack()
     {
         await using var context = new PlainContext(new DbContextOptionsBuilder<PlainContext>()
-            .UseSalesforce(_client, o => o.UseSObjectCollectionsForLargeSaves(false)).Options);
+            .UseSalesforce(_client, o => o.UseSObjectCollections(false)).Options);
         var nodes = Enumerable.Range(0, 5000).Select(i => new Parent { Id = "P" + i, ParentId = i == 0 ? null : "P" + (i - 1) }).ToList();
         context.AttachRange(nodes);
         context.RemoveRange(nodes);

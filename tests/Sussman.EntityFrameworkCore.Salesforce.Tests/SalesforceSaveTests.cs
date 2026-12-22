@@ -116,10 +116,10 @@ public class SalesforceSaveTests
         return new CrmContext(new DbContextOptionsBuilder<CrmContext>()
             .UseSalesforce(_client, o =>
             {
-                o.UseSObjectCollectionsForLargeSaves(collections);
+                o.UseSObjectCollections(collections);
                 if (graph is { } useGraph)
                 {
-                    o.UseCompositeGraphForLargeSaves(useGraph);
+                    o.UseCompositeGraphs(useGraph ? SalesforceCompositeGraphUsage.Always : SalesforceCompositeGraphUsage.Never);
                 }
             })
             .LogTo(_logs.Add, Microsoft.Extensions.Logging.LogLevel.Information)
@@ -587,6 +587,19 @@ public class SalesforceSaveTests
         Assert.Empty(_graphs);
     }
 
+    [Fact]
+    public void The_use_of_graphs_can_be_set_back_to_the_default()
+    {
+        SalesforceCompositeGraphUsage Usage(Action<Infrastructure.SalesforceDbContextOptionsBuilder> configure)
+            => new DbContextOptionsBuilder().UseSalesforce(_client, configure).Options
+                .FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()!.CompositeGraphUsage;
+
+        Assert.Equal(SalesforceCompositeGraphUsage.WhenSaveFits, Usage(_ => { }));
+        Assert.Equal(SalesforceCompositeGraphUsage.Never, Usage(o => o.UseCompositeGraphs(SalesforceCompositeGraphUsage.Never).UseSObjectCollections()));
+        Assert.Equal(SalesforceCompositeGraphUsage.WhenSaveFits, Usage(o => o.UseCompositeGraphs(SalesforceCompositeGraphUsage.Always).UseCompositeGraphs(SalesforceCompositeGraphUsage.WhenSaveFits)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Usage(o => o.UseCompositeGraphs((SalesforceCompositeGraphUsage)3)));
+    }
+
     private TreeContext CreateTreeContext(bool? graph = null, string apiVersion = "67.0")
     {
         // The client's mocks.
@@ -596,7 +609,7 @@ public class SalesforceSaveTests
             {
                 if (graph is { } useGraph)
                 {
-                    o.UseCompositeGraphForLargeSaves(useGraph);
+                    o.UseCompositeGraphs(useGraph ? SalesforceCompositeGraphUsage.Always : SalesforceCompositeGraphUsage.Never);
                 }
             })
             .UseApplicationServiceProvider(new ServiceCollection()
