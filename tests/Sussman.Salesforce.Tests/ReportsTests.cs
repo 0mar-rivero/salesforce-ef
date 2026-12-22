@@ -286,6 +286,20 @@ public class ReportsTests
         Assert.Equal((HttpMethod.Delete, "/services/data/v67.0/analytics/reports/00O9"), (_requests[2].Method, _requests[2].Url));
     }
 
+    [Fact]
+    public async Task A_report_is_created_from_what_describing_one_returns()
+    {
+        _respond = request => request.Method == HttpMethod.Post
+            ? Json("""{"reportMetadata":{"id":"00O9","name":"New"}}""")
+            : Json("""{"reportExtendedMetadata":{},"reportMetadata":{"name":"New","reportFormat":"TABULAR"},"reportTypeMetadata":{}}""");
+        var reports = CreateClient();
+
+        var id = await reports.CreateReportAsync(await reports.DescribeReportAsync("00O1"));
+
+        Assert.Equal("00O9", id);
+        Assert.Equal("""{"reportMetadata":{"name":"New","reportFormat":"TABULAR"}}""", _requests[1].Body);
+    }
+
     private static JsonElement Element(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
     private const string DashboardResult = """

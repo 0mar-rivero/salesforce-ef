@@ -513,8 +513,8 @@ public interface ISalesforceReportsClient
 
     /// <summary>
     /// Creates a report from its <c>reportMetadata</c> as JSON (<c>name</c>, <c>reportFormat</c>, <c>reportType</c>,
-    /// <c>detailColumns</c>, <c>groupingsDown</c>, <c>aggregates</c>, <c>reportFilters</c>, ...), sent as given, e.g. a copy
-    /// of what <see cref="DescribeReportAsync"/> returns, and returns its Id.
+    /// <c>detailColumns</c>, <c>groupingsDown</c>, <c>aggregates</c>, <c>reportFilters</c>, ...), sent as given, and returns
+    /// its Id. What <see cref="DescribeReportAsync"/> returns can be passed whole: its <c>reportMetadata</c> is sent.
     /// </summary>
     Task<string> CreateReportAsync(JsonElement reportMetadata, CancellationToken cancellationToken = default);
 
@@ -703,9 +703,15 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
     }
 
     public Task<string> CreateReportAsync(JsonElement reportMetadata, CancellationToken cancellationToken = default)
-        => reportMetadata.ValueKind == JsonValueKind.Object
-            ? CreateReportCoreAsync(reportMetadata, cancellationToken)
-            : throw new ArgumentException($"A report's metadata is a JSON object, not {reportMetadata.ValueKind}.", nameof(reportMetadata));
+    {
+        if (reportMetadata.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException($"A report's metadata is a JSON object, not {reportMetadata.ValueKind}.", nameof(reportMetadata));
+
+        // A whole describe result: the metadata is one of its properties, next to the extended and report type metadata.
+        return CreateReportCoreAsync(
+            reportMetadata.TryGetProperty("reportMetadata", out var described) && described.ValueKind == JsonValueKind.Object ? described : reportMetadata,
+            cancellationToken);
+    }
 
     private async Task<string> CreateReportCoreAsync(object reportMetadata, CancellationToken cancellationToken)
     {
