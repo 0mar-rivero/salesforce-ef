@@ -112,7 +112,7 @@ public class KeyedConnectionTests
         await using var services = BuildServices(s =>
         {
             s.AddLogging(b => b.AddProvider(new ListLoggerProvider(logs)));
-            s.AddHealthChecks().AddSalesforce().AddSalesforce("eu", "salesforce-eu");
+            s.AddHealthChecks().AddSalesforce().AddKeyedSalesforce("eu");
         });
 
         var report = await services.GetRequiredService<HealthCheckService>().CheckHealthAsync();
@@ -129,7 +129,7 @@ public class KeyedConnectionTests
     {
         var services = new ServiceCollection();
 
-        Assert.Contains("AddKeyedSalesforce(\"eu\"", Assert.Throws<InvalidOperationException>(() => services.AddHealthChecks().AddSalesforce("eu", "salesforce-eu")).Message);
+        Assert.Contains("AddKeyedSalesforce(\"eu\"", Assert.Throws<InvalidOperationException>(() => services.AddHealthChecks().AddKeyedSalesforce("eu")).Message);
     }
 
     [Fact]

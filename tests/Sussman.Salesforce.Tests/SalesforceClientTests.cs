@@ -149,7 +149,7 @@ public class SalesforceClientTests
             """{"allOrNone":true,"records":[{"attributes":{"type":"Account"},"id":"001A","Name":"A"},{"attributes":{"type":"Account"},"id":"001B","Name":null}]}""",
             handler.Bodies.Single());
 
-        Assert.True(results[0].Success);
+        Assert.True(results[0].IsSuccess);
         // sObject Collections report "statusCode"; it's exposed as the error code like elsewhere.
         Assert.Equal("FIELD_INTEGRITY_EXCEPTION", results[1].Errors.Single().ErrorCode);
         Assert.Equal(["Name"], results[1].Errors.Single().Fields);
@@ -251,7 +251,7 @@ public class SalesforceClientTests
         Assert.Equal(
             """{"graphs":[{"graphId":"graph0","compositeRequest":[{"method":"POST","url":"/services/data/v67.0/sobjects/Account","referenceId":"op0","body":{"Name":"A"}},{"method":"POST","url":"/services/data/v67.0/sobjects/Contact","referenceId":"op1","body":{"AccountId":"@{op0.id}"}}]}]}""",
             handler.Bodies.Single());
-        Assert.False(result.IsSuccessful);
+        Assert.False(result.IsSuccess);
         Assert.True(result.Responses[0].WasRolledBack);
         Assert.Equal("REQUIRED_FIELD_MISSING", result.Responses[1].Errors.Single().ErrorCode);
     }
@@ -761,7 +761,15 @@ public class SalesforceClientTests
         Assert.StartsWith("POST /services/data/v67.0/sobjects/ContentVersion", requests[0]);
         Assert.Contains("\"FirstPublishLocationId\":\"001A00000000001AAA\"", multipart);
         Assert.Contains("\"PathOnClient\":\"report.pdf\"", multipart);
-        Assert.Equal(new SalesforceFile("069A00000000001AAA", "068A00000000001AAA", "report", "pdf", 3, new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero)), file);
+        Assert.Equal(new SalesforceFile
+        {
+            ContentDocumentId = "069A00000000001AAA",
+            LatestVersionId = "068A00000000001AAA",
+            Title = "report",
+            FileExtension = "pdf",
+            ContentSize = 3,
+            CreatedDate = new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero)
+        }, file);
         Assert.Contains("FROM ContentDocumentLink WHERE LinkedEntityId = '001A00000000001AAA'", requests[^1]);
         Assert.Equal([file], files);
 
@@ -1129,9 +1137,26 @@ public class SalesforceClientTests
 
         Assert.Equal(BaseAddress + "sobjects", handler.Requests.Single().RequestUri!.AbsoluteUri);
         Assert.Equal(HttpMethod.Get, handler.Requests.Single().Method);
-        Assert.Equal(new SalesforceObjectSummary("Account", "Account"), objects[0]);
+        Assert.Equal(new SalesforceObjectSummary { Name = "Account", Label = "Account" }, objects[0]);
         Assert.True(objects[1] is { Custom: true, CustomSetting: true, Queryable: true });
         Assert.True(objects[2] is { Queryable: false, DeprecatedAndHidden: true });
+    }
+
+    [Fact]
+    public async Task Describes_keep_the_defaults_of_what_Salesforce_leaves_out()
+    {
+        // The source-generated metadata sets every init property of a new object, those the JSON doesn't have too.
+        var (client, _) = CreateClient(
+            _ => Json(HttpStatusCode.OK, """{"name":"Account","fields":[{"name":"Name","type":"string","label":"Account Name"}],"recordTypeInfos":[{"developerName":"Direct","recordTypeId":"012A"}]}"""),
+            _ => Json(HttpStatusCode.OK, """{"sobjects":[{"name":"Account"}]}"""),
+            _ => Json(HttpStatusCode.OK, """{"name":"Empty"}"""));
+
+        var account = await client.DescribeAsync("Account");
+        Assert.Equal(new SalesforceFieldDescription { Name = "Name", Type = "string", Label = "Account Name" }, Assert.Single(account.Fields));
+        Assert.Equal(new SalesforceRecordTypeInfo { DeveloperName = "Direct", RecordTypeId = "012A" }, Assert.Single(account.RecordTypeInfos!));
+        Assert.True(account.Fields[0] is { Nillable: true, Createable: true, Updateable: true, Groupable: true, Filterable: true, Sortable: true });
+        Assert.Equal(new SalesforceObjectSummary { Name = "Account" }, Assert.Single(await client.DescribeGlobalAsync()));
+        Assert.Empty((await client.DescribeAsync("Empty")).Fields);
     }
 
     private sealed record OrderResult(string OrderId, string Status);
@@ -1146,19 +1171,31 @@ public class SalesforceClientTests
 
         var result = Assert.Single(await client.InvokeFlowAsync("F", [new Dictionary<string, object?> { ["x"] = 1 }]));
         Assert.False(result.IsSuccess);
-        Assert.Equal("INVALID_INPUT", result.Errors!.Single().StatusCode);
+        Assert.Equal("INVALID_INPUT", result.Errors.Single().ErrorCode);
 
         // Other errors still throw.
         var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => client.InvokeFlowAsync("F", [new Dictionary<string, object?>()]));
         Assert.Equal("NOT_FOUND", exception.ErrorCode);
     }
 
+    [Fact]
+    public async Task An_action_that_ran_has_an_empty_error_list()
+    {
+        // Salesforce sends errors: null for an input that succeeded.
+        var (client, _) = CreateClient(_ => Json(HttpStatusCode.OK, """[{"actionName":"F","errors":null,"isSuccess":true,"outputValues":{"total":3}}]"""));
+
+        var result = Assert.Single(await client.InvokeFlowAsync("F", [new Dictionary<string, object?>()]));
+
+        Assert.True(result.IsSuccess);
+        Assert.Empty(result.Errors);
+        Assert.Equal(("F", 3), (result.ActionName, result.GetOutput<int>("total")));
+    }
+
     [ReflectionFact]
     public void Outputs_bind_to_DTOs_whatever_their_case()
     {
-        var result = JsonSerializer.Deserialize<SalesforceActionResult>("""
-            {"isSuccess":true,"outputValues":{"result":{"orderId":"801A","status":"Approved"}}}
-            """)!;
+        var outputs = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>("""{"result":{"orderId":"801A","status":"Approved"}}""");
+        var result = new SalesforceActionResult("F", true, [], outputs);
 
         Assert.Equal(new OrderResult("801A", "Approved"), result.GetOutput<OrderResult>("result"));
     }

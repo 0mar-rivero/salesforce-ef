@@ -50,8 +50,8 @@ public static class SalesforceServiceCollectionExtensions
                     })
                 .AddAsKeyed();
 
-            services.TryAddKeyedScoped<ISalesforceAuthenticator, ClientCredentialsAuthenticator>(nameof(AuthenticationFlowType.ClientCredentials));
-            services.TryAddKeyedScoped<ISalesforceAuthenticator, JwtBearerAuthenticator>(nameof(AuthenticationFlowType.JwtBearer));
+            services.TryAddKeyedScoped<ISalesforceAuthenticator, ClientCredentialsAuthenticator>(nameof(SalesforceAuthenticationFlow.ClientCredentials));
+            services.TryAddKeyedScoped<ISalesforceAuthenticator, JwtBearerAuthenticator>(nameof(SalesforceAuthenticationFlow.JwtBearer));
 
             services.AddHybridCache();
             services.TryAddSingleton<Microsoft.Extensions.Caching.Hybrid.IHybridCacheSerializer<Sussman.Salesforce.Authentication.SalesforceToken>, SalesforceJson.TokenSerializer>();

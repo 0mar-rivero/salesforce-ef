@@ -48,7 +48,7 @@ public sealed partial class SalesforceToolingClient
     private static readonly XNamespace Metadata = "http://soap.sforce.com/2006/04/metadata";
 
     /// <summary>The API version of the Metadata API's SOAP endpoint (the connection's, by default from its base address).</summary>
-    public string? ApiVersion { get; init; }
+    internal string? ApiVersion { get; init; }
 
     public async Task<SalesforceRetrieveResult> RetrieveMetadataAsync(
         IReadOnlyList<SalesforceMetadataComponent> components, SalesforceRetrieveOptions? options = null, CancellationToken cancellationToken = default)
@@ -73,7 +73,7 @@ public sealed partial class SalesforceToolingClient
         var tokens = Tokens ?? throw new InvalidOperationException(
             "Retrieving metadata goes through the Metadata API's SOAP endpoint, which needs the connection's tokens: register the client with services.AddSalesforce().AddToolingClient(), or set Tokens.");
         var version = ApiVersion ?? VersionFromBaseAddress()
-                      ?? throw new InvalidOperationException("The API version isn't known: set ApiVersion (e.g. \"67.0\").");
+                      ?? throw new InvalidOperationException("The API version isn't known: set the connection's ApiVersion (e.g. \"67.0\").");
         var path = $"/services/Soap/m/{version}";
 
         // One package of the components by type, its paths as in a project's source (singlePackage).
@@ -82,7 +82,7 @@ public sealed partial class SalesforceToolingClient
                 type.Select(c => c.Name).Distinct(StringComparer.Ordinal).Select(name => new XElement(Metadata + "members", name)),
                 new XElement(Metadata + "name", type.Key))),
             new XElement(Metadata + "version", version));
-        var started = await SalesforceSoap.CallAsync(httpClient, tokens, UserContext, path, Metadata,
+        var started = await SalesforceSoap.CallAsync(_httpClient, tokens, UserContext, path, Metadata,
             new XElement(Metadata + "retrieve", new XElement(Metadata + "retrieveRequest",
                 new XElement(Metadata + "apiVersion", version),
                 new XElement(Metadata + "singlePackage", "true"),
@@ -101,7 +101,7 @@ public sealed partial class SalesforceToolingClient
                 XElement? status = null;
                 try
                 {
-                    status = (await SalesforceSoap.CallAsync(httpClient, tokens, UserContext, path, Metadata,
+                    status = (await SalesforceSoap.CallAsync(_httpClient, tokens, UserContext, path, Metadata,
                             new XElement(Metadata + "checkRetrieveStatus", new XElement(Metadata + "asyncProcessId", id), new XElement(Metadata + "includeZip", "true")),
                             cancellationToken, namespaces: [new XAttribute(XNamespace.Xmlns + "met", Metadata.NamespaceName)]).ConfigureAwait(false))
                         .Element(Metadata + "result") ?? throw new InvalidOperationException($"Salesforce returned no status for retrieve {id}.");
@@ -192,7 +192,7 @@ public sealed partial class SalesforceToolingClient
     private string? VersionFromBaseAddress()
     {
         // .../services/data/v67.0/
-        var segment = httpClient.BaseAddress?.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+        var segment = _httpClient.BaseAddress?.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
         return segment is { Length: > 1 } && segment[0] == 'v' && decimal.TryParse(segment[1..], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out _)
             ? segment[1..]
             : null;

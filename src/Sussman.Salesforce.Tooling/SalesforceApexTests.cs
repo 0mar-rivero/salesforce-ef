@@ -25,14 +25,26 @@ public enum SalesforceTestOutcome
 }
 
 /// <summary>An Apex test method's result.</summary>
-/// <param name="ClassName">The test class.</param>
-/// <param name="MethodName">The test method.</param>
-/// <param name="Outcome">Pass, Fail, CompileFail or Skip.</param>
-/// <param name="Message">Why it failed (e.g. the assertion's message).</param>
-/// <param name="StackTrace">Where it failed.</param>
-/// <param name="RunTime">How long it ran.</param>
-public sealed record SalesforceTestResult(
-    string ClassName, string MethodName, SalesforceTestOutcome Outcome, string? Message, string? StackTrace, TimeSpan RunTime);
+public sealed record SalesforceTestResult
+{
+    /// <summary>The test class.</summary>
+    public required string ClassName { get; init; }
+
+    /// <summary>The test method.</summary>
+    public required string MethodName { get; init; }
+
+    /// <summary>Pass, Fail, CompileFail or Skip.</summary>
+    public SalesforceTestOutcome Outcome { get; init; }
+
+    /// <summary>Why it failed (e.g. the assertion's message).</summary>
+    public string? Message { get; init; }
+
+    /// <summary>Where it failed.</summary>
+    public string? StackTrace { get; init; }
+
+    /// <summary>How long it ran.</summary>
+    public TimeSpan RunTime { get; init; }
+}
 
 /// <summary>The lines of an Apex class or trigger the run's tests covered.</summary>
 public sealed record SalesforceCodeCoverage(string Name, int LinesCovered, int LinesUncovered)
@@ -50,7 +62,7 @@ public sealed record SalesforceTestRunResult(
     string JobId, IReadOnlyList<SalesforceTestResult> Results, IReadOnlyList<SalesforceCodeCoverage> Coverage, IReadOnlyList<string> Errors)
 {
     /// <summary>Whether tests ran, and every one passed (or was skipped), with no class that couldn't run.</summary>
-    public bool Succeeded => Results.Count > 0 && Errors.Count == 0 && Results.All(r => r.Outcome is SalesforceTestOutcome.Pass or SalesforceTestOutcome.Skip);
+    public bool IsSuccess => Results.Count > 0 && Errors.Count == 0 && Results.All(r => r.Outcome is SalesforceTestOutcome.Pass or SalesforceTestOutcome.Skip);
 
     /// <summary>The tests that failed or didn't compile.</summary>
     public IReadOnlyList<SalesforceTestResult> Failures => Results.Where(r => r.Outcome is SalesforceTestOutcome.Fail or SalesforceTestOutcome.CompileFail).ToList();
@@ -62,9 +74,9 @@ public static class SalesforceApexTestExtensions
     /// <summary>
     /// Runs the test methods of <paramref name="testClasses"/> and waits for them: each method's outcome (with the failure's
     /// message and stack trace), and the code coverage they reached, e.g.
-    /// <c>var run = await tooling.RunTestsAsync(["OrderServiceTest"]); Assert.True(run.Succeeded, ...)</c>.
+    /// <c>var run = await tooling.RunTestsAsync(["OrderServiceTest"]); Assert.True(run.IsSuccess, ...)</c>.
     /// </summary>
-    /// <remarks>Failing tests don't throw: check <see cref="SalesforceTestRunResult.Succeeded"/>. A run past the timeout throws a <see cref="TimeoutException"/>.</remarks>
+    /// <remarks>Failing tests don't throw: check <see cref="SalesforceTestRunResult.IsSuccess"/>. A run past the timeout throws a <see cref="TimeoutException"/>.</remarks>
     public static Task<SalesforceTestRunResult> RunTestsAsync(
         this ISalesforceToolingClient tooling, IReadOnlyList<string> testClasses, SalesforceTestRunOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -140,13 +152,15 @@ public static class SalesforceApexTestExtensions
         var rows = await tooling.QueryAsync(
             $"SELECT ApexClassId, ApexClass.Name, MethodName, Outcome, Message, StackTrace, RunTime FROM ApexTestResult WHERE AsyncApexJobId = '{jobId}' ORDER BY ApexClass.Name, MethodName",
             cancellationToken).ConfigureAwait(false);
-        var results = rows.Select(r => new SalesforceTestResult(
-                r.TryGetProperty("ApexClass", out var apexClass) && apexClass.ValueKind == JsonValueKind.Object ? Text(apexClass, "Name") ?? "" : "",
-                Text(r, "MethodName") ?? "",
-                Outcome(Text(r, "Outcome")),
-                Text(r, "Message"),
-                Text(r, "StackTrace"),
-                TimeSpan.FromMilliseconds(r.TryGetProperty("RunTime", out var runTime) && runTime.ValueKind == JsonValueKind.Number ? runTime.GetDouble() : 0)))
+        var results = rows.Select(r => new SalesforceTestResult
+        {
+            ClassName = r.TryGetProperty("ApexClass", out var apexClass) && apexClass.ValueKind == JsonValueKind.Object ? Text(apexClass, "Name") ?? "" : "",
+            MethodName = Text(r, "MethodName") ?? "",
+            Outcome = Outcome(Text(r, "Outcome")),
+            Message = Text(r, "Message"),
+            StackTrace = Text(r, "StackTrace"),
+            RunTime = TimeSpan.FromMilliseconds(r.TryGetProperty("RunTime", out var runTime) && runTime.ValueKind == JsonValueKind.Number ? runTime.GetDouble() : 0)
+        })
             .ToList();
 
         var coverage = options.IncludeCoverage

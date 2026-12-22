@@ -6,6 +6,7 @@ using Sussman.Salesforce.Configuration;
 namespace Sussman.Salesforce.Authentication;
 
 /// <summary>Access tokens for calls to Salesforce, for API clients that don't go through the HTTP pipeline (e.g. gRPC).</summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceTokenProvider
 {
     /// <summary>
@@ -19,7 +20,7 @@ public interface ISalesforceTokenProvider
 /// Gets tokens through the configured flow (or the user's own), cached per user in this process's memory. Used by the HTTP
 /// pipeline and by the clients of other transports.
 /// </summary>
-public sealed class SalesforceTokenProvider(IOptions<SalesforceConfig> options, IServiceProvider serviceProvider, HybridCache cache)
+internal sealed class SalesforceTokenProvider(IOptions<SalesforceConfig> options, IServiceProvider serviceProvider, HybridCache cache)
     : ISalesforceTokenProvider
 {
     // Salesforce sessions typically last at least an hour; refresh a little earlier. A 401 also forces a refresh.

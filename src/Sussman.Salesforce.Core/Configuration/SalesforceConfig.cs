@@ -1,16 +1,28 @@
-﻿namespace Sussman.Salesforce.Configuration;
+﻿using System.Text;
 
-public record SalesforceConfig
+namespace Sussman.Salesforce.Configuration;
+
+/// <summary>
+/// A Salesforce connection: the org, how to sign in, and the settings of its requests. Its <c>ToString()</c> doesn't show
+/// secrets.
+/// </summary>
+public sealed record SalesforceConfig
 {
-    public required string DomainUrl { get; set; }
+    /// <summary>The org's My Domain URL, e.g. <c>https://acme.my.salesforce.com</c>. Required.</summary>
+    public string DomainUrl { get; set; } = "";
+
+    /// <summary>The version of the Salesforce APIs to call.</summary>
     public string ApiVersion { get; set; } = "67.0";
-    public required SalesforceAuthenticationConfig? Authentication { get; set; }
+
+    /// <summary>How to sign in; null to use a registered <c>ISalesforceAuthenticator</c>.</summary>
+    public SalesforceAuthenticationConfig? Authentication { get; set; }
+
     public SalesforceResilienceConfig Resilience { get; set; } = new();
     public SalesforceTelemetryConfig Telemetry { get; set; } = new();
 }
 
 /// <summary>Tracing settings (see <c>SalesforceTelemetry</c>).</summary>
-public record SalesforceTelemetryConfig
+public sealed record SalesforceTelemetryConfig
 {
     /// <summary>
     /// Records the SOQL or SOSL text of queries in traces (<c>db.query.text</c>). Off by default: the text holds the
@@ -19,36 +31,48 @@ public record SalesforceTelemetryConfig
     public bool RecordQueryText { get; set; }
 }
 
-public record SalesforceAuthenticationConfig
+/// <summary>
+/// How to sign in to Salesforce. Its <c>ToString()</c> shows whether <see cref="ClientSecret"/> and <see cref="PrivateKey"/>
+/// are set (<c>***</c>), not their values.
+/// </summary>
+public sealed record SalesforceAuthenticationConfig
 {
-    public AuthenticationFlowType Flow { get; set; }
+    public SalesforceAuthenticationFlow Flow { get; set; }
 
     /// <summary>Consumer key of the connected app. Required by every flow.</summary>
     public string? ClientId { get; set; }
 
-    /// <summary>Consumer secret. Required by <see cref="AuthenticationFlowType.ClientCredentials"/>.</summary>
+    /// <summary>Consumer secret. Required by <see cref="SalesforceAuthenticationFlow.ClientCredentials"/>.</summary>
     public string? ClientSecret { get; set; }
 
-    /// <summary>Username to act as. Required by <see cref="AuthenticationFlowType.JwtBearer"/>.</summary>
+    /// <summary>Username to act as. Required by <see cref="SalesforceAuthenticationFlow.JwtBearer"/>.</summary>
     public string? Username { get; set; }
 
     /// <summary>
     /// PEM-encoded RSA private key matching the certificate uploaded to the connected app
-    /// (<see cref="AuthenticationFlowType.JwtBearer"/>). Set this or <see cref="PrivateKeyFile"/>.
+    /// (<see cref="SalesforceAuthenticationFlow.JwtBearer"/>). Set this or <see cref="PrivateKeyFile"/>.
     /// </summary>
     public string? PrivateKey { get; set; }
 
-    /// <summary>Path to a PEM file with the private key (<see cref="AuthenticationFlowType.JwtBearer"/>).</summary>
+    /// <summary>Path to a PEM file with the private key (<see cref="SalesforceAuthenticationFlow.JwtBearer"/>).</summary>
     public string? PrivateKeyFile { get; set; }
 
     /// <summary>
-    /// JWT audience (<see cref="AuthenticationFlowType.JwtBearer"/>). Defaults to <c>https://test.salesforce.com</c>
+    /// JWT audience (<see cref="SalesforceAuthenticationFlow.JwtBearer"/>). Defaults to <c>https://test.salesforce.com</c>
     /// when <see cref="SalesforceConfig.DomainUrl"/> is a sandbox, and <c>https://login.salesforce.com</c> otherwise.
     /// </summary>
     public string? Audience { get; set; }
+
+    // The generated one would write the secrets to any log the configuration is printed in. Add new properties here.
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append($"Flow = {Flow}, ClientId = {ClientId}, ClientSecret = {SalesforceSecret.Redact(ClientSecret)}, Username = {Username}, ");
+        builder.Append($"PrivateKey = {SalesforceSecret.Redact(PrivateKey)}, PrivateKeyFile = {PrivateKeyFile}, Audience = {Audience}");
+        return true;
+    }
 }
 
-public enum AuthenticationFlowType
+public enum SalesforceAuthenticationFlow
 {
     /// <summary>OAuth 2.0 client credentials flow: consumer key and secret, running as the app's "Run As" user.</summary>
     ClientCredentials,
@@ -62,7 +86,7 @@ public enum AuthenticationFlowType
 /// creates, updates, deletes and composite saves are never sent twice. A Composite request of several queries has the
 /// timeouts of that many requests.
 /// </summary>
-public record SalesforceResilienceConfig
+public sealed record SalesforceResilienceConfig
 {
     /// <summary>Retries for transient failures (5xx, 408, 429, network errors). 0 disables retries.</summary>
     public int MaxRetryAttempts { get; set; } = 3;

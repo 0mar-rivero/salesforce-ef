@@ -1,16 +1,9 @@
-using Avro;
-using Eventbus.V1;
-using Google.Protobuf;
-using Grpc.Core;
-using Grpc.Net.Client;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Sussman.Salesforce.Authentication;
 using Sussman.Salesforce.Configuration;
 using Sussman.Salesforce.PubSub;
-using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 using Sussman.Salesforce;
 
 namespace Microsoft.Extensions.DependencyInjection;
@@ -29,7 +22,12 @@ public static class SalesforcePubSubBuilderExtensions
         }
 
         builder.Services.TryAddSingleton<SalesforcePubSubChannel>();
-        builder.Services.TryAddScoped<ISalesforcePubSubClient>(sp => ActivatorUtilities.CreateInstance<SalesforcePubSubClient>(sp));
+        builder.Services.TryAddScoped<ISalesforcePubSubClient>(sp => new SalesforcePubSubClient(
+            sp.GetRequiredService<SalesforcePubSubChannel>(),
+            sp.GetRequiredService<ISalesforceTokenProvider>(),
+            sp.GetRequiredService<IOptions<SalesforceConfig>>(),
+            sp.GetRequiredService<IOptions<SalesforcePubSubOptions>>(),
+            sp.GetService<ISalesforceUserContext>()));
         builder.Expose<ISalesforcePubSubClient>();
         return builder;
     }

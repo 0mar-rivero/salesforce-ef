@@ -100,6 +100,11 @@ public class ToolingTests
         Assert.False(result.Compiled);
         Assert.Equal("Illegal assignment from String to Integer", result.CompileProblem);
         Assert.Equal("/services/data/v67.0/tooling/executeAnonymous/?anonymousBody=Integer%20i%20%3D%20%27x%27%3B", _requests.Single().Url);
+        Assert.Equal((1, 13), (result.Line, result.Column));
+
+        // What the JSON leaves out keeps its default.
+        _respond = _ => Json("""{"compiled":true,"success":true}""");
+        Assert.Equal(new SalesforceAnonymousApexResult { Compiled = true, IsSuccess = true, Line = -1, Column = -1 }, await CreateClient().ExecuteAnonymousAsync("Integer i = 1;"));
     }
 
     [Fact]
@@ -192,7 +197,7 @@ public class ToolingTests
     {
         var tokens = Substitute.For<Sussman.Salesforce.Authentication.ISalesforceTokenProvider>();
         tokens.GetTokenAsync(default, default, default).ReturnsForAnyArgs(
-            new Sussman.Salesforce.Authentication.SalesforceToken("t", Id: "https://login.salesforce.com/id/00DORG0000000001/005USER000000001"));
+            new Sussman.Salesforce.Authentication.SalesforceToken { AccessToken = "t", Id = "https://login.salesforce.com/id/00DORG0000000001/005USER000000001" });
         var tooling = new SalesforceToolingClient(new HttpClient(new StubHandler(_ => throw new InvalidOperationException("no request expected")))
             { BaseAddress = new Uri(BaseAddress) }) { Tokens = tokens };
 
@@ -253,7 +258,7 @@ public class ToolingTests
         }, new SalesforceDeployOptions { PollInterval = TimeSpan.FromMilliseconds(1), CheckOnly = true });
         multipart = _requests[0].Body;
 
-        Assert.False(result.Success);
+        Assert.False(result.IsSuccess);
         Assert.Equal(("CustomObject", "Order_Shipped__e", "Invalid eventType"), (result.Failures.Single().ComponentType, result.Failures.Single().FullName, result.Failures.Single().Problem));
         Assert.Equal("/services/data/v67.0/metadata/deployRequest", _requests[0].Url);
         Assert.Contains("\"checkOnly\":true", multipart);
@@ -292,6 +297,7 @@ public class ToolingTests
         Assert.Contains("0Af3", exception.Message);
     }
 
+#pragma warning disable SFEXP001 // Managed subscriptions are experimental.
     [Fact]
     public async Task Managed_event_subscriptions_are_found_and_created()
     {
@@ -305,6 +311,7 @@ public class ToolingTests
         Assert.Equal("/services/data/v67.0/tooling/sobjects/ManagedEventSubscription/", _requests[1].Url);
         Assert.Equal("""{"FullName":"Order_Sync","Metadata":{"label":"Order Sync","topicName":"/event/Order_Shipped__e","defaultReplay":"EARLIEST","errorRecoveryReplay":"EARLIEST","state":"RUN"}}""", _requests[1].Body);
     }
+#pragma warning restore SFEXP001
 
     [Fact]
     public async Task Data_requests_stay_under_the_data_API()

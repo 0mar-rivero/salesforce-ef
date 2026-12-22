@@ -33,7 +33,7 @@ internal sealed partial class InMemorySalesforceClient
         }
     }
 
-    public Task<IReadOnlyList<SalesforceUndeleteResult>> UndeleteAsync(IReadOnlyList<string> ids, bool allOrNone = false, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SalesforceUndeleteResult>> UndeleteAsync(IReadOnlyList<string> ids, bool allOrNone = true, CancellationToken cancellationToken = default)
     {
         SalesforceSoapInputs.CheckIds(ids, SalesforceSoapClient.MaxRecords);
         lock (Org.Lock)
@@ -141,7 +141,15 @@ internal sealed partial class InMemorySalesforceClient
                 ("IsConverted", true), ("Status", request.ConvertedStatus ?? "Closed - Converted"),
                 ("ConvertedAccountId", accountId), ("ConvertedContactId", contactId), ("ConvertedOpportunityId", opportunityId),
                 ("ConvertedDate", DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))), null);
-            return new SalesforceLeadConvertResult(lead.Id, true, accountId, contactId, opportunityId, []);
+            return new SalesforceLeadConvertResult
+            {
+                LeadId = lead.Id,
+                IsSuccess = true,
+                AccountId = accountId,
+                ContactId = contactId,
+                OpportunityId = opportunityId,
+                Errors = []
+            };
         }
         catch (InMemorySaveException e)
         {
@@ -151,7 +159,7 @@ internal sealed partial class InMemorySalesforceClient
         }
 
         SalesforceLeadConvertResult Failure(string code, string message)
-            => new(request.LeadId, false, null, null, null, [new SalesforceError(code, message)]);
+            => new() { LeadId = request.LeadId, IsSuccess = false, Errors = [new SalesforceError(code, message)] };
     }
 
     private SalesforceMergeResult Merge(SalesforceMerge request)

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore;
@@ -35,6 +36,7 @@ public static class SalesforcePlatformEventExtensions
     /// developer name or Id): Salesforce stores how far it got, so a restarted app resumes there, without storing replay
     /// ids. An event counts as processed once the next batch is asked for (at-least-once delivery).
     /// </summary>
+    [Experimental("SFEXP001", UrlFormat = "https://github.com/0mar-rivero/salesforce-ef/blob/master/docs/experimental.md#{0}")]
     public static IAsyncEnumerable<SalesforceEventMessage<TEntity>> SubscribeManagedAsync<TEntity>(
         this DbSet<TEntity> set,
         string subscription,

@@ -8,6 +8,7 @@ namespace Sussman.Salesforce.Rest;
 /// instead of blocking on asynchronous I/O. Optional: for a client that doesn't implement it, synchronous calls run the
 /// asynchronous ones on the thread pool.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceSyncClient
 {
     /// <summary>

@@ -38,21 +38,21 @@ public sealed record SalesforceBulkOptions
     /// How many result pages of a query job are downloaded at once (see
     /// <see cref="SalesforceBulkQueryOptions.MaxParallelDownloads"/>); 1 reads them one after another.
     /// </summary>
-    public int QueryParallelDownloads
+    public int MaxParallelDownloads
     {
-        get => _queryParallelDownloads;
+        get => _maxParallelDownloads;
         init
         {
-            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(QueryParallelDownloads));
-            _queryParallelDownloads = value;
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(MaxParallelDownloads));
+            _maxParallelDownloads = value;
         }
     }
 
-    private readonly int _queryParallelDownloads = 1;
+    private readonly int _maxParallelDownloads = 1;
 }
 
 /// <summary>How bulk jobs write values in their CSV (and how results echo them).</summary>
-public static class SalesforceBulkFormat
+internal static class SalesforceBulkFormat
 {
     /// <summary>A value as written in a bulk job's CSV, unquoted: null is empty, dates and times in Salesforce's formats.</summary>
     public static string Format(object? value)
@@ -110,7 +110,17 @@ public sealed record SalesforceBulkQueryOptions
     /// (<c>resultPages</c>, API 58.0 and later; their size is Salesforce's, not <see cref="PageSize"/>) are downloaded up
     /// to this many at a time while records are read, still in order; at most this many pages are held in memory.
     /// </summary>
-    public int MaxParallelDownloads { get; init; } = 1;
+    public int MaxParallelDownloads
+    {
+        get => _maxParallelDownloads;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(MaxParallelDownloads));
+            _maxParallelDownloads = value;
+        }
+    }
+
+    private readonly int _maxParallelDownloads = 1;
 
     /// <summary>The first wait between checks of the job's state (it doubles, up to ten times this).</summary>
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
@@ -124,6 +134,7 @@ public sealed record SalesforceBulkQueryOptions
 /// call per 200 records, and reads millions of records with query jobs. Ingest jobs aren't atomic: each record succeeds
 /// or fails on its own.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceBulkClient
 {
     /// <summary>
@@ -153,7 +164,7 @@ public interface ISalesforceBulkClient
 /// <see cref="ISalesforceBulkClient"/> over the Bulk API 2.0 REST resources (<c>jobs/ingest</c>). Register it with
 /// <c>services.AddSalesforce().AddBulkClient()</c>.
 /// </summary>
-public partial class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
+public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBulkClient
 {
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
     public ISalesforceUserContext? UserContext { get; init; }
@@ -313,7 +324,6 @@ public partial class SalesforceBulkClient(HttpClient httpClient) : ISalesforceBu
         ArgumentException.ThrowIfNullOrWhiteSpace(soql);
         options ??= new SalesforceBulkQueryOptions();
         ArgumentOutOfRangeException.ThrowIfLessThan(options.PageSize, 1, nameof(options));
-        ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxParallelDownloads, 1, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.PollInterval, TimeSpan.Zero, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero, nameof(options));
 

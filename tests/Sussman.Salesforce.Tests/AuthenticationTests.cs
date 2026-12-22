@@ -86,7 +86,7 @@ public class AuthenticationTests
                 c.DomainUrl = "https://login.salesforce.com";
                 c.Authentication = new SalesforceAuthenticationConfig
                 {
-                    Flow = AuthenticationFlowType.JwtBearer,
+                    Flow = SalesforceAuthenticationFlow.JwtBearer,
                     ClientId = "consumer-key",
                     Username = "integration@acme.com",
                     PrivateKey = PrivateKeyPem
@@ -139,7 +139,7 @@ public class AuthenticationTests
                 c.DomainUrl = "https://login.salesforce.com";
                 c.Authentication = new SalesforceAuthenticationConfig
                 {
-                    Flow = AuthenticationFlowType.JwtBearer, ClientId = "consumer-key", Username = "integration@acme.com", PrivateKey = PrivateKeyPem
+                    Flow = SalesforceAuthenticationFlow.JwtBearer, ClientId = "consumer-key", Username = "integration@acme.com", PrivateKey = PrivateKeyPem
                 };
                 c.Resilience.RetryDelay = TimeSpan.FromMilliseconds(1);
             }).Services
@@ -189,7 +189,7 @@ public class AuthenticationTests
             {
                 c.DomainUrl = "http://not-https.example.com";
                 c.ApiVersion = "v67";
-                c.Authentication = new SalesforceAuthenticationConfig { Flow = AuthenticationFlowType.JwtBearer };
+                c.Authentication = new SalesforceAuthenticationConfig { Flow = SalesforceAuthenticationFlow.JwtBearer };
             }).Services
             .BuildServiceProvider();
 
@@ -254,6 +254,25 @@ public class AuthenticationTests
         Assert.DoesNotContain(distributedCache.Reads, key => key.Contains("SalesforceToken"));
         // The token is still cached in memory: one token request for two queries.
         Assert.Equal(1, handler.Requests.Count(r => r.RequestUri!.AbsolutePath == "/services/oauth2/token"));
+    }
+
+    [Fact]
+    public async Task A_token_response_without_a_token_says_so()
+    {
+        await using var services = new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://example.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" };
+            }).Services
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new StubHandler(
+                _ => Task.FromResult(Json(HttpStatusCode.OK, """{"token_type":"Bearer"}""")))))
+            .BuildServiceProvider();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => services.GetRequiredService<ISalesforceClient>().ExecuteSoqlAsync("SELECT Id FROM Account"));
+
+        Assert.Contains("without an access token", exception.Message);
     }
 
     private sealed class RecordingDistributedCache : IDistributedCache

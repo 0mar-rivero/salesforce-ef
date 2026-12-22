@@ -38,7 +38,7 @@ public class LiveChildCountTests(ITestOutputHelper output)
                     .ToList();
                 foreach (var chunk in records.Chunk(200))
                 {
-                    Assert.All(await client.CreateRecordsAsync(chunk), r => Assert.True(r.Success, string.Join("; ", r.Errors)));
+                    Assert.All(await client.CreateRecordsAsync(chunk), r => Assert.True(r.IsSuccess, string.Join("; ", r.Errors)));
                 }
             }
 

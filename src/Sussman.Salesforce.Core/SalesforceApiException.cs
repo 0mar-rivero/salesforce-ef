@@ -7,7 +7,7 @@ namespace Sussman.Salesforce;
 /// <summary>
 /// A single error entry returned by the Salesforce REST API.
 /// </summary>
-public record SalesforceError(
+public sealed record SalesforceError(
     [property: JsonPropertyName("errorCode")] string? ErrorCode,
     [property: JsonPropertyName("message")] string? Message,
     [property: JsonPropertyName("fields")] IReadOnlyList<string>? Fields = null);

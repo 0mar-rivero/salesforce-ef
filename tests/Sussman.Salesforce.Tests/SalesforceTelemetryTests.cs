@@ -52,6 +52,11 @@ public class SalesforceTelemetryTests
     }
 
     [Fact]
+    public void The_source_and_meter_are_named_after_the_library()
+        // Constants are compiled into apps, and dashboards filter by them.
+        => Assert.Equal(("Sussman.Salesforce", "Sussman.Salesforce"), (SalesforceTelemetry.ActivitySourceName, SalesforceTelemetry.MeterName));
+
+    [Fact]
     public async Task Calls_are_traced_by_operation_and_object_without_the_query_text()
     {
         const string host = "trace.my.salesforce.com";

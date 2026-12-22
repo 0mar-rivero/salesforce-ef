@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Avro;
 using Eventbus.V1;
@@ -17,6 +18,7 @@ namespace Sussman.Salesforce.PubSub;
 /// The Salesforce Pub/Sub API (gRPC): subscribe to Change Data Capture events (<c>/data/AccountChangeEvent</c>,
 /// <c>/data/ChangeEvents</c>) and Platform Events (<c>/event/Order_Shipped__e</c>), and publish Platform Events.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforcePubSubClient
 {
     /// <summary>
@@ -35,6 +37,7 @@ public interface ISalesforcePubSubClient
     /// subscription has one subscriber at a time: while another is active (or one that just stopped hasn't expired), the
     /// connection is retried with backoff, up to <see cref="SalesforceManagedSubscribeOptions.MaxReconnectAttempts"/>.
     /// </summary>
+    [Experimental(SalesforceExperimental.ManagedSubscriptions, UrlFormat = SalesforceExperimental.UrlFormat)]
     IAsyncEnumerable<SalesforceEvent> SubscribeManagedAsync(
         string subscription, SalesforceManagedSubscribeOptions? options = null, CancellationToken cancellationToken = default);
 
@@ -50,7 +53,7 @@ public interface ISalesforcePubSubClient
 }
 
 /// <summary>The gRPC channel to the Pub/Sub API, shared by the clients (registered as a singleton).</summary>
-public sealed class SalesforcePubSubChannel(IOptions<SalesforcePubSubOptions> options) : IDisposable
+internal sealed class SalesforcePubSubChannel(IOptions<SalesforcePubSubOptions> options) : IDisposable
 {
     private readonly Lazy<GrpcChannel> _channel = new(() => GrpcChannel.ForAddress(options.Value.Endpoint, new GrpcChannelOptions
     {
@@ -69,18 +72,36 @@ public sealed class SalesforcePubSubChannel(IOptions<SalesforcePubSubOptions> op
     }
 }
 
-/// <summary><see cref="ISalesforcePubSubClient"/> over the gRPC API, authenticated like the other Salesforce clients.</summary>
-public sealed class SalesforcePubSubClient(
-    SalesforcePubSubChannel channel,
-    ISalesforceTokenProvider tokens,
-    IOptions<SalesforceConfig> config,
-    IOptions<SalesforcePubSubOptions> options,
-    ISalesforceUserContext? userContext = null) : ISalesforcePubSubClient
+/// <summary>
+/// <see cref="ISalesforcePubSubClient"/> over the gRPC API, authenticated like the other Salesforce clients. Register it with
+/// <c>services.AddSalesforce().AddPubSubClient()</c>.
+/// </summary>
+public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
 {
+    private readonly SalesforcePubSubChannel _channel;
+    private readonly ISalesforceTokenProvider _tokens;
+    private readonly IOptions<SalesforceConfig> _config;
+    private readonly IOptions<SalesforcePubSubOptions> _options;
+    private readonly ISalesforceUserContext? _userContext;
+
+    internal SalesforcePubSubClient(
+        SalesforcePubSubChannel channel,
+        ISalesforceTokenProvider tokens,
+        IOptions<SalesforceConfig> config,
+        IOptions<SalesforcePubSubOptions> options,
+        ISalesforceUserContext? userContext = null)
+    {
+        _channel = channel;
+        _tokens = tokens;
+        _config = config;
+        _options = options;
+        _userContext = userContext;
+    }
+
     // Schemas are immutable per id: shared by every client of the process.
     private static readonly ConcurrentDictionary<string, RecordSchema> Schemas = new();
 
-    private Eventbus.V1.PubSub.PubSubClient Grpc => GrpcClient ?? new(channel.Channel);
+    private Eventbus.V1.PubSub.PubSubClient Grpc => GrpcClient ?? new(_channel.Channel);
 
     /// <summary>For tests: the gRPC client to use instead of one over the channel.</summary>
     internal Eventbus.V1.PubSub.PubSubClient? GrpcClient { get; init; }
@@ -104,6 +125,7 @@ public sealed class SalesforcePubSubClient(
             cancellationToken);
     }
 
+    [Experimental(SalesforceExperimental.ManagedSubscriptions, UrlFormat = SalesforceExperimental.UrlFormat)]
     public IAsyncEnumerable<SalesforceEvent> SubscribeManagedAsync(
         string subscription, SalesforceManagedSubscribeOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -218,6 +240,7 @@ public sealed class SalesforcePubSubClient(
         }
     }
 
+    [Experimental(SalesforceExperimental.ManagedSubscriptions, UrlFormat = SalesforceExperimental.UrlFormat)]
     private async Task<IEventStream> ManagedSubscribeOnceAsync(
         string subscription, SalesforceManagedSubscribeOptions options, bool refreshToken, CancellationToken cancellationToken)
     {
@@ -487,7 +510,7 @@ public sealed class SalesforcePubSubClient(
         var topic = await Grpc.GetTopicAsync(new TopicRequest { TopicName = topicName }, headers, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         var schema = await SchemaAsync(topic.SchemaId, headers, cancellationToken).ConfigureAwait(false);
-        var userId = UserId(await tokens.GetTokenAsync(userContext, cancellationToken: cancellationToken).ConfigureAwait(false));
+        var userId = UserId(await _tokens.GetTokenAsync(_userContext, cancellationToken: cancellationToken).ConfigureAwait(false));
 
         var request = new PublishRequest { TopicName = topicName };
         foreach (var fields in events)
@@ -536,9 +559,14 @@ public sealed class SalesforcePubSubClient(
         var producer = consumed.Event;
         var schema = await SchemaAsync(producer.SchemaId, headers, cancellationToken).ConfigureAwait(false);
         var fields = SalesforceAvro.Decode(schema, producer.Payload.ToByteArray());
-        return new SalesforceEvent(
-            topicName, producer.Id, consumed.ReplayId.ToBase64(), producer.SchemaId, fields, ChangeEventHeader(schema, fields))
+        return new SalesforceEvent
         {
+            Topic = topicName,
+            EventId = producer.Id,
+            ReplayId = consumed.ReplayId.ToBase64(),
+            SchemaId = producer.SchemaId,
+            Fields = fields,
+            ChangeEventHeader = ChangeEventHeader(schema, fields),
             EventName = schema.Name
         };
     }
@@ -552,18 +580,20 @@ public sealed class SalesforcePubSubClient(
 
         static IReadOnlyList<string> Strings(object? value) => value is IEnumerable<object?> list ? list.OfType<string>().ToList() : [];
 
-        return new SalesforceChangeEventHeader(
-            header.GetValueOrDefault("entityName") as string ?? "",
-            header.GetValueOrDefault("changeType") as string ?? "",
-            Strings(header.GetValueOrDefault("recordIds")),
-            SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("changedFields")),
-            SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("nulledFields")),
-            SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("diffFields")),
-            header.GetValueOrDefault("commitTimestamp") is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : default,
-            header.GetValueOrDefault("commitUser") as string,
-            header.GetValueOrDefault("transactionKey") as string,
-            header.GetValueOrDefault("sequenceNumber") is int sequence ? sequence : 0,
-            header.GetValueOrDefault("changeOrigin") as string);
+        return new SalesforceChangeEventHeader
+        {
+            EntityName = header.GetValueOrDefault("entityName") as string ?? "",
+            ChangeType = header.GetValueOrDefault("changeType") as string ?? "",
+            RecordIds = Strings(header.GetValueOrDefault("recordIds")),
+            ChangedFields = SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("changedFields")),
+            NulledFields = SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("nulledFields")),
+            DiffFields = SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("diffFields")),
+            CommitTimestamp = header.GetValueOrDefault("commitTimestamp") is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : default,
+            CommitUser = header.GetValueOrDefault("commitUser") as string,
+            TransactionKey = header.GetValueOrDefault("transactionKey") as string,
+            SequenceNumber = header.GetValueOrDefault("sequenceNumber") is int sequence ? sequence : 0,
+            ChangeOrigin = header.GetValueOrDefault("changeOrigin") as string
+        };
     }
 
     private async Task<RecordSchema> SchemaAsync(string schemaId, Metadata headers, CancellationToken cancellationToken)
@@ -581,14 +611,14 @@ public sealed class SalesforcePubSubClient(
     /// <summary>The call metadata: the access token, the instance and the org (tenant).</summary>
     private async Task<Metadata> HeadersAsync(bool refresh, CancellationToken cancellationToken)
     {
-        var token = await tokens.GetTokenAsync(userContext, refresh, cancellationToken).ConfigureAwait(false);
-        var tenantId = options.Value.TenantId ?? OrgId(token)
+        var token = await _tokens.GetTokenAsync(_userContext, refresh, cancellationToken).ConfigureAwait(false);
+        var tenantId = _options.Value.TenantId ?? OrgId(token)
                        ?? throw new InvalidOperationException(
                            "The Pub/Sub API needs the org Id, which this access token doesn't carry: set SalesforcePubSubOptions.TenantId.");
         return new Metadata
         {
             { "accesstoken", token.AccessToken },
-            { "instanceurl", token.InstanceUrl ?? config.Value.DomainUrl },
+            { "instanceurl", token.InstanceUrl ?? _config.Value.DomainUrl },
             { "tenantid", tenantId }
         };
     }

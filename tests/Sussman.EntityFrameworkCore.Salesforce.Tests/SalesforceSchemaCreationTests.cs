@@ -173,6 +173,10 @@ public class SalesforceSchemaCreationTests
         public List<string> Grants { get; } = [];
         public HashSet<string> ExistingObjects { get; } = new(StringComparer.OrdinalIgnoreCase) { "Account" };
 
+        public Task<SalesforceRetrieveResult> RetrieveMetadataAsync(
+            IReadOnlyList<SalesforceMetadataComponent> components, SalesforceRetrieveOptions? options = null, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
         public Task<JsonElement?> SendDataAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
         {
             string json;
@@ -233,8 +237,8 @@ public class SalesforceSchemaCreationTests
 
             static JsonElement Element(string json) => JsonDocument.Parse(json).RootElement.Clone();
         }
-        public Task<string> CreateAsync(string type, object record, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task UpdateAsync(string type, string id, object fields, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<string> CreateAsync(string type, IReadOnlyDictionary<string, object?> record, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateAsync(string type, string id, IReadOnlyDictionary<string, object?> fields, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DeleteAsync(string type, string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<SalesforceAnonymousApexResult> ExecuteAnonymousAsync(string apex, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }

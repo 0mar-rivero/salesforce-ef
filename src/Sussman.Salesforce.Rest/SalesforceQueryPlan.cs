@@ -29,15 +29,29 @@ public sealed record SalesforceQueryExplanation(
 }
 
 /// <summary>One way to run a query, as Salesforce explains it.</summary>
-public sealed record SalesforceQueryPlan(
-    [property: JsonPropertyName("leadingOperationType")] string LeadingOperationType,
-    [property: JsonPropertyName("relativeCost")] double RelativeCost,
-    [property: JsonPropertyName("cardinality")] long Cardinality,
-    [property: JsonPropertyName("sobjectCardinality")] long ObjectCardinality,
-    [property: JsonPropertyName("sobjectType")] string? ObjectName,
-    [property: JsonPropertyName("fields")] IReadOnlyList<string>? Fields,
-    [property: JsonPropertyName("notes")] IReadOnlyList<SalesforceQueryPlanNote>? Notes)
+public sealed record SalesforceQueryPlan
 {
+    [JsonPropertyName("leadingOperationType")]
+    public required string LeadingOperationType { get; init; }
+
+    [JsonPropertyName("relativeCost")]
+    public double RelativeCost { get; init; }
+
+    [JsonPropertyName("cardinality")]
+    public long Cardinality { get; init; }
+
+    [JsonPropertyName("sobjectCardinality")]
+    public long ObjectCardinality { get; init; }
+
+    [JsonPropertyName("sobjectType")]
+    public string? ObjectName { get; init; }
+
+    [JsonPropertyName("fields")]
+    public IReadOnlyList<string>? Fields { get; init; }
+
+    [JsonPropertyName("notes")]
+    public IReadOnlyList<SalesforceQueryPlanNote>? Notes { get; init; }
+
     public override string ToString()
         => string.Create(CultureInfo.InvariantCulture,
             $"{LeadingOperationType}{(Fields is { Count: > 0 } ? $" ({string.Join(", ", Fields)})" : "")} on {ObjectName}: cost {RelativeCost:0.###}, "

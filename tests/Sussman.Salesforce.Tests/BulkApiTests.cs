@@ -299,7 +299,8 @@ public class BulkApiTests
         });
 
         Assert.Contains("same group of result pages twice for Bulk API query job 750Q", exception.Message);
-        Assert.Throws<ArgumentOutOfRangeException>(() => new SalesforceBulkOptions { QueryParallelDownloads = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SalesforceBulkOptions { MaxParallelDownloads = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SalesforceBulkQueryOptions { MaxParallelDownloads = 0 });
     }
 
     [Theory]

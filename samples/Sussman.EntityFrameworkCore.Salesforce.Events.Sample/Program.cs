@@ -62,6 +62,7 @@ internal sealed class AccountChangesWorker(IServiceScopeFactory scopes, SampleOp
         var context = scope.ServiceProvider.GetRequiredService<EventsContext>();
         try
         {
+#pragma warning disable SFEXP001 // Managed subscriptions, a beta feature of Salesforce: their API may change (docs/experimental.md).
             if (options.Managed && await tooling.FindManagedEventSubscriptionAsync(ManagedSubscription, stoppingToken) == null)
             {
                 // Salesforce remembers how far this subscription got: no replay ids to store.
@@ -77,6 +78,7 @@ internal sealed class AccountChangesWorker(IServiceScopeFactory scopes, SampleOp
                     await foreach (var change in options.Managed
                                        ? context.Accounts.SubscribeManagedChangesAsync(ManagedSubscription, cancellationToken: stoppingToken)
                                        : context.Accounts.SubscribeChangesAsync(cancellationToken: stoppingToken))
+#pragma warning restore SFEXP001
                     {
                         Print(change);
                     }
@@ -158,7 +160,7 @@ internal sealed class MessagesWorker(IServiceScopeFactory scopes, SampleOptions 
                 try
                 {
                     var results = await context.Messages.PublishAsync([new SampleMessage { Text = $"Hello at {DateTime.Now:T}", Count = count }], stoppingToken);
-                    Console.WriteLine(results[0].Success ? $"Published message #{count}." : $"Publishing #{count} failed: {results[0].Error}");
+                    Console.WriteLine(results[0].IsSuccess ? $"Published message #{count}." : $"Publishing #{count} failed: {results[0].Error}");
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -211,7 +213,7 @@ internal static class OrgSetup
                 </CustomObject>
                 """
         });
-        if (!deployment.Success)
+        if (!deployment.IsSuccess)
         {
             throw new InvalidOperationException("Deploying the Platform Event failed: "
                                                 + string.Join("; ", deployment.Failures.Select(f => $"{f.FullName}: {f.Problem}")));

@@ -26,15 +26,21 @@ public class SalesforceDotnetEfScaffoldingTests
 
     public SalesforceDotnetEfScaffoldingTests()
     {
-        _client.DescribeAsync("Account", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription("Account",
-        [
-            new("Id", "id", Nillable: false, Createable: false, Updateable: false),
-            new("Name", "string", Nillable: false),
-            new("BillingAddress", "address", Createable: false, Updateable: false),
-            new("BillingCity", "string", CompoundFieldName: "BillingAddress")
-        ]));
-        _client.DescribeAsync("Contact", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription("Contact",
-            [new("Id", "id", Nillable: false, Createable: false, Updateable: false)]));
+        _client.DescribeAsync("Account", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription
+        {
+            Name = "Account",
+            Fields = [
+                new() { Name = "Id", Type = "id", Nillable = false, Createable = false, Updateable = false },
+                new() { Name = "Name", Type = "string", Nillable = false },
+                new() { Name = "BillingAddress", Type = "address", Createable = false, Updateable = false },
+                new() { Name = "BillingCity", Type = "string", CompoundFieldName = "BillingAddress" }
+            ]
+        });
+        _client.DescribeAsync("Contact", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription
+        {
+            Name = "Contact",
+            Fields = [new() { Name = "Id", Type = "id", Nillable = false, Createable = false, Updateable = false }]
+        });
         _client.DescribeAsync("Nope", Arg.Any<CancellationToken>()).Returns<SalesforceObjectDescription>(_ =>
             throw new SalesforceApiException(System.Net.HttpStatusCode.NotFound, [new SalesforceError("NOT_FOUND", "The requested resource does not exist")], null));
         _resolver.ResolveConnectionString(Arg.Any<string>()).Returns(call => call.Arg<string>() == "Name=ConnectionStrings:Salesforce" ? Connection : call.Arg<string>());
@@ -101,7 +107,7 @@ public class SalesforceDotnetEfScaffoldingTests
         Assert.Contains("public string? BillingCity", model.AdditionalFiles[0].Code);
         Assert.Equal("https://acme.my.salesforce.com", _config!.DomainUrl);
         Assert.Equal("62.0", _config.ApiVersion);
-        Assert.Equal(AuthenticationFlowType.JwtBearer, _config.Authentication!.Flow);
+        Assert.Equal(SalesforceAuthenticationFlow.JwtBearer, _config.Authentication!.Flow);
         _owner.Received(1).Dispose();
     }
 
@@ -194,14 +200,17 @@ public class SalesforceDotnetEfScaffoldingTests
             File.WriteAllText(accountPath, File.ReadAllText(accountPath).Replace("    public string? Name { get; set; }", "    public string? Name { get; set; }\n\n    public string Display => Name ?? \"(none)\";"));
 
             // The org gained a field.
-            _client.DescribeAsync("Account", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription("Account",
-            [
-                new("Id", "id", Nillable: false, Createable: false, Updateable: false),
-                new("Name", "string", Nillable: false),
-                new("Phone", "phone"),
-                new("BillingAddress", "address", Createable: false, Updateable: false),
-                new("BillingCity", "string", CompoundFieldName: "BillingAddress")
-            ]));
+            _client.DescribeAsync("Account", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription
+            {
+                Name = "Account",
+                Fields = [
+                    new() { Name = "Id", Type = "id", Nillable = false, Createable = false, Updateable = false },
+                    new() { Name = "Name", Type = "string", Nillable = false },
+                    new() { Name = "Phone", Type = "phone" },
+                    new() { Name = "BillingAddress", Type = "address", Createable = false, Updateable = false },
+                    new() { Name = "BillingCity", Type = "string", CompoundFieldName = "BillingAddress" }
+                ]
+            });
             scaffolder.Save(Scaffold(scaffolder, Connection + ";Merge=true"), directory, overwriteFiles: false);
 
             var account = File.ReadAllText(accountPath);

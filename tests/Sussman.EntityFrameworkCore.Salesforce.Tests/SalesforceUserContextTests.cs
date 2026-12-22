@@ -94,7 +94,7 @@ public class SalesforceUserContextTests
         public string? Username => null;
 
         public ValueTask<SalesforceToken?> GetAccessTokenAsync(CancellationToken cancellationToken)
-            => ValueTask.FromResult(Session == null ? null : new SalesforceToken(Session, "https://acme.my.salesforce.com"));
+            => ValueTask.FromResult(Session == null ? null : new SalesforceToken { AccessToken = Session, InstanceUrl = "https://acme.my.salesforce.com" });
     }
 
     private class CrmContext(DbContextOptions<CrmContext> options) : DbContext(options)

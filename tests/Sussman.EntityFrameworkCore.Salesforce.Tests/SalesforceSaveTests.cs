@@ -66,7 +66,7 @@ public class SalesforceSaveTests
     private SalesforceRecordResult RecordResult(string kind, object record)
     {
         var result = _respondRecord(record);
-        return kind == "create" && result is { Success: true, Id: null } ? result with { Id = "a0NEW" + _created++ } : result;
+        return kind == "create" && result is { IsSuccess: true, Id: null } ? result with { Id = "a0NEW" + _created++ } : result;
     }
 
     /// <param name="graph">Send large saves as composite graphs; null for the default (when they fit one graph).</param>

@@ -189,7 +189,7 @@ public static class SalesforceDbContextAspireExtensions
                                     ? services.GetKeyedService<Sussman.Salesforce.Configuration.SalesforceConfig>(key)?.Resilience.ApiUsageWarningThreshold
                                     : services.GetService<Microsoft.Extensions.Options.IOptions<Sussman.Salesforce.Configuration.SalesforceConfig>>()?.Value.Resilience.ApiUsageWarningThreshold)
                                 ?? new Sussman.Salesforce.Configuration.SalesforceResilienceConfig().ApiUsageWarningThreshold;
-                var config = new Sussman.Salesforce.Configuration.SalesforceConfig { DomainUrl = "", Authentication = null };
+                var config = new Sussman.Salesforce.Configuration.SalesforceConfig();
                 config.Resilience.ApiUsageWarningThreshold = threshold;
                 return await new Sussman.Salesforce.Rest.SalesforceHealthCheck(dbContext.Database.GetSalesforceClient(), Microsoft.Extensions.Options.Options.Create(config))
                     .CheckHealthAsync(context, cancellationToken).ConfigureAwait(false);

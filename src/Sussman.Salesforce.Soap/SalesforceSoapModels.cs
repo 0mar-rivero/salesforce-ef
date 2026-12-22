@@ -32,8 +32,20 @@ public sealed record SalesforceLeadConvert(string LeadId)
 }
 
 /// <summary>The outcome of converting a lead: the account, contact and opportunity it became, or why it wasn't converted.</summary>
-public sealed record SalesforceLeadConvertResult(
-    string LeadId, bool IsSuccess, string? AccountId, string? ContactId, string? OpportunityId, IReadOnlyList<SalesforceError> Errors);
+public sealed record SalesforceLeadConvertResult
+{
+    public required string LeadId { get; init; }
+
+    public bool IsSuccess { get; init; }
+
+    public string? AccountId { get; init; }
+
+    public string? ContactId { get; init; }
+
+    public string? OpportunityId { get; init; }
+
+    public IReadOnlyList<SalesforceError> Errors { get; init; } = [];
+}
 
 /// <summary>A merge: up to two duplicates of one object (leads, contacts, accounts or cases) into a master record.</summary>
 /// <param name="ObjectName">The records' object, e.g. <c>Account</c>.</param>

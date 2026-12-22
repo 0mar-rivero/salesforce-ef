@@ -837,11 +837,11 @@ public class SalesforceDatabase(
             var resultsById = batch.ToDictionary(o => o.Write.ReferenceId, o => ToSubresponse(o, outcomes[o]));
 
             // Bulk jobs aren't atomic: the records that succeeded are saved, whatever happened to the others.
-            var succeeded = batch.Where(o => outcomes[o].Success).ToList();
+            var succeeded = batch.Where(o => outcomes[o].IsSuccess).ToList();
             await RefreshAsync(succeeded, resultsById).ConfigureAwait(false);
             Complete(succeeded, resultsById);
 
-            var failed = batch.Where(o => !outcomes[o].Success).ToList();
+            var failed = batch.Where(o => !outcomes[o].IsSuccess).ToList();
             if (failed.Count > 0)
             {
                 var reasons = failed.Select(o => outcomes[o].Errors.FirstOrDefault()?.Message).Where(m => m != null).Distinct().Take(3);
@@ -901,7 +901,7 @@ public class SalesforceDatabase(
                 {
                     var graph = await RunAsync(ct => salesforceClient.ExecuteGraphAsync(subrequests, ct), (c, ct) => c.ExecuteGraph(subrequests, ct)).ConfigureAwait(false);
                     results = graph.Responses;
-                    if (!graph.IsSuccessful && results.All(r => r.IsSuccess))
+                    if (!graph.IsSuccess && results.All(r => r.IsSuccess))
                     {
                         throw new SalesforceApiException(System.Net.HttpStatusCode.BadRequest,
                             [new SalesforceError("GRAPH_FAILED", "The composite graph wasn't applied, and no operation reported why.")], null);
@@ -1187,7 +1187,7 @@ public class SalesforceDatabase(
     private static SalesforceCompositeSubresponse ToSubresponse(SaveOperation operation, SalesforceRecordResult result)
     {
         var referenceId = operation.Write.ReferenceId;
-        if (result.Success)
+        if (result.IsSuccess)
         {
             return new SalesforceCompositeSubresponse(referenceId, 200,
                 System.Text.Json.JsonSerializer.SerializeToElement(new Dictionary<string, object?> { ["id"] = result.Id, ["success"] = true }));

@@ -187,16 +187,29 @@ public class SalesforceRecordTypeTests
     {
         _client.DescribeAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => call.Arg<string>() switch
         {
-            "Account" => new SalesforceObjectDescription("Account",
-                [new("Id", "id"), new("Name", "string"), new("RecordTypeId", "reference"), new("Number__c", "string", ExternalId: true)],
-                [new("Contacts", "Contact", "AccountId"), new("Opportunities", "Opportunity", "AccountId")],
-                RecordTypeInfos: [new("Enterprise", "012ENT"), new("Master", "012000000000000AAA", Master: true)]),
-            "Contact" => new SalesforceObjectDescription("Contact",
-                [new("Id", "id"), new("Name", "string"), new("AccountId", "reference", RelationshipName: "Account", ReferenceTo: ["Account"])],
-                RecordTypeInfos: [new("Partner", "012PAR", Available: false)]),
-            "Opportunity" => new SalesforceObjectDescription("Opportunity",
-                [new("Id", "id"), new("AccountId", "reference", RelationshipName: "Account", ReferenceTo: ["Account"])]),
-            _ => new SalesforceObjectDescription(call.Arg<string>(), [new("Id", "id"), new("Name", "string")])
+            "Account" => new SalesforceObjectDescription
+            {
+                Name = "Account",
+                Fields = [new() { Name = "Id", Type = "id" }, new() { Name = "Name", Type = "string" }, new() { Name = "RecordTypeId", Type = "reference" }, new() { Name = "Number__c", Type = "string", ExternalId = true }],
+                ChildRelationships = [new("Contacts", "Contact", "AccountId"), new("Opportunities", "Opportunity", "AccountId")],
+                RecordTypeInfos = [new() { DeveloperName = "Enterprise", RecordTypeId = "012ENT" }, new() { DeveloperName = "Master", RecordTypeId = "012000000000000AAA", Master = true }]
+            },
+            "Contact" => new SalesforceObjectDescription
+            {
+                Name = "Contact",
+                Fields = [new() { Name = "Id", Type = "id" }, new() { Name = "Name", Type = "string" }, new() { Name = "AccountId", Type = "reference", RelationshipName = "Account", ReferenceTo = ["Account"] }],
+                RecordTypeInfos = [new() { DeveloperName = "Partner", RecordTypeId = "012PAR", Available = false }]
+            },
+            "Opportunity" => new SalesforceObjectDescription
+            {
+                Name = "Opportunity",
+                Fields = [new() { Name = "Id", Type = "id" }, new() { Name = "AccountId", Type = "reference", RelationshipName = "Account", ReferenceTo = ["Account"] }]
+            },
+            _ => new SalesforceObjectDescription
+            {
+                Name = call.Arg<string>(),
+                Fields = [new() { Name = "Id", Type = "id" }, new() { Name = "Name", Type = "string" }]
+            }
         });
         await using var context = CreateContext();
 

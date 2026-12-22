@@ -40,6 +40,7 @@ var results = await context.Shipments.PublishAsync(shipments);
 With a managed subscription, Salesforce stores how far each consumer got, so a restarted app (or another server) resumes there, without storing replay ids. Create one once (a `ManagedEventSubscription`, e.g. with `CreateManagedEventSubscriptionAsync` from `Sussman.Salesforce.Tooling`), then subscribe by its name:
 
 ```csharp
+#pragma warning disable SFEXP001 // experimental: a beta feature of Salesforce
 await tooling.CreateManagedEventSubscriptionAsync("Shipments_Sync", "/event/Order_Shipped__e");
 
 await foreach (var message in context.Shipments.SubscribeManagedAsync("Shipments_Sync", cancellationToken: ct)) { ... }
@@ -47,7 +48,7 @@ await foreach (var change in context.Accounts.SubscribeManagedChangesAsync("Acco
 // or, without EF Core: pubSub.SubscribeManagedAsync("Shipments_Sync")
 ```
 
-An event is committed once the next one is asked for: delivery is at-least-once, and stopping right after receiving an event (a `break`) leaves it to be delivered again. A subscription that never committed starts at its default replay (the latest event, unless created `fromEarliest`). A managed subscription has one consumer at a time: while another one is connected, or one that just stopped hasn't been released yet (about 10 seconds), connecting is retried with backoff. A newly created managed subscription takes about a minute to reach the Pub/Sub API; until then, subscribing fails with `NotFound`. Managed subscriptions are a beta feature of the Pub/Sub API.
+An event is committed once the next one is asked for: delivery is at-least-once, and stopping right after receiving an event (a `break`) leaves it to be delivered again. A subscription that never committed starts at its default replay (the latest event, unless created `fromEarliest`). A managed subscription has one consumer at a time: while another one is connected, or one that just stopped hasn't been released yet (about 10 seconds), connecting is retried with backoff. A newly created managed subscription takes about a minute to reach the Pub/Sub API; until then, subscribing fails with `NotFound`. Managed subscriptions are a beta feature of the Pub/Sub API, so their methods are marked `[Experimental]`: suppress `SFEXP001` to use them (see [Experimental APIs](experimental.md#sfexp001)).
 
 Change Data Capture must be enabled for the object (Setup → Change Data Capture, or `EnableChangeDataCaptureAsync` from `Sussman.Salesforce.Tooling`), and the context registered with `AddDbContext` (or `AddDbContextPool`) in an app that calls `AddPubSubClient()`. Publishing a Platform Event also works by mapping an entity to `My_Event__e` and saving it.
 

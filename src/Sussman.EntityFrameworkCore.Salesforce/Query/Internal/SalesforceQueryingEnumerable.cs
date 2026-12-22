@@ -608,7 +608,7 @@ public class SalesforceQueryingEnumerable<T>(
             {
                 options = options with
                 {
-                    PollInterval = bulkOptions.PollInterval, Timeout = bulkOptions.Timeout, MaxParallelDownloads = bulkOptions.QueryParallelDownloads
+                    PollInterval = bulkOptions.PollInterval, Timeout = bulkOptions.Timeout, MaxParallelDownloads = bulkOptions.MaxParallelDownloads
                 };
             }
 

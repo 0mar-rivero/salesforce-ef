@@ -7,19 +7,26 @@ namespace Sussman.Salesforce.Rest;
 /// A file (Salesforce Files: a ContentDocument and its versions) shared with a record, as
 /// <see cref="SalesforceFileExtensions.GetFilesAsync"/> lists it.
 /// </summary>
-/// <param name="ContentDocumentId">The file's Id (<c>069...</c>): its versions' document.</param>
-/// <param name="LatestVersionId">The Id of its latest version (<c>068...</c>, a ContentVersion), whose content <see cref="SalesforceFileExtensions.OpenFileAsync"/> opens.</param>
-/// <param name="Title">The file's title (its name without the extension, unless given).</param>
-/// <param name="FileExtension">E.g. <c>pdf</c>.</param>
-/// <param name="ContentSize">Its latest version's size, in bytes.</param>
-/// <param name="CreatedDate">When the file was first uploaded.</param>
-public sealed record SalesforceFile(
-    string ContentDocumentId,
-    string LatestVersionId,
-    string? Title,
-    string? FileExtension,
-    long ContentSize,
-    DateTimeOffset CreatedDate);
+public sealed record SalesforceFile
+{
+    /// <summary>The file's Id (<c>069...</c>): its versions' document.</summary>
+    public required string ContentDocumentId { get; init; }
+
+    /// <summary>The Id of its latest version (<c>068...</c>, a ContentVersion), whose content <see cref="SalesforceFileExtensions.OpenFileAsync"/> opens.</summary>
+    public required string LatestVersionId { get; init; }
+
+    /// <summary>The file's title (its name without the extension, unless given).</summary>
+    public string? Title { get; init; }
+
+    /// <summary>E.g. <c>pdf</c>.</summary>
+    public string? FileExtension { get; init; }
+
+    /// <summary>Its latest version's size, in bytes.</summary>
+    public long ContentSize { get; init; }
+
+    /// <summary>When the file was first uploaded.</summary>
+    public DateTimeOffset CreatedDate { get; init; }
+}
 
 /// <summary>
 /// Files on records (Salesforce Files): upload one shared with a record, list a record's files, open and delete them.
@@ -61,7 +68,15 @@ public static class SalesforceFileExtensions
             throw new InvalidOperationException($"The file was uploaded (ContentVersion '{versionId}'), but Salesforce didn't return its document.");
         }
 
-        return new SalesforceFile(documentId, versionId, String(version, "Title"), String(version, "FileExtension"), Long(version, "ContentSize"), Date(version, "CreatedDate"));
+        return new SalesforceFile
+        {
+            ContentDocumentId = documentId,
+            LatestVersionId = versionId,
+            Title = String(version, "Title"),
+            FileExtension = String(version, "FileExtension"),
+            ContentSize = Long(version, "ContentSize"),
+            CreatedDate = Date(version, "CreatedDate")
+        };
     }
 
     /// <summary>
@@ -82,8 +97,15 @@ public static class SalesforceFileExtensions
                     && String(link, "ContentDocumentId") is { } documentId
                     && String(document, "LatestPublishedVersionId") is { } versionId)
                 {
-                    files.Add(new SalesforceFile(documentId, versionId, String(document, "Title"), String(document, "FileExtension"),
-                        Long(document, "ContentSize"), Date(document, "CreatedDate")));
+                    files.Add(new SalesforceFile
+                    {
+                        ContentDocumentId = documentId,
+                        LatestVersionId = versionId,
+                        Title = String(document, "Title"),
+                        FileExtension = String(document, "FileExtension"),
+                        ContentSize = Long(document, "ContentSize"),
+                        CreatedDate = Date(document, "CreatedDate")
+                    });
                 }
             }
 

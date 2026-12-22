@@ -34,11 +34,11 @@ public class SalesforcePlatformEventTests
     {
         var at = new DateTimeOffset(2026, 12, 11, 10, 0, 0, TimeSpan.Zero);
         _pubSub.SubscribeAsync("/event/Order_Shipped__e", Arg.Any<SalesforceSubscribeOptions?>(), Arg.Any<CancellationToken>()).Returns(Events(
-            new SalesforceEvent("/event/Order_Shipped__e", "u1", "AAAB", "s", new Dictionary<string, object?>
+            new SalesforceEvent { Topic = "/event/Order_Shipped__e", EventId = "u1", ReplayId = "AAAB", SchemaId = "s", Fields = new Dictionary<string, object?>
             {
                 ["Order_Number__c"] = "42", ["Amount__c"] = 12.5, ["Ship_Date__c"] = 20_000, ["Shipped_At__c"] = at.ToUnixTimeMilliseconds(),
                 ["Carrier__c"] = "Fast Freight", ["CreatedById"] = "005A"
-            }, null)));
+            }, ChangeEventHeader = null }));
         var (services, context) = Create();
         await using var _ = services;
 
@@ -67,7 +67,7 @@ public class SalesforcePlatformEventTests
             Carrier = Carrier.FastFreight
         }]);
 
-        Assert.True(results.Single().Success);
+        Assert.True(results.Single().IsSuccess);
         var fields = Assert.Single(published!);
         Assert.Equal("42", fields["Order_Number__c"]);
         Assert.Equal(12.5m, fields["Amount__c"]);
@@ -77,11 +77,20 @@ public class SalesforcePlatformEventTests
         Assert.False(fields.ContainsKey("Id"));
     }
 
+#pragma warning disable SFEXP001 // Managed subscriptions are experimental.
     [Fact]
     public async Task Managed_subscriptions_deliver_typed_events()
     {
         _pubSub.SubscribeManagedAsync("Shipments_Sync", Arg.Any<SalesforceManagedSubscribeOptions?>(), Arg.Any<CancellationToken>()).Returns(Events(
-            new SalesforceEvent("managed:Shipments_Sync", "u1", "AAAD", "s", new Dictionary<string, object?> { ["Order_Number__c"] = "7" }, null)));
+            new SalesforceEvent
+            {
+                Topic = "managed:Shipments_Sync",
+                EventId = "u1",
+                ReplayId = "AAAD",
+                SchemaId = "s",
+                Fields = new Dictionary<string, object?> { ["Order_Number__c"] = "7" },
+                ChangeEventHeader = null
+            }));
         var (services, context) = Create();
         await using var disposable = services;
 
@@ -96,7 +105,16 @@ public class SalesforcePlatformEventTests
     public async Task A_managed_subscription_on_another_topic_is_rejected()
     {
         _pubSub.SubscribeManagedAsync("Account_Sync", Arg.Any<SalesforceManagedSubscribeOptions?>(), Arg.Any<CancellationToken>()).Returns(Events(
-            new SalesforceEvent("managed:Account_Sync", "u1", "AAAE", "s", new Dictionary<string, object?>(), null) { EventName = "AccountChangeEvent" }));
+            new SalesforceEvent
+            {
+                Topic = "managed:Account_Sync",
+                EventId = "u1",
+                ReplayId = "AAAE",
+                SchemaId = "s",
+                Fields = new Dictionary<string, object?>(),
+                ChangeEventHeader = null,
+                EventName = "AccountChangeEvent"
+            }));
         var (services, context) = Create();
         await using var disposable = services;
 
@@ -104,6 +122,7 @@ public class SalesforcePlatformEventTests
 
         Assert.Contains("delivers AccountChangeEvent events, not the Order_Shipped__e events", exception.Message);
     }
+#pragma warning restore SFEXP001
 
     [Fact]
     public async Task Mistakes_fail_when_called()

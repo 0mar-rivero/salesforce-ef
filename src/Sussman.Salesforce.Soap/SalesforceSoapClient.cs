@@ -14,6 +14,7 @@ namespace Sussman.Salesforce.Soap;
 /// returns one result per input, in order: inputs Salesforce refuses don't throw (check their <c>IsSuccess</c>); a failure
 /// of the request itself (sign-in, limits) does.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceSoapClient
 {
     /// <summary>Converts up to 200 leads into accounts, contacts and (by default) opportunities (<c>convertLead</c>).</summary>
@@ -29,7 +30,7 @@ public interface ISalesforceSoapClient
     /// Restores up to 200 records from the Recycle Bin (<c>undelete</c>), with what was deleted with them. With
     /// <paramref name="allOrNone"/>, one that can't be restored keeps all of them deleted.
     /// </summary>
-    Task<IReadOnlyList<SalesforceUndeleteResult>> UndeleteAsync(IReadOnlyList<string> ids, bool allOrNone = false, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SalesforceUndeleteResult>> UndeleteAsync(IReadOnlyList<string> ids, bool allOrNone = true, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Runs the org's active duplicate rules on up to 50 records of <paramref name="objectName"/> given by their fields
@@ -43,7 +44,7 @@ public interface ISalesforceSoapClient
 }
 
 /// <summary>The SOAP API client (the partner endpoint, <c>/services/Soap/u/{version}</c>).</summary>
-public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceTokenProvider tokens, string apiVersion) : ISalesforceSoapClient
+public sealed class SalesforceSoapClient : ISalesforceSoapClient
 {
     /// <summary>The most records one call converts, merges or restores.</summary>
     public const int MaxRecords = 200;
@@ -58,8 +59,20 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
     private static readonly XNamespace SObject = "urn:sobject.partner.soap.sforce.com";
     private static readonly XNamespace Xsi = "http://www.w3.org/2001/XMLSchema-instance";
 
+    private readonly HttpClient _httpClient;
+    private readonly ISalesforceTokenProvider _tokens;
+    private readonly string _apiVersion;
+
+    // Internal: AddSoapClient() registers it.
+    internal SalesforceSoapClient(HttpClient httpClient, ISalesforceTokenProvider tokens, string apiVersion)
+    {
+        _httpClient = httpClient;
+        _tokens = tokens;
+        _apiVersion = apiVersion;
+    }
+
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
-    public ISalesforceUserContext? UserContext { get; init; }
+    internal ISalesforceUserContext? UserContext { get; init; }
 
     public async Task<IReadOnlyList<SalesforceLeadConvertResult>> ConvertLeadsAsync(IReadOnlyList<SalesforceLeadConvert> leads, CancellationToken cancellationToken = default)
     {
@@ -71,7 +84,7 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
         string? defaultStatus = null;
         if (leads.Any(l => l.ConvertedStatus == null))
         {
-            var field = HasLeadStatusApiName(apiVersion) ? "ApiName" : "MasterLabel";
+            var field = HasLeadStatusApiName(_apiVersion) ? "ApiName" : "MasterLabel";
             var query = await CallAsync(new XElement(Partner + "query",
                     new XElement(Partner + "queryString", $"SELECT {field} FROM LeadStatus WHERE IsConverted = true ORDER BY SortOrder LIMIT 1")),
                 cancellationToken).ConfigureAwait(false);
@@ -97,16 +110,23 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
             Optional("ownerId", lead.OwnerId),
             new XElement(Partner + "sendNotificationEmail", XmlConvert.ToString(lead.SendNotificationEmail)))));
         var results = Results(await CallAsync(body, cancellationToken).ConfigureAwait(false), sent.Count);
-        var converted = results.Select((r, i) => new SalesforceLeadConvertResult(
-            Text(r, "leadId") ?? sent[i].LeadId, IsSuccess(r), Text(r, "accountId"), Text(r, "contactId"), Text(r, "opportunityId"), Errors(r))).ToList();
+        var converted = results.Select((r, i) => new SalesforceLeadConvertResult
+        {
+            LeadId = Text(r, "leadId") ?? sent[i].LeadId,
+            IsSuccess = IsSuccess(r),
+            AccountId = Text(r, "accountId"),
+            ContactId = Text(r, "contactId"),
+            OpportunityId = Text(r, "opportunityId"),
+            Errors = Errors(r)
+        }).ToList();
 
         // In the leads' order, with those that couldn't be sent.
         using var next = converted.GetEnumerator();
         return leads.Select(lead => unconvertible.Contains(lead) ? NoStatus(lead) : next.MoveNext() ? next.Current : throw new InvalidOperationException()).ToList();
 
         static SalesforceLeadConvertResult NoStatus(SalesforceLeadConvert lead)
-            => new(lead.LeadId, false, null, null, null,
-                [new SalesforceError("INVALID_STATUS", "The org has no converted lead status (Setup > Lead Status): name one with ConvertedStatus.")]);
+            => new() { LeadId = lead.LeadId, IsSuccess = false,
+                Errors = [new SalesforceError("INVALID_STATUS", "The org has no converted lead status (Setup > Lead Status): name one with ConvertedStatus.")] };
     }
 
     // LeadStatus.ApiName exists from API version 36.0 (checked against an org: 35.0 answers INVALID_FIELD).
@@ -126,7 +146,7 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
             Text(r, "id") ?? merges[i].MasterId, IsSuccess(r), Texts(r, "mergedRecordIds"), Texts(r, "updatedRelatedIds"), Errors(r))).ToList();
     }
 
-    public async Task<IReadOnlyList<SalesforceUndeleteResult>> UndeleteAsync(IReadOnlyList<string> ids, bool allOrNone = false, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<SalesforceUndeleteResult>> UndeleteAsync(IReadOnlyList<string> ids, bool allOrNone = true, CancellationToken cancellationToken = default)
     {
         SalesforceSoapInputs.CheckIds(ids, MaxRecords);
         var body = new XElement(Partner + "undelete", ids.Select(id => new XElement(Partner + "ids", id)));
@@ -162,7 +182,7 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
     /// returns the response's Body element.
     /// </summary>
     private Task<XElement> CallAsync(XElement call, CancellationToken cancellationToken, XElement? header = null)
-        => SalesforceSoap.CallAsync(httpClient, tokens, UserContext, $"/services/Soap/u/{apiVersion}", Partner, call, cancellationToken, header,
+        => SalesforceSoap.CallAsync(_httpClient, _tokens, UserContext, $"/services/Soap/u/{_apiVersion}", Partner, call, cancellationToken, header,
             [new XAttribute(XNamespace.Xmlns + "urn", Partner.NamespaceName), new XAttribute(XNamespace.Xmlns + "sf", SObject.NamespaceName)]);
 
     private static List<XElement> Results(XElement response, int expected)

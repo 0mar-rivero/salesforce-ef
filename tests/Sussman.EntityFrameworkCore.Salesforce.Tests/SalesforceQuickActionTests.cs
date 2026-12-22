@@ -15,7 +15,15 @@ public class SalesforceQuickActionTests
     [Fact]
     public async Task A_quick_action_runs_on_the_entitys_record()
     {
-        var expected = new SalesforceQuickActionResult("00T000000000001AAA", true, true, "Call logged.", [], []);
+        var expected = new SalesforceQuickActionResult
+        {
+            Id = "00T000000000001AAA",
+            IsSuccess = true,
+            Created = true,
+            SuccessMessage = "Call logged.",
+            FeedItemIds = [],
+            Errors = []
+        };
         _client.InvokeQuickActionAsync("LogACall", AccountId, Arg.Any<IReadOnlyDictionary<string, object?>>(), Arg.Any<CancellationToken>()).Returns(expected);
         await using var context = CreateContext();
         var account = new Account { Id = AccountId, Name = "Acme" };
@@ -49,7 +57,15 @@ public class SalesforceQuickActionTests
     public async Task The_action_name_is_checked_first_and_an_other_objects_action_is_refused()
     {
         _client.InvokeQuickActionAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, object?>>(), Arg.Any<CancellationToken>())
-            .Returns(new SalesforceQuickActionResult("001000000000001AAA", true, false, "Account edited.", [], []));
+            .Returns(new SalesforceQuickActionResult
+            {
+                Id = "001000000000001AAA",
+                IsSuccess = true,
+                Created = false,
+                SuccessMessage = "Account edited.",
+                FeedItemIds = [],
+                Errors = []
+            });
         await using var context = CreateContext();
         var unsaved = context.Add(new Account { Name = "New" }).Entity;
         var saved = new Account { Id = AccountId };

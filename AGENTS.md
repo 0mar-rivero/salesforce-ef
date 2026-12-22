@@ -15,7 +15,7 @@ This repository is intended to become an Entity Framework Core provider for Sale
 
 Use separate projects for the Salesforce transport/client layer, the EF Core provider layer, and their tests:
 
-- `Sussman.Salesforce.Core`, `Sussman.Salesforce.Rest`, `Sussman.Salesforce.Bulk`, `Sussman.Salesforce.PubSub`, `Sussman.Salesforce.Tooling`, `Sussman.Salesforce.Analytics` (and one package per further Salesforce API)
+- `Sussman.Salesforce.Core`, `Sussman.Salesforce.Rest`, `Sussman.Salesforce.Bulk`, `Sussman.Salesforce.PubSub`, `Sussman.Salesforce.Tooling`, `Sussman.Salesforce.Reports` (and one package per further Salesforce API)
   - Core owns configuration, authentication, the HTTP pipeline (API versioning, retries, limits, telemetry) and error mapping; each API package owns one Salesforce API (REST, Bulk API 2.0, Pub/Sub, ...) and registers its client on `services.AddSalesforce()`.
   - Should not reference EF Core.
 - `Sussman.EntityFrameworkCore.Salesforce`
@@ -44,6 +44,19 @@ Consider adding these later if the project grows:
 - Make unsupported EF Core operations fail clearly with actionable exceptions.
 - Keep authentication pluggable. Do not bake a single OAuth flow into the EF provider.
 - Avoid storing secrets in source files, test data, or committed configuration.
+
+### Public API rules
+
+After 0.1.0 the public API only grows, so its shape has to allow growing:
+
+- A record that mirrors a Salesforce payload (a describe, an event, a report's component) and has six or more members, or is likely to get more, has `init` properties, not a positional parameter list. Small closed types (a name and a value) stay positional.
+- A positional list never changes after 0.1.0: adding, removing or reordering a parameter breaks the constructor and `Deconstruct`. Add an `init` property in the record's body instead.
+- A property added after 0.1.0 is never `required`. In a type read from JSON, only what every response has is `required`: the deserializer throws without it.
+- Source-generated JSON ignores an `init` property's initializer (`= true`) when the JSON leaves the property out. Give such a type an internal `[JsonConstructor]` with those defaults, as `SalesforceFieldDescription` does (its parameters are named as the properties).
+- Client interfaces (`ISalesforceClient`, ...) may get members in a minor version, with a default body that throws `NotSupportedException` (see `docs/compatibility.md`).
+- No tuples in public signatures: use a small named record.
+- Results say `IsSuccess`, and their `Errors` list is never null. `PublicApiTests` checks this and the tuples.
+- A type that holds a secret doesn't print it in `ToString()` (`SalesforceSecret.Redact`).
 
 ## Testing Guidance
 

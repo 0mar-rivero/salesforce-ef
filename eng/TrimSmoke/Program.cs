@@ -7,12 +7,12 @@ using Google.Protobuf;
 using Grpc.Net.Client;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Sussman.Salesforce.Analytics;
 using Sussman.Salesforce.Authentication;
 using Sussman.Salesforce.Bulk;
 using Sussman.Salesforce.Configuration;
 using Sussman.Salesforce.GraphQL;
 using Sussman.Salesforce.PubSub;
+using Sussman.Salesforce.Reports;
 using Sussman.Salesforce.Rest;
 using Sussman.Salesforce.Soap;
 using Sussman.Salesforce.Tooling;
@@ -55,7 +55,7 @@ var undeleted = await sp.GetRequiredService<ISalesforceSoapClient>().UndeleteAsy
 var toolingRecords = await sp.GetRequiredService<ISalesforceToolingClient>().QueryAsync("SELECT Id, Name FROM ApexClass");
 var graphQL = await sp.GetRequiredService<ISalesforceGraphQLClient>().ExecuteAsync(
     "query($n: Int) { uiapi { query { Account(first: $n) { edges { node { Id } } } } } }", new Dictionary<string, object?> { ["n"] = 1 });
-var reports = await sp.GetRequiredService<ISalesforceReportsClient>().ListReportsAsync();
+var reports = await sp.GetRequiredService<ISalesforceReportsClient>().GetReportsAsync();
 
 // The registered Pub/Sub client opens a gRPC channel to Salesforce; this one is the same client over a stub server.
 _ = sp.GetRequiredService<ISalesforcePubSubClient>();

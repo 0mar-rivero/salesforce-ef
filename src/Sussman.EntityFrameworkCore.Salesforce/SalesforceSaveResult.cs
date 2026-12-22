@@ -28,10 +28,10 @@ public sealed class SalesforceSaveResult
     public IReadOnlyList<SalesforceSaveFailure> Failures { get; }
 
     /// <summary>Whether every record was saved.</summary>
-    public bool Succeeded => Failures.Count == 0;
+    public bool IsSuccess => Failures.Count == 0;
 
     public override string ToString()
-        => Succeeded ? $"{Saved} saved." : $"{Saved} saved, {Failures.Count} failed:" + string.Concat(Failures.Select(f => Environment.NewLine + "  " + f));
+        => IsSuccess ? $"{Saved} saved." : $"{Saved} saved, {Failures.Count} failed:" + string.Concat(Failures.Select(f => Environment.NewLine + "  " + f));
 }
 
 /// <summary>A record a partial save didn't save, and why (Salesforce's errors, e.g. a validation rule's message).</summary>

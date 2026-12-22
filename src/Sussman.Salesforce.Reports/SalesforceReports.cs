@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Sussman.Salesforce.Authentication;
 
-namespace Sussman.Salesforce.Analytics;
+namespace Sussman.Salesforce.Reports;
 
 /// <summary>A report of the org (<c>analytics/reports</c>).</summary>
 public sealed record SalesforceReportSummary(
@@ -75,9 +75,20 @@ public sealed record SalesforceReportCell(string? Label, JsonElement Value)
 public sealed record SalesforceReportRow(IReadOnlyList<SalesforceReportCell> Cells);
 
 /// <summary>A group of a summary or matrix report (e.g. one industry), with its subgroups.</summary>
-public sealed record SalesforceReportGrouping(
-    string Key, string? Label, JsonElement Value, IReadOnlyList<SalesforceReportCell> Aggregates, IReadOnlyList<SalesforceReportRow> Rows,
-    IReadOnlyList<SalesforceReportGrouping> Groupings);
+public sealed record SalesforceReportGrouping
+{
+    public required string Key { get; init; }
+
+    public string? Label { get; init; }
+
+    public JsonElement Value { get; init; }
+
+    public IReadOnlyList<SalesforceReportCell> Aggregates { get; init; } = [];
+
+    public IReadOnlyList<SalesforceReportRow> Rows { get; init; } = [];
+
+    public IReadOnlyList<SalesforceReportGrouping> Groupings { get; init; } = [];
+}
 
 /// <summary>A matrix report's cell: its aggregates (by <see cref="SalesforceReportResult.AggregateNames"/>) and detail rows.</summary>
 public sealed record SalesforceReportMatrixCell(IReadOnlyList<SalesforceReportCell> Aggregates, IReadOnlyList<SalesforceReportRow> Rows);
@@ -109,7 +120,7 @@ public sealed record SalesforceReportGroupingSpec([property: JsonPropertyName("n
 }
 
 /// <summary>
-/// A new report's metadata for <see cref="ISalesforceReportsClient.CreateReportAsync"/>: what isn't set is left to
+/// A new report's metadata for <see cref="ISalesforceReportsClient.CreateReportAsync(SalesforceReportMetadata, CancellationToken)"/>: what isn't set is left to
 /// Salesforce's defaults. It's written for the API, not read back (describe a report for its metadata).
 /// </summary>
 /// <param name="Name">The report's name.</param>
@@ -388,10 +399,15 @@ public sealed class SalesforceReportResult
             ? groupings.EnumerateArray().Select(g =>
             {
                 var key = Text(g, "key") ?? "";
-                return new SalesforceReportGrouping(
-                    key, Text(g, "label"), Get(g, "value", out var value) ? value.Clone() : default,
-                    Cells(factMap, factKey(key), "aggregates"), ReadRows(factMap, factKey(key)),
-                    Get(g, "groupings", out var sub) ? Groups(sub, factMap, factKey) : []);
+                return new SalesforceReportGrouping
+                {
+                    Key = key,
+                    Label = Text(g, "label"),
+                    Value = Get(g, "value", out var value) ? value.Clone() : default,
+                    Aggregates = Cells(factMap, factKey(key), "aggregates"),
+                    Rows = ReadRows(factMap, factKey(key)),
+                    Groupings = Get(g, "groupings", out var sub) ? Groups(sub, factMap, factKey) : []
+                };
             }).ToList()
             : [];
 
@@ -480,10 +496,11 @@ internal static class SalesforceReportValues
 /// The Reports and Dashboards API (<c>analytics/</c>): list, describe, create and run reports. Results have up to 2,000
 /// detail rows; for more, query the data with SOQL or the Bulk API.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceReportsClient
 {
     /// <summary>The reports the user recently viewed (the API's list).</summary>
-    Task<IReadOnlyList<SalesforceReportSummary>> ListReportsAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SalesforceReportSummary>> GetReportsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>A report's metadata (columns, filters, groupings, report type), as JSON.</summary>
     Task<JsonElement> DescribeReportAsync(string reportId, CancellationToken cancellationToken = default);
@@ -491,18 +508,21 @@ public interface ISalesforceReportsClient
     /// <summary>Runs a report (with <paramref name="options"/>' filters) and returns its rows, groupings and aggregates.</summary>
     Task<SalesforceReportResult> RunReportAsync(string reportId, SalesforceReportRunOptions? options = null, CancellationToken cancellationToken = default);
 
+    /// <summary>Creates a report and returns its Id.</summary>
+    Task<string> CreateReportAsync(SalesforceReportMetadata reportMetadata, CancellationToken cancellationToken = default);
+
     /// <summary>
-    /// Creates a report from its <c>reportMetadata</c> and returns its Id: a <see cref="SalesforceReportMetadata"/>, or any
-    /// object serialized as written (name, <c>reportFormat</c>, <c>reportType</c>, <c>detailColumns</c>, <c>groupingsDown</c>,
-    /// <c>aggregates</c>, <c>reportFilters</c>, ...).
+    /// Creates a report from its <c>reportMetadata</c> as JSON (<c>name</c>, <c>reportFormat</c>, <c>reportType</c>,
+    /// <c>detailColumns</c>, <c>groupingsDown</c>, <c>aggregates</c>, <c>reportFilters</c>, ...), sent as given, and returns
+    /// its Id. What <see cref="DescribeReportAsync"/> returns can be passed whole: its <c>reportMetadata</c> is sent.
     /// </summary>
-    Task<string> CreateReportAsync(object reportMetadata, CancellationToken cancellationToken = default);
+    Task<string> CreateReportAsync(JsonElement reportMetadata, CancellationToken cancellationToken = default);
 
     /// <summary>Deletes a report.</summary>
     Task DeleteReportAsync(string reportId, CancellationToken cancellationToken = default);
 
     /// <summary>The dashboards the user recently viewed (the API's list).</summary>
-    Task<IReadOnlyList<SalesforceDashboardSummary>> ListDashboardsAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SalesforceDashboardSummary>> GetDashboardsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>A dashboard's metadata (components, layout, filters, running user), as JSON.</summary>
     Task<JsonElement> DescribeDashboardAsync(string dashboardId, CancellationToken cancellationToken = default);
@@ -540,8 +560,8 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
     public ISalesforceUserContext? UserContext { get; init; }
 
     // Source-generated metadata (trimmed and Native AOT apps); bodies as written (Analytics names are camelCase already).
-    private static readonly JsonSerializerOptions AsWritten = SalesforceJson.Options(AnalyticsJsonContext.Default);
-    internal static readonly JsonSerializerOptions Read = SalesforceJson.Options(AnalyticsJsonContext.Default, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    private static readonly JsonSerializerOptions AsWritten = SalesforceJson.Options(ReportsJsonContext.Default);
+    internal static readonly JsonSerializerOptions Read = SalesforceJson.Options(ReportsJsonContext.Default, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
     [JsonSerializable(typeof(List<SalesforceReportSummary>))]
     [JsonSerializable(typeof(List<SalesforceDashboardSummary>))]
@@ -554,7 +574,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
     [JsonSerializable(typeof(List<Dictionary<string, int>>))]
     [JsonSerializable(typeof(List<Dictionary<string, string>>))]
     [JsonSerializable(typeof(List<Dictionary<string, object?>>))]
-    private sealed partial class AnalyticsJsonContext : JsonSerializerContext;
+    private sealed partial class ReportsJsonContext : JsonSerializerContext;
 
     private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken, bool noRetry = false)
     {
@@ -590,7 +610,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
         return document.RootElement.Clone();
     }
 
-    public async Task<IReadOnlyList<SalesforceReportSummary>> ListReportsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<SalesforceReportSummary>> GetReportsAsync(CancellationToken cancellationToken = default)
         => await SendAsync(HttpMethod.Get, "analytics/reports", null, cancellationToken).ConfigureAwait(false) is { ValueKind: JsonValueKind.Array } list
             ? list.Deserialize(AsWritten.Info<List<SalesforceReportSummary>>()) ?? []
             : [];
@@ -676,9 +696,25 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
         }
     }
 
-    public async Task<string> CreateReportAsync(object reportMetadata, CancellationToken cancellationToken = default)
+    public Task<string> CreateReportAsync(SalesforceReportMetadata reportMetadata, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(reportMetadata);
+        return CreateReportCoreAsync(reportMetadata, cancellationToken);
+    }
+
+    public Task<string> CreateReportAsync(JsonElement reportMetadata, CancellationToken cancellationToken = default)
+    {
+        if (reportMetadata.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException($"A report's metadata is a JSON object, not {reportMetadata.ValueKind}.", nameof(reportMetadata));
+
+        // A whole describe result: the metadata is one of its properties, next to the extended and report type metadata.
+        return CreateReportCoreAsync(
+            reportMetadata.TryGetProperty("reportMetadata", out var described) && described.ValueKind == JsonValueKind.Object ? described : reportMetadata,
+            cancellationToken);
+    }
+
+    private async Task<string> CreateReportCoreAsync(object reportMetadata, CancellationToken cancellationToken)
+    {
         var created = await SendAsync(HttpMethod.Post, "analytics/reports", new Dictionary<string, object> { ["reportMetadata"] = reportMetadata }, cancellationToken)
             .ConfigureAwait(false);
         return created.GetProperty("reportMetadata").GetProperty("id").GetString()

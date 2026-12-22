@@ -176,7 +176,7 @@ public class SalesforceKeyedConnectionTests
 
         builder.AddSalesforceDbContext<UsContext>("us");
         builder.AddKeyedSalesforceDbContext<EuContext>("Eu", configureDbContextOptions: TestContextOptions.IgnoreManyServiceProviders);
-        builder.Services.AddHealthChecks().AddSalesforce("Eu", "salesforce-Eu");
+        builder.Services.AddHealthChecks().AddKeyedSalesforce("Eu");
         builder.AddKeyedSalesforceDbContext<OtherEuContext>("eu", configureDbContextOptions: TestContextOptions.IgnoreManyServiceProviders);
         using var host = builder.Build();
         using var scope = host.Services.CreateScope();

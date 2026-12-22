@@ -97,7 +97,7 @@ public static partial class SalesforceSchemaExtensions
         var files = plan.ToFiles(ApiVersion(database));
         var deployment = await tooling.DeployMetadataAsync(files,
             new SalesforceDeployOptions { CheckOnly = options.CheckOnly, Timeout = options.Timeout }, cancellationToken).ConfigureAwait(false);
-        if (!deployment.Success)
+        if (!deployment.IsSuccess)
         {
             throw new InvalidOperationException(
                 $"Salesforce refused the schema deployment {deployment.Id} ({deployment.Status}); nothing was created:" + Environment.NewLine
@@ -191,7 +191,7 @@ public static partial class SalesforceSchemaExtensions
         return extension?.Config?.ApiVersion
                ?? (application?.GetService(typeof(Microsoft.Extensions.Options.IOptions<Sussman.Salesforce.Configuration.SalesforceConfig>))
                    as Microsoft.Extensions.Options.IOptions<Sussman.Salesforce.Configuration.SalesforceConfig>)?.Value.ApiVersion
-               ?? new Sussman.Salesforce.Configuration.SalesforceConfig { DomainUrl = "", Authentication = null }.ApiVersion;
+               ?? new Sussman.Salesforce.Configuration.SalesforceConfig().ApiVersion;
     }
 
     /// <summary>What's missing, and the metadata creating it.</summary>

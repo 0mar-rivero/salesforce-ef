@@ -12,7 +12,7 @@ namespace Sussman.Salesforce.Authentication;
 /// OAuth 2.0 JWT bearer flow: signs a short-lived JWT with the connected app's private key and exchanges it for an
 /// access token for <see cref="SalesforceAuthenticationConfig.Username"/>. The user must be pre-authorized for the app.
 /// </summary>
-public class JwtBearerAuthenticator(
+internal sealed class JwtBearerAuthenticator(
     [FromKeyedServices(SalesforceTokenEndpoint.HttpClientName)] HttpClient httpClient,
     IOptions<SalesforceConfig> options,
     TimeProvider? timeProvider = null)

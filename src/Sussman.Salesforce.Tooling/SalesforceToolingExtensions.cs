@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 
 namespace Sussman.Salesforce.Tooling;
@@ -39,7 +40,7 @@ public static class SalesforceToolingExtensions
     private const string ChangeEventsChannel = "ChangeEvents";
 
     /// <summary>An object's change event entity: <c>Account</c> → <c>AccountChangeEvent</c>, <c>Invoice__c</c> → <c>Invoice__ChangeEvent</c>.</summary>
-    public static string ChangeEventName(string objectName)
+    internal static string ChangeEventName(string objectName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
         return objectName.EndsWith("__c", StringComparison.OrdinalIgnoreCase) ? objectName[..^1] + "ChangeEvent" : objectName + "ChangeEvent";
@@ -65,7 +66,7 @@ public static class SalesforceToolingExtensions
         }
 
         var entity = ChangeEventName(objectName);
-        await tooling.CreateAsync("PlatformEventChannelMember", new Dictionary<string, object>
+        await tooling.CreateAsync("PlatformEventChannelMember", new Dictionary<string, object?>
         {
             ["FullName"] = $"{ChangeEventsChannel}_{entity}",
             ["Metadata"] = new Dictionary<string, object> { ["eventChannel"] = ChangeEventsChannel, ["selectedEntity"] = entity }
@@ -94,6 +95,7 @@ public static class SalesforceToolingExtensions
     }
 
     /// <summary>The Id of a managed event subscription (by developer name), or null if it doesn't exist.</summary>
+    [Experimental(SalesforceExperimental.ManagedSubscriptions, UrlFormat = SalesforceExperimental.UrlFormat)]
     public static async Task<string?> FindManagedEventSubscriptionAsync(
         this ISalesforceToolingClient tooling, string developerName, CancellationToken cancellationToken = default)
     {
@@ -109,6 +111,7 @@ public static class SalesforceToolingExtensions
     /// for <c>SubscribeManagedAsync</c>: Salesforce then stores the subscription's position. It starts at the latest event
     /// (or the earliest retained one with <paramref name="fromEarliest"/>). Returns its Id.
     /// </summary>
+    [Experimental(SalesforceExperimental.ManagedSubscriptions, UrlFormat = SalesforceExperimental.UrlFormat)]
     public static Task<string> CreateManagedEventSubscriptionAsync(
         this ISalesforceToolingClient tooling, string developerName, string topicName, bool fromEarliest = false,
         CancellationToken cancellationToken = default)
@@ -117,7 +120,7 @@ public static class SalesforceToolingExtensions
         ArgumentException.ThrowIfNullOrWhiteSpace(developerName);
         ArgumentException.ThrowIfNullOrWhiteSpace(topicName);
         var replay = fromEarliest ? "EARLIEST" : "LATEST";
-        return tooling.CreateAsync("ManagedEventSubscription", new Dictionary<string, object>
+        return tooling.CreateAsync("ManagedEventSubscription", new Dictionary<string, object?>
         {
             ["FullName"] = developerName,
             ["Metadata"] = new Dictionary<string, object>
@@ -183,7 +186,7 @@ public static class SalesforceToolingExtensions
             metadata[name] = value;
         }
 
-        return tooling.CreateAsync("CustomField", new Dictionary<string, object>
+        return tooling.CreateAsync("CustomField", new Dictionary<string, object?>
         {
             ["FullName"] = $"{field.ObjectName}.{field.FieldName}",
             ["Metadata"] = metadata

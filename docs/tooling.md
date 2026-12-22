@@ -28,7 +28,7 @@ var deployment = await tooling.DeployMetadataAsync(new Dictionary<string, string
     ["package.xml"] = packageXml,                       // <types><members>Order_Shipped__e</members><name>CustomObject</name></types>
     ["objects/Order_Shipped__e.object"] = objectXml     // <CustomObject> with eventType, fields, ...
 });
-if (!deployment.Success) { /* deployment.Failures: component, problem */ }
+if (!deployment.IsSuccess) { /* deployment.Failures: component, problem */ }
 ```
 
 Metadata changes need the API user's permissions (Customize Application, Modify All Data, Author Apex). Apex classes can be created this way in sandboxes and developer orgs, not in production.
@@ -68,7 +68,7 @@ foreach (var coverage in run.Coverage)
     Console.WriteLine($"{coverage.Name}: {coverage.Percent:0}%");
 ```
 
-- **Failing tests don't throw:** check `run.Succeeded`. It's false if a test failed, a class couldn't run (it didn't compile, or the run was aborted: `run.Errors`), or no test ran.
+- **Failing tests don't throw:** check `run.IsSuccess`. It's false if a test failed, a class couldn't run (it didn't compile, or the run was aborted: `run.Errors`), or no test ran.
 - **Timeout and cancellation:** a run past `Timeout` (10 minutes by default) throws a `TimeoutException` naming its job. A cancelled call throws an `OperationCanceledException` naming it too. Either way the run keeps going in Salesforce (see Setup > Apex Test Execution).
 - **Coverage** is the test classes' latest coverage, merged per class: a line any of their tests covered counts as covered. Salesforce keeps only the latest per test method, so a run of the same classes finishing right after this one would show its own. Set `IncludeCoverage = false` to skip reading it.
 

@@ -20,8 +20,26 @@ public class SalesforceApprovalTests
         {
             _requests.AddRange(call.Arg<IReadOnlyList<SalesforceApprovalRequest>>());
             return [_succeeds
-                ? new SalesforceApprovalResult(true, OpportunityId, "04g000000000001AAA", "Pending", [], [], [])
-                : new SalesforceApprovalResult(false, OpportunityId, null, null, [], [], [new Sussman.Salesforce.SalesforceError("INVALID_OPERATION", "Not yours")])];
+                ? new SalesforceApprovalResult
+                {
+                    IsSuccess = true,
+                    EntityId = OpportunityId,
+                    InstanceId = "04g000000000001AAA",
+                    InstanceStatus = "Pending",
+                    NewWorkitemIds = [],
+                    ActorIds = [],
+                    Errors = []
+                }
+                : new SalesforceApprovalResult
+                {
+                    IsSuccess = false,
+                    EntityId = OpportunityId,
+                    InstanceId = null,
+                    InstanceStatus = null,
+                    NewWorkitemIds = [],
+                    ActorIds = [],
+                    Errors = [new Sussman.Salesforce.SalesforceError("INVALID_OPERATION", "Not yours")]
+                }];
         });
         _client.ExecuteSoqlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(_ => JsonSerializer.Deserialize<SalesforceQueryResult>($$"""{"totalSize":1,"done":true,"records":{{_workitems}}}""")!);

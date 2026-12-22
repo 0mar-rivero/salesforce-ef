@@ -35,7 +35,7 @@ public class AspireTests
 
         var config = host.Services.GetRequiredService<IOptions<SalesforceConfig>>().Value;
         Assert.Equal(("https://acme.my.salesforce.com", "66.0", 1), (config.DomainUrl, config.ApiVersion, config.Resilience.MaxRetryAttempts));
-        Assert.Equal((AuthenticationFlowType.ClientCredentials, "key", "secret"),
+        Assert.Equal((SalesforceAuthenticationFlow.ClientCredentials, "key", "secret"),
             (config.Authentication!.Flow, config.Authentication.ClientId, config.Authentication.ClientSecret));
         Assert.NotNull(host.Services.GetRequiredService<ISalesforceClient>());
         Assert.NotNull(host.Services.GetRequiredService<Sussman.Salesforce.Bulk.ISalesforceBulkClient>());
@@ -52,7 +52,7 @@ public class AspireTests
         using var host = builder.Build();
 
         var authentication = host.Services.GetRequiredService<IOptions<SalesforceConfig>>().Value.Authentication!;
-        Assert.Equal((AuthenticationFlowType.JwtBearer, "api@acme.com", "key.pem"), (authentication.Flow, authentication.Username, authentication.PrivateKeyFile));
+        Assert.Equal((SalesforceAuthenticationFlow.JwtBearer, "api@acme.com", "key.pem"), (authentication.Flow, authentication.Username, authentication.PrivateKeyFile));
         Assert.DoesNotContain(host.Services.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value.Registrations, r => r.Name == "salesforce");
     }
 
@@ -111,7 +111,7 @@ public class AspireTests
         client.AddSalesforceClient("salesforce");
         using var host = client.Build();
         var authentication = host.Services.GetRequiredService<IOptions<SalesforceConfig>>().Value.Authentication!;
-        Assert.Equal((AuthenticationFlowType.ClientCredentials, "se;cr et"), (authentication.Flow, authentication.ClientSecret));
+        Assert.Equal((SalesforceAuthenticationFlow.ClientCredentials, "se;cr et"), (authentication.Flow, authentication.ClientSecret));
     }
 #endif
 }

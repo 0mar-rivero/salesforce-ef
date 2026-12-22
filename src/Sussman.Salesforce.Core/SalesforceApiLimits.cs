@@ -86,7 +86,7 @@ public sealed class SalesforceApiLimits
 /// Reads <c>Sforce-Limit-Info: api-usage=used/max</c> from responses into <see cref="SalesforceApiLimits"/> and
 /// warns when usage crosses the configured threshold.
 /// </summary>
-public sealed partial class SalesforceLimitInfoHandler(
+internal sealed partial class SalesforceLimitInfoHandler(
     SalesforceApiLimits limits,
     IOptions<SalesforceConfig> options,
     ILogger<SalesforceLimitInfoHandler>? logger = null)

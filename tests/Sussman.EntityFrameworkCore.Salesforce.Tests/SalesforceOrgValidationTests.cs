@@ -14,64 +14,96 @@ public class SalesforceOrgValidationTests
 
     public SalesforceOrgValidationTests()
     {
-        Describe(new SalesforceObjectDescription("Account",
-        [
-            new SalesforceFieldDescription("Id", "id", Nillable: false, Createable: false, Updateable: false),
-            new SalesforceFieldDescription("Name", "string", Nillable: false),
-            new SalesforceFieldDescription("AnnualRevenue", "currency"),
-            new SalesforceFieldDescription("Score__c", "double", Createable: false, Updateable: false),
-            new SalesforceFieldDescription("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"])
-        ],
-        [new SalesforceChildRelationship("Contacts", "Contact", "AccountId")]));
+        Describe(new SalesforceObjectDescription
+        {
+            Name = "Account",
+            Fields = [
+                new SalesforceFieldDescription { Name = "Id", Type = "id", Nillable = false, Createable = false, Updateable = false },
+                new SalesforceFieldDescription { Name = "Name", Type = "string", Nillable = false },
+                new SalesforceFieldDescription { Name = "AnnualRevenue", Type = "currency" },
+                new SalesforceFieldDescription { Name = "Score__c", Type = "double", Createable = false, Updateable = false },
+                new SalesforceFieldDescription { Name = "OwnerId", Type = "reference", Nillable = false, RelationshipName = "Owner", ReferenceTo = ["User"] }
+            ],
+            ChildRelationships = [new SalesforceChildRelationship("Contacts", "Contact", "AccountId")]
+        });
 
-        Describe(new SalesforceObjectDescription("Contact",
-        [
-            new SalesforceFieldDescription("Id", "id", Nillable: false, Createable: false, Updateable: false),
-            new SalesforceFieldDescription("LastName", "string", Nillable: false),
-            new SalesforceFieldDescription("Birthdate", "date"),
-            new SalesforceFieldDescription("AccountId", "reference", RelationshipName: "Account", ReferenceTo: ["Account"])
-        ]));
+        Describe(new SalesforceObjectDescription
+        {
+            Name = "Contact",
+            Fields = [
+                new SalesforceFieldDescription { Name = "Id", Type = "id", Nillable = false, Createable = false, Updateable = false },
+                new SalesforceFieldDescription { Name = "LastName", Type = "string", Nillable = false },
+                new SalesforceFieldDescription { Name = "Birthdate", Type = "date" },
+                new SalesforceFieldDescription { Name = "AccountId", Type = "reference", RelationshipName = "Account", ReferenceTo = ["Account"] }
+            ]
+        });
 
-        Describe(new SalesforceObjectDescription("Product2",
-        [
-            new SalesforceFieldDescription("Id", "id", Nillable: false, Createable: false, Updateable: false),
-            new SalesforceFieldDescription("ProductCode", "string"),
-            new SalesforceFieldDescription("Views__c", "long"),
-            new SalesforceFieldDescription("Sku__c", "string", ExternalId: true)
-        ]));
+        Describe(new SalesforceObjectDescription
+        {
+            Name = "Product2",
+            Fields = [
+                new SalesforceFieldDescription { Name = "Id", Type = "id", Nillable = false, Createable = false, Updateable = false },
+                new SalesforceFieldDescription { Name = "ProductCode", Type = "string" },
+                new SalesforceFieldDescription { Name = "Views__c", Type = "long" },
+                new SalesforceFieldDescription { Name = "Sku__c", Type = "string", ExternalId = true }
+            ]
+        });
 
-        Describe(new SalesforceObjectDescription("Lead",
-        [
-            new SalesforceFieldDescription("Id", "id", Nillable: false, Createable: false, Updateable: false),
-            new SalesforceFieldDescription("Company", "string", Nillable: false),
-            new SalesforceFieldDescription("Status", "picklist", Nillable: false),
-            new SalesforceFieldDescription("Rating", "picklist"),
-            new SalesforceFieldDescription("LeadSource", "picklist"),
-            new SalesforceFieldDescription("Industry", "picklist"),
-            new SalesforceFieldDescription("Interests__c", "multipicklist")
-        ]));
+        Describe(new SalesforceObjectDescription
+        {
+            Name = "Lead",
+            Fields = [
+                new SalesforceFieldDescription { Name = "Id", Type = "id", Nillable = false, Createable = false, Updateable = false },
+                new SalesforceFieldDescription { Name = "Company", Type = "string", Nillable = false },
+                new SalesforceFieldDescription { Name = "Status", Type = "picklist", Nillable = false },
+                new SalesforceFieldDescription { Name = "Rating", Type = "picklist" },
+                new SalesforceFieldDescription { Name = "LeadSource", Type = "picklist" },
+                new SalesforceFieldDescription { Name = "Industry", Type = "picklist" },
+                new SalesforceFieldDescription { Name = "Interests__c", Type = "multipicklist" }
+            ]
+        });
 
-        Describe(new SalesforceObjectDescription("Opportunity",
-        [
-            new SalesforceFieldDescription("Id", "id", Nillable: false, Createable: false, Updateable: false),
-            new SalesforceFieldDescription("Name", "string", Nillable: false),
-            new SalesforceFieldDescription("CreatedDate", "datetime", Nillable: false, Createable: false, Updateable: false, Groupable: false),
-            new SalesforceFieldDescription("CloseDate", "date"),
-            new SalesforceFieldDescription("Amount", "currency", Groupable: false),
-            new SalesforceFieldDescription("Probability", "percent", Groupable: false),
-            new SalesforceFieldDescription("TotalOpportunityQuantity", "double", Groupable: false),
-            new SalesforceFieldDescription("Stage__c", "string"),
-            new SalesforceFieldDescription("Kind__c", "combobox"),
-            new SalesforceFieldDescription("DeliveryCity", "string"),
-            new SalesforceFieldDescription("DeliveryLatitude", "double", Groupable: false),
-            new SalesforceFieldDescription("Priority__c", "picklist"),
-            new SalesforceFieldDescription("Partner__c", "reference", RelationshipName: "Partner__r", ReferenceTo: ["Account"]),
-            new SalesforceFieldDescription("LegacyId", "string"),
-            new SalesforceFieldDescription("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"]),
-            new SalesforceFieldDescription("Description", "textarea", Groupable: false, Filterable: false, Sortable: false),
-            new SalesforceFieldDescription("HasOpenActivity", "boolean", Nillable: false, Createable: false, Updateable: false, Filterable: false, Sortable: false),
-            new SalesforceFieldDescription("Comments__c", "textarea", Groupable: false, Filterable: false)
-        ]));
+        Describe(new SalesforceObjectDescription
+        {
+            Name = "Opportunity",
+            Fields = [
+                new SalesforceFieldDescription { Name = "Id", Type = "id", Nillable = false, Createable = false, Updateable = false },
+                new SalesforceFieldDescription { Name = "Name", Type = "string", Nillable = false },
+                new SalesforceFieldDescription
+                {
+                    Name = "CreatedDate",
+                    Type = "datetime",
+                    Nillable = false,
+                    Createable = false,
+                    Updateable = false,
+                    Groupable = false
+                },
+                new SalesforceFieldDescription { Name = "CloseDate", Type = "date" },
+                new SalesforceFieldDescription { Name = "Amount", Type = "currency", Groupable = false },
+                new SalesforceFieldDescription { Name = "Probability", Type = "percent", Groupable = false },
+                new SalesforceFieldDescription { Name = "TotalOpportunityQuantity", Type = "double", Groupable = false },
+                new SalesforceFieldDescription { Name = "Stage__c", Type = "string" },
+                new SalesforceFieldDescription { Name = "Kind__c", Type = "combobox" },
+                new SalesforceFieldDescription { Name = "DeliveryCity", Type = "string" },
+                new SalesforceFieldDescription { Name = "DeliveryLatitude", Type = "double", Groupable = false },
+                new SalesforceFieldDescription { Name = "Priority__c", Type = "picklist" },
+                new SalesforceFieldDescription { Name = "Partner__c", Type = "reference", RelationshipName = "Partner__r", ReferenceTo = ["Account"] },
+                new SalesforceFieldDescription { Name = "LegacyId", Type = "string" },
+                new SalesforceFieldDescription { Name = "OwnerId", Type = "reference", Nillable = false, RelationshipName = "Owner", ReferenceTo = ["User"] },
+                new SalesforceFieldDescription { Name = "Description", Type = "textarea", Groupable = false, Filterable = false, Sortable = false },
+                new SalesforceFieldDescription
+                {
+                    Name = "HasOpenActivity",
+                    Type = "boolean",
+                    Nillable = false,
+                    Createable = false,
+                    Updateable = false,
+                    Filterable = false,
+                    Sortable = false
+                },
+                new SalesforceFieldDescription { Name = "Comments__c", Type = "textarea", Groupable = false, Filterable = false }
+            ]
+        });
 
         _client.DescribeAsync("Nope__c", Arg.Any<CancellationToken>())
             .ThrowsAsync(new SalesforceApiException(HttpStatusCode.NotFound,
