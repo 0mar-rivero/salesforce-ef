@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 using Sussman.Salesforce.Rest;
 using Sussman.Salesforce;
 
@@ -11,13 +12,17 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Testing;
 /// Composite Graph and Collections requests, upserts, files) over the org's records. Queries are evaluated from the
 /// provider's translated query (see <c>UseSalesforceInMemory</c>), not from SOQL text.
 /// </summary>
-internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org) : ISalesforceClient, Sussman.Salesforce.Soap.ISalesforceSoapClient
+internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org) : ISalesforceClient, Sussman.Salesforce.Soap.ISalesforceSoapClient, ISalesforceClientWithoutBulkApi
 {
     public InMemorySalesforceOrg Org { get; } = org;
 
-    private static Task<T> Unsupported<T>(string what)
-        => Task.FromException<T>(new NotSupportedException(
-            $"{what} isn't available in the in-memory Salesforce org (Sussman.EntityFrameworkCore.Salesforce.Testing): test it against a sandbox."));
+    private static Task<T> Unsupported<T>(string what) => Task.FromException<T>(NotAvailable(what));
+
+    private static NotSupportedException NotAvailable(string what)
+        => new($"Not available in the in-memory Salesforce org (Sussman.EntityFrameworkCore.Salesforce.Testing): {what}. Test it against a sandbox.");
+
+    // Not an ISalesforceBulkClient that can only throw: saves would find it, and fail halfway.
+    public string BulkApiUnavailable => NotAvailable("the Bulk API").Message;
 
     // --- Queries: only the provider's own record type lookup comes as text; LINQ queries are evaluated from their tree. ---
 
@@ -145,41 +150,41 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
         => Unsupported<SalesforceQueryResult>("SOSL search");
 
     public Task<IReadOnlyList<SalesforceListView>> GetListViewsAsync(string objectName, CancellationToken cancellationToken = default)
-        => Unsupported<IReadOnlyList<SalesforceListView>>("List views");
+        => Unsupported<IReadOnlyList<SalesforceListView>>("list views");
 
     public Task<SalesforceListViewDescription> DescribeListViewAsync(string objectName, string listViewId, CancellationToken cancellationToken = default)
-        => Unsupported<SalesforceListViewDescription>("List views");
+        => Unsupported<SalesforceListViewDescription>("list views");
 
     public Task<SalesforceLayout> DescribeLayoutAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default)
-        => Unsupported<SalesforceLayout>("Page layouts");
+        => Unsupported<SalesforceLayout>("page layouts");
 
     public Task<IReadOnlyList<SalesforceQuickAction>> GetQuickActionsAsync(string objectName, CancellationToken cancellationToken = default)
-        => Unsupported<IReadOnlyList<SalesforceQuickAction>>("Quick actions");
+        => Unsupported<IReadOnlyList<SalesforceQuickAction>>("quick actions");
 
     public Task<SalesforceQuickActionDescription> DescribeQuickActionAsync(string actionName, CancellationToken cancellationToken = default)
-        => Unsupported<SalesforceQuickActionDescription>("Quick actions");
+        => Unsupported<SalesforceQuickActionDescription>("quick actions");
 
     public Task<IReadOnlyDictionary<string, JsonElement>> GetQuickActionDefaultsAsync(string actionName, string? contextId = null, CancellationToken cancellationToken = default)
-        => Unsupported<IReadOnlyDictionary<string, JsonElement>>("Quick actions");
+        => Unsupported<IReadOnlyDictionary<string, JsonElement>>("quick actions");
 
     public Task<SalesforceQuickActionResult> InvokeQuickActionAsync(
         string actionName, string? contextId, IReadOnlyDictionary<string, object?> record, CancellationToken cancellationToken = default)
-        => Unsupported<SalesforceQuickActionResult>("Quick actions");
+        => Unsupported<SalesforceQuickActionResult>("quick actions");
 
     public Task<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>> GetApprovalProcessesAsync(CancellationToken cancellationToken = default)
-        => Unsupported<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>>("Approval processes");
+        => Unsupported<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>>("approval processes");
 
     public Task<IReadOnlyList<SalesforceApprovalResult>> ProcessApprovalsAsync(IReadOnlyList<SalesforceApprovalRequest> requests, CancellationToken cancellationToken = default)
-        => Unsupported<IReadOnlyList<SalesforceApprovalResult>>("Approval processes");
+        => Unsupported<IReadOnlyList<SalesforceApprovalResult>>("approval processes");
 
     public Task<SalesforceQueryResult> GetNextRecordsAsync(string nextRecordsUrl, CancellationToken cancellationToken = default)
-        => Unsupported<SalesforceQueryResult>("Query paging");
+        => Unsupported<SalesforceQueryResult>("query paging");
 
     public Task<SalesforceObjectDescription> DescribeAsync(string objectName, CancellationToken cancellationToken = default)
-        => Unsupported<SalesforceObjectDescription>("Describe (ValidateSalesforceModelAsync, scaffolding)");
+        => Unsupported<SalesforceObjectDescription>("describe (ValidateSalesforceModelAsync, scaffolding)");
 
     public Task<IReadOnlyList<SalesforceObjectSummary>> DescribeGlobalAsync(CancellationToken cancellationToken = default)
-        => Unsupported<IReadOnlyList<SalesforceObjectSummary>>("Describe");
+        => Unsupported<IReadOnlyList<SalesforceObjectSummary>>("describe");
 
     // A seeded log file's size: 0 for content that isn't base64 text, so one bad seed doesn't break the listing.
     private static int LogFileLength(JsonNode? content)
@@ -335,7 +340,7 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     }
 
     public Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default)
-        => Unsupported<SalesforceQueryExplanation>("Query plans (ExplainAsync)");
+        => Unsupported<SalesforceQueryExplanation>("query plans (ExplainAsync)");
 
     public Task<TResult?> CallApexAsync<TResult>(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
         => Unsupported<TResult?>("Apex REST");

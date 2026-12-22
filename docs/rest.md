@@ -1,5 +1,7 @@
 # REST API: org data and actions
 
+The `context` methods below come with `using Microsoft.EntityFrameworkCore;`. The client is an `ISalesforceClient` of `Sussman.Salesforce.Rest`, from the container or `context.Database.GetSalesforceClient()`: its methods for event logs, Flows and Apex actions need `using Sussman.Salesforce.Rest;`.
+
 ## Picklist values
 
 Read a picklist's values from the org, for a dropdown or for validation. They come with the labels users see (in the API user's language), the default, and the dependencies:
@@ -29,7 +31,12 @@ var texasAndCo = picklists["BillingStateCode"].ValuesFor("US");
   - **Record types:** the Id of an entity type's record type (`HasSalesforceRecordType`) is still looked up once per context.
   - **Without EF:** `client.GetPicklistValuesAsync(object, recordTypeId, maxAge)`.
 - **Read-only results:** `GetPicklistValuesAsync` returns read-only values (a frozen dictionary, read-only lists), cached or not, so they can be shared. Code that cast them to `Dictionary<,>` or `List<>` to change them must copy them instead. This is a breaking change in 0.1.0-preview.2.
-- **Testing:** with an in-memory org, set them with `org.SetPicklist(...)`.
+- **Testing:** with an in-memory org, set them with `SetPicklist`. Each value has its API value, its label and, in a dependent picklist, the indexes of the controlling values it's valid for; then come the default value and the controlling values' indexes. For a picklist that isn't dependent, pass `[]` and an empty dictionary:
+
+  ```csharp
+  org.SetPicklist("Account", new SalesforcePicklistField("BillingStateCode",
+      [new("TX", "Texas", [0]), new("ON", "Ontario", [1])], null, new Dictionary<string, int> { ["US"] = 0, ["CA"] = 1 }));
+  ```
 
 ## Recently viewed records and record counts
 

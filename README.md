@@ -2,11 +2,13 @@
 
 [![CI](https://github.com/0mar-rivero/salesforce-ef/actions/workflows/ci.yml/badge.svg)](https://github.com/0mar-rivero/salesforce-ef/actions/workflows/ci.yml) [![NuGet](https://img.shields.io/nuget/vpre/Sussman.EntityFrameworkCore.Salesforce.svg)](https://www.nuget.org/packages/Sussman.EntityFrameworkCore.Salesforce) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/0mar-rivero/salesforce-ef/blob/master/LICENSE)
 
-An Entity Framework Core provider for Salesforce, and .NET clients for its REST, Bulk, Pub/Sub, Tooling, GraphQL and Reports APIs: query the org with LINQ (translated to SOQL), save changes with change tracking, and scaffold a model from the org's objects. It's a preview (`0.1.0-preview.*`): the API may still change between versions ([changelog](https://github.com/0mar-rivero/salesforce-ef/blob/master/CHANGELOG.md)).
+An Entity Framework Core provider for Salesforce, and .NET clients for its REST, Bulk, SOAP, Pub/Sub, Tooling, GraphQL and Reports APIs: query the org with LINQ (translated to SOQL), save changes with change tracking, and scaffold a model from the org's objects. It's a preview (`0.1.0-preview.*`): the API may still change between versions ([changelog](https://github.com/0mar-rivero/salesforce-ef/blob/master/CHANGELOG.md)).
 
 ## Quick start
 
 ```powershell
+dotnet new web -n Crm   # or an existing ASP.NET Core app
+cd Crm
 dotnet add package Sussman.EntityFrameworkCore.Salesforce --prerelease
 dotnet user-secrets init
 dotnet user-secrets set "Salesforce:DomainUrl" "https://yourdomain.my.salesforce.com"
@@ -67,7 +69,7 @@ Classes map to objects by name and properties to fields (`Industry`, or `HasSale
 | `Sussman.EntityFrameworkCore.Salesforce.Tool` | | The `salesforce-ef` command-line tool for scaffolding. |
 | `Sussman.Salesforce.Core` | `Sussman.Salesforce`, `Sussman.Salesforce.Authentication`, `Sussman.Salesforce.Configuration` | What every API client shares: configuration, authentication (client credentials, JWT bearer, the signed-in user), the HTTP pipeline (retries, timeouts, API limits, tracing and metrics) and errors. |
 | `Sussman.Salesforce.Rest` | `Sussman.Salesforce.Rest` | The REST API client: SOQL and SOSL, records, Composite and Collections APIs, describe, limits and record counts, files, picklists (with an opt-in cache), list views, approvals, page layouts and quick actions, recently viewed records, Event Monitoring log files; and a health check. |
-| `Sussman.Salesforce.Bulk` | `Sussman.Salesforce.Bulk` | The Bulk API 2.0 client: ingest jobs for millions of records. |
+| `Sussman.Salesforce.Bulk` | `Sussman.Salesforce.Bulk` | The Bulk API 2.0 client: ingest and query jobs for millions of records. |
 | `Sussman.Salesforce.Soap` | `Sussman.Salesforce.Soap` | The SOAP API's record operations the REST API lacks: lead conversion, merges, restores, duplicate rules. |
 | `Sussman.Salesforce.Tooling` | `Sussman.Salesforce.Tooling` | The Tooling API client: tooling queries and records (custom fields, Apex classes), enabling Change Data Capture, field access through permission sets, anonymous Apex, Metadata API deployments and retrieves, running Apex tests, debug logs. |
 | `Sussman.Salesforce.GraphQL` | `Sussman.Salesforce.GraphQL` | The GraphQL API client: queries of several objects with parents, children, filters, paging and aggregates in one request, with the records flattened. |

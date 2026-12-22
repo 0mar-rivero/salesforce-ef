@@ -14,7 +14,7 @@ public static class SalesforceDbContextOptionsExtensions
 {
     /// <summary>
     /// Uses Salesforce, resolving <see cref="ISalesforceClient"/> from the application's service provider
-    /// (register it with <c>services.AddSalesforceClient()</c> and the context with <c>AddDbContext</c>).
+    /// (register it with <c>services.AddSalesforce().AddRestClient()</c> and the context with <c>AddDbContext</c>).
     /// </summary>
     /// <param name="salesforceOptionsAction">Salesforce-specific options, e.g. <c>o => o.UseBulkApi()</c>.</param>
     public static DbContextOptionsBuilder UseSalesforce(

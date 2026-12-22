@@ -34,6 +34,9 @@ jobs:
             10.0.x
             11.0.x
 
+      - name: Check the documentation's links
+        run: python3 eng/check-doc-links.py
+
       - name: Restore
         run: dotnet restore salesforce-ef.slnx
 
@@ -65,8 +68,8 @@ jobs:
       - name: Pack
         run: dotnet pack salesforce-ef.slnx --no-build --configuration Release --output artifacts
 
-      # The packages use each other's internals: each must depend on the others' exact version.
-      - name: Check the packages' versions
+      # The packages use each other's internals: each must depend on the others' exact version. And each library needs its .xml.
+      - name: Check the packages' versions and documentation
         run: python3 eng/check-package-versions.py artifacts
 
       - name: Upload packages

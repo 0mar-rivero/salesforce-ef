@@ -41,6 +41,9 @@ Exception
 `SalesforceException.IsTransient` says whether the same call may work later: Salesforce was unavailable or overloaded (5xx, 408, 429), a record was locked (`UNABLE_TO_LOCK_ROW`), too many long requests ran at once. It's false for a refused record, a wrong query, missing permissions, and the org's daily API limit, which frees up over hours.
 
 ```csharp
+using Microsoft.EntityFrameworkCore;   // DbUpdateException
+using Sussman.Salesforce;              // SalesforceException, SalesforceApiException, SalesforceOperationTimeoutException
+
 static bool IsTransient(Exception? exception) => exception switch
 {
     SalesforceException e => e.IsTransient,
@@ -63,6 +66,10 @@ static bool IsTransient(Exception? exception) => exception switch
 - **A canceled save** throws the `OperationCanceledException` with the caller's token, and its outcome isn't known either. During a Bulk API job, it's inside a `DbUpdateException`, and the entities are refused as after the job's timeout.
 
 ```csharp
+using Microsoft.EntityFrameworkCore;
+using Sussman.Salesforce;
+using Sussman.Salesforce.Bulk;   // SalesforceBulkException
+
 try
 {
     await context.SaveChangesAsync();

@@ -1,8 +1,11 @@
 # Change Data Capture and Platform Events
 
-`Sussman.Salesforce.PubSub` talks to the [Pub/Sub API](https://developer.salesforce.com/docs/platform/pub-sub-api/overview) over gRPC, with the same connection and authentication as the other clients. Events arrive decoded (Avro) as fields by name; Change Data Capture events also carry their header, with the changed, nulled and diff fields named (including compound components such as `BillingAddress.City`).
+`Sussman.Salesforce.PubSub` talks to the [Pub/Sub API](https://developer.salesforce.com/docs/platform/pub-sub-api/overview) over gRPC, with the same connection and authentication as the other clients. Events arrive decoded (Avro) as fields by name; Change Data Capture events also carry their header, with the changed, nulled and diff fields named (including compound components such as `BillingAddress.City`). Get the client with `services.GetRequiredService<ISalesforcePubSubClient>()`, registered with `AddSalesforce().AddPubSubClient()`:
 
 ```csharp
+using Sussman.Salesforce.PubSub;
+
+string? lastReplayId = null;   // null: only new events; or the one you stored
 await foreach (var e in pubSub.SubscribeAsync("/data/AccountChangeEvent", new SalesforceSubscribeOptions { ReplayAfter = lastReplayId }, ct))
 {
     Console.WriteLine($"{e.ChangeEventHeader!.ChangeType} {string.Join(", ", e.ChangeEventHeader.RecordIds)}");

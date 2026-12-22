@@ -260,7 +260,7 @@ var recent = await mine.Where(a => a.Industry == "Energy").Take(20).ToListAsync(
 
 ## Search (SOSL)
 
-`Search` runs a SOSL search over the object's records, and the LINQ operators composed onto it go into its `RETURNING` clause:
+`Search` runs a SOSL search over the object's records, and the LINQ operators composed onto it go into its `RETURNING` clause (`SalesforceSearchScope` and `SalesforceSearch` are in `Sussman.EntityFrameworkCore.Salesforce`):
 
 ```csharp
 var found = await context.Accounts

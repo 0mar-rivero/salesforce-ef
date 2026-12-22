@@ -41,7 +41,7 @@ internal sealed class JwtBearerAuthenticator(
         var privateKey = !string.IsNullOrWhiteSpace(auth.PrivateKey)
             ? auth.PrivateKey
             : !string.IsNullOrWhiteSpace(auth.PrivateKeyFile)
-                ? await File.ReadAllTextAsync(auth.PrivateKeyFile, cancellationToken).ConfigureAwait(false)
+                ? await ReadPrivateKeyFileAsync(auth.PrivateKeyFile, cancellationToken).ConfigureAwait(false)
                 : throw new InvalidOperationException("The JWT bearer flow requires Salesforce:Authentication:PrivateKey or PrivateKeyFile.");
 
         var assertion = CreateAssertion(
@@ -56,6 +56,19 @@ internal sealed class JwtBearerAuthenticator(
             new("grant_type", GrantType),
             new("assertion", assertion)
         ], cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<string> ReadPrivateKeyFileAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException(
+                $"The JWT bearer flow's private key file (Salesforce:Authentication:PrivateKeyFile) can't be read: {e.Message}", e);
+        }
     }
 
     /// <summary>Sandboxes authenticate against test.salesforce.com, everything else against login.salesforce.com.</summary>

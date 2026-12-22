@@ -1102,8 +1102,19 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
     {
         const bool sync = false;
         using var request = new HttpRequestMessage(HttpMethod.Get, $"sobjects/{EscapeSegment(objectName)}/describe");
-        using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
+        HttpResponseMessage response;
+        try
+        {
+            response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SalesforceApiException e) when (e.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            // Salesforce only says that "the requested resource" doesn't exist.
+            throw new SalesforceApiException(e.StatusCode, e.Errors, e.RawBody,
+                $"The org has no object '{objectName}', or the API user can't see it: check the API name (custom objects end in __c) and the user's object permissions.", e);
+        }
 
+        using var disposable = response;
         return await ReadJsonAsync<SalesforceObjectDescription>(response, sync, cancellationToken).ConfigureAwait(false)
                ?? throw new SalesforceException($"Received an empty description of '{objectName}' from Salesforce.");
     }

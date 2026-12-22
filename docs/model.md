@@ -2,6 +2,8 @@
 
 ## Entities and fields
 
+The mapping methods come with `using Microsoft.EntityFrameworkCore;`. The attributes and types such as `SalesforceGeolocation` need `using Sussman.EntityFrameworkCore.Salesforce;`.
+
 Entities map to sObjects by CLR type name and to fields by property name. Override either with explicit mappings:
 
 ```csharp
@@ -211,7 +213,7 @@ It describes each mapped object once and reports every issue together. **Errors:
 In a sandbox or developer org, what the model maps and the org lacks can be created from the model itself, e.g. in a test fixture or a dev environment's startup, with the `Sussman.EntityFrameworkCore.Salesforce.Schema` package:
 
 ```csharp
-var tooling = services.GetRequiredService<ISalesforceToolingClient>();   // AddSalesforce().AddToolingClient()
+var tooling = services.GetRequiredService<ISalesforceToolingClient>();   // Sussman.Salesforce.Tooling: AddSalesforce().AddToolingClient()
 var result = await context.Database.EnsureSalesforceSchemaAsync(tooling);
 Console.WriteLine(result);   // created objects and fields, and what was skipped
 ```

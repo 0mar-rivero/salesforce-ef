@@ -5,6 +5,9 @@
 `Sussman.EntityFrameworkCore.Salesforce.Testing` gives tests an in-memory org: the context runs the same LINQ queries and saves against its records, with Salesforce's semantics (text compared ignoring case as Salesforce compares it, [with full case mapping](querying.md#how-salesforce-compares-text), and grouped ignoring the case of ASCII letters, null rules, nulls sorted first ascending and last descending, as the provider sends orderings, picklists mapped to enums sorted in the enum's order, as Salesforce sorts a picklist in its values' order (a `string` picklist, and an enum stored with `HasConversion<string>()`, sort as text; an enum mapped to a text field and marked with `IsSalesforcePicklist(false)` as text, unmarked in the enum's order, as the model can't tell it from a picklist then), Ids such as `001...`, `CreatedDate`/`LastModifiedDate`, all-or-nothing requests, `If-Unmodified-Since` concurrency checks):
 
 ```csharp
+using Microsoft.EntityFrameworkCore;
+using Sussman.EntityFrameworkCore.Salesforce.Testing;
+
 var org = new InMemorySalesforceOrg();
 var acme = org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme", ["Industry"] = "Energy" });   // as the REST API stores it
 org.AddValidationRule("Contact", c => c["Email"] is string e && !e.Contains('@') ? "Email isn't valid" : null);
