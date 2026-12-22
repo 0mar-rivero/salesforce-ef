@@ -5,7 +5,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 ## Unreleased
 
 - The packages include their documentation comments, so IDEs show them for each type, method and parameter (IntelliSense). Before, none did.
-- Clearer errors: the messages of failed saves, `ExecuteUpdate`/`ExecuteDelete` and bulk operations end the cause's sentence before what follows it (`...: connection refused. No records were inserted.`).
+- Clearer errors: the messages of failed saves, `ExecuteUpdate`/`ExecuteDelete` and bulk operations, and Salesforce's errors with a hint, end the cause's sentence before what follows it (`REQUIRED_FIELD_MISSING: Required fields are missing: [Name] (fields: Name). No changes were saved by this request.`).
 
 ## 0.1.0-preview.12
 

@@ -31,7 +31,7 @@ public class SalesforceApiException : SalesforceException
 
     /// <summary>The same failure, with <paramref name="hint"/> (what to check) at the end of the message.</summary>
     internal SalesforceApiException(HttpStatusCode? statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody, string hint, Exception? innerException)
-        : base(BuildMessage(statusCode, errors, rawBody) + " " + hint, innerException)
+        : base(SalesforceMessages.Sentence(BuildMessage(statusCode, errors, rawBody)) + " " + hint, innerException)
     {
         StatusCode = statusCode;
         Errors = errors;
@@ -233,7 +233,7 @@ public class SalesforceApiException : SalesforceException
                     : $"{e.ErrorCode}: {e.Message}"));
 
             var hints = errors.Select(Hint).OfType<string>().Distinct().ToList();
-            return $"{failure} {details}"
+            return $"{failure} {(hints.Count > 0 ? SalesforceMessages.Sentence(details) : details)}"
                    + string.Concat(hints.Select(h => " " + h));
         }
 

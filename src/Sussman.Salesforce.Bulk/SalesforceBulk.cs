@@ -445,7 +445,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
         if (info.State != "JobComplete")
         {
             throw new SalesforceException(
-                $"The Bulk API query job {jobId} {info.State?.ToLowerInvariant()}: {info.ErrorMessage ?? "no reason given"}.");
+                $"The Bulk API query job {jobId} {info.State?.ToLowerInvariant()}: {SalesforceMessages.Sentence(info.ErrorMessage ?? "no reason given")}");
         }
 
         if (options.MaxParallelDownloads > 1)
@@ -522,7 +522,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
                 if (attempt >= PageReadAttempts)
                 {
                     var message = $"Reading the results of Bulk API query job {jobId} broke off after {yielded} record{(yielded == 1 ? "" : "s")} of a page, {attempt} times: "
-                                  + $"{broken.Message} Records already read were returned; the job's results stay available for a while.";
+                                  + $"{SalesforceMessages.Sentence(broken.Message)} Records already read were returned; the job's results stay available for a while.";
                     throw broken is TimeoutException
                         ? new TimeoutException(message, broken)
                         : new SalesforceException(message, broken, isTransient: true);

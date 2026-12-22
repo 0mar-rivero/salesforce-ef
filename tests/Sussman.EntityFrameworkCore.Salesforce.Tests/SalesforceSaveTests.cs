@@ -199,6 +199,22 @@ public class SalesforceSaveTests
         Assert.Equal(EntityState.Unchanged, context.Entry(replacement).State);
     }
 
+    [Theory]
+    [InlineData("""[{"errorCode":"REQUIRED_FIELD_MISSING","message":"Required fields are missing: [Name]","fields":["Name"]}]""",
+        "REQUIRED_FIELD_MISSING: Required fields are missing: [Name] (fields: Name). No changes were saved by this request.")]
+    [InlineData("""[{"errorCode":"FIELD_CUSTOM_VALIDATION_EXCEPTION","message":"Name is required."}]""",
+        "FIELD_CUSTOM_VALIDATION_EXCEPTION: Name is required. No changes were saved by this request.")]
+    public async Task A_refused_record_s_error_is_a_sentence_of_the_message(string errors, string expected)
+    {
+        _respond = request => Response(request, 400, errors);
+        await using var context = CreateContext();
+        context.Accounts.Add(new Account());
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.EndsWith(expected, exception.Message);
+    }
+
     [Fact]
     public async Task Changes_saved_before_a_later_request_fails_are_not_saved_again()
     {

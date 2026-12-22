@@ -155,7 +155,7 @@ public static class SalesforceBulkOperations
         {
             var partial = (e as SalesforceBulkException)?.PartialResult;
             throw new DbUpdateException(
-                $"{(isDelete ? "Deleting" : "Updating")} {objectName} records with the Bulk API failed: {e.Message}"
+                $"{(isDelete ? "Deleting" : "Updating")} {objectName} records with the Bulk API failed: {SalesforceMessages.Sentence(e.Message)}"
                 + (partial is { Successful.Count: > 0 }
                     ? $" {partial.Successful.Count} records were already {(isDelete ? "deleted" : "updated")} and weren't undone."
                     : ""),
@@ -173,7 +173,7 @@ public static class SalesforceBulkOperations
             var errors = result.Failed.Select(f => f.Error).Where(e => e != null).Distinct().Take(3);
             throw new DbUpdateException(
                 $"{(isDelete ? "Deleting" : "Updating")} {objectName} records with the Bulk API failed for {result.Failed.Count + result.Unprocessed} "
-                + $"of {records.Count} records: {string.Join("; ", errors)}. The other {result.Successful.Count} were "
+                + $"of {records.Count} records: {SalesforceMessages.Sentence(string.Join("; ", errors))} The other {result.Successful.Count} were "
                 + $"{(isDelete ? "deleted" : "updated")}: Bulk API jobs aren't atomic. See job {string.Join(", ", result.JobIds)} in Setup > Bulk Data Load Jobs.");
         }
 

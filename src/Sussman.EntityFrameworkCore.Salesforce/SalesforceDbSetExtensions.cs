@@ -472,7 +472,7 @@ public static class SalesforceDbSetExtensions
             var errors = result.Failed.Select(f => f.Error).Where(e => e != null).Distinct().Take(3);
             throw new DbUpdateException(
                 $"Bulk {verb}ing {objectName} records failed for {result.Failed.Count + result.Unprocessed} of {records.Count} records: "
-                + $"{string.Join("; ", errors)}. The other {result.Successful.Count} were {verb}ed and have their Ids{Unmatched(unmatched)}: Bulk API jobs aren't atomic. "
+                + $"{SalesforceMessages.Sentence(string.Join("; ", errors))} The other {result.Successful.Count} were {verb}ed and have their Ids{Unmatched(unmatched)}: Bulk API jobs aren't atomic. "
                 + $"See job {string.Join(", ", result.JobIds)} in Setup > Bulk Data Load Jobs.");
         }
 

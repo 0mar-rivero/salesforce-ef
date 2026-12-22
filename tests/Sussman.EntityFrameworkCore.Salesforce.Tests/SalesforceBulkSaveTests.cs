@@ -251,6 +251,21 @@ public class SalesforceBulkSaveTests
     }
 
     [Fact]
+    public async Task A_job_that_cant_be_created_after_others_says_what_was_saved()
+    {
+        _fail = (job, _, _) => job.ObjectName == "Contact"
+            ? throw new SalesforceApiException(System.Net.HttpStatusCode.BadRequest, [new Sussman.Salesforce.SalesforceError("INVALIDENTITY", "Entity type not supported")], null)
+            : null;
+        await using var context = CreateContext();
+        context.Accounts.AddRange(Enumerable.Range(0, 3).Select(i => new Account { Name = "A" + i, Contacts = { new Contact { LastName = "L" + i } } }));
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.Contains("through the Bulk API failed: ", exception.Message);
+        Assert.Contains("INVALIDENTITY: Entity type not supported. 3 earlier change(s)", exception.Message);
+    }
+
+    [Fact]
     public async Task A_job_that_cant_be_created_is_a_DbUpdateException()
     {
         _throw = new SalesforceApiException(System.Net.HttpStatusCode.BadRequest, [new Sussman.Salesforce.SalesforceError("INVALIDENTITY", "Entity type not supported")], null);

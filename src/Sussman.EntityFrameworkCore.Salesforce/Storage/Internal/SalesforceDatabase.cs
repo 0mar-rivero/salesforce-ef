@@ -524,7 +524,7 @@ public class SalesforceDatabase(
 
                     var apiException = new SalesforceApiException((HttpStatusCode)result.HttpStatusCode, result.Errors, null);
                     throw new DbUpdateException(
-                        $"Checking '{entry.EntityType.DisplayName()}' before deleting it failed: {apiException.Message} Nothing was saved.",
+                        $"Checking '{entry.EntityType.DisplayName()}' before deleting it failed: {SalesforceMessages.Sentence(apiException.Message)} Nothing was saved.",
                         apiException,
                         [entry]);
                 }
@@ -771,7 +771,7 @@ public class SalesforceDatabase(
             catch (Exception e) when (SalesforceRequestFailure.Is(e) || e is InvalidOperationException)
             {
                 throw new DbUpdateException(
-                    $"Saving {batch.Count} {objectName} records through the Bulk API failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}" + EarlierChangesNote(savedBefore),
+                    $"Saving {batch.Count} {objectName} records through the Bulk API failed: {SalesforceMessages.Sentence(Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message)}" + EarlierChangesNote(savedBefore),
                     e, batch.Select(o => o.Entry).ToList());
             }
 
@@ -875,7 +875,7 @@ public class SalesforceDatabase(
             {
                 var reasons = failed.Select(o => outcomes[o].Errors.FirstOrDefault()?.Message).Where(m => m != null).Distinct().Take(3);
                 throw new DbUpdateException(
-                    $"Saving {objectName} records through the Bulk API failed for {failed.Count} of {batch.Count} records: {string.Join("; ", reasons)}. "
+                    $"Saving {objectName} records through the Bulk API failed for {failed.Count} of {batch.Count} records: {SalesforceMessages.Sentence(string.Join("; ", reasons))} "
                     + $"The other {succeeded.Count} were saved: Bulk API jobs aren't atomic. "
                     + (outcomeUnknown
                         ? $"{unknown.Count} record(s) have an unknown outcome (the job may have applied them, or still do): SaveChanges won't send them again; "
@@ -1751,7 +1751,7 @@ public class SalesforceDatabase(
         var apiException = new SalesforceApiException(hasStatuses ? (HttpStatusCode)result.HttpStatusCode : null, errors);
         throw new DbUpdateException(
             $"Saving {operation.State.ToString().ToLowerInvariant()} '{entry.EntityType.DisplayName()}' to Salesforce object "
-            + $"'{entry.EntityType.GetSalesforceObjectName()}' failed: {apiException.Message} "
+            + $"'{entry.EntityType.GetSalesforceObjectName()}' failed: {SalesforceMessages.Sentence(apiException.Message)} "
             + "No changes were saved by this request." + EarlierChangesNote(savedBefore)
             + (Diagnostics.Internal.SalesforceModelMismatch.IsMismatch(errors) ? " " + Diagnostics.Internal.SalesforceModelMismatch.Hint : ""),
             apiException,
