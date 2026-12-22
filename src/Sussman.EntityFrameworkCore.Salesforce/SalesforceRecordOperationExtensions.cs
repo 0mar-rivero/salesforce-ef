@@ -48,16 +48,43 @@ public static class SalesforceRecordOperationExtensions
     }
 
     /// <summary>
+    /// Merges <paramref name="duplicate"/> (of <paramref name="master"/>'s object: a lead, contact, account or case) into
+    /// <paramref name="master"/>'s record, as the API user, e.g. <c>await context.MergeAsync(account, duplicate)</c>:
+    /// Salesforce deletes the duplicate and moves its related records (contacts, opportunities, ...) to the master,
+    /// all or nothing. The duplicate's entity is detached; fails with Salesforce's error when it refuses.
+    /// </summary>
+    /// <remarks>Related entities the context tracks still point to the duplicate: reload them to see the master.</remarks>
+    public static Task<SalesforceMergeResult> MergeAsync(
+        this DbContext context, object master, object duplicate, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(duplicate);
+
+        // Any object binds to this overload: a token without a duplicate, or a sequence that isn't an IReadOnlyList.
+        if (duplicate is CancellationToken)
+        {
+            throw new ArgumentException(
+                "A CancellationToken was passed as the duplicate: pass the duplicate's entity before it (MergeAsync(master, duplicate, cancellationToken)).",
+                nameof(duplicate));
+        }
+
+        if (duplicate is System.Collections.IEnumerable and not string && context.Model.FindRuntimeEntityType(duplicate.GetType()) == null)
+        {
+            throw new ArgumentException(
+                $"A sequence ('{duplicate.GetType().ShortDisplayName()}') was passed as the duplicate: pass the duplicates as a list "
+                + "(MergeAsync(master, [first, second]), or .ToList() of a query).",
+                nameof(duplicate));
+        }
+
+        return MergeAsync(context, master, [duplicate], cancellationToken);
+    }
+
+    /// <summary>
     /// Merges <paramref name="duplicates"/> (one or two, of <paramref name="master"/>'s object: leads, contacts, accounts or
-    /// cases) into <paramref name="master"/>'s record, as the API user, e.g. <c>await context.MergeAsync(account, duplicate)</c>:
-    /// Salesforce deletes the duplicates and moves their related records (contacts, opportunities, ...) to the master,
-    /// all or nothing. The duplicates' entities are detached; fails with Salesforce's error when it refuses.
+    /// cases) into <paramref name="master"/>'s record, e.g. <c>await context.MergeAsync(account, [first, second])</c>, all or
+    /// nothing, as <see cref="MergeAsync(DbContext, object, object, CancellationToken)"/> does with one.
     /// </summary>
     /// <remarks>Related entities the context tracks still point to the duplicates: reload them to see the master.</remarks>
-    public static Task<SalesforceMergeResult> MergeAsync(this DbContext context, object master, params object[] duplicates)
-        => MergeAsync(context, master, (IReadOnlyList<object>)duplicates, CancellationToken.None);
-
-    /// <inheritdoc cref="MergeAsync(DbContext, object, object[])"/>
     public static async Task<SalesforceMergeResult> MergeAsync(
         this DbContext context, object master, IReadOnlyList<object> duplicates, CancellationToken cancellationToken = default)
     {
