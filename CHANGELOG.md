@@ -4,7 +4,9 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 
 ## Unreleased
 
-**Breaking changes** (the public API cleaned up before 0.1.0; old -> new). In the EF Core provider and its packages:
+**Breaking changes** (the public API cleaned up before 0.1.0; old -> new).
+
+In the EF Core provider and its packages:
 
 - `context.Database.EnsureSalesforceSchemaAsync(...)`, `SalesforceSchemaOptions` and `SalesforceSchemaResult` -> the new package `Sussman.EntityFrameworkCore.Salesforce.Schema` (same namespaces: add the package). The provider no longer brings `Sussman.Salesforce.Tooling`: reference it if you use its client.
 - `UseCompositeGraphForLargeSaves()` -> `UseCompositeGraphs(SalesforceCompositeGraphUsage.Always)`; `UseCompositeGraphForLargeSaves(false)` -> `UseCompositeGraphs(SalesforceCompositeGraphUsage.Never)`. `WhenSaveFits` is the default, as before.
@@ -21,8 +23,28 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 - Moved to `.Internal` namespaces, which may change in any release: `Sussman.EntityFrameworkCore.Salesforce.Query.Expressions` -> `...Query.Expressions.Internal`; `...Salesforce.ValueGeneration` -> `...ValueGeneration.Internal`; `SalesforceAnnotationNames` -> `...Salesforce.Metadata.Internal`; `SalesforceDotnetEfDesignTimeServices` and `SalesforceReverseEngineerScaffolder` -> `...Salesforce.Design.Internal` (`dotnet ef dbcontext scaffold` works as before).
 - No longer public, without a replacement: `SalesforceScaffoldedFiles`, `ScaffoldedFileOutcome` and `SalesforceScaffolder.SelectObjects` (Design; write the files `ScaffoldAsync` returns, or use the `salesforce-ef` tool); `IsValidCurrencyCode` and `IsValidDateLiteral`; the query tags `IncludeDeletedTag`, `BulkApiTag` and `UserModeTag` (use `IncludeDeleted()`, `WithBulkApi()` and `WithUserMode()`); `ChangeTopic` and `EventTopic`; and the constructors of `SalesforceSaveResult`, `SalesforceSaveFailure`, `SalesforceModelValidationResult`, `SalesforceSchemaResult` and `SalesforceQueryResults` (now sealed).
 
+In the API clients and the Aspire integrations:
+
+- Package and namespace `Sussman.Salesforce.Analytics` -> `Sussman.Salesforce.Reports` (`AddReportsClient()` and the client's names are the same; `SalesforceAnalyticsBuilderExtensions` -> `SalesforceReportsBuilderExtensions`).
+- `AuthenticationFlowType` -> `SalesforceAuthenticationFlow`.
+- `ToString()` of `SalesforceToken`, `SalesforceConfig` and `SalesforceAuthenticationConfig` shows `***` for the access token, its signature, the client secret and the private key; it printed them. The `*Config` records are sealed, and `SalesforceConfig`'s members are no longer `required`: `new SalesforceConfig { DomainUrl = ..., Authentication = null }` -> leave out what you don't set. Its validation still says what's missing.
+- `healthChecks.AddSalesforce(key, name)` for a keyed connection -> `AddKeyedSalesforce(key, name)`. The name is optional: `salesforce-{key}`.
+- Whether something worked is `IsSuccess` everywhere: `Success` of `SalesforceRecordResult`, `SalesforcePublishResult`, `SalesforceDeployResult` and `SalesforceAnonymousApexResult`, `Succeeded` of `SalesforceTestRunResult` and `SalesforceSaveResult` (the EF Core provider's), `IsSuccessful` of `SalesforceGraphResult`.
+- `SalesforceActionResult.Errors` is never null (empty without errors), and its entries are `SalesforceError`, not `SalesforceActionError`: `StatusCode` -> `ErrorCode`.
+- The activity source and the meter `Salesforce` -> `Sussman.Salesforce` (`SalesforceTelemetry.ActivitySourceName` and `MeterName`): change the names in dashboards and `AddSource`/`AddMeter` calls that don't use the constants.
+- Records that mirror a Salesforce payload have `init` properties instead of a constructor and `Deconstruct`: `new SalesforceFieldDescription("Name", "string", Nillable: false)` -> `new SalesforceFieldDescription { Name = "Name", Type = "string", Nillable = false }`. They are `SalesforceToken`, `SalesforceObjectDescription`, `SalesforceObjectSummary`, `SalesforceFieldDescription`, `SalesforceRecordTypeInfo`, `SalesforceQueryPlan`, `SalesforceApprovalResult`, `SalesforceEventLogFile`, `SalesforceFile`, `SalesforceQuickActionDescription`, `SalesforceQuickActionResult`, `SalesforceEvent`, `SalesforceChangeEventHeader`, `SalesforceDashboardComponent`, `SalesforceReportGrouping`, `SalesforceLeadConvertResult`, `SalesforceTestResult`, `SalesforceDebugLog` and `SalesforceAnonymousApexResult`.
+- `SalesforceGraphQLError.Locations`: a list of `(int Line, int Column)` -> of `SalesforceGraphQLLocation`.
+- `ISalesforceToolingClient.CreateAsync(type, object)` and `UpdateAsync(type, id, object)` take an `IReadOnlyDictionary<string, object?>`: `new { Name = "Echo" }` -> `new Dictionary<string, object?> { ["Name"] = "Echo" }`. `RetrieveMetadataAsync` no longer has a default body, for classes implementing the interface.
+- `ISalesforceReportsClient`: `ListReportsAsync` -> `GetReportsAsync`, `ListDashboardsAsync` -> `GetDashboardsAsync`; `CreateReportAsync(object)` -> `CreateReportAsync(SalesforceReportMetadata)` or `CreateReportAsync(JsonElement)` (`JsonSerializer.SerializeToElement(metadata)`).
+- **Behavior change:** `ISalesforceSoapClient.UndeleteAsync(ids)` is all or none by default, as the REST calls are: pass `allOrNone: false` to restore what can be. `context.Accounts.UndeleteAsync` was already.
+- `SalesforceBulkOptions.QueryParallelDownloads` -> `MaxParallelDownloads`, as in `SalesforceBulkQueryOptions`, which now refuses a value below 1 when it's set.
+- Managed Pub/Sub subscriptions, a beta feature of Salesforce's, are `[Experimental]` (`SFEXP001`): suppress it where you use them ([Experimental APIs](docs/experimental.md)).
+- `SalesforceClient`, `SalesforceBulkClient`, `SalesforceError` and `SalesforceQueryResult` are sealed.
+- No longer public, without a replacement: the constructors of `SalesforceSoapClient`, `SalesforceToolingClient`, `SalesforcePubSubClient` (use `AddSoapClient()`, `AddToolingClient()`, `AddPubSubClient()`) and `SalesforceBuilder` (use `AddSalesforce()`); the HTTP pipeline's types (`SalesforceAuthDelegatingHandler`, `SalesforceLimitInfoHandler`, `SalesforceTelemetryHandler`, `SalesforceClientMetrics`, `ClientCredentialsAuthenticator`, `JwtBearerAuthenticator`, `SalesforceTokenEndpoint`, `SalesforceTokenProvider`, `SalesforceConfigValidator`), `SalesforcePubSubChannel`, `SalesforceHealthCheck` (use `AddSalesforce()` of the health checks), `SalesforceBulkFormat`, `SalesforceToolingExtensions.ChangeEventName` and `SalesforceDebugLogExtensions.DebugLevelPrefix`.
+
 Other changes:
 
+- What a minor version may change in the client interfaces and records is documented ([API compatibility](docs/compatibility.md)).
 - `.DayOfWeek` of dates and date/times translates to SOQL's `DAY_IN_WEEK` (in UTC for date/times, as the other date parts; `EF.Functions.ConvertTimezone(...)` for the user's time zone): compared with a day or its number (`c.CreatedDate.DayOfWeek == DayOfWeek.Monday`, `!=`, ranges, `(int)c.CreatedDate.DayOfWeek < 3`, on either side), of a nullable date (`.Value.DayOfWeek`) or a `??` of one, and as a `GroupBy` key; it failed translation. SOQL's 1 (Sunday) to 7 (Saturday) are converted from and to .NET's `DayOfWeek`.
 - **Behavior change:** a null `GroupBy` key of `.DayOfWeek` or `.Hour` (rows without a date, or the subtotals of `ROLLUP`/`CUBE`) read as non-nullable fails, saying to group by the nullable value (`(int?)c.ClosedAt.Value.Hour`): it would read as Sunday or as midnight's hour, a second group with a real key (`.Hour` did).
 - **Behavior change:** `o.CreatedDate.Date` compared with a value that has a time of day (`== DateTime.Now`) compares as in LINQ: `==` never matches, `!=` always does, and `<` includes the value's day (`>=` doesn't). The time was dropped, so `== DateTime.Now` matched today's records: compare with `DateTime.UtcNow.Date`.

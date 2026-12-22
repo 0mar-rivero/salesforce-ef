@@ -407,10 +407,7 @@ public class SalesforceScaffolderTests
     [Fact]
     public async Task Patterns_are_expanded_from_the_org()
     {
-        _client.DescribeGlobalAsync(Arg.Any<CancellationToken>()).Returns([new SalesforceObjectSummary
-        {
-            Name = "Account"
-        }, new SalesforceObjectSummary { Name = "Contact" }]);
+        _client.DescribeGlobalAsync(Arg.Any<CancellationToken>()).Returns([new SalesforceObjectSummary { Name = "Account" }, new SalesforceObjectSummary { Name = "Contact" }]);
 
         var files = await new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions { Objects = ["Acc*"] });
 
