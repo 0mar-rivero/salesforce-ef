@@ -40,7 +40,8 @@ public class ExceptionTests
         return services.BuildServiceProvider();
     }
 
-    private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(300);
+    // Long enough for a slow machine to answer a request the test does answer.
+    private static readonly TimeSpan Short = TimeSpan.FromSeconds(2);
 
     [Theory]
     [InlineData(true)]

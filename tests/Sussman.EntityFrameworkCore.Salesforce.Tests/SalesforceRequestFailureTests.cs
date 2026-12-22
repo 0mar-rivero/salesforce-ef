@@ -25,7 +25,7 @@ public class SalesforceRequestFailureTests
                 c.DomainUrl = "https://acme.my.salesforce.com";
                 c.Authentication = new SalesforceAuthenticationConfig { ClientId = "key", ClientSecret = "secret" };
                 c.Resilience.MaxRetryAttempts = 0;
-                c.Resilience.AttemptTimeout = timeout ?? TimeSpan.FromMilliseconds(300);
+                c.Resilience.AttemptTimeout = timeout ?? TimeSpan.FromSeconds(2);   // enough for a slow machine to answer what a test answers
             }).AddBulkClient().Services
             .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new Handler(this)))
             .AddDbContext<CrmContext>(o => o.UseSalesforce(s =>
@@ -108,7 +108,7 @@ public class SalesforceRequestFailureTests
     public async Task A_network_failure_says_whether_the_save_may_have_been_applied(HttpRequestError error, bool unknown)
     {
         _respond = _ => throw new HttpRequestException(error, "network");
-        await using var services = BuildServices();
+        await using var services = BuildServices(timeout: TimeSpan.FromMinutes(1));
         await using var scope = services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
         context.Accounts.Add(new Account { Name = "A" });
@@ -126,7 +126,7 @@ public class SalesforceRequestFailureTests
     public async Task An_error_or_unreadable_answer_to_a_save_is_a_DbUpdateException(int status, string body, bool unknown)
     {
         _respond = _ => Json(body, (HttpStatusCode)status);
-        await using var services = BuildServices();
+        await using var services = BuildServices(timeout: TimeSpan.FromMinutes(1));
         await using var scope = services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
         context.Accounts.Add(new Account { Name = "A" });
@@ -250,7 +250,7 @@ public class SalesforceRequestFailureTests
     {
         _respond = r => Json("""[{"success":false,"errors":[{"statusCode":"REQUIRED_FIELD_MISSING","message":"missing","fields":[]}]}""" +
                              string.Concat(Enumerable.Repeat(""",{"id":"001000000000001AAA","success":true,"errors":[]}""", 199)) + "]");
-        await using var services = BuildServices(collections: true);
+        await using var services = BuildServices(timeout: TimeSpan.FromMinutes(1), collections: true);
         await using var scope = services.CreateAsyncScope();
         var client = scope.ServiceProvider.GetRequiredService<ISalesforceClient>();
 
