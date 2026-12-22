@@ -171,6 +171,57 @@ public class SalesforceRequestFailureTests
         }
     }
 
+    /// <summary>The headers came, and the body never does.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_stalled_body_is_a_timeout_of_the_query_or_save(bool async)
+    {
+        _respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StalledStream()) };
+        await using var services = BuildServices(timeout: TimeSpan.FromSeconds(1));
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+
+        await Assert.ThrowsAsync<TimeoutException>(async () => _ = async ? await context.Accounts.ToListAsync() : context.Accounts.ToList());
+
+        context.Accounts.Add(new Account { Name = "A" });
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => SaveAsync(context, async));
+        Assert.IsType<TimeoutException>(exception.InnerException);
+        Assert.Contains("may or may not have been saved", exception.Message);
+    }
+
+    /// <summary>Never returns from a read until it's canceled or disposed, as a connection's.</summary>
+    private sealed class StalledStream : Stream
+    {
+        private readonly ManualResetEventSlim _disposed = new();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            _disposed.Wait();
+            throw new IOException("disposed");
+        }
+
+        protected override void Dispose(bool disposing) => _disposed.Set();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     /// <summary>A bulk job that ran, then failed at a phase with a network error or a 503.</summary>
     private void BulkJobFailing(string phase, string how)
         => _respond = r =>

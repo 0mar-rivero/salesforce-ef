@@ -41,7 +41,6 @@ A version tag runs the Release workflow, which publishes to NuGet.org with trust
 
 ### Failures whose outcome isn't known
 Left from the exceptions' review ([Errors](docs/errors.md)):
-- A response whose body stalls after its headers has no timeout of its own.
 - `PublishAsync` and `GetTopicAsync` of the Pub/Sub client don't sign in again when the token is rejected (`Unauthenticated`), as subscriptions do.
 
 ### The public API before 0.1.0

@@ -172,6 +172,7 @@ internal sealed partial class SalesforceLimitInfoHandler(
         try
         {
             using var check = new HttpRequestMessage(HttpMethod.Get, new Uri(uri, $"/services/data/v{options.Value.ApiVersion}/limits"));
+            check.Options.Set(SalesforceResponseBodyHandler.Streamed, false);
             using var response = sync ? base.Send(check, cancellationToken) : await base.SendAsync(check, cancellationToken).ConfigureAwait(false);
             Track(response);
             if (!response.IsSuccessStatusCode)

@@ -28,6 +28,8 @@ internal static class SalesforceHttp
             request.Options.Set(SalesforceRequestOptions.UserContext, user);
         }
 
+        request.Options.Set(SalesforceResponseBodyHandler.Streamed, completionOption == HttpCompletionOption.ResponseHeadersRead);
+
         HttpResponseMessage response;
         try
         {

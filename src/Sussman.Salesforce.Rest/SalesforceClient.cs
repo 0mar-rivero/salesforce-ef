@@ -847,16 +847,21 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         ArgumentException.ThrowIfNullOrWhiteSpace(blobUrl);
 
         using var request = new HttpRequestMessage(HttpMethod.Get, blobUrl);
-        using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
+        // Read as it arrives: a large file may take longer than a request's timeout.
+        using var response = await SendAsync(request, sync, cancellationToken, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
         if (sync)
         {
             using var stream = response.Content.ReadAsStream(cancellationToken);
-            using var buffer = new MemoryStream();
             stream.CopyTo(buffer);
-            return buffer.ToArray();
+        }
+        else
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
         }
 
-        return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        return buffer.ToArray();
     }
 
     public async Task<Stream> OpenBlobAsync(string objectName, string id, string fieldName, CancellationToken cancellationToken = default)

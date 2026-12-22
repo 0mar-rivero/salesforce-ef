@@ -462,7 +462,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
                     {
                         moved = await rows.MoveNextAsync().ConfigureAwait(false);
                     }
-                    catch (Exception e) when (e is IOException or HttpRequestException && !cancellationToken.IsCancellationRequested)
+                    catch (Exception e) when (IsBroken(e, cancellationToken))
                     {
                         broken = e;
                         break;
@@ -492,10 +492,11 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
 
                 if (attempt >= PageReadAttempts)
                 {
-                    throw new SalesforceException(
-                        $"Reading the results of Bulk API query job {jobId} broke off after {yielded} record{(yielded == 1 ? "" : "s")} of a page, {attempt} times: "
-                        + $"{broken.Message} Records already read were returned; the job's results stay available for a while.",
-                        broken, isTransient: true);
+                    var message = $"Reading the results of Bulk API query job {jobId} broke off after {yielded} record{(yielded == 1 ? "" : "s")} of a page, {attempt} times: "
+                                  + $"{broken.Message} Records already read were returned; the job's results stay available for a while.";
+                    throw broken is TimeoutException
+                        ? new TimeoutException(message, broken)
+                        : new SalesforceException(message, broken, isTransient: true);
                 }
             }
         }
@@ -606,19 +607,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
 
         Add(first);
 
-        async Task<List<List<string>>> DownloadAsync(string url)
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, Relative(url));
-            using var response = await SendAsync(request, sync: false, downloads.Token).ConfigureAwait(false);
-            using var reader = await ReaderAsync(response, downloads.Token).ConfigureAwait(false);
-            var rows = new List<List<string>>();
-            await foreach (var row in Csv.ReadAsync(reader, downloads.Token).ConfigureAwait(false))
-            {
-                rows.Add(row);
-            }
-
-            return rows;
-        }
+        Task<List<List<string>>> DownloadAsync(string url) => ReadRowsAsync(Relative(url), downloads.Token);
 
         try
         {
@@ -761,13 +750,45 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
         }
     }
 
+    /// <summary>
+    /// A CSV resource's rows. Read as it arrives, as large results may take longer than a request's timeout, and from the
+    /// start again if it breaks off or stalls.
+    /// </summary>
+    private async Task<List<List<string>>> ReadRowsAsync(string path, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            using var response = await SendAsync(request, sync: false, cancellationToken, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+            try
+            {
+                using var reader = await ReaderAsync(response, cancellationToken).ConfigureAwait(false);
+                var rows = new List<List<string>>();
+                await foreach (var row in Csv.ReadAsync(reader, cancellationToken).ConfigureAwait(false))
+                {
+                    rows.Add(row);
+                }
+
+                return rows;
+            }
+            catch (Exception e) when (attempt < PageReadAttempts && IsBroken(e, cancellationToken))
+            {
+            }
+            catch (IOException e) when (!cancellationToken.IsCancellationRequested)
+            {
+                // As a body that breaks off while HttpClient reads it.
+                throw new HttpRequestException((e as HttpIOException)?.HttpRequestError ?? HttpRequestError.Unknown, $"Salesforce's response broke off: {e.Message}", e);
+            }
+        }
+    }
+
+    /// <summary>A body that broke off or stalled while being read.</summary>
+    private static bool IsBroken(Exception exception, CancellationToken cancellationToken)
+        => exception is IOException or HttpRequestException or TimeoutException && !cancellationToken.IsCancellationRequested;
+
     private async Task<List<SalesforceBulkRecord>> GetJobResultsAsync(string jobId, string kind, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"jobs/ingest/{EscapeSegment(jobId)}/{kind}/");
-        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
-        var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-
-        var rows = Csv.Parse(text);
+        var rows = await ReadRowsAsync($"jobs/ingest/{EscapeSegment(jobId)}/{kind}/", cancellationToken).ConfigureAwait(false);
         if (rows.Count == 0)
         {
             return [];
