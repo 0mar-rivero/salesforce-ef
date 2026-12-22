@@ -131,7 +131,7 @@ public sealed partial class SalesforceToolingClient
                     if (state == "Failed" || status.Element(Metadata + "done")?.Value == "true")
                     {
                         throw new SalesforceException(
-                            $"Retrieve {id} {(state == "Failed" ? "failed" : $"ended as {state ?? "unknown"}")}: {status.Element(Metadata + "errorMessage")?.Value ?? "Salesforce gave no reason"}.");
+                            $"Retrieve {id} {(state == "Failed" ? "failed" : $"ended as {state ?? "unknown"}")}: {SalesforceMessages.Sentence(status.Element(Metadata + "errorMessage")?.Value ?? "Salesforce gave no reason")}");
                     }
                 }
 

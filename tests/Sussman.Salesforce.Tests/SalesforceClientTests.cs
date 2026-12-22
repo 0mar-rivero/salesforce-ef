@@ -369,6 +369,14 @@ public class SalesforceClientTests
         }
     }
 
+    [Fact]
+    public void An_error_ends_its_sentence_before_what_to_check()
+    {
+        var exception = new SalesforceApiException(HttpStatusCode.BadRequest, [new SalesforceError("INVALID_FIELD", "No such column 'X'", ["X"])], null);
+
+        Assert.Contains("INVALID_FIELD: No such column 'X' (fields: X). Check that the field exists", exception.Message);
+    }
+
     private static ServiceProvider BuildServices(HttpMessageHandler handler, ILoggerProvider? loggerProvider = null)
     {
         var services = new ServiceCollection();

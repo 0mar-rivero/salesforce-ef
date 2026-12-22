@@ -402,7 +402,7 @@ public static class SalesforceDbSetExtensions
             catch (Exception e) when (Sussman.EntityFrameworkCore.Salesforce.Storage.Internal.SalesforceRequestFailure.Is(e))
             {
                 throw new DbUpdateException(
-                    $"Bulk {verb}ing records failed while reading the record type of '{entityType.DisplayName()}': {e.Message} No records were {verb}ed.", e);
+                    $"Bulk {verb}ing records failed while reading the record type of '{entityType.DisplayName()}': {SalesforceMessages.Sentence(e.Message)} No records were {verb}ed.", e);
             }
 
             records.Add((entity, key, fields));
@@ -453,13 +453,13 @@ public static class SalesforceDbSetExtensions
             // Earlier jobs were applied: give their entities their Ids before reporting the failure.
             var unmatchedEarlier = AssignIds(e.PartialResult);
             throw new DbUpdateException(
-                $"Bulk {verb}ing {objectName} records failed: {e.Message} The {e.PartialResult.Successful.Count} records already {verb}ed have their Ids"
+                $"Bulk {verb}ing {objectName} records failed: {SalesforceMessages.Sentence(e.Message)} The {e.PartialResult.Successful.Count} records already {verb}ed have their Ids"
                 + Unmatched(unmatchedEarlier) + ".", e);
         }
         catch (Exception e) when (Sussman.EntityFrameworkCore.Salesforce.Storage.Internal.SalesforceRequestFailure.Is(e))
         {
             // The first job couldn't be created.
-            throw new DbUpdateException($"Bulk {verb}ing {objectName} records failed: {e.Message} No records were {verb}ed.", e);
+            throw new DbUpdateException($"Bulk {verb}ing {objectName} records failed: {SalesforceMessages.Sentence(e.Message)} No records were {verb}ed.", e);
         }
 
         set.GetService<Microsoft.EntityFrameworkCore.Diagnostics.IDiagnosticsLogger<DbLoggerCategory.Database.Command>>()
@@ -472,7 +472,7 @@ public static class SalesforceDbSetExtensions
             var errors = result.Failed.Select(f => f.Error).Where(e => e != null).Distinct().Take(3);
             throw new DbUpdateException(
                 $"Bulk {verb}ing {objectName} records failed for {result.Failed.Count + result.Unprocessed} of {records.Count} records: "
-                + $"{string.Join("; ", errors)}. The other {result.Successful.Count} were {verb}ed and have their Ids{Unmatched(unmatched)}: Bulk API jobs aren't atomic. "
+                + $"{SalesforceMessages.Sentence(string.Join("; ", errors))} The other {result.Successful.Count} were {verb}ed and have their Ids{Unmatched(unmatched)}: Bulk API jobs aren't atomic. "
                 + $"See job {string.Join(", ", result.JobIds)} in Setup > Bulk Data Load Jobs.");
         }
 

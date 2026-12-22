@@ -3,6 +3,7 @@
 
 The packages use each other's internals, so a mix of versions restores with a minimum version (NuGet's default for a
 ProjectReference) and fails at run time. Directory.Build.targets packs exact versions; this checks the result.
+It also checks that each library has its documentation file (.xml) beside it, for IntelliSense.
 
   dotnet pack salesforce-ef.slnx --configuration Release --output artifacts
   python eng/check-package-versions.py artifacts
@@ -37,6 +38,15 @@ def read(path):
     return values["id"], values["version"], dependencies
 
 
+def undocumented(path):
+    """The package's own libraries (lib/*/Sussman.*.dll) without a documentation file."""
+    with zipfile.ZipFile(path) as package:
+        names = {n.lower() for n in package.namelist()}
+    return sorted(n for n in names
+                  if n.startswith("lib/") and n.rsplit("/", 1)[-1].startswith(PREFIX) and n.endswith(".dll")
+                  and n[:-len(".dll")] + ".xml" not in names)
+
+
 def check(packages):
     """The problems found, and how many dependencies between the packages were checked."""
     errors = []
@@ -64,8 +74,11 @@ def main():
     parser.add_argument("folder", help="the folder with the .nupkg files")
     folder = parser.parse_args().folder
 
-    packages = [read(path) for path in sorted(glob.glob(os.path.join(folder, "*.nupkg")))]
+    paths = sorted(glob.glob(os.path.join(folder, "*.nupkg")))
+    packages = [read(path) for path in paths]
     errors, checked = check(packages)
+    errors += [f"{os.path.basename(path)}: {library} has no documentation file: see GenerateDocumentationFile in Directory.Build.props."
+               for path in paths for library in undocumented(path)]
     if not checked:
         errors.append(f"No dependencies between packages found in '{folder}'.")
     for error in errors:

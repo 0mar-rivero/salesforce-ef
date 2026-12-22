@@ -103,6 +103,24 @@ public class SalesforceDeleteTests
     }
 
     [Fact]
+    public async Task A_refused_early_check_says_that_nothing_was_saved()
+    {
+        _respond = r => new SalesforceCompositeSubresponse(r.ReferenceId, 400,
+            JsonDocument.Parse("""[{"errorCode":"REQUIRED_FIELD_MISSING","message":"Required fields are missing: [Name]","fields":["Name"]}]""").RootElement.Clone());
+        await using var context = new PlainContext(Options<PlainContext>(_client));
+        var parent = new Parent { Id = "P1", LastModifiedDate = LoadedDate };
+        var child = new Child { Id = "C1", ParentId = "P1" };
+        context.AttachRange(parent, child);
+        context.RemoveRange(parent, child);
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        Assert.StartsWith("Checking 'Parent' before deleting it failed: ", exception.Message);
+        Assert.EndsWith("Required fields are missing: [Name] (fields: Name). Nothing was saved.", exception.Message);
+        Assert.Single(_calls);
+    }
+
+    [Fact]
     public async Task Cascaded_children_with_a_concurrency_token_are_still_checked()
     {
         await using var context = new CascadingContext(Options<CascadingContext>(_client));

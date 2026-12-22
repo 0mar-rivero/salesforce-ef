@@ -418,6 +418,8 @@ public class BulkApiTests
         var exception = await Assert.ThrowsAsync<SalesforceException>(() => ReadIdsAsync());
 
         Assert.Contains("broke off after 2 records of a page, 3 times", exception.Message);
+        Assert.Contains(". Records already read were returned", exception.Message);
+        Assert.DoesNotContain("..", exception.Message);
         Assert.IsType<IOException>(exception.InnerException);
     }
 

@@ -22,7 +22,7 @@ public sealed class SalesforcePartialSaveException : DbUpdateException
     }
 
     internal static SalesforcePartialSaveException From(DbUpdateException exception, IReadOnlyList<SalesforceSaveFailure> failures)
-        => new($"{exception.Message} Before that, Salesforce refused {failures.Count} record(s), which aren't saved either (see Failures).",
+        => new($"{Sussman.Salesforce.SalesforceMessages.Sentence(exception.Message)} Before that, Salesforce refused {failures.Count} record(s), which aren't saved either (see Failures).",
             failures, exception.Entries,
             // The cause itself, where any save's DbUpdateException has it. Another type (an interceptor's) is kept.
             exception.GetType() == typeof(DbUpdateException) && exception.InnerException is { } cause ? cause : exception);

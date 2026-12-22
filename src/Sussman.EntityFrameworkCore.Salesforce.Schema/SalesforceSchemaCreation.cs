@@ -1,6 +1,6 @@
 namespace Sussman.EntityFrameworkCore.Salesforce;
 
-/// <summary>Options of <see cref="SalesforceSchemaExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
+/// <summary>Options of <see cref="Microsoft.EntityFrameworkCore.SalesforceSchemaExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
 public sealed record SalesforceSchemaOptions
 {
     /// <summary>
@@ -16,7 +16,7 @@ public sealed record SalesforceSchemaOptions
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(10);
 }
 
-/// <summary>The outcome of <see cref="SalesforceSchemaExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
+/// <summary>The outcome of <see cref="Microsoft.EntityFrameworkCore.SalesforceSchemaExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
 public sealed class SalesforceSchemaResult
 {
     internal SalesforceSchemaResult(IReadOnlyList<string> createdObjects, IReadOnlyList<string> createdFields, IReadOnlyList<SalesforceModelIssue> skipped, bool checkOnly)

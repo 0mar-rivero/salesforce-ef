@@ -49,7 +49,7 @@ public static class SalesforceBulkOperations
             // Every page is read before anything is written.
             throw new DbUpdateException(
                 $"{(operation.Kind == SoqlBulkOperationKind.Delete ? "Deleting" : "Updating")} {operation.IdQuery.ObjectName} records failed "
-                + $"while reading which ones match: {e.Message} No records were changed.", e);
+                + $"while reading which ones match: {SalesforceMessages.Sentence(e.Message)} No records were changed.", e);
         }
         var ids = matches.Select(m => m.Id).ToList();
 
@@ -155,7 +155,7 @@ public static class SalesforceBulkOperations
         {
             var partial = (e as SalesforceBulkException)?.PartialResult;
             throw new DbUpdateException(
-                $"{(isDelete ? "Deleting" : "Updating")} {objectName} records with the Bulk API failed: {e.Message}"
+                $"{(isDelete ? "Deleting" : "Updating")} {objectName} records with the Bulk API failed: {SalesforceMessages.Sentence(e.Message)}"
                 + (partial is { Successful.Count: > 0 }
                     ? $" {partial.Successful.Count} records were already {(isDelete ? "deleted" : "updated")} and weren't undone."
                     : ""),
@@ -173,7 +173,7 @@ public static class SalesforceBulkOperations
             var errors = result.Failed.Select(f => f.Error).Where(e => e != null).Distinct().Take(3);
             throw new DbUpdateException(
                 $"{(isDelete ? "Deleting" : "Updating")} {objectName} records with the Bulk API failed for {result.Failed.Count + result.Unprocessed} "
-                + $"of {records.Count} records: {string.Join("; ", errors)}. The other {result.Successful.Count} were "
+                + $"of {records.Count} records: {SalesforceMessages.Sentence(string.Join("; ", errors))} The other {result.Successful.Count} were "
                 + $"{(isDelete ? "deleted" : "updated")}: Bulk API jobs aren't atomic. See job {string.Join(", ", result.JobIds)} in Setup > Bulk Data Load Jobs.");
         }
 
@@ -182,7 +182,7 @@ public static class SalesforceBulkOperations
 
     private static DbUpdateException Failure(SoqlBulkOperationExpression operation, string objectName, int done, Exception e)
         => new(
-            $"{(operation.Kind == SoqlBulkOperationKind.Delete ? "Deleting" : "Updating")} {objectName} records failed: {e.Message}"
+            $"{(operation.Kind == SoqlBulkOperationKind.Delete ? "Deleting" : "Updating")} {objectName} records failed: {SalesforceMessages.Sentence(e.Message)}"
             + (done > 0
                 ? $" {done} record(s) were already {(operation.Kind == SoqlBulkOperationKind.Delete ? "deleted" : "updated")} by earlier "
                   + $"requests ({SalesforceClient.MaxCollectionRecords} records each) and were not rolled back."
@@ -219,7 +219,7 @@ public static class SalesforceBulkOperations
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 throw new InvalidOperationException(
-                    $"Computing '{setter.Property.Name}' ({setter.Computed.Description}) for record '{id}' failed: {e.Message} No records were changed.", e);
+                    $"Computing '{setter.Property.Name}' ({setter.Computed.Description}) for record '{id}' failed: {SalesforceMessages.Sentence(e.Message)} No records were changed.", e);
             }
             finally
             {

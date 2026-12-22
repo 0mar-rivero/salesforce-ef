@@ -152,7 +152,7 @@ public sealed record SalesforceBulkQueryOptions
 public interface ISalesforceBulkClient
 {
     /// <summary>
-    /// Runs an ingest job over the records (field name → value, as for <see cref="ISalesforceClient.CreateAsync"/>) and
+    /// Runs an ingest job over the records (field name → value, as for <c>ISalesforceClient.CreateAsync</c>) and
     /// waits for it to finish. A null value clears the field (<c>#N/A</c>), except for inserts, where it's left out.
     /// Data larger than one job takes (about 100 MB of CSV) is split into several jobs.
     /// </summary>
@@ -388,7 +388,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
 
         // The jobs that finished before the failure were applied: report them with it.
         SalesforceBulkException Partial(Exception e, bool outcomeUnknown, string note)
-            => new($"The bulk {job.Operation.ToString().ToLowerInvariant()} of {job.ObjectName} records failed: {e.Message} {note} "
+            => new($"The bulk {job.Operation.ToString().ToLowerInvariant()} of {job.ObjectName} records failed: {SalesforceMessages.Sentence(e.Message)} {note} "
                    + (successful.Count + failed.Count > 0
                        ? $"{successful.Count + failed.Count} records are known to have been processed ({successful.Count} successfully) by "
                          + $"{string.Join(", ", jobIds)}, which weren't undone."
@@ -445,7 +445,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
         if (info.State != "JobComplete")
         {
             throw new SalesforceException(
-                $"The Bulk API query job {jobId} {info.State?.ToLowerInvariant()}: {info.ErrorMessage ?? "no reason given"}.");
+                $"The Bulk API query job {jobId} {info.State?.ToLowerInvariant()}: {SalesforceMessages.Sentence(info.ErrorMessage ?? "no reason given")}");
         }
 
         if (options.MaxParallelDownloads > 1)
@@ -522,7 +522,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
                 if (attempt >= PageReadAttempts)
                 {
                     var message = $"Reading the results of Bulk API query job {jobId} broke off after {yielded} record{(yielded == 1 ? "" : "s")} of a page, {attempt} times: "
-                                  + $"{broken.Message} Records already read were returned; the job's results stay available for a while.";
+                                  + $"{SalesforceMessages.Sentence(broken.Message)} Records already read were returned; the job's results stay available for a while.";
                     throw broken is TimeoutException
                         ? new TimeoutException(message, broken)
                         : new SalesforceException(message, broken, isTransient: true);
