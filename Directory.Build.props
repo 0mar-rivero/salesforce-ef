@@ -1,7 +1,7 @@
 <Project>
   <!-- Package metadata shared by the libraries. Projects that aren't libraries set IsPackable to false. -->
   <PropertyGroup>
-    <Version>0.1.0-preview.10</Version>
+    <Version>0.1.0-preview.11</Version>
     <Authors>0mar-rivero</Authors>
     <Copyright>Copyright (c) 2026 0mar-rivero</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
