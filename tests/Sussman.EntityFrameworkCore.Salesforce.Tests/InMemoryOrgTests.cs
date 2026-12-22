@@ -3,9 +3,12 @@ using System.Linq.Expressions;
 using System.Runtime.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Testing;
+using Sussman.Salesforce.Bulk;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
 
@@ -521,11 +524,44 @@ public class InMemoryOrgTests
         await context.SaveChangesAsync();
         Assert.Single(_org.Records("Account"));
 
-        context.Accounts.AddRange(new Account { Name = "Two" }, new Account { Name = "Three" });
-        var exception = await Assert.ThrowsAnyAsync<Exception>(() => context.SaveChangesAsync());
+        // A group below the threshold beside one that needs a job: nothing is written.
+        context.Accounts.Add(new Account { Name = "Two" });
+        context.Contacts.AddRange(new Contact { LastName = "Doe" }, new Contact { LastName = "Roe" });
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
 
-        Assert.Contains("the Bulk API. Test it against a sandbox", exception.ToString());
+        Assert.Contains("Nothing was saved", exception.Message);
+        Assert.Contains("the Bulk API. Test it against a sandbox", exception.Message);
+        Assert.IsType<NotSupportedException>(exception.InnerException);
         Assert.Single(_org.Records("Account"));
+        Assert.Empty(_org.Records("Contact"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_bulk_client_of_the_app_s_own_is_used_with_the_in_memory_org(bool registered)
+    {
+        var bulk = Substitute.For<ISalesforceBulkClient>();
+        bulk.RunBulkJobAsync(default!, default!).ReturnsForAnyArgs(Task.FromException<SalesforceBulkResult>(new HttpRequestException("The app's own.")));
+        var services = new ServiceCollection();
+        if (registered)
+        {
+            services.AddSingleton(_org.Client).AddSingleton(bulk);
+            services.AddDbContext<CrmContext>(o => o.UseSalesforce(s => s.UseBulkApi(minimumRecords: 2)));
+        }
+        else
+        {
+            services.AddDbContext<CrmContext>(o => o.UseSalesforceInMemory(_org, s => s.UseBulkApi(minimumRecords: 2).UseBulkClient(bulk)));
+        }
+
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+        context.Contacts.AddRange(new Contact { LastName = "Doe" }, new Contact { LastName = "Roe" });
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+        await bulk.ReceivedWithAnyArgs(1).RunBulkJobAsync(default!, default!);
     }
 
     [Fact]

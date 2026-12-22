@@ -302,6 +302,12 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
 
         if (BulkApiThreshold != null && Config == null && BulkClient == null && Client is not ISalesforceBulkClient)
         {
+            if (Client is Storage.Internal.ISalesforceClientWithoutBulkApi)
+            {
+                // An in-memory org: smaller saves work, and one that needs a job is refused before anything is sent.
+                return;
+            }
+
             if (Client != null)
             {
                 throw new InvalidOperationException(

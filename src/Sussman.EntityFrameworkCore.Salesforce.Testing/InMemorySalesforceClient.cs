@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using Sussman.Salesforce.Bulk;
+using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 using Sussman.Salesforce.Rest;
 using Sussman.Salesforce;
 
@@ -12,7 +12,7 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Testing;
 /// Composite Graph and Collections requests, upserts, files) over the org's records. Queries are evaluated from the
 /// provider's translated query (see <c>UseSalesforceInMemory</c>), not from SOQL text.
 /// </summary>
-internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org) : ISalesforceClient, Sussman.Salesforce.Soap.ISalesforceSoapClient, ISalesforceBulkClient
+internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org) : ISalesforceClient, Sussman.Salesforce.Soap.ISalesforceSoapClient, ISalesforceClientWithoutBulkApi
 {
     public InMemorySalesforceOrg Org { get; } = org;
 
@@ -21,16 +21,8 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
     private static NotSupportedException NotAvailable(string what)
         => new($"Not available in the in-memory Salesforce org (Sussman.EntityFrameworkCore.Salesforce.Testing): {what}. Test it against a sandbox.");
 
-    // --- The Bulk API: implemented to say that it isn't available, rather than that a client is missing. ---
-
-    public Task<SalesforceBulkResult> RunBulkJobAsync(
-        SalesforceBulkJob job, IReadOnlyList<IReadOnlyDictionary<string, object?>> records, SalesforceBulkOptions? options = null,
-        CancellationToken cancellationToken = default)
-        => Unsupported<SalesforceBulkResult>("the Bulk API");
-
-    public IAsyncEnumerable<IReadOnlyDictionary<string, string?>> QueryAsync(
-        string soql, SalesforceBulkQueryOptions? options = null, CancellationToken cancellationToken = default)
-        => throw NotAvailable("the Bulk API");
+    // Not an ISalesforceBulkClient that can only throw: saves would find it, and fail halfway.
+    public string BulkApiUnavailable => NotAvailable("the Bulk API").Message;
 
     // --- Queries: only the provider's own record type lookup comes as text; LINQ queries are evaluated from their tree. ---
 
