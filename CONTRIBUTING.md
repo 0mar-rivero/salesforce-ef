@@ -35,4 +35,5 @@ Names follow the packages (`Sussman.*`). Extension methods on EF Core, DI and ho
 
 - Describe what changes and why, and how you tested it.
 - Update the documentation (`README.md`'s quick start, the pages in [`docs/`](docs/README.md)) and `CHANGELOG.md` for anything users see.
+- If you change the public API, run `python eng/update-public-api.py` and commit the `PublicAPI.Unshipped.txt` files it updates: CI fails on a change that isn't recorded ([The public API](docs/development.md#the-public-api)).
 - Never commit credentials, tokens or data from a real org.

@@ -111,6 +111,10 @@ jobs:
           dotnet pack salesforce-ef.slnx --no-build --configuration Release --output artifacts
           -p:Version=${{ steps.version.outputs.version }}
 
+      # The packages use each other's internals: each must depend on the others' exact version.
+      - name: Check the packages' versions
+        run: python3 eng/check-package-versions.py artifacts
+
       # The release notes: the version's section of CHANGELOG.md, from its heading ("## 1.2.3", "## 1.2.3 - date" or
       # "## [1.2.3]") to the next version's, if it has one.
       - name: Release notes

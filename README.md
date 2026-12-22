@@ -86,7 +86,7 @@ The entry points (`UseSalesforce`, `AddSalesforce`, ...) are in the `Microsoft.*
 dotnet add package Sussman.EntityFrameworkCore.Salesforce --prerelease
 ```
 
-The packages target .NET 10 (with EF Core 10) and .NET 11 (with EF Core 11); NuGet picks the build matching your app.
+The packages target .NET 10 (with EF Core 10) and .NET 11 (with EF Core 11); NuGet picks the build matching your app. Use the same version of every `Sussman.*` package: they depend on each other's exact version, and restore [reports a mix](https://github.com/0mar-rivero/salesforce-ef/blob/master/docs/getting-started.md#one-version-for-all-the-packages).
 
 This is a community project, not affiliated with or endorsed by Salesforce. Salesforce is a trademark of Salesforce, Inc.
 

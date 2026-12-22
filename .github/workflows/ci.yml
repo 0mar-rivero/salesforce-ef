@@ -37,6 +37,7 @@ jobs:
       - name: Restore
         run: dotnet restore salesforce-ef.slnx
 
+      # Fails on a public API change that isn't recorded (RS0016, RS0017): run "python eng/update-public-api.py".
       - name: Build
         run: dotnet build salesforce-ef.slnx --no-restore --configuration Release
 
@@ -63,6 +64,10 @@ jobs:
 
       - name: Pack
         run: dotnet pack salesforce-ef.slnx --no-build --configuration Release --output artifacts
+
+      # The packages use each other's internals: each must depend on the others' exact version.
+      - name: Check the packages' versions
+        run: python3 eng/check-package-versions.py artifacts
 
       - name: Upload packages
         uses: actions/upload-artifact@v7

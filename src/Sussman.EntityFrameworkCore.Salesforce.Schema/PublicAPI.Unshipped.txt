@@ -1,0 +1,24 @@
+#nullable enable
+Microsoft.EntityFrameworkCore.SalesforceSchemaExtensions
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.<Clone>$() -> Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions!
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.CheckOnly.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.CheckOnly.init -> void
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.Equals(Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions? other) -> bool
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.PermissionSetName.get -> string!
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.PermissionSetName.init -> void
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.SalesforceSchemaOptions() -> void
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.Timeout.get -> System.TimeSpan
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.Timeout.init -> void
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaResult
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaResult.CheckOnly.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaResult.CreatedFields.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaResult.CreatedObjects.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaResult.Skipped.get -> System.Collections.Generic.IReadOnlyList<Sussman.EntityFrameworkCore.Salesforce.SalesforceModelIssue!>!
+override Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.Equals(object? obj) -> bool
+override Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.GetHashCode() -> int
+override Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.ToString() -> string!
+override Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaResult.ToString() -> string!
+static Microsoft.EntityFrameworkCore.SalesforceSchemaExtensions.EnsureSalesforceSchemaAsync(this Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade! database, Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaResult!>!
+static Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.operator !=(Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions? left, Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions? right) -> bool
+static Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions.operator ==(Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions? left, Sussman.EntityFrameworkCore.Salesforce.SalesforceSchemaOptions? right) -> bool

@@ -12,6 +12,26 @@ The types (configuration, clients, results) are in the `Sussman.*` namespaces of
 
 **Breaking change before the first release:** code built from this repository earlier used `Salesforce.*` namespaces (`Salesforce.EntityFrameworkCore`, `Salesforce.Rest`, ...). Switch them to the `Sussman.*` ones in the [package table](../README.md#packages), and drop the usings that only brought in the entry points: those now come with `Microsoft.EntityFrameworkCore` and `Microsoft.Extensions.DependencyInjection`. The `dotnet ef dbcontext scaffold` provider argument is `Sussman.EntityFrameworkCore.Salesforce`.
 
+### One version for all the packages
+
+The packages are released together and only work with each other's exact version (they share internals), so give every `Sussman.*` package the same version. A project that references only the provider gets matching versions of the rest. One place for the version keeps them together, e.g. a property in `Directory.Build.props`:
+
+```xml
+<PropertyGroup>
+  <SalesforceVersion>0.1.0</SalesforceVersion>
+</PropertyGroup>
+<ItemGroup>
+  <PackageReference Include="Sussman.EntityFrameworkCore.Salesforce" Version="$(SalesforceVersion)" />
+  <PackageReference Include="Sussman.EntityFrameworkCore.Salesforce.PubSub" Version="$(SalesforceVersion)" />
+</ItemGroup>
+```
+
+When only some of them are updated, restore reports it:
+- **`NU1107` (version conflict) or `NU1605` (downgrade):** restore fails. Update the other `Sussman.*` packages to the same version. Don't install `Sussman.Salesforce.Core` directly, as `NU1107` suggests: that only turns the error into the warning below.
+- **`NU1608` (version outside of dependency constraint):** a warning, but the app can fail at run time with a `MissingMethodException`. Fix it the same way. `<WarningsAsErrors>$(WarningsAsErrors);NU1608</WarningsAsErrors>` makes it an error.
+
+### The API clients
+
 None of the API clients depends on EF Core; use them on their own, or alongside the provider. They share one connection:
 
 ```csharp

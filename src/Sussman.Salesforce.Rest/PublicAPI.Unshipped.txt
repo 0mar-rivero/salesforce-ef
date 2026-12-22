@@ -1,0 +1,918 @@
+#nullable enable
+Microsoft.Extensions.DependencyInjection.SalesforceHealthCheckBuilderExtensions
+Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions
+Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!)
+Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddKeyedSalesforceClient(object! key, System.Action<Sussman.Salesforce.Configuration.SalesforceConfig!>! configure) -> Sussman.Salesforce.SalesforceBuilder!
+Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddKeyedSalesforceClient(object! key, string! configSectionName) -> Sussman.Salesforce.SalesforceBuilder!
+Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddSalesforceClient(System.Action<Sussman.Salesforce.Configuration.SalesforceConfig!>! configure) -> Sussman.Salesforce.SalesforceBuilder!
+Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddSalesforceClient(string! configSectionName = "Salesforce") -> Sussman.Salesforce.SalesforceBuilder!
+Sussman.Salesforce.Rest.ISalesforceClient
+Sussman.Salesforce.Rest.ISalesforceClient.CallApexAsync(System.Net.Http.HttpMethod! method, string! path, object? body = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Rest.ISalesforceClient.CallApexAsync<TResult>(System.Net.Http.HttpMethod! method, string! path, object? body = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<TResult?>!
+Sussman.Salesforce.Rest.ISalesforceClient.CreateAsync(string! objectName, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Rest.ISalesforceClient.CreateRecordsAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceNewRecord!>! records, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.CreateWithBlobAsync(string! objectName, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, string! blobFieldName, System.IO.Stream! content, string! fileName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Rest.ISalesforceClient.DeleteAsync(string! objectName, string! id, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Rest.ISalesforceClient.DeleteRecordsAsync(System.Collections.Generic.IReadOnlyList<string!>! ids, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.DescribeAsync(string! objectName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceObjectDescription!>!
+Sussman.Salesforce.Rest.ISalesforceClient.DescribeGlobalAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceObjectSummary!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.DescribeLayoutAsync(string! objectName, string? recordTypeId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceLayout!>!
+Sussman.Salesforce.Rest.ISalesforceClient.DescribeListViewAsync(string! objectName, string! listViewId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceListViewDescription!>!
+Sussman.Salesforce.Rest.ISalesforceClient.DescribeQuickActionAsync(string! actionName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQuickActionDescription!>!
+Sussman.Salesforce.Rest.ISalesforceClient.DownloadBlobAsync(string! blobUrl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+Sussman.Salesforce.Rest.ISalesforceClient.ExecuteCompositeAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubrequest!>! subrequests, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubresponse!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.ExecuteGraphAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubrequest!>! subrequests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceGraphResult!>!
+Sussman.Salesforce.Rest.ISalesforceClient.ExecuteSoqlAsync(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQueryResult!>!
+Sussman.Salesforce.Rest.ISalesforceClient.ExecuteSoqlIncludingDeletedAsync(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQueryResult!>!
+Sussman.Salesforce.Rest.ISalesforceClient.ExplainSoqlAsync(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQueryExplanation!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetApprovalProcessesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceApprovalProcess!>!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetDeletedAsync(string! objectName, System.DateTimeOffset start, System.DateTimeOffset end, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceDeletedRecords!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetLimitsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, Sussman.Salesforce.SalesforceOrgLimit!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetListViewsAsync(string! objectName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceListView!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetNextRecordsAsync(string! nextRecordsUrl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQueryResult!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetPicklistValuesAsync(string! objectName, string? recordTypeId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, Sussman.Salesforce.Rest.SalesforcePicklistField!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetPicklistValuesAsync(string! objectName, string? recordTypeId, System.TimeSpan maxAge, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, Sussman.Salesforce.Rest.SalesforcePicklistField!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetQuickActionDefaultsAsync(string! actionName, string? contextId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, System.Text.Json.JsonElement>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetQuickActionsAsync(string! objectName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceQuickAction!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetRecordCountsAsync(System.Collections.Generic.IReadOnlyList<string!>? objectNames = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, long>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.GetUpdatedAsync(string! objectName, System.DateTimeOffset start, System.DateTimeOffset end, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceUpdatedRecords!>!
+Sussman.Salesforce.Rest.ISalesforceClient.InvokeActionAsync(string! action, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! inputs, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceActionResult!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.InvokeQuickActionAsync(string! actionName, string? contextId, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! record, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQuickActionResult!>!
+Sussman.Salesforce.Rest.ISalesforceClient.OpenBlobAsync(string! objectName, string! id, string! fieldName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.IO.Stream!>!
+Sussman.Salesforce.Rest.ISalesforceClient.ProcessApprovalsAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceApprovalRequest!>! requests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceApprovalResult!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.RetrieveRecordsAsync(string! objectName, System.Collections.Generic.IReadOnlyList<string!>! ids, System.Collections.Generic.IReadOnlyList<string!>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.SearchAsync(string! sosl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQueryResult!>!
+Sussman.Salesforce.Rest.ISalesforceClient.SuggestAsync(string! objectName, string! text, int? limit = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceSuggestions!>!
+Sussman.Salesforce.Rest.ISalesforceClient.UpdateAsync(string! objectName, string! id, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Rest.ISalesforceClient.UpdateRecordsAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecord!>! records, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!>!
+Sussman.Salesforce.Rest.ISalesforceClient.UpdateWithBlobAsync(string! objectName, string! id, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, string! blobFieldName, System.IO.Stream! content, string! fileName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Rest.ISalesforceClient.UpsertAsync(string! objectName, string! externalIdField, string! externalIdValue, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceUpsertResult!>!
+Sussman.Salesforce.Rest.ISalesforceSyncClient
+Sussman.Salesforce.Rest.ISalesforceSyncClient.CreateRecords(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceNewRecord!>! records, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!
+Sussman.Salesforce.Rest.ISalesforceSyncClient.DeleteRecords(System.Collections.Generic.IReadOnlyList<string!>! ids, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!
+Sussman.Salesforce.Rest.ISalesforceSyncClient.DownloadBlob(string! blobUrl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> byte[]!
+Sussman.Salesforce.Rest.ISalesforceSyncClient.ExecuteComposite(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubrequest!>! subrequests, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubresponse!>!
+Sussman.Salesforce.Rest.ISalesforceSyncClient.ExecuteGraph(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubrequest!>! subrequests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Sussman.Salesforce.Rest.SalesforceGraphResult!
+Sussman.Salesforce.Rest.ISalesforceSyncClient.ExecuteSoql(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Sussman.Salesforce.Rest.SalesforceQueryResult!
+Sussman.Salesforce.Rest.ISalesforceSyncClient.ExecuteSoqlIncludingDeleted(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Sussman.Salesforce.Rest.SalesforceQueryResult!
+Sussman.Salesforce.Rest.ISalesforceSyncClient.GetNextRecords(string! nextRecordsUrl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Sussman.Salesforce.Rest.SalesforceQueryResult!
+Sussman.Salesforce.Rest.ISalesforceSyncClient.RetrieveRecords(string! objectName, System.Collections.Generic.IReadOnlyList<string!>! ids, System.Collections.Generic.IReadOnlyList<string!>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>!
+Sussman.Salesforce.Rest.ISalesforceSyncClient.Search(string! sosl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Sussman.Salesforce.Rest.SalesforceQueryResult!
+Sussman.Salesforce.Rest.ISalesforceSyncClient.SupportsSynchronousIO.get -> bool
+Sussman.Salesforce.Rest.ISalesforceSyncClient.UpdateRecords(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecord!>! records, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!
+Sussman.Salesforce.Rest.SalesforceActionExtensions
+Sussman.Salesforce.Rest.SalesforceActionResult
+Sussman.Salesforce.Rest.SalesforceActionResult.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceActionResult!
+Sussman.Salesforce.Rest.SalesforceActionResult.ActionName.get -> string?
+Sussman.Salesforce.Rest.SalesforceActionResult.ActionName.init -> void
+Sussman.Salesforce.Rest.SalesforceActionResult.Deconstruct(out string? ActionName, out bool IsSuccess, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! Errors, out System.Collections.Generic.IReadOnlyDictionary<string!, System.Text.Json.JsonElement>? OutputValues) -> void
+Sussman.Salesforce.Rest.SalesforceActionResult.Equals(Sussman.Salesforce.Rest.SalesforceActionResult? other) -> bool
+Sussman.Salesforce.Rest.SalesforceActionResult.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
+Sussman.Salesforce.Rest.SalesforceActionResult.Errors.init -> void
+Sussman.Salesforce.Rest.SalesforceActionResult.GetOutput<T>(string! name) -> T?
+Sussman.Salesforce.Rest.SalesforceActionResult.IsSuccess.get -> bool
+Sussman.Salesforce.Rest.SalesforceActionResult.IsSuccess.init -> void
+Sussman.Salesforce.Rest.SalesforceActionResult.OutputValues.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Text.Json.JsonElement>?
+Sussman.Salesforce.Rest.SalesforceActionResult.OutputValues.init -> void
+Sussman.Salesforce.Rest.SalesforceActionResult.SalesforceActionResult(string? ActionName, bool IsSuccess, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! Errors, System.Collections.Generic.IReadOnlyDictionary<string!, System.Text.Json.JsonElement>? OutputValues) -> void
+Sussman.Salesforce.Rest.SalesforceApprovalAction
+Sussman.Salesforce.Rest.SalesforceApprovalAction.Approve = 1 -> Sussman.Salesforce.Rest.SalesforceApprovalAction
+Sussman.Salesforce.Rest.SalesforceApprovalAction.Reject = 2 -> Sussman.Salesforce.Rest.SalesforceApprovalAction
+Sussman.Salesforce.Rest.SalesforceApprovalAction.Submit = 0 -> Sussman.Salesforce.Rest.SalesforceApprovalAction
+Sussman.Salesforce.Rest.SalesforceApprovalProcess
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceApprovalProcess!
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.Deconstruct(out string! Id, out string! Name, out string! Object, out int SortOrder, out string? Description) -> void
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.Description.get -> string?
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.Description.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.Equals(Sussman.Salesforce.Rest.SalesforceApprovalProcess? other) -> bool
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.Id.get -> string!
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.Name.get -> string!
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.Name.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.Object.get -> string!
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.Object.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.SalesforceApprovalProcess(string! Id, string! Name, string! Object, int SortOrder = 0, string? Description = null) -> void
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.SortOrder.get -> int
+Sussman.Salesforce.Rest.SalesforceApprovalProcess.SortOrder.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalRequest
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceApprovalRequest!
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.Action.get -> Sussman.Salesforce.Rest.SalesforceApprovalAction
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.Action.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.Comments.get -> string?
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.Comments.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.ContextId.get -> string!
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.ContextId.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.Deconstruct(out Sussman.Salesforce.Rest.SalesforceApprovalAction Action, out string! ContextId, out string? Comments, out System.Collections.Generic.IReadOnlyList<string!>? NextApproverIds, out string? ProcessDefinitionNameOrId, out bool? SkipEntryCriteria) -> void
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.Equals(Sussman.Salesforce.Rest.SalesforceApprovalRequest? other) -> bool
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.NextApproverIds.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.NextApproverIds.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.ProcessDefinitionNameOrId.get -> string?
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.ProcessDefinitionNameOrId.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.SalesforceApprovalRequest(Sussman.Salesforce.Rest.SalesforceApprovalAction Action, string! ContextId, string? Comments = null, System.Collections.Generic.IReadOnlyList<string!>? NextApproverIds = null, string? ProcessDefinitionNameOrId = null, bool? SkipEntryCriteria = null) -> void
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.SkipEntryCriteria.get -> bool?
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.SkipEntryCriteria.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalResult
+Sussman.Salesforce.Rest.SalesforceApprovalResult.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceApprovalResult!
+Sussman.Salesforce.Rest.SalesforceApprovalResult.ActorIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Rest.SalesforceApprovalResult.ActorIds.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalResult.EntityId.get -> string?
+Sussman.Salesforce.Rest.SalesforceApprovalResult.EntityId.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalResult.Equals(Sussman.Salesforce.Rest.SalesforceApprovalResult? other) -> bool
+Sussman.Salesforce.Rest.SalesforceApprovalResult.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
+Sussman.Salesforce.Rest.SalesforceApprovalResult.Errors.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalResult.InstanceId.get -> string?
+Sussman.Salesforce.Rest.SalesforceApprovalResult.InstanceId.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalResult.InstanceStatus.get -> string?
+Sussman.Salesforce.Rest.SalesforceApprovalResult.InstanceStatus.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalResult.IsSuccess.get -> bool
+Sussman.Salesforce.Rest.SalesforceApprovalResult.IsSuccess.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalResult.NewWorkitemIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Rest.SalesforceApprovalResult.NewWorkitemIds.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalResult.SalesforceApprovalResult() -> void
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceApprovalWorkitem!
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.ActorId.get -> string?
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.ActorId.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.CreatedDate.get -> System.DateTimeOffset
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.CreatedDate.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.Deconstruct(out string! Id, out string? ActorId, out System.DateTimeOffset CreatedDate) -> void
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.Equals(Sussman.Salesforce.Rest.SalesforceApprovalWorkitem? other) -> bool
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.Id.get -> string!
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.SalesforceApprovalWorkitem(string! Id, string? ActorId, System.DateTimeOffset CreatedDate) -> void
+Sussman.Salesforce.Rest.SalesforceChildRelationship
+Sussman.Salesforce.Rest.SalesforceChildRelationship.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceChildRelationship!
+Sussman.Salesforce.Rest.SalesforceChildRelationship.CascadeDelete.get -> bool
+Sussman.Salesforce.Rest.SalesforceChildRelationship.CascadeDelete.init -> void
+Sussman.Salesforce.Rest.SalesforceChildRelationship.ChildSObject.get -> string!
+Sussman.Salesforce.Rest.SalesforceChildRelationship.ChildSObject.init -> void
+Sussman.Salesforce.Rest.SalesforceChildRelationship.Deconstruct(out string? RelationshipName, out string! ChildSObject, out string! Field, out bool CascadeDelete) -> void
+Sussman.Salesforce.Rest.SalesforceChildRelationship.Equals(Sussman.Salesforce.Rest.SalesforceChildRelationship? other) -> bool
+Sussman.Salesforce.Rest.SalesforceChildRelationship.Field.get -> string!
+Sussman.Salesforce.Rest.SalesforceChildRelationship.Field.init -> void
+Sussman.Salesforce.Rest.SalesforceChildRelationship.RelationshipName.get -> string?
+Sussman.Salesforce.Rest.SalesforceChildRelationship.RelationshipName.init -> void
+Sussman.Salesforce.Rest.SalesforceChildRelationship.SalesforceChildRelationship(string? RelationshipName, string! ChildSObject, string! Field, bool CascadeDelete = false) -> void
+Sussman.Salesforce.Rest.SalesforceClient
+Sussman.Salesforce.Rest.SalesforceClient.CallApexAsync(System.Net.Http.HttpMethod! method, string! path, object? body = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Rest.SalesforceClient.CallApexAsync<TResult>(System.Net.Http.HttpMethod! method, string! path, object? body = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<TResult?>!
+Sussman.Salesforce.Rest.SalesforceClient.CreateAsync(string! objectName, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Rest.SalesforceClient.CreateRecords(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceNewRecord!>! records, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!
+Sussman.Salesforce.Rest.SalesforceClient.CreateRecordsAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceNewRecord!>! records, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.CreateWithBlobAsync(string! objectName, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, string! blobFieldName, System.IO.Stream! content, string! fileName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Rest.SalesforceClient.DeleteAsync(string! objectName, string! id, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Rest.SalesforceClient.DeleteRecords(System.Collections.Generic.IReadOnlyList<string!>! ids, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!
+Sussman.Salesforce.Rest.SalesforceClient.DeleteRecordsAsync(System.Collections.Generic.IReadOnlyList<string!>! ids, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.DescribeAsync(string! objectName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceObjectDescription!>!
+Sussman.Salesforce.Rest.SalesforceClient.DescribeGlobalAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceObjectSummary!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.DescribeLayoutAsync(string! objectName, string? recordTypeId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceLayout!>!
+Sussman.Salesforce.Rest.SalesforceClient.DescribeListViewAsync(string! objectName, string! listViewId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceListViewDescription!>!
+Sussman.Salesforce.Rest.SalesforceClient.DescribeQuickActionAsync(string! actionName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQuickActionDescription!>!
+Sussman.Salesforce.Rest.SalesforceClient.DownloadBlob(string! blobUrl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> byte[]!
+Sussman.Salesforce.Rest.SalesforceClient.DownloadBlobAsync(string! blobUrl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<byte[]!>!
+Sussman.Salesforce.Rest.SalesforceClient.ExecuteComposite(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubrequest!>! subrequests, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubresponse!>!
+Sussman.Salesforce.Rest.SalesforceClient.ExecuteCompositeAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubrequest!>! subrequests, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubresponse!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.ExecuteGraph(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubrequest!>! subrequests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Sussman.Salesforce.Rest.SalesforceGraphResult!
+Sussman.Salesforce.Rest.SalesforceClient.ExecuteGraphAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubrequest!>! subrequests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceGraphResult!>!
+Sussman.Salesforce.Rest.SalesforceClient.ExecuteSoql(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Sussman.Salesforce.Rest.SalesforceQueryResult!
+Sussman.Salesforce.Rest.SalesforceClient.ExecuteSoqlAsync(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQueryResult!>!
+Sussman.Salesforce.Rest.SalesforceClient.ExecuteSoqlIncludingDeleted(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Sussman.Salesforce.Rest.SalesforceQueryResult!
+Sussman.Salesforce.Rest.SalesforceClient.ExecuteSoqlIncludingDeletedAsync(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQueryResult!>!
+Sussman.Salesforce.Rest.SalesforceClient.ExplainSoqlAsync(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQueryExplanation!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetApprovalProcessesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceApprovalProcess!>!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetDeletedAsync(string! objectName, System.DateTimeOffset start, System.DateTimeOffset end, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceDeletedRecords!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetLimitsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, Sussman.Salesforce.SalesforceOrgLimit!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetListViewsAsync(string! objectName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceListView!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetNextRecords(string! nextRecordsUrl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Sussman.Salesforce.Rest.SalesforceQueryResult!
+Sussman.Salesforce.Rest.SalesforceClient.GetNextRecordsAsync(string! nextRecordsUrl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQueryResult!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetPicklistValuesAsync(string! objectName, string? recordTypeId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, Sussman.Salesforce.Rest.SalesforcePicklistField!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetPicklistValuesAsync(string! objectName, string? recordTypeId, System.TimeSpan maxAge, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, Sussman.Salesforce.Rest.SalesforcePicklistField!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetQuickActionDefaultsAsync(string! actionName, string? contextId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, System.Text.Json.JsonElement>!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetQuickActionsAsync(string! objectName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceQuickAction!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetRecordCountsAsync(System.Collections.Generic.IReadOnlyList<string!>? objectNames = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string!, long>!>!
+Sussman.Salesforce.Rest.SalesforceClient.GetUpdatedAsync(string! objectName, System.DateTimeOffset start, System.DateTimeOffset end, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceUpdatedRecords!>!
+Sussman.Salesforce.Rest.SalesforceClient.InvokeActionAsync(string! action, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! inputs, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceActionResult!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.InvokeQuickActionAsync(string! actionName, string? contextId, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! record, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQuickActionResult!>!
+Sussman.Salesforce.Rest.SalesforceClient.OpenBlobAsync(string! objectName, string! id, string! fieldName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.IO.Stream!>!
+Sussman.Salesforce.Rest.SalesforceClient.PicklistCache.get -> Sussman.Salesforce.Rest.SalesforcePicklistCache!
+Sussman.Salesforce.Rest.SalesforceClient.PicklistCache.init -> void
+Sussman.Salesforce.Rest.SalesforceClient.ProcessApprovalsAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceApprovalRequest!>! requests, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceApprovalResult!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.RetrieveRecords(string! objectName, System.Collections.Generic.IReadOnlyList<string!>! ids, System.Collections.Generic.IReadOnlyList<string!>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>!
+Sussman.Salesforce.Rest.SalesforceClient.RetrieveRecordsAsync(string! objectName, System.Collections.Generic.IReadOnlyList<string!>! ids, System.Collections.Generic.IReadOnlyList<string!>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>!>!
+Sussman.Salesforce.Rest.SalesforceClient.SalesforceClient(System.Net.Http.HttpClient! httpClient) -> void
+Sussman.Salesforce.Rest.SalesforceClient.Search(string! sosl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Sussman.Salesforce.Rest.SalesforceQueryResult!
+Sussman.Salesforce.Rest.SalesforceClient.SearchAsync(string! sosl, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceQueryResult!>!
+Sussman.Salesforce.Rest.SalesforceClient.SuggestAsync(string! objectName, string! text, int? limit = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceSuggestions!>!
+Sussman.Salesforce.Rest.SalesforceClient.SupportsSynchronousIO.get -> bool
+Sussman.Salesforce.Rest.SalesforceClient.SupportsSynchronousIO.init -> void
+Sussman.Salesforce.Rest.SalesforceClient.UpdateAsync(string! objectName, string! id, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Rest.SalesforceClient.UpdateRecords(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecord!>! records, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!
+Sussman.Salesforce.Rest.SalesforceClient.UpdateRecordsAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecord!>! records, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordResult!>!>!
+Sussman.Salesforce.Rest.SalesforceClient.UpdateWithBlobAsync(string! objectName, string! id, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, string! blobFieldName, System.IO.Stream! content, string! fileName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Rest.SalesforceClient.UpsertAsync(string! objectName, string! externalIdField, string! externalIdValue, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceUpsertResult!>!
+Sussman.Salesforce.Rest.SalesforceClient.UserContext.get -> Sussman.Salesforce.Authentication.ISalesforceUserContext?
+Sussman.Salesforce.Rest.SalesforceClient.UserContext.init -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceCompositeSubrequest!
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Body.get -> object?
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Body.init -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Deconstruct(out string! Method, out string! Url, out string! ReferenceId, out object? Body, out System.Collections.Generic.IReadOnlyDictionary<string!, string!>? Headers) -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Equals(Sussman.Salesforce.Rest.SalesforceCompositeSubrequest? other) -> bool
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Headers.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>?
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Headers.init -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Method.get -> string!
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Method.init -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.ReferenceId.get -> string!
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.ReferenceId.init -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.SalesforceCompositeSubrequest(string! Method, string! Url, string! ReferenceId, object? Body = null, System.Collections.Generic.IReadOnlyDictionary<string!, string!>? Headers = null) -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Url.get -> string!
+Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Url.init -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceCompositeSubresponse!
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.Body.get -> System.Text.Json.JsonElement
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.Body.init -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.Deconstruct(out string! ReferenceId, out int HttpStatusCode, out System.Text.Json.JsonElement Body) -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.Equals(Sussman.Salesforce.Rest.SalesforceCompositeSubresponse? other) -> bool
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.HttpStatusCode.get -> int
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.HttpStatusCode.init -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.IsSuccess.get -> bool
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.ReferenceId.get -> string!
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.ReferenceId.init -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.SalesforceCompositeSubresponse(string! ReferenceId, int HttpStatusCode, System.Text.Json.JsonElement Body) -> void
+Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.WasRolledBack.get -> bool
+Sussman.Salesforce.Rest.SalesforceDeletedRecord
+Sussman.Salesforce.Rest.SalesforceDeletedRecord.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceDeletedRecord!
+Sussman.Salesforce.Rest.SalesforceDeletedRecord.Deconstruct(out string! Id, out System.DateTimeOffset DeletedDate) -> void
+Sussman.Salesforce.Rest.SalesforceDeletedRecord.DeletedDate.get -> System.DateTimeOffset
+Sussman.Salesforce.Rest.SalesforceDeletedRecord.DeletedDate.init -> void
+Sussman.Salesforce.Rest.SalesforceDeletedRecord.Equals(Sussman.Salesforce.Rest.SalesforceDeletedRecord? other) -> bool
+Sussman.Salesforce.Rest.SalesforceDeletedRecord.Id.get -> string!
+Sussman.Salesforce.Rest.SalesforceDeletedRecord.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceDeletedRecord.SalesforceDeletedRecord(string! Id, System.DateTimeOffset DeletedDate) -> void
+Sussman.Salesforce.Rest.SalesforceDeletedRecords
+Sussman.Salesforce.Rest.SalesforceDeletedRecords.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceDeletedRecords!
+Sussman.Salesforce.Rest.SalesforceDeletedRecords.Deconstruct(out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceDeletedRecord!>! Records, out System.DateTimeOffset? EarliestDateAvailable, out System.DateTimeOffset LatestDateCovered) -> void
+Sussman.Salesforce.Rest.SalesforceDeletedRecords.EarliestDateAvailable.get -> System.DateTimeOffset?
+Sussman.Salesforce.Rest.SalesforceDeletedRecords.EarliestDateAvailable.init -> void
+Sussman.Salesforce.Rest.SalesforceDeletedRecords.Equals(Sussman.Salesforce.Rest.SalesforceDeletedRecords? other) -> bool
+Sussman.Salesforce.Rest.SalesforceDeletedRecords.LatestDateCovered.get -> System.DateTimeOffset
+Sussman.Salesforce.Rest.SalesforceDeletedRecords.LatestDateCovered.init -> void
+Sussman.Salesforce.Rest.SalesforceDeletedRecords.Records.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceDeletedRecord!>!
+Sussman.Salesforce.Rest.SalesforceDeletedRecords.Records.init -> void
+Sussman.Salesforce.Rest.SalesforceDeletedRecords.SalesforceDeletedRecords(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceDeletedRecord!>! Records, System.DateTimeOffset? EarliestDateAvailable, System.DateTimeOffset LatestDateCovered) -> void
+Sussman.Salesforce.Rest.SalesforceEventLogExtensions
+Sussman.Salesforce.Rest.SalesforceEventLogFile
+Sussman.Salesforce.Rest.SalesforceEventLogFile.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceEventLogFile!
+Sussman.Salesforce.Rest.SalesforceEventLogFile.Equals(Sussman.Salesforce.Rest.SalesforceEventLogFile? other) -> bool
+Sussman.Salesforce.Rest.SalesforceEventLogFile.EventType.get -> string!
+Sussman.Salesforce.Rest.SalesforceEventLogFile.EventType.init -> void
+Sussman.Salesforce.Rest.SalesforceEventLogFile.Id.get -> string!
+Sussman.Salesforce.Rest.SalesforceEventLogFile.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceEventLogFile.Interval.get -> string!
+Sussman.Salesforce.Rest.SalesforceEventLogFile.Interval.init -> void
+Sussman.Salesforce.Rest.SalesforceEventLogFile.LogDate.get -> System.DateTimeOffset
+Sussman.Salesforce.Rest.SalesforceEventLogFile.LogDate.init -> void
+Sussman.Salesforce.Rest.SalesforceEventLogFile.LogFileLength.get -> long
+Sussman.Salesforce.Rest.SalesforceEventLogFile.LogFileLength.init -> void
+Sussman.Salesforce.Rest.SalesforceEventLogFile.SalesforceEventLogFile() -> void
+Sussman.Salesforce.Rest.SalesforceEventLogFile.Sequence.get -> int
+Sussman.Salesforce.Rest.SalesforceEventLogFile.Sequence.init -> void
+Sussman.Salesforce.Rest.SalesforceEventLogRow
+Sussman.Salesforce.Rest.SalesforceEventLogRow.ContainsKey(string! key) -> bool
+Sussman.Salesforce.Rest.SalesforceEventLogRow.Count.get -> int
+Sussman.Salesforce.Rest.SalesforceEventLogRow.EventType.get -> string?
+Sussman.Salesforce.Rest.SalesforceEventLogRow.GetEnumerator() -> System.Collections.Generic.IEnumerator<System.Collections.Generic.KeyValuePair<string!, string!>>!
+Sussman.Salesforce.Rest.SalesforceEventLogRow.Keys.get -> System.Collections.Generic.IEnumerable<string!>!
+Sussman.Salesforce.Rest.SalesforceEventLogRow.Timestamp.get -> System.DateTimeOffset?
+Sussman.Salesforce.Rest.SalesforceEventLogRow.TryGetValue(string! key, out string! value) -> bool
+Sussman.Salesforce.Rest.SalesforceEventLogRow.UserId.get -> string?
+Sussman.Salesforce.Rest.SalesforceEventLogRow.Values.get -> System.Collections.Generic.IEnumerable<string!>!
+Sussman.Salesforce.Rest.SalesforceEventLogRow.this[string! key].get -> string!
+Sussman.Salesforce.Rest.SalesforceFieldDescription
+Sussman.Salesforce.Rest.SalesforceFieldDescription.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceFieldDescription!
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Calculated.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Calculated.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.CompoundFieldName.get -> string?
+Sussman.Salesforce.Rest.SalesforceFieldDescription.CompoundFieldName.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Createable.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Createable.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Custom.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Custom.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.DeprecatedAndHidden.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.DeprecatedAndHidden.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Equals(Sussman.Salesforce.Rest.SalesforceFieldDescription? other) -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.ExternalId.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.ExternalId.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Filterable.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Filterable.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Groupable.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Groupable.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.IdLookup.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.IdLookup.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Label.get -> string?
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Label.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Name.get -> string!
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Name.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Nillable.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Nillable.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.PicklistValues.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforcePicklistValue!>?
+Sussman.Salesforce.Rest.SalesforceFieldDescription.PicklistValues.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.ReferenceTo.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Sussman.Salesforce.Rest.SalesforceFieldDescription.ReferenceTo.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.RelationshipName.get -> string?
+Sussman.Salesforce.Rest.SalesforceFieldDescription.RelationshipName.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.RestrictedPicklist.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.RestrictedPicklist.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.SalesforceFieldDescription() -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Sortable.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Sortable.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Type.get -> string!
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Type.init -> void
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Updateable.get -> bool
+Sussman.Salesforce.Rest.SalesforceFieldDescription.Updateable.init -> void
+Sussman.Salesforce.Rest.SalesforceFile
+Sussman.Salesforce.Rest.SalesforceFile.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceFile!
+Sussman.Salesforce.Rest.SalesforceFile.ContentDocumentId.get -> string!
+Sussman.Salesforce.Rest.SalesforceFile.ContentDocumentId.init -> void
+Sussman.Salesforce.Rest.SalesforceFile.ContentSize.get -> long
+Sussman.Salesforce.Rest.SalesforceFile.ContentSize.init -> void
+Sussman.Salesforce.Rest.SalesforceFile.CreatedDate.get -> System.DateTimeOffset
+Sussman.Salesforce.Rest.SalesforceFile.CreatedDate.init -> void
+Sussman.Salesforce.Rest.SalesforceFile.Equals(Sussman.Salesforce.Rest.SalesforceFile? other) -> bool
+Sussman.Salesforce.Rest.SalesforceFile.FileExtension.get -> string?
+Sussman.Salesforce.Rest.SalesforceFile.FileExtension.init -> void
+Sussman.Salesforce.Rest.SalesforceFile.LatestVersionId.get -> string!
+Sussman.Salesforce.Rest.SalesforceFile.LatestVersionId.init -> void
+Sussman.Salesforce.Rest.SalesforceFile.SalesforceFile() -> void
+Sussman.Salesforce.Rest.SalesforceFile.Title.get -> string?
+Sussman.Salesforce.Rest.SalesforceFile.Title.init -> void
+Sussman.Salesforce.Rest.SalesforceFileExtensions
+Sussman.Salesforce.Rest.SalesforceGraphResult
+Sussman.Salesforce.Rest.SalesforceGraphResult.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceGraphResult!
+Sussman.Salesforce.Rest.SalesforceGraphResult.Deconstruct(out bool IsSuccess, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubresponse!>! Responses) -> void
+Sussman.Salesforce.Rest.SalesforceGraphResult.Equals(Sussman.Salesforce.Rest.SalesforceGraphResult? other) -> bool
+Sussman.Salesforce.Rest.SalesforceGraphResult.IsSuccess.get -> bool
+Sussman.Salesforce.Rest.SalesforceGraphResult.IsSuccess.init -> void
+Sussman.Salesforce.Rest.SalesforceGraphResult.Responses.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubresponse!>!
+Sussman.Salesforce.Rest.SalesforceGraphResult.Responses.init -> void
+Sussman.Salesforce.Rest.SalesforceGraphResult.SalesforceGraphResult(bool IsSuccess, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceCompositeSubresponse!>! Responses) -> void
+Sussman.Salesforce.Rest.SalesforceLayout
+Sussman.Salesforce.Rest.SalesforceLayout.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceLayout!
+Sussman.Salesforce.Rest.SalesforceLayout.Deconstruct(out string! Id, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceLayoutSection!>! DetailSections, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceLayoutSection!>! EditSections) -> void
+Sussman.Salesforce.Rest.SalesforceLayout.DetailSections.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceLayoutSection!>!
+Sussman.Salesforce.Rest.SalesforceLayout.DetailSections.init -> void
+Sussman.Salesforce.Rest.SalesforceLayout.EditSections.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceLayoutSection!>!
+Sussman.Salesforce.Rest.SalesforceLayout.EditSections.init -> void
+Sussman.Salesforce.Rest.SalesforceLayout.Equals(Sussman.Salesforce.Rest.SalesforceLayout? other) -> bool
+Sussman.Salesforce.Rest.SalesforceLayout.Id.get -> string!
+Sussman.Salesforce.Rest.SalesforceLayout.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceLayout.SalesforceLayout(string! Id, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceLayoutSection!>! DetailSections, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceLayoutSection!>! EditSections) -> void
+Sussman.Salesforce.Rest.SalesforceLayoutItem
+Sussman.Salesforce.Rest.SalesforceLayoutItem.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceLayoutItem!
+Sussman.Salesforce.Rest.SalesforceLayoutItem.Deconstruct(out string? Label, out System.Collections.Generic.IReadOnlyList<string!>! FieldNames, out bool Required, out bool ReadOnly) -> void
+Sussman.Salesforce.Rest.SalesforceLayoutItem.Equals(Sussman.Salesforce.Rest.SalesforceLayoutItem? other) -> bool
+Sussman.Salesforce.Rest.SalesforceLayoutItem.FieldNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Rest.SalesforceLayoutItem.FieldNames.init -> void
+Sussman.Salesforce.Rest.SalesforceLayoutItem.Label.get -> string?
+Sussman.Salesforce.Rest.SalesforceLayoutItem.Label.init -> void
+Sussman.Salesforce.Rest.SalesforceLayoutItem.ReadOnly.get -> bool
+Sussman.Salesforce.Rest.SalesforceLayoutItem.ReadOnly.init -> void
+Sussman.Salesforce.Rest.SalesforceLayoutItem.Required.get -> bool
+Sussman.Salesforce.Rest.SalesforceLayoutItem.Required.init -> void
+Sussman.Salesforce.Rest.SalesforceLayoutItem.SalesforceLayoutItem(string? Label, System.Collections.Generic.IReadOnlyList<string!>! FieldNames, bool Required, bool ReadOnly) -> void
+Sussman.Salesforce.Rest.SalesforceLayoutSection
+Sussman.Salesforce.Rest.SalesforceLayoutSection.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceLayoutSection!
+Sussman.Salesforce.Rest.SalesforceLayoutSection.Columns.get -> int
+Sussman.Salesforce.Rest.SalesforceLayoutSection.Columns.init -> void
+Sussman.Salesforce.Rest.SalesforceLayoutSection.Deconstruct(out string? Heading, out int Columns, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceLayoutItem!>! Items) -> void
+Sussman.Salesforce.Rest.SalesforceLayoutSection.Equals(Sussman.Salesforce.Rest.SalesforceLayoutSection? other) -> bool
+Sussman.Salesforce.Rest.SalesforceLayoutSection.Heading.get -> string?
+Sussman.Salesforce.Rest.SalesforceLayoutSection.Heading.init -> void
+Sussman.Salesforce.Rest.SalesforceLayoutSection.Items.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceLayoutItem!>!
+Sussman.Salesforce.Rest.SalesforceLayoutSection.Items.init -> void
+Sussman.Salesforce.Rest.SalesforceLayoutSection.SalesforceLayoutSection(string? Heading, int Columns, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceLayoutItem!>! Items) -> void
+Sussman.Salesforce.Rest.SalesforceListView
+Sussman.Salesforce.Rest.SalesforceListView.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceListView!
+Sussman.Salesforce.Rest.SalesforceListView.Deconstruct(out string! Id, out string! DeveloperName, out string? Label, out bool SoqlCompatible) -> void
+Sussman.Salesforce.Rest.SalesforceListView.DeveloperName.get -> string!
+Sussman.Salesforce.Rest.SalesforceListView.DeveloperName.init -> void
+Sussman.Salesforce.Rest.SalesforceListView.Equals(Sussman.Salesforce.Rest.SalesforceListView? other) -> bool
+Sussman.Salesforce.Rest.SalesforceListView.Id.get -> string!
+Sussman.Salesforce.Rest.SalesforceListView.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceListView.Label.get -> string?
+Sussman.Salesforce.Rest.SalesforceListView.Label.init -> void
+Sussman.Salesforce.Rest.SalesforceListView.SalesforceListView(string! Id, string! DeveloperName, string? Label = null, bool SoqlCompatible = true) -> void
+Sussman.Salesforce.Rest.SalesforceListView.SoqlCompatible.get -> bool
+Sussman.Salesforce.Rest.SalesforceListView.SoqlCompatible.init -> void
+Sussman.Salesforce.Rest.SalesforceListViewColumn
+Sussman.Salesforce.Rest.SalesforceListViewColumn.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceListViewColumn!
+Sussman.Salesforce.Rest.SalesforceListViewColumn.Deconstruct(out string! FieldNameOrPath, out string? Label, out bool Hidden, out bool Sortable) -> void
+Sussman.Salesforce.Rest.SalesforceListViewColumn.Equals(Sussman.Salesforce.Rest.SalesforceListViewColumn? other) -> bool
+Sussman.Salesforce.Rest.SalesforceListViewColumn.FieldNameOrPath.get -> string!
+Sussman.Salesforce.Rest.SalesforceListViewColumn.FieldNameOrPath.init -> void
+Sussman.Salesforce.Rest.SalesforceListViewColumn.Hidden.get -> bool
+Sussman.Salesforce.Rest.SalesforceListViewColumn.Hidden.init -> void
+Sussman.Salesforce.Rest.SalesforceListViewColumn.Label.get -> string?
+Sussman.Salesforce.Rest.SalesforceListViewColumn.Label.init -> void
+Sussman.Salesforce.Rest.SalesforceListViewColumn.SalesforceListViewColumn(string! FieldNameOrPath, string? Label = null, bool Hidden = false, bool Sortable = false) -> void
+Sussman.Salesforce.Rest.SalesforceListViewColumn.Sortable.get -> bool
+Sussman.Salesforce.Rest.SalesforceListViewColumn.Sortable.init -> void
+Sussman.Salesforce.Rest.SalesforceListViewDescription
+Sussman.Salesforce.Rest.SalesforceListViewDescription.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceListViewDescription!
+Sussman.Salesforce.Rest.SalesforceListViewDescription.Columns.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceListViewColumn!>!
+Sussman.Salesforce.Rest.SalesforceListViewDescription.Columns.init -> void
+Sussman.Salesforce.Rest.SalesforceListViewDescription.Deconstruct(out string! Id, out string! Query, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceListViewColumn!>! Columns, out string? Scope) -> void
+Sussman.Salesforce.Rest.SalesforceListViewDescription.Equals(Sussman.Salesforce.Rest.SalesforceListViewDescription? other) -> bool
+Sussman.Salesforce.Rest.SalesforceListViewDescription.Id.get -> string!
+Sussman.Salesforce.Rest.SalesforceListViewDescription.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceListViewDescription.Query.get -> string!
+Sussman.Salesforce.Rest.SalesforceListViewDescription.Query.init -> void
+Sussman.Salesforce.Rest.SalesforceListViewDescription.SalesforceListViewDescription(string! Id, string! Query, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceListViewColumn!>! Columns, string? Scope = null) -> void
+Sussman.Salesforce.Rest.SalesforceListViewDescription.Scope.get -> string?
+Sussman.Salesforce.Rest.SalesforceListViewDescription.Scope.init -> void
+Sussman.Salesforce.Rest.SalesforceNewRecord
+Sussman.Salesforce.Rest.SalesforceNewRecord.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceNewRecord!
+Sussman.Salesforce.Rest.SalesforceNewRecord.Deconstruct(out string! ObjectName, out System.Collections.Generic.IReadOnlyDictionary<string!, object?>! Fields) -> void
+Sussman.Salesforce.Rest.SalesforceNewRecord.Equals(Sussman.Salesforce.Rest.SalesforceNewRecord? other) -> bool
+Sussman.Salesforce.Rest.SalesforceNewRecord.Fields.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>!
+Sussman.Salesforce.Rest.SalesforceNewRecord.Fields.init -> void
+Sussman.Salesforce.Rest.SalesforceNewRecord.ObjectName.get -> string!
+Sussman.Salesforce.Rest.SalesforceNewRecord.ObjectName.init -> void
+Sussman.Salesforce.Rest.SalesforceNewRecord.SalesforceNewRecord(string! ObjectName, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! Fields) -> void
+Sussman.Salesforce.Rest.SalesforceObjectDescription
+Sussman.Salesforce.Rest.SalesforceObjectDescription.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceObjectDescription!
+Sussman.Salesforce.Rest.SalesforceObjectDescription.ChildRelationships.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceChildRelationship!>?
+Sussman.Salesforce.Rest.SalesforceObjectDescription.ChildRelationships.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectDescription.Custom.get -> bool
+Sussman.Salesforce.Rest.SalesforceObjectDescription.Custom.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectDescription.Equals(Sussman.Salesforce.Rest.SalesforceObjectDescription? other) -> bool
+Sussman.Salesforce.Rest.SalesforceObjectDescription.Fields.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceFieldDescription!>!
+Sussman.Salesforce.Rest.SalesforceObjectDescription.Fields.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectDescription.FindField(string! name) -> Sussman.Salesforce.Rest.SalesforceFieldDescription?
+Sussman.Salesforce.Rest.SalesforceObjectDescription.Label.get -> string?
+Sussman.Salesforce.Rest.SalesforceObjectDescription.Label.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectDescription.Name.get -> string!
+Sussman.Salesforce.Rest.SalesforceObjectDescription.Name.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectDescription.RecordTypeInfos.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecordTypeInfo!>?
+Sussman.Salesforce.Rest.SalesforceObjectDescription.RecordTypeInfos.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectDescription.SalesforceObjectDescription() -> void
+Sussman.Salesforce.Rest.SalesforceObjectSummary
+Sussman.Salesforce.Rest.SalesforceObjectSummary.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceObjectSummary!
+Sussman.Salesforce.Rest.SalesforceObjectSummary.Custom.get -> bool
+Sussman.Salesforce.Rest.SalesforceObjectSummary.Custom.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectSummary.CustomSetting.get -> bool
+Sussman.Salesforce.Rest.SalesforceObjectSummary.CustomSetting.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectSummary.DeprecatedAndHidden.get -> bool
+Sussman.Salesforce.Rest.SalesforceObjectSummary.DeprecatedAndHidden.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectSummary.Equals(Sussman.Salesforce.Rest.SalesforceObjectSummary? other) -> bool
+Sussman.Salesforce.Rest.SalesforceObjectSummary.Label.get -> string?
+Sussman.Salesforce.Rest.SalesforceObjectSummary.Label.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectSummary.Name.get -> string!
+Sussman.Salesforce.Rest.SalesforceObjectSummary.Name.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectSummary.Queryable.get -> bool
+Sussman.Salesforce.Rest.SalesforceObjectSummary.Queryable.init -> void
+Sussman.Salesforce.Rest.SalesforceObjectSummary.SalesforceObjectSummary() -> void
+Sussman.Salesforce.Rest.SalesforcePicklistCache
+Sussman.Salesforce.Rest.SalesforcePicklistCache.Clear() -> void
+Sussman.Salesforce.Rest.SalesforcePicklistCache.SalesforcePicklistCache(System.TimeProvider? timeProvider = null) -> void
+Sussman.Salesforce.Rest.SalesforcePicklistEntry
+Sussman.Salesforce.Rest.SalesforcePicklistEntry.<Clone>$() -> Sussman.Salesforce.Rest.SalesforcePicklistEntry!
+Sussman.Salesforce.Rest.SalesforcePicklistEntry.Deconstruct(out string! Value, out string! Label, out System.Collections.Generic.IReadOnlyList<int>! ValidFor) -> void
+Sussman.Salesforce.Rest.SalesforcePicklistEntry.Equals(Sussman.Salesforce.Rest.SalesforcePicklistEntry? other) -> bool
+Sussman.Salesforce.Rest.SalesforcePicklistEntry.Label.get -> string!
+Sussman.Salesforce.Rest.SalesforcePicklistEntry.Label.init -> void
+Sussman.Salesforce.Rest.SalesforcePicklistEntry.SalesforcePicklistEntry(string! Value, string! Label, System.Collections.Generic.IReadOnlyList<int>! ValidFor) -> void
+Sussman.Salesforce.Rest.SalesforcePicklistEntry.ValidFor.get -> System.Collections.Generic.IReadOnlyList<int>!
+Sussman.Salesforce.Rest.SalesforcePicklistEntry.ValidFor.init -> void
+Sussman.Salesforce.Rest.SalesforcePicklistEntry.Value.get -> string!
+Sussman.Salesforce.Rest.SalesforcePicklistEntry.Value.init -> void
+Sussman.Salesforce.Rest.SalesforcePicklistField
+Sussman.Salesforce.Rest.SalesforcePicklistField.<Clone>$() -> Sussman.Salesforce.Rest.SalesforcePicklistField!
+Sussman.Salesforce.Rest.SalesforcePicklistField.ControllerValues.get -> System.Collections.Generic.IReadOnlyDictionary<string!, int>!
+Sussman.Salesforce.Rest.SalesforcePicklistField.ControllerValues.init -> void
+Sussman.Salesforce.Rest.SalesforcePicklistField.Deconstruct(out string! FieldName, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforcePicklistEntry!>! Values, out string? DefaultValue, out System.Collections.Generic.IReadOnlyDictionary<string!, int>! ControllerValues) -> void
+Sussman.Salesforce.Rest.SalesforcePicklistField.DefaultValue.get -> string?
+Sussman.Salesforce.Rest.SalesforcePicklistField.DefaultValue.init -> void
+Sussman.Salesforce.Rest.SalesforcePicklistField.Equals(Sussman.Salesforce.Rest.SalesforcePicklistField? other) -> bool
+Sussman.Salesforce.Rest.SalesforcePicklistField.FieldName.get -> string!
+Sussman.Salesforce.Rest.SalesforcePicklistField.FieldName.init -> void
+Sussman.Salesforce.Rest.SalesforcePicklistField.IsDependent.get -> bool
+Sussman.Salesforce.Rest.SalesforcePicklistField.LabelOf(string? value) -> string?
+Sussman.Salesforce.Rest.SalesforcePicklistField.SalesforcePicklistField(string! FieldName, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforcePicklistEntry!>! Values, string? DefaultValue, System.Collections.Generic.IReadOnlyDictionary<string!, int>! ControllerValues) -> void
+Sussman.Salesforce.Rest.SalesforcePicklistField.Values.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforcePicklistEntry!>!
+Sussman.Salesforce.Rest.SalesforcePicklistField.Values.init -> void
+Sussman.Salesforce.Rest.SalesforcePicklistField.ValuesFor(string? controllingValue) -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforcePicklistEntry!>!
+Sussman.Salesforce.Rest.SalesforcePicklistValue
+Sussman.Salesforce.Rest.SalesforcePicklistValue.<Clone>$() -> Sussman.Salesforce.Rest.SalesforcePicklistValue!
+Sussman.Salesforce.Rest.SalesforcePicklistValue.Active.get -> bool
+Sussman.Salesforce.Rest.SalesforcePicklistValue.Active.init -> void
+Sussman.Salesforce.Rest.SalesforcePicklistValue.Deconstruct(out string! Value, out string? Label, out bool Active) -> void
+Sussman.Salesforce.Rest.SalesforcePicklistValue.Equals(Sussman.Salesforce.Rest.SalesforcePicklistValue? other) -> bool
+Sussman.Salesforce.Rest.SalesforcePicklistValue.Label.get -> string?
+Sussman.Salesforce.Rest.SalesforcePicklistValue.Label.init -> void
+Sussman.Salesforce.Rest.SalesforcePicklistValue.SalesforcePicklistValue(string! Value, string? Label = null, bool Active = true) -> void
+Sussman.Salesforce.Rest.SalesforcePicklistValue.Value.get -> string!
+Sussman.Salesforce.Rest.SalesforcePicklistValue.Value.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryExplanation
+Sussman.Salesforce.Rest.SalesforceQueryExplanation.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceQueryExplanation!
+Sussman.Salesforce.Rest.SalesforceQueryExplanation.Chosen.get -> Sussman.Salesforce.Rest.SalesforceQueryPlan?
+Sussman.Salesforce.Rest.SalesforceQueryExplanation.Deconstruct(out string? SourceQuery, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceQueryPlan!>? Plans) -> void
+Sussman.Salesforce.Rest.SalesforceQueryExplanation.Equals(Sussman.Salesforce.Rest.SalesforceQueryExplanation? other) -> bool
+Sussman.Salesforce.Rest.SalesforceQueryExplanation.IsSelective.get -> bool
+Sussman.Salesforce.Rest.SalesforceQueryExplanation.Plans.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceQueryPlan!>!
+Sussman.Salesforce.Rest.SalesforceQueryExplanation.Plans.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryExplanation.SalesforceQueryExplanation(string? SourceQuery, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceQueryPlan!>? Plans) -> void
+Sussman.Salesforce.Rest.SalesforceQueryExplanation.SourceQuery.get -> string?
+Sussman.Salesforce.Rest.SalesforceQueryExplanation.SourceQuery.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlan
+Sussman.Salesforce.Rest.SalesforceQueryPlan.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceQueryPlan!
+Sussman.Salesforce.Rest.SalesforceQueryPlan.Cardinality.get -> long
+Sussman.Salesforce.Rest.SalesforceQueryPlan.Cardinality.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlan.Equals(Sussman.Salesforce.Rest.SalesforceQueryPlan? other) -> bool
+Sussman.Salesforce.Rest.SalesforceQueryPlan.Fields.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Sussman.Salesforce.Rest.SalesforceQueryPlan.Fields.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlan.LeadingOperationType.get -> string!
+Sussman.Salesforce.Rest.SalesforceQueryPlan.LeadingOperationType.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlan.Notes.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceQueryPlanNote!>?
+Sussman.Salesforce.Rest.SalesforceQueryPlan.Notes.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlan.ObjectCardinality.get -> long
+Sussman.Salesforce.Rest.SalesforceQueryPlan.ObjectCardinality.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlan.ObjectName.get -> string?
+Sussman.Salesforce.Rest.SalesforceQueryPlan.ObjectName.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlan.RelativeCost.get -> double
+Sussman.Salesforce.Rest.SalesforceQueryPlan.RelativeCost.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlan.SalesforceQueryPlan() -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceQueryPlanNote!
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote.Deconstruct(out string? Description, out System.Collections.Generic.IReadOnlyList<string!>? Fields, out string? ObjectName) -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote.Description.get -> string?
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote.Description.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote.Equals(Sussman.Salesforce.Rest.SalesforceQueryPlanNote? other) -> bool
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote.Fields.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote.Fields.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote.ObjectName.get -> string?
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote.ObjectName.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryPlanNote.SalesforceQueryPlanNote(string? Description, System.Collections.Generic.IReadOnlyList<string!>? Fields, string? ObjectName) -> void
+Sussman.Salesforce.Rest.SalesforceQueryResult
+Sussman.Salesforce.Rest.SalesforceQueryResult.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceQueryResult!
+Sussman.Salesforce.Rest.SalesforceQueryResult.Deconstruct(out int TotalSize, out bool Done, out string? NextRecordsUrl, out System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>! Records) -> void
+Sussman.Salesforce.Rest.SalesforceQueryResult.Done.get -> bool
+Sussman.Salesforce.Rest.SalesforceQueryResult.Done.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryResult.Equals(Sussman.Salesforce.Rest.SalesforceQueryResult? other) -> bool
+Sussman.Salesforce.Rest.SalesforceQueryResult.NextRecordsUrl.get -> string?
+Sussman.Salesforce.Rest.SalesforceQueryResult.NextRecordsUrl.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryResult.Records.get -> System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>!
+Sussman.Salesforce.Rest.SalesforceQueryResult.Records.init -> void
+Sussman.Salesforce.Rest.SalesforceQueryResult.SalesforceQueryResult(int TotalSize, bool Done, string? NextRecordsUrl, System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>! Records) -> void
+Sussman.Salesforce.Rest.SalesforceQueryResult.TotalSize.get -> int
+Sussman.Salesforce.Rest.SalesforceQueryResult.TotalSize.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickAction
+Sussman.Salesforce.Rest.SalesforceQuickAction.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceQuickAction!
+Sussman.Salesforce.Rest.SalesforceQuickAction.Deconstruct(out string! Name, out string! Label, out string! Type) -> void
+Sussman.Salesforce.Rest.SalesforceQuickAction.Equals(Sussman.Salesforce.Rest.SalesforceQuickAction? other) -> bool
+Sussman.Salesforce.Rest.SalesforceQuickAction.Label.get -> string!
+Sussman.Salesforce.Rest.SalesforceQuickAction.Label.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickAction.Name.get -> string!
+Sussman.Salesforce.Rest.SalesforceQuickAction.Name.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickAction.SalesforceQuickAction(string! Name, string! Label, string! Type) -> void
+Sussman.Salesforce.Rest.SalesforceQuickAction.Type.get -> string!
+Sussman.Salesforce.Rest.SalesforceQuickAction.Type.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceQuickActionDescription!
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.ContextObjectName.get -> string?
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.ContextObjectName.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.Equals(Sussman.Salesforce.Rest.SalesforceQuickActionDescription? other) -> bool
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.Fields.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceLayoutItem!>!
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.Fields.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.Label.get -> string!
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.Label.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.Name.get -> string!
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.Name.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.SalesforceQuickActionDescription() -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.TargetObjectName.get -> string?
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.TargetObjectName.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.TargetParentField.get -> string?
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.TargetParentField.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.Type.get -> string!
+Sussman.Salesforce.Rest.SalesforceQuickActionDescription.Type.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionResult
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceQuickActionResult!
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.Created.get -> bool
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.Created.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.Equals(Sussman.Salesforce.Rest.SalesforceQuickActionResult? other) -> bool
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.Errors.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.FeedItemIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.FeedItemIds.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.Id.get -> string?
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.IsSuccess.get -> bool
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.IsSuccess.init -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.SalesforceQuickActionResult() -> void
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.SuccessMessage.get -> string?
+Sussman.Salesforce.Rest.SalesforceQuickActionResult.SuccessMessage.init -> void
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceRecentlyViewed!
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.Deconstruct(out string! Id, out string? Name, out string! ObjectName, out System.DateTimeOffset LastViewedDate) -> void
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.Equals(Sussman.Salesforce.Rest.SalesforceRecentlyViewed? other) -> bool
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.Id.get -> string!
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.LastViewedDate.get -> System.DateTimeOffset
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.LastViewedDate.init -> void
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.Name.get -> string?
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.Name.init -> void
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.ObjectName.get -> string!
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.ObjectName.init -> void
+Sussman.Salesforce.Rest.SalesforceRecentlyViewed.SalesforceRecentlyViewed(string! Id, string? Name, string! ObjectName, System.DateTimeOffset LastViewedDate) -> void
+Sussman.Salesforce.Rest.SalesforceRecentlyViewedExtensions
+Sussman.Salesforce.Rest.SalesforceRecord
+Sussman.Salesforce.Rest.SalesforceRecord.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceRecord!
+Sussman.Salesforce.Rest.SalesforceRecord.Deconstruct(out string! ObjectName, out string! Id, out System.Collections.Generic.IReadOnlyDictionary<string!, object?>! Fields) -> void
+Sussman.Salesforce.Rest.SalesforceRecord.Equals(Sussman.Salesforce.Rest.SalesforceRecord? other) -> bool
+Sussman.Salesforce.Rest.SalesforceRecord.Fields.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>!
+Sussman.Salesforce.Rest.SalesforceRecord.Fields.init -> void
+Sussman.Salesforce.Rest.SalesforceRecord.Id.get -> string!
+Sussman.Salesforce.Rest.SalesforceRecord.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceRecord.ObjectName.get -> string!
+Sussman.Salesforce.Rest.SalesforceRecord.ObjectName.init -> void
+Sussman.Salesforce.Rest.SalesforceRecord.SalesforceRecord(string! ObjectName, string! Id, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! Fields) -> void
+Sussman.Salesforce.Rest.SalesforceRecordResult
+Sussman.Salesforce.Rest.SalesforceRecordResult.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceRecordResult!
+Sussman.Salesforce.Rest.SalesforceRecordResult.Deconstruct(out string? Id, out bool IsSuccess, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! Errors) -> void
+Sussman.Salesforce.Rest.SalesforceRecordResult.Equals(Sussman.Salesforce.Rest.SalesforceRecordResult? other) -> bool
+Sussman.Salesforce.Rest.SalesforceRecordResult.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
+Sussman.Salesforce.Rest.SalesforceRecordResult.Errors.init -> void
+Sussman.Salesforce.Rest.SalesforceRecordResult.Id.get -> string?
+Sussman.Salesforce.Rest.SalesforceRecordResult.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceRecordResult.IsSuccess.get -> bool
+Sussman.Salesforce.Rest.SalesforceRecordResult.IsSuccess.init -> void
+Sussman.Salesforce.Rest.SalesforceRecordResult.SalesforceRecordResult(string? Id, bool IsSuccess, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! Errors) -> void
+Sussman.Salesforce.Rest.SalesforceRecordResult.WasRolledBack.get -> bool
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceRecordTypeInfo!
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.Active.get -> bool
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.Active.init -> void
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.Available.get -> bool
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.Available.init -> void
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.DeveloperName.get -> string!
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.DeveloperName.init -> void
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.Equals(Sussman.Salesforce.Rest.SalesforceRecordTypeInfo? other) -> bool
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.Master.get -> bool
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.Master.init -> void
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.Name.get -> string?
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.Name.init -> void
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.RecordTypeId.get -> string!
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.RecordTypeId.init -> void
+Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.SalesforceRecordTypeInfo() -> void
+Sussman.Salesforce.Rest.SalesforceSuggestions
+Sussman.Salesforce.Rest.SalesforceSuggestions.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceSuggestions!
+Sussman.Salesforce.Rest.SalesforceSuggestions.Deconstruct(out System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>! Records, out bool HasMoreResults) -> void
+Sussman.Salesforce.Rest.SalesforceSuggestions.Equals(Sussman.Salesforce.Rest.SalesforceSuggestions? other) -> bool
+Sussman.Salesforce.Rest.SalesforceSuggestions.HasMoreResults.get -> bool
+Sussman.Salesforce.Rest.SalesforceSuggestions.HasMoreResults.init -> void
+Sussman.Salesforce.Rest.SalesforceSuggestions.Ids.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Rest.SalesforceSuggestions.Records.get -> System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>!
+Sussman.Salesforce.Rest.SalesforceSuggestions.Records.init -> void
+Sussman.Salesforce.Rest.SalesforceSuggestions.SalesforceSuggestions(System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>! Records, bool HasMoreResults) -> void
+Sussman.Salesforce.Rest.SalesforceUpdatedRecords
+Sussman.Salesforce.Rest.SalesforceUpdatedRecords.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceUpdatedRecords!
+Sussman.Salesforce.Rest.SalesforceUpdatedRecords.Deconstruct(out System.Collections.Generic.IReadOnlyList<string!>! Ids, out System.DateTimeOffset LatestDateCovered) -> void
+Sussman.Salesforce.Rest.SalesforceUpdatedRecords.Equals(Sussman.Salesforce.Rest.SalesforceUpdatedRecords? other) -> bool
+Sussman.Salesforce.Rest.SalesforceUpdatedRecords.Ids.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Rest.SalesforceUpdatedRecords.Ids.init -> void
+Sussman.Salesforce.Rest.SalesforceUpdatedRecords.LatestDateCovered.get -> System.DateTimeOffset
+Sussman.Salesforce.Rest.SalesforceUpdatedRecords.LatestDateCovered.init -> void
+Sussman.Salesforce.Rest.SalesforceUpdatedRecords.SalesforceUpdatedRecords(System.Collections.Generic.IReadOnlyList<string!>! Ids, System.DateTimeOffset LatestDateCovered) -> void
+Sussman.Salesforce.Rest.SalesforceUpsertResult
+Sussman.Salesforce.Rest.SalesforceUpsertResult.<Clone>$() -> Sussman.Salesforce.Rest.SalesforceUpsertResult!
+Sussman.Salesforce.Rest.SalesforceUpsertResult.Created.get -> bool
+Sussman.Salesforce.Rest.SalesforceUpsertResult.Created.init -> void
+Sussman.Salesforce.Rest.SalesforceUpsertResult.Deconstruct(out string! Id, out bool Created) -> void
+Sussman.Salesforce.Rest.SalesforceUpsertResult.Equals(Sussman.Salesforce.Rest.SalesforceUpsertResult? other) -> bool
+Sussman.Salesforce.Rest.SalesforceUpsertResult.Id.get -> string!
+Sussman.Salesforce.Rest.SalesforceUpsertResult.Id.init -> void
+Sussman.Salesforce.Rest.SalesforceUpsertResult.SalesforceUpsertResult(string! Id, bool Created) -> void
+const Sussman.Salesforce.Rest.SalesforceClient.MasterRecordTypeId = "012000000000000AAA" -> string!
+const Sussman.Salesforce.Rest.SalesforceClient.MaxActionInputs = 200 -> int
+const Sussman.Salesforce.Rest.SalesforceClient.MaxCollectionRecords = 200 -> int
+const Sussman.Salesforce.Rest.SalesforceClient.MaxCompositeSubrequests = 25 -> int
+const Sussman.Salesforce.Rest.SalesforceClient.MaxGraphDepth = 15 -> int
+const Sussman.Salesforce.Rest.SalesforceClient.MaxGraphNodes = 500 -> int
+override Sussman.Salesforce.Rest.SalesforceActionResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceActionResult.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceActionResult.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceApprovalProcess.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceApprovalProcess.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceApprovalProcess.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceApprovalRequest.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceApprovalRequest.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceApprovalRequest.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceApprovalResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceApprovalResult.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceApprovalResult.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceChildRelationship.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceChildRelationship.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceChildRelationship.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceDeletedRecord.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceDeletedRecord.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceDeletedRecord.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceDeletedRecords.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceDeletedRecords.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceDeletedRecords.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceEventLogFile.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceEventLogFile.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceEventLogFile.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceFieldDescription.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceFieldDescription.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceFieldDescription.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceFile.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceFile.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceFile.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceGraphResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceGraphResult.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceGraphResult.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceLayout.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceLayout.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceLayout.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceLayoutItem.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceLayoutItem.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceLayoutItem.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceLayoutSection.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceLayoutSection.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceLayoutSection.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceListView.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceListView.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceListView.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceListViewColumn.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceListViewColumn.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceListViewColumn.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceListViewDescription.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceListViewDescription.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceListViewDescription.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceNewRecord.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceNewRecord.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceNewRecord.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceObjectDescription.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceObjectDescription.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceObjectDescription.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceObjectSummary.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceObjectSummary.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceObjectSummary.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforcePicklistEntry.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforcePicklistEntry.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforcePicklistEntry.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforcePicklistField.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforcePicklistField.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforcePicklistField.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforcePicklistValue.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforcePicklistValue.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforcePicklistValue.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceQueryExplanation.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceQueryExplanation.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceQueryExplanation.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceQueryPlan.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceQueryPlan.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceQueryPlan.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceQueryPlanNote.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceQueryPlanNote.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceQueryPlanNote.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceQueryResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceQueryResult.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceQueryResult.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceQuickAction.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceQuickAction.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceQuickAction.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceQuickActionDescription.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceQuickActionDescription.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceQuickActionDescription.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceQuickActionResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceQuickActionResult.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceQuickActionResult.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceRecentlyViewed.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceRecentlyViewed.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceRecentlyViewed.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceRecord.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceRecord.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceRecord.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceRecordResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceRecordResult.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceRecordResult.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceSuggestions.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceSuggestions.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceSuggestions.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceUpdatedRecords.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceUpdatedRecords.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceUpdatedRecords.ToString() -> string!
+override Sussman.Salesforce.Rest.SalesforceUpsertResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Rest.SalesforceUpsertResult.GetHashCode() -> int
+override Sussman.Salesforce.Rest.SalesforceUpsertResult.ToString() -> string!
+static Microsoft.Extensions.DependencyInjection.SalesforceHealthCheckBuilderExtensions.AddKeyedSalesforce(this Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder! builder, object! connectionKey, string? name = null, Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus? failureStatus = null, System.Collections.Generic.IEnumerable<string!>? tags = null, System.TimeSpan? timeout = null) -> Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder!
+static Microsoft.Extensions.DependencyInjection.SalesforceHealthCheckBuilderExtensions.AddSalesforce(this Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder! builder, string! name = "salesforce", Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus? failureStatus = null, System.Collections.Generic.IEnumerable<string!>? tags = null, System.TimeSpan? timeout = null) -> Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder!
+static Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions.AddKeyedSalesforceClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, object! key, System.Action<Sussman.Salesforce.Configuration.SalesforceConfig!>! configure) -> Sussman.Salesforce.SalesforceBuilder!
+static Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions.AddKeyedSalesforceClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, object! key, string! configSectionName) -> Sussman.Salesforce.SalesforceBuilder!
+static Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions.AddRestClient(this Sussman.Salesforce.SalesforceBuilder! builder) -> Sussman.Salesforce.SalesforceBuilder!
+static Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions.AddSalesforceClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Sussman.Salesforce.Configuration.SalesforceConfig!>! configure) -> Sussman.Salesforce.SalesforceBuilder!
+static Microsoft.Extensions.DependencyInjection.SalesforceRestBuilderExtensions.AddSalesforceClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! configSectionName = "Salesforce") -> Sussman.Salesforce.SalesforceBuilder!
+static Sussman.Salesforce.Rest.SalesforceActionExtensions.InvokeApexActionAsync(this Sussman.Salesforce.Rest.ISalesforceClient! client, string! className, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! inputs, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceActionResult!>!>!
+static Sussman.Salesforce.Rest.SalesforceActionExtensions.InvokeFlowAsync(this Sussman.Salesforce.Rest.ISalesforceClient! client, string! flowApiName, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! inputs, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceActionResult!>!>!
+static Sussman.Salesforce.Rest.SalesforceActionResult.operator !=(Sussman.Salesforce.Rest.SalesforceActionResult? left, Sussman.Salesforce.Rest.SalesforceActionResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceActionResult.operator ==(Sussman.Salesforce.Rest.SalesforceActionResult? left, Sussman.Salesforce.Rest.SalesforceActionResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceApprovalProcess.operator !=(Sussman.Salesforce.Rest.SalesforceApprovalProcess? left, Sussman.Salesforce.Rest.SalesforceApprovalProcess? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceApprovalProcess.operator ==(Sussman.Salesforce.Rest.SalesforceApprovalProcess? left, Sussman.Salesforce.Rest.SalesforceApprovalProcess? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceApprovalRequest.operator !=(Sussman.Salesforce.Rest.SalesforceApprovalRequest? left, Sussman.Salesforce.Rest.SalesforceApprovalRequest? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceApprovalRequest.operator ==(Sussman.Salesforce.Rest.SalesforceApprovalRequest? left, Sussman.Salesforce.Rest.SalesforceApprovalRequest? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceApprovalResult.operator !=(Sussman.Salesforce.Rest.SalesforceApprovalResult? left, Sussman.Salesforce.Rest.SalesforceApprovalResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceApprovalResult.operator ==(Sussman.Salesforce.Rest.SalesforceApprovalResult? left, Sussman.Salesforce.Rest.SalesforceApprovalResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.operator !=(Sussman.Salesforce.Rest.SalesforceApprovalWorkitem? left, Sussman.Salesforce.Rest.SalesforceApprovalWorkitem? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceApprovalWorkitem.operator ==(Sussman.Salesforce.Rest.SalesforceApprovalWorkitem? left, Sussman.Salesforce.Rest.SalesforceApprovalWorkitem? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceChildRelationship.operator !=(Sussman.Salesforce.Rest.SalesforceChildRelationship? left, Sussman.Salesforce.Rest.SalesforceChildRelationship? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceChildRelationship.operator ==(Sussman.Salesforce.Rest.SalesforceChildRelationship? left, Sussman.Salesforce.Rest.SalesforceChildRelationship? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.operator !=(Sussman.Salesforce.Rest.SalesforceCompositeSubrequest? left, Sussman.Salesforce.Rest.SalesforceCompositeSubrequest? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceCompositeSubrequest.operator ==(Sussman.Salesforce.Rest.SalesforceCompositeSubrequest? left, Sussman.Salesforce.Rest.SalesforceCompositeSubrequest? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.operator !=(Sussman.Salesforce.Rest.SalesforceCompositeSubresponse? left, Sussman.Salesforce.Rest.SalesforceCompositeSubresponse? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceCompositeSubresponse.operator ==(Sussman.Salesforce.Rest.SalesforceCompositeSubresponse? left, Sussman.Salesforce.Rest.SalesforceCompositeSubresponse? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceDeletedRecord.operator !=(Sussman.Salesforce.Rest.SalesforceDeletedRecord? left, Sussman.Salesforce.Rest.SalesforceDeletedRecord? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceDeletedRecord.operator ==(Sussman.Salesforce.Rest.SalesforceDeletedRecord? left, Sussman.Salesforce.Rest.SalesforceDeletedRecord? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceDeletedRecords.operator !=(Sussman.Salesforce.Rest.SalesforceDeletedRecords? left, Sussman.Salesforce.Rest.SalesforceDeletedRecords? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceDeletedRecords.operator ==(Sussman.Salesforce.Rest.SalesforceDeletedRecords? left, Sussman.Salesforce.Rest.SalesforceDeletedRecords? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceEventLogExtensions.GetEventLogFilesAsync(this Sussman.Salesforce.Rest.ISalesforceClient! client, string? eventType = null, System.DateTimeOffset? from = null, System.DateTimeOffset? to = null, string? interval = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceEventLogFile!>!>!
+static Sussman.Salesforce.Rest.SalesforceEventLogExtensions.ReadEventLogFileAsync(this Sussman.Salesforce.Rest.ISalesforceClient! client, Sussman.Salesforce.Rest.SalesforceEventLogFile! file, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Sussman.Salesforce.Rest.SalesforceEventLogRow!>!
+static Sussman.Salesforce.Rest.SalesforceEventLogExtensions.ReadEventLogFileAsync(this Sussman.Salesforce.Rest.ISalesforceClient! client, string! eventLogFileId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Sussman.Salesforce.Rest.SalesforceEventLogRow!>!
+static Sussman.Salesforce.Rest.SalesforceEventLogFile.operator !=(Sussman.Salesforce.Rest.SalesforceEventLogFile? left, Sussman.Salesforce.Rest.SalesforceEventLogFile? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceEventLogFile.operator ==(Sussman.Salesforce.Rest.SalesforceEventLogFile? left, Sussman.Salesforce.Rest.SalesforceEventLogFile? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceFieldDescription.operator !=(Sussman.Salesforce.Rest.SalesforceFieldDescription? left, Sussman.Salesforce.Rest.SalesforceFieldDescription? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceFieldDescription.operator ==(Sussman.Salesforce.Rest.SalesforceFieldDescription? left, Sussman.Salesforce.Rest.SalesforceFieldDescription? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceFile.operator !=(Sussman.Salesforce.Rest.SalesforceFile? left, Sussman.Salesforce.Rest.SalesforceFile? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceFile.operator ==(Sussman.Salesforce.Rest.SalesforceFile? left, Sussman.Salesforce.Rest.SalesforceFile? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceFileExtensions.AddFileAsync(this Sussman.Salesforce.Rest.ISalesforceClient! client, string! recordId, string! fileName, System.IO.Stream! content, string? title = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Rest.SalesforceFile!>!
+static Sussman.Salesforce.Rest.SalesforceFileExtensions.DeleteFileAsync(this Sussman.Salesforce.Rest.ISalesforceClient! client, Sussman.Salesforce.Rest.SalesforceFile! file, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Sussman.Salesforce.Rest.SalesforceFileExtensions.GetFilesAsync(this Sussman.Salesforce.Rest.ISalesforceClient! client, string! recordId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceFile!>!>!
+static Sussman.Salesforce.Rest.SalesforceFileExtensions.OpenFileAsync(this Sussman.Salesforce.Rest.ISalesforceClient! client, Sussman.Salesforce.Rest.SalesforceFile! file, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.IO.Stream!>!
+static Sussman.Salesforce.Rest.SalesforceGraphResult.operator !=(Sussman.Salesforce.Rest.SalesforceGraphResult? left, Sussman.Salesforce.Rest.SalesforceGraphResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceGraphResult.operator ==(Sussman.Salesforce.Rest.SalesforceGraphResult? left, Sussman.Salesforce.Rest.SalesforceGraphResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceLayout.operator !=(Sussman.Salesforce.Rest.SalesforceLayout? left, Sussman.Salesforce.Rest.SalesforceLayout? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceLayout.operator ==(Sussman.Salesforce.Rest.SalesforceLayout? left, Sussman.Salesforce.Rest.SalesforceLayout? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceLayoutItem.operator !=(Sussman.Salesforce.Rest.SalesforceLayoutItem? left, Sussman.Salesforce.Rest.SalesforceLayoutItem? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceLayoutItem.operator ==(Sussman.Salesforce.Rest.SalesforceLayoutItem? left, Sussman.Salesforce.Rest.SalesforceLayoutItem? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceLayoutSection.operator !=(Sussman.Salesforce.Rest.SalesforceLayoutSection? left, Sussman.Salesforce.Rest.SalesforceLayoutSection? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceLayoutSection.operator ==(Sussman.Salesforce.Rest.SalesforceLayoutSection? left, Sussman.Salesforce.Rest.SalesforceLayoutSection? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceListView.operator !=(Sussman.Salesforce.Rest.SalesforceListView? left, Sussman.Salesforce.Rest.SalesforceListView? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceListView.operator ==(Sussman.Salesforce.Rest.SalesforceListView? left, Sussman.Salesforce.Rest.SalesforceListView? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceListViewColumn.operator !=(Sussman.Salesforce.Rest.SalesforceListViewColumn? left, Sussman.Salesforce.Rest.SalesforceListViewColumn? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceListViewColumn.operator ==(Sussman.Salesforce.Rest.SalesforceListViewColumn? left, Sussman.Salesforce.Rest.SalesforceListViewColumn? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceListViewDescription.operator !=(Sussman.Salesforce.Rest.SalesforceListViewDescription? left, Sussman.Salesforce.Rest.SalesforceListViewDescription? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceListViewDescription.operator ==(Sussman.Salesforce.Rest.SalesforceListViewDescription? left, Sussman.Salesforce.Rest.SalesforceListViewDescription? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceNewRecord.operator !=(Sussman.Salesforce.Rest.SalesforceNewRecord? left, Sussman.Salesforce.Rest.SalesforceNewRecord? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceNewRecord.operator ==(Sussman.Salesforce.Rest.SalesforceNewRecord? left, Sussman.Salesforce.Rest.SalesforceNewRecord? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceObjectDescription.operator !=(Sussman.Salesforce.Rest.SalesforceObjectDescription? left, Sussman.Salesforce.Rest.SalesforceObjectDescription? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceObjectDescription.operator ==(Sussman.Salesforce.Rest.SalesforceObjectDescription? left, Sussman.Salesforce.Rest.SalesforceObjectDescription? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceObjectSummary.operator !=(Sussman.Salesforce.Rest.SalesforceObjectSummary? left, Sussman.Salesforce.Rest.SalesforceObjectSummary? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceObjectSummary.operator ==(Sussman.Salesforce.Rest.SalesforceObjectSummary? left, Sussman.Salesforce.Rest.SalesforceObjectSummary? right) -> bool
+static Sussman.Salesforce.Rest.SalesforcePicklistEntry.operator !=(Sussman.Salesforce.Rest.SalesforcePicklistEntry? left, Sussman.Salesforce.Rest.SalesforcePicklistEntry? right) -> bool
+static Sussman.Salesforce.Rest.SalesforcePicklistEntry.operator ==(Sussman.Salesforce.Rest.SalesforcePicklistEntry? left, Sussman.Salesforce.Rest.SalesforcePicklistEntry? right) -> bool
+static Sussman.Salesforce.Rest.SalesforcePicklistField.operator !=(Sussman.Salesforce.Rest.SalesforcePicklistField? left, Sussman.Salesforce.Rest.SalesforcePicklistField? right) -> bool
+static Sussman.Salesforce.Rest.SalesforcePicklistField.operator ==(Sussman.Salesforce.Rest.SalesforcePicklistField? left, Sussman.Salesforce.Rest.SalesforcePicklistField? right) -> bool
+static Sussman.Salesforce.Rest.SalesforcePicklistValue.operator !=(Sussman.Salesforce.Rest.SalesforcePicklistValue? left, Sussman.Salesforce.Rest.SalesforcePicklistValue? right) -> bool
+static Sussman.Salesforce.Rest.SalesforcePicklistValue.operator ==(Sussman.Salesforce.Rest.SalesforcePicklistValue? left, Sussman.Salesforce.Rest.SalesforcePicklistValue? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQueryExplanation.operator !=(Sussman.Salesforce.Rest.SalesforceQueryExplanation? left, Sussman.Salesforce.Rest.SalesforceQueryExplanation? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQueryExplanation.operator ==(Sussman.Salesforce.Rest.SalesforceQueryExplanation? left, Sussman.Salesforce.Rest.SalesforceQueryExplanation? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQueryPlan.operator !=(Sussman.Salesforce.Rest.SalesforceQueryPlan? left, Sussman.Salesforce.Rest.SalesforceQueryPlan? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQueryPlan.operator ==(Sussman.Salesforce.Rest.SalesforceQueryPlan? left, Sussman.Salesforce.Rest.SalesforceQueryPlan? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQueryPlanNote.operator !=(Sussman.Salesforce.Rest.SalesforceQueryPlanNote? left, Sussman.Salesforce.Rest.SalesforceQueryPlanNote? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQueryPlanNote.operator ==(Sussman.Salesforce.Rest.SalesforceQueryPlanNote? left, Sussman.Salesforce.Rest.SalesforceQueryPlanNote? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQueryResult.operator !=(Sussman.Salesforce.Rest.SalesforceQueryResult? left, Sussman.Salesforce.Rest.SalesforceQueryResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQueryResult.operator ==(Sussman.Salesforce.Rest.SalesforceQueryResult? left, Sussman.Salesforce.Rest.SalesforceQueryResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQuickAction.operator !=(Sussman.Salesforce.Rest.SalesforceQuickAction? left, Sussman.Salesforce.Rest.SalesforceQuickAction? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQuickAction.operator ==(Sussman.Salesforce.Rest.SalesforceQuickAction? left, Sussman.Salesforce.Rest.SalesforceQuickAction? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQuickActionDescription.operator !=(Sussman.Salesforce.Rest.SalesforceQuickActionDescription? left, Sussman.Salesforce.Rest.SalesforceQuickActionDescription? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQuickActionDescription.operator ==(Sussman.Salesforce.Rest.SalesforceQuickActionDescription? left, Sussman.Salesforce.Rest.SalesforceQuickActionDescription? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQuickActionResult.operator !=(Sussman.Salesforce.Rest.SalesforceQuickActionResult? left, Sussman.Salesforce.Rest.SalesforceQuickActionResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceQuickActionResult.operator ==(Sussman.Salesforce.Rest.SalesforceQuickActionResult? left, Sussman.Salesforce.Rest.SalesforceQuickActionResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceRecentlyViewed.operator !=(Sussman.Salesforce.Rest.SalesforceRecentlyViewed? left, Sussman.Salesforce.Rest.SalesforceRecentlyViewed? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceRecentlyViewed.operator ==(Sussman.Salesforce.Rest.SalesforceRecentlyViewed? left, Sussman.Salesforce.Rest.SalesforceRecentlyViewed? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceRecentlyViewedExtensions.GetRecentlyViewedAsync(this Sussman.Salesforce.Rest.ISalesforceClient! client, string? objectName = null, int limit = 25, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceRecentlyViewed!>!>!
+static Sussman.Salesforce.Rest.SalesforceRecord.operator !=(Sussman.Salesforce.Rest.SalesforceRecord? left, Sussman.Salesforce.Rest.SalesforceRecord? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceRecord.operator ==(Sussman.Salesforce.Rest.SalesforceRecord? left, Sussman.Salesforce.Rest.SalesforceRecord? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceRecordResult.operator !=(Sussman.Salesforce.Rest.SalesforceRecordResult? left, Sussman.Salesforce.Rest.SalesforceRecordResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceRecordResult.operator ==(Sussman.Salesforce.Rest.SalesforceRecordResult? left, Sussman.Salesforce.Rest.SalesforceRecordResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.operator !=(Sussman.Salesforce.Rest.SalesforceRecordTypeInfo? left, Sussman.Salesforce.Rest.SalesforceRecordTypeInfo? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceRecordTypeInfo.operator ==(Sussman.Salesforce.Rest.SalesforceRecordTypeInfo? left, Sussman.Salesforce.Rest.SalesforceRecordTypeInfo? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceSuggestions.operator !=(Sussman.Salesforce.Rest.SalesforceSuggestions? left, Sussman.Salesforce.Rest.SalesforceSuggestions? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceSuggestions.operator ==(Sussman.Salesforce.Rest.SalesforceSuggestions? left, Sussman.Salesforce.Rest.SalesforceSuggestions? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceUpdatedRecords.operator !=(Sussman.Salesforce.Rest.SalesforceUpdatedRecords? left, Sussman.Salesforce.Rest.SalesforceUpdatedRecords? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceUpdatedRecords.operator ==(Sussman.Salesforce.Rest.SalesforceUpdatedRecords? left, Sussman.Salesforce.Rest.SalesforceUpdatedRecords? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceUpsertResult.operator !=(Sussman.Salesforce.Rest.SalesforceUpsertResult? left, Sussman.Salesforce.Rest.SalesforceUpsertResult? right) -> bool
+static Sussman.Salesforce.Rest.SalesforceUpsertResult.operator ==(Sussman.Salesforce.Rest.SalesforceUpsertResult? left, Sussman.Salesforce.Rest.SalesforceUpsertResult? right) -> bool

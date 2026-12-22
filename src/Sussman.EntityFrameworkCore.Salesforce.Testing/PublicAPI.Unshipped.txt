@@ -1,0 +1,16 @@
+#nullable enable
+Microsoft.EntityFrameworkCore.SalesforceInMemoryExtensions
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.Add(string! objectName, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields) -> string!
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.AddDuplicateRule(string! objectName, string! name, System.Func<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!, System.Collections.Generic.IReadOnlyDictionary<string!, object?>!, bool>! matches, bool allowSave = true) -> void
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.AddRecordType(string! objectName, string! developerName, string? label = null) -> string!
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.AddValidationRule(string! objectName, System.Func<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!, string?>! rule) -> void
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.Clear() -> void
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.Client.get -> Sussman.Salesforce.Rest.ISalesforceClient!
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.Find(string! id) -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>?
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.InMemorySalesforceOrg(System.DateTimeOffset? now = null) -> void
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.Now.get -> System.DateTimeOffset
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.Records(string! objectName) -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>!
+Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.SetPicklist(string! objectName, Sussman.Salesforce.Rest.SalesforcePicklistField! picklist, string? recordTypeId = null) -> void
+static Microsoft.EntityFrameworkCore.SalesforceInMemoryExtensions.UseSalesforceInMemory(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder! optionsBuilder, Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg! org, System.Action<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.SalesforceDbContextOptionsBuilder!>? salesforceOptionsAction = null) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder!
+static Microsoft.EntityFrameworkCore.SalesforceInMemoryExtensions.UseSalesforceInMemory<TContext>(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>! optionsBuilder, Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg! org, System.Action<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.SalesforceDbContextOptionsBuilder!>? salesforceOptionsAction = null) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>!

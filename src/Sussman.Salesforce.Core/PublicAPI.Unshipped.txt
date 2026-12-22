@@ -1,0 +1,180 @@
+#nullable enable
+Microsoft.Extensions.DependencyInjection.SalesforceConnectionsServiceCollectionExtensions
+Microsoft.Extensions.DependencyInjection.SalesforceConnectionsServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!)
+Microsoft.Extensions.DependencyInjection.SalesforceConnectionsServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddSalesforceConnections(System.Func<System.IServiceProvider!, object!, Sussman.Salesforce.Configuration.SalesforceConfig?>! configFor) -> Sussman.Salesforce.SalesforceBuilder!
+Microsoft.Extensions.DependencyInjection.SalesforceKeyedServiceCollectionExtensions
+Microsoft.Extensions.DependencyInjection.SalesforceKeyedServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!)
+Microsoft.Extensions.DependencyInjection.SalesforceKeyedServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddKeyedSalesforce(object! key, System.Action<Sussman.Salesforce.Configuration.SalesforceConfig!>! configure) -> Sussman.Salesforce.SalesforceBuilder!
+Microsoft.Extensions.DependencyInjection.SalesforceKeyedServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddKeyedSalesforce(object! key, string! configSectionName) -> Sussman.Salesforce.SalesforceBuilder!
+Microsoft.Extensions.DependencyInjection.SalesforceServiceCollectionExtensions
+Microsoft.Extensions.DependencyInjection.SalesforceServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!)
+Microsoft.Extensions.DependencyInjection.SalesforceServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddSalesforce(System.Action<Sussman.Salesforce.Configuration.SalesforceConfig!>! configure) -> Sussman.Salesforce.SalesforceBuilder!
+Microsoft.Extensions.DependencyInjection.SalesforceServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddSalesforce(string! configSectionName = "Salesforce") -> Sussman.Salesforce.SalesforceBuilder!
+Sussman.Salesforce.Authentication.ISalesforceAuthenticator
+Sussman.Salesforce.Authentication.ISalesforceAuthenticator.GetTokenAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Authentication.SalesforceToken!>!
+Sussman.Salesforce.Authentication.ISalesforceTokenProvider
+Sussman.Salesforce.Authentication.ISalesforceTokenProvider.GetTokenAsync(Sussman.Salesforce.Authentication.ISalesforceUserContext? user = null, bool forceRefresh = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Sussman.Salesforce.Authentication.SalesforceToken!>
+Sussman.Salesforce.Authentication.ISalesforceUserContext
+Sussman.Salesforce.Authentication.ISalesforceUserContext.GetAccessTokenAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<Sussman.Salesforce.Authentication.SalesforceToken?>
+Sussman.Salesforce.Authentication.ISalesforceUserContext.Username.get -> string?
+Sussman.Salesforce.Authentication.SalesforceRequestOptions
+Sussman.Salesforce.Authentication.SalesforceToken
+Sussman.Salesforce.Authentication.SalesforceToken.<Clone>$() -> Sussman.Salesforce.Authentication.SalesforceToken!
+Sussman.Salesforce.Authentication.SalesforceToken.AccessToken.get -> string!
+Sussman.Salesforce.Authentication.SalesforceToken.AccessToken.init -> void
+Sussman.Salesforce.Authentication.SalesforceToken.Equals(Sussman.Salesforce.Authentication.SalesforceToken? other) -> bool
+Sussman.Salesforce.Authentication.SalesforceToken.Id.get -> string?
+Sussman.Salesforce.Authentication.SalesforceToken.Id.init -> void
+Sussman.Salesforce.Authentication.SalesforceToken.InstanceUrl.get -> string?
+Sussman.Salesforce.Authentication.SalesforceToken.InstanceUrl.init -> void
+Sussman.Salesforce.Authentication.SalesforceToken.IssuedAt.get -> string?
+Sussman.Salesforce.Authentication.SalesforceToken.IssuedAt.init -> void
+Sussman.Salesforce.Authentication.SalesforceToken.SalesforceToken() -> void
+Sussman.Salesforce.Authentication.SalesforceToken.Signature.get -> string?
+Sussman.Salesforce.Authentication.SalesforceToken.Signature.init -> void
+Sussman.Salesforce.Authentication.SalesforceToken.TokenType.get -> string?
+Sussman.Salesforce.Authentication.SalesforceToken.TokenType.init -> void
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.<Clone>$() -> Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig!
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.Audience.get -> string?
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.Audience.set -> void
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.ClientId.get -> string?
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.ClientId.set -> void
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.ClientSecret.get -> string?
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.ClientSecret.set -> void
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.Equals(Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig? other) -> bool
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.Flow.get -> Sussman.Salesforce.Configuration.SalesforceAuthenticationFlow
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.Flow.set -> void
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.PrivateKey.get -> string?
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.PrivateKey.set -> void
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.PrivateKeyFile.get -> string?
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.PrivateKeyFile.set -> void
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.SalesforceAuthenticationConfig() -> void
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.Username.get -> string?
+Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.Username.set -> void
+Sussman.Salesforce.Configuration.SalesforceAuthenticationFlow
+Sussman.Salesforce.Configuration.SalesforceAuthenticationFlow.ClientCredentials = 0 -> Sussman.Salesforce.Configuration.SalesforceAuthenticationFlow
+Sussman.Salesforce.Configuration.SalesforceAuthenticationFlow.JwtBearer = 1 -> Sussman.Salesforce.Configuration.SalesforceAuthenticationFlow
+Sussman.Salesforce.Configuration.SalesforceConfig
+Sussman.Salesforce.Configuration.SalesforceConfig.<Clone>$() -> Sussman.Salesforce.Configuration.SalesforceConfig!
+Sussman.Salesforce.Configuration.SalesforceConfig.ApiVersion.get -> string!
+Sussman.Salesforce.Configuration.SalesforceConfig.ApiVersion.set -> void
+Sussman.Salesforce.Configuration.SalesforceConfig.Authentication.get -> Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig?
+Sussman.Salesforce.Configuration.SalesforceConfig.Authentication.set -> void
+Sussman.Salesforce.Configuration.SalesforceConfig.DomainUrl.get -> string!
+Sussman.Salesforce.Configuration.SalesforceConfig.DomainUrl.set -> void
+Sussman.Salesforce.Configuration.SalesforceConfig.Equals(Sussman.Salesforce.Configuration.SalesforceConfig? other) -> bool
+Sussman.Salesforce.Configuration.SalesforceConfig.Resilience.get -> Sussman.Salesforce.Configuration.SalesforceResilienceConfig!
+Sussman.Salesforce.Configuration.SalesforceConfig.Resilience.set -> void
+Sussman.Salesforce.Configuration.SalesforceConfig.SalesforceConfig() -> void
+Sussman.Salesforce.Configuration.SalesforceConfig.Telemetry.get -> Sussman.Salesforce.Configuration.SalesforceTelemetryConfig!
+Sussman.Salesforce.Configuration.SalesforceConfig.Telemetry.set -> void
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.<Clone>$() -> Sussman.Salesforce.Configuration.SalesforceResilienceConfig!
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.ApiUsageLimit.get -> double?
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.ApiUsageLimit.set -> void
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.ApiUsageRecheckInterval.get -> System.TimeSpan
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.ApiUsageRecheckInterval.set -> void
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.ApiUsageWarningThreshold.get -> double
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.ApiUsageWarningThreshold.set -> void
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.AttemptTimeout.get -> System.TimeSpan
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.AttemptTimeout.set -> void
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.Equals(Sussman.Salesforce.Configuration.SalesforceResilienceConfig? other) -> bool
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.MaxRetryAttempts.get -> int
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.MaxRetryAttempts.set -> void
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.RetryDelay.get -> System.TimeSpan
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.RetryDelay.set -> void
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.SalesforceResilienceConfig() -> void
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.TotalTimeout.get -> System.TimeSpan
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.TotalTimeout.set -> void
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.UploadTimeout.get -> System.TimeSpan
+Sussman.Salesforce.Configuration.SalesforceResilienceConfig.UploadTimeout.set -> void
+Sussman.Salesforce.Configuration.SalesforceTelemetryConfig
+Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.<Clone>$() -> Sussman.Salesforce.Configuration.SalesforceTelemetryConfig!
+Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.Equals(Sussman.Salesforce.Configuration.SalesforceTelemetryConfig? other) -> bool
+Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.RecordQueryText.get -> bool
+Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.RecordQueryText.set -> void
+Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.SalesforceTelemetryConfig() -> void
+Sussman.Salesforce.SalesforceApiException
+Sussman.Salesforce.SalesforceApiException.ErrorCode.get -> string?
+Sussman.Salesforce.SalesforceApiException.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
+Sussman.Salesforce.SalesforceApiException.RawBody.get -> string?
+Sussman.Salesforce.SalesforceApiException.SalesforceApiException(System.Net.HttpStatusCode statusCode, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! errors, string? rawBody) -> void
+Sussman.Salesforce.SalesforceApiException.StatusCode.get -> System.Net.HttpStatusCode
+Sussman.Salesforce.SalesforceApiLimits
+Sussman.Salesforce.SalesforceApiLimits.Max.get -> int?
+Sussman.Salesforce.SalesforceApiLimits.SalesforceApiLimits() -> void
+Sussman.Salesforce.SalesforceApiLimits.UpdatedAt.get -> System.DateTimeOffset?
+Sussman.Salesforce.SalesforceApiLimits.UsageRatio.get -> double?
+Sussman.Salesforce.SalesforceApiLimits.Used.get -> int?
+Sussman.Salesforce.SalesforceBuilder
+Sussman.Salesforce.SalesforceBuilder.AddApiClient<TClient>(System.Func<System.Net.Http.HttpClient!, System.IServiceProvider!, TClient!>! factory) -> Microsoft.Extensions.DependencyInjection.IHttpClientBuilder!
+Sussman.Salesforce.SalesforceBuilder.Services.get -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Sussman.Salesforce.SalesforceError
+Sussman.Salesforce.SalesforceError.<Clone>$() -> Sussman.Salesforce.SalesforceError!
+Sussman.Salesforce.SalesforceError.Deconstruct(out string? ErrorCode, out string? Message, out System.Collections.Generic.IReadOnlyList<string!>? Fields) -> void
+Sussman.Salesforce.SalesforceError.Equals(Sussman.Salesforce.SalesforceError? other) -> bool
+Sussman.Salesforce.SalesforceError.ErrorCode.get -> string?
+Sussman.Salesforce.SalesforceError.ErrorCode.init -> void
+Sussman.Salesforce.SalesforceError.Fields.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Sussman.Salesforce.SalesforceError.Fields.init -> void
+Sussman.Salesforce.SalesforceError.Message.get -> string?
+Sussman.Salesforce.SalesforceError.Message.init -> void
+Sussman.Salesforce.SalesforceError.SalesforceError(string? ErrorCode, string? Message, System.Collections.Generic.IReadOnlyList<string!>? Fields = null) -> void
+Sussman.Salesforce.SalesforceOrgLimit
+Sussman.Salesforce.SalesforceOrgLimit.<Clone>$() -> Sussman.Salesforce.SalesforceOrgLimit!
+Sussman.Salesforce.SalesforceOrgLimit.Deconstruct(out long Max, out long Remaining) -> void
+Sussman.Salesforce.SalesforceOrgLimit.Equals(Sussman.Salesforce.SalesforceOrgLimit? other) -> bool
+Sussman.Salesforce.SalesforceOrgLimit.Max.get -> long
+Sussman.Salesforce.SalesforceOrgLimit.Max.init -> void
+Sussman.Salesforce.SalesforceOrgLimit.Remaining.get -> long
+Sussman.Salesforce.SalesforceOrgLimit.Remaining.init -> void
+Sussman.Salesforce.SalesforceOrgLimit.SalesforceOrgLimit(long Max, long Remaining) -> void
+Sussman.Salesforce.SalesforceOrgLimit.UsageRatio.get -> double?
+Sussman.Salesforce.SalesforceTelemetry
+const Sussman.Salesforce.SalesforceTelemetry.ActivitySourceName = "Sussman.Salesforce" -> string!
+const Sussman.Salesforce.SalesforceTelemetry.MeterName = "Sussman.Salesforce" -> string!
+override Sussman.Salesforce.Authentication.SalesforceToken.Equals(object? obj) -> bool
+override Sussman.Salesforce.Authentication.SalesforceToken.GetHashCode() -> int
+override Sussman.Salesforce.Authentication.SalesforceToken.ToString() -> string!
+override Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.Equals(object? obj) -> bool
+override Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.GetHashCode() -> int
+override Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.ToString() -> string!
+override Sussman.Salesforce.Configuration.SalesforceConfig.Equals(object? obj) -> bool
+override Sussman.Salesforce.Configuration.SalesforceConfig.GetHashCode() -> int
+override Sussman.Salesforce.Configuration.SalesforceConfig.ToString() -> string!
+override Sussman.Salesforce.Configuration.SalesforceResilienceConfig.Equals(object? obj) -> bool
+override Sussman.Salesforce.Configuration.SalesforceResilienceConfig.GetHashCode() -> int
+override Sussman.Salesforce.Configuration.SalesforceResilienceConfig.ToString() -> string!
+override Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.Equals(object? obj) -> bool
+override Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.GetHashCode() -> int
+override Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.ToString() -> string!
+override Sussman.Salesforce.SalesforceError.Equals(object? obj) -> bool
+override Sussman.Salesforce.SalesforceError.GetHashCode() -> int
+override Sussman.Salesforce.SalesforceError.ToString() -> string!
+override Sussman.Salesforce.SalesforceOrgLimit.Equals(object? obj) -> bool
+override Sussman.Salesforce.SalesforceOrgLimit.GetHashCode() -> int
+override Sussman.Salesforce.SalesforceOrgLimit.ToString() -> string!
+static Microsoft.Extensions.DependencyInjection.SalesforceConnectionsServiceCollectionExtensions.AddSalesforceConnections(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Func<System.IServiceProvider!, object!, Sussman.Salesforce.Configuration.SalesforceConfig?>! configFor) -> Sussman.Salesforce.SalesforceBuilder!
+static Microsoft.Extensions.DependencyInjection.SalesforceKeyedServiceCollectionExtensions.AddKeyedSalesforce(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, object! key, System.Action<Sussman.Salesforce.Configuration.SalesforceConfig!>! configure) -> Sussman.Salesforce.SalesforceBuilder!
+static Microsoft.Extensions.DependencyInjection.SalesforceKeyedServiceCollectionExtensions.AddKeyedSalesforce(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, object! key, string! configSectionName) -> Sussman.Salesforce.SalesforceBuilder!
+static Microsoft.Extensions.DependencyInjection.SalesforceServiceCollectionExtensions.AddSalesforce(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Sussman.Salesforce.Configuration.SalesforceConfig!>! configure) -> Sussman.Salesforce.SalesforceBuilder!
+static Microsoft.Extensions.DependencyInjection.SalesforceServiceCollectionExtensions.AddSalesforce(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! configSectionName = "Salesforce") -> Sussman.Salesforce.SalesforceBuilder!
+static Sussman.Salesforce.Authentication.SalesforceToken.operator !=(Sussman.Salesforce.Authentication.SalesforceToken? left, Sussman.Salesforce.Authentication.SalesforceToken? right) -> bool
+static Sussman.Salesforce.Authentication.SalesforceToken.operator ==(Sussman.Salesforce.Authentication.SalesforceToken? left, Sussman.Salesforce.Authentication.SalesforceToken? right) -> bool
+static Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.operator !=(Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig? left, Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig? right) -> bool
+static Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig.operator ==(Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig? left, Sussman.Salesforce.Configuration.SalesforceAuthenticationConfig? right) -> bool
+static Sussman.Salesforce.Configuration.SalesforceConfig.operator !=(Sussman.Salesforce.Configuration.SalesforceConfig? left, Sussman.Salesforce.Configuration.SalesforceConfig? right) -> bool
+static Sussman.Salesforce.Configuration.SalesforceConfig.operator ==(Sussman.Salesforce.Configuration.SalesforceConfig? left, Sussman.Salesforce.Configuration.SalesforceConfig? right) -> bool
+static Sussman.Salesforce.Configuration.SalesforceResilienceConfig.operator !=(Sussman.Salesforce.Configuration.SalesforceResilienceConfig? left, Sussman.Salesforce.Configuration.SalesforceResilienceConfig? right) -> bool
+static Sussman.Salesforce.Configuration.SalesforceResilienceConfig.operator ==(Sussman.Salesforce.Configuration.SalesforceResilienceConfig? left, Sussman.Salesforce.Configuration.SalesforceResilienceConfig? right) -> bool
+static Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.operator !=(Sussman.Salesforce.Configuration.SalesforceTelemetryConfig? left, Sussman.Salesforce.Configuration.SalesforceTelemetryConfig? right) -> bool
+static Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.operator ==(Sussman.Salesforce.Configuration.SalesforceTelemetryConfig? left, Sussman.Salesforce.Configuration.SalesforceTelemetryConfig? right) -> bool
+static Sussman.Salesforce.SalesforceBuilder.HttpClientName<TClient>() -> string!
+static Sussman.Salesforce.SalesforceError.operator !=(Sussman.Salesforce.SalesforceError? left, Sussman.Salesforce.SalesforceError? right) -> bool
+static Sussman.Salesforce.SalesforceError.operator ==(Sussman.Salesforce.SalesforceError? left, Sussman.Salesforce.SalesforceError? right) -> bool
+static Sussman.Salesforce.SalesforceOrgLimit.operator !=(Sussman.Salesforce.SalesforceOrgLimit? left, Sussman.Salesforce.SalesforceOrgLimit? right) -> bool
+static Sussman.Salesforce.SalesforceOrgLimit.operator ==(Sussman.Salesforce.SalesforceOrgLimit? left, Sussman.Salesforce.SalesforceOrgLimit? right) -> bool
+static readonly Sussman.Salesforce.Authentication.SalesforceRequestOptions.NoRetry -> System.Net.Http.HttpRequestOptionsKey<bool>
+static readonly Sussman.Salesforce.Authentication.SalesforceRequestOptions.NotReplayable -> System.Net.Http.HttpRequestOptionsKey<bool>
+static readonly Sussman.Salesforce.Authentication.SalesforceRequestOptions.UserContext -> System.Net.Http.HttpRequestOptionsKey<Sussman.Salesforce.Authentication.ISalesforceUserContext!>

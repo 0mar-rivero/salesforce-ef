@@ -1,0 +1,417 @@
+#nullable enable
+Microsoft.Extensions.DependencyInjection.SalesforceReportsBuilderExtensions
+Sussman.Salesforce.Reports.ISalesforceReportsClient
+Sussman.Salesforce.Reports.ISalesforceReportsClient.CreateDashboardAsync(string! name, string! folderId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.CreateReportAsync(Sussman.Salesforce.Reports.SalesforceReportMetadata! reportMetadata, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.CreateReportAsync(System.Text.Json.JsonElement reportMetadata, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.DeleteDashboardAsync(string! dashboardId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.DeleteReportAsync(string! reportId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.DescribeDashboardAsync(string! dashboardId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Text.Json.JsonElement>!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.DescribeReportAsync(string! reportId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Text.Json.JsonElement>!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.GetDashboardAsync(string! dashboardId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Reports.SalesforceDashboardResult!>!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.GetDashboardsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceDashboardSummary!>!>!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.GetReportsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportSummary!>!>!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.RefreshDashboardAsync(string! dashboardId, Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Reports.SalesforceDashboardResult!>!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.RunReportAsync(string! reportId, Sussman.Salesforce.Reports.SalesforceReportRunOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Reports.SalesforceReportResult!>!
+Sussman.Salesforce.Reports.ISalesforceReportsClient.UpdateDashboardAsync(string! dashboardId, Sussman.Salesforce.Reports.SalesforceDashboardUpdate! update, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Reports.SalesforceDashboardResult!>!
+Sussman.Salesforce.Reports.SalesforceDashboardComponent
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceDashboardComponent!
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Equals(Sussman.Salesforce.Reports.SalesforceDashboardComponent? other) -> bool
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Footer.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Footer.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Header.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Header.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Id.get -> string!
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Id.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Position.get -> Sussman.Salesforce.Reports.SalesforceDashboardPosition?
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Position.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.ReportId.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.ReportId.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Result.get -> Sussman.Salesforce.Reports.SalesforceReportResult?
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Result.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.SalesforceDashboardComponent() -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Status.get -> Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus!
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Status.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Title.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Title.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Type.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.Type.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.VisualizationType.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponent.VisualizationType.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition!
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Aggregates.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Aggregates.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Deconstruct(out string! ReportId, out Sussman.Salesforce.Reports.SalesforceDashboardVisualization Visualization) -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Equals(Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition? other) -> bool
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Footer.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Footer.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Groupings.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceDashboardGrouping!>!
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Groupings.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Header.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Header.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.MaxRows.get -> int?
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.MaxRows.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Position.get -> Sussman.Salesforce.Reports.SalesforceDashboardPosition?
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Position.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.ReportId.get -> string!
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.ReportId.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.SalesforceDashboardComponentDefinition(string! ReportId, Sussman.Salesforce.Reports.SalesforceDashboardVisualization Visualization) -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Title.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Title.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Visualization.get -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Visualization.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus!
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.DataStatus.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.DataStatus.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.Deconstruct(out string? DataStatus, out string? RefreshStatus, out System.DateTimeOffset? RefreshDate, out string? ErrorMessage) -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.Equals(Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus? other) -> bool
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.ErrorMessage.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.ErrorMessage.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.RefreshDate.get -> System.DateTimeOffset?
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.RefreshDate.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.RefreshStatus.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.RefreshStatus.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.SalesforceDashboardComponentStatus(string? DataStatus, string? RefreshStatus, System.DateTimeOffset? RefreshDate, string? ErrorMessage) -> void
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceDashboardGrouping!
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping.Deconstruct(out string! Name) -> void
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping.Equals(Sussman.Salesforce.Reports.SalesforceDashboardGrouping? other) -> bool
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping.Name.get -> string!
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping.Name.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping.SalesforceDashboardGrouping(string! Name) -> void
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping.SortAggregate.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping.SortAggregate.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping.SortOrder.get -> string!
+Sussman.Salesforce.Reports.SalesforceDashboardGrouping.SortOrder.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardPosition
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceDashboardPosition!
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.Column.get -> int
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.Column.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.ColumnSpan.get -> int
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.ColumnSpan.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.Deconstruct(out int Column, out int Row, out int ColumnSpan, out int RowSpan) -> void
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.Equals(Sussman.Salesforce.Reports.SalesforceDashboardPosition? other) -> bool
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.Row.get -> int
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.Row.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.RowSpan.get -> int
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.RowSpan.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardPosition.SalesforceDashboardPosition(int Column, int Row, int ColumnSpan, int RowSpan) -> void
+Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions
+Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions!
+Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.Equals(Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions? other) -> bool
+Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.PollInterval.get -> System.TimeSpan
+Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.PollInterval.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.SalesforceDashboardRefreshOptions() -> void
+Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.Timeout.get -> System.TimeSpan
+Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.Timeout.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.WaitForCompletion.get -> bool
+Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.WaitForCompletion.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardResult
+Sussman.Salesforce.Reports.SalesforceDashboardResult.Components.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceDashboardComponent!>!
+Sussman.Salesforce.Reports.SalesforceDashboardResult.FolderId.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardResult.Id.get -> string!
+Sussman.Salesforce.Reports.SalesforceDashboardResult.Name.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardResult.Raw.get -> System.Text.Json.JsonElement
+Sussman.Salesforce.Reports.SalesforceDashboardResult.RunningUser.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardSummary
+Sussman.Salesforce.Reports.SalesforceDashboardSummary.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceDashboardSummary!
+Sussman.Salesforce.Reports.SalesforceDashboardSummary.Deconstruct(out string! Id, out string! Name, out string? Url) -> void
+Sussman.Salesforce.Reports.SalesforceDashboardSummary.Equals(Sussman.Salesforce.Reports.SalesforceDashboardSummary? other) -> bool
+Sussman.Salesforce.Reports.SalesforceDashboardSummary.Id.get -> string!
+Sussman.Salesforce.Reports.SalesforceDashboardSummary.Id.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardSummary.Name.get -> string!
+Sussman.Salesforce.Reports.SalesforceDashboardSummary.Name.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardSummary.SalesforceDashboardSummary(string! Id, string! Name, string? Url = null) -> void
+Sussman.Salesforce.Reports.SalesforceDashboardSummary.Url.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardSummary.Url.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceDashboardUpdate!
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.Components.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition!>?
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.Components.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.Description.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.Description.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.Equals(Sussman.Salesforce.Reports.SalesforceDashboardUpdate? other) -> bool
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.GridColumns.get -> int
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.GridColumns.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.Name.get -> string?
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.Name.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.RowHeight.get -> int
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.RowHeight.init -> void
+Sussman.Salesforce.Reports.SalesforceDashboardUpdate.SalesforceDashboardUpdate() -> void
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.Bar = 0 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.Column = 1 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.Donut = 2 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.FlexTable = 10 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.Funnel = 3 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.Gauge = 6 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.Line = 4 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.Metric = 7 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.Pie = 5 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.Scatter = 8 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceDashboardVisualization.Table = 9 -> Sussman.Salesforce.Reports.SalesforceDashboardVisualization
+Sussman.Salesforce.Reports.SalesforceReportCell
+Sussman.Salesforce.Reports.SalesforceReportCell.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceReportCell!
+Sussman.Salesforce.Reports.SalesforceReportCell.As<T>() -> T?
+Sussman.Salesforce.Reports.SalesforceReportCell.Deconstruct(out string? Label, out System.Text.Json.JsonElement Value) -> void
+Sussman.Salesforce.Reports.SalesforceReportCell.Equals(Sussman.Salesforce.Reports.SalesforceReportCell? other) -> bool
+Sussman.Salesforce.Reports.SalesforceReportCell.Label.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportCell.Label.init -> void
+Sussman.Salesforce.Reports.SalesforceReportCell.SalesforceReportCell(string? Label, System.Text.Json.JsonElement Value) -> void
+Sussman.Salesforce.Reports.SalesforceReportCell.Value.get -> System.Text.Json.JsonElement
+Sussman.Salesforce.Reports.SalesforceReportCell.Value.init -> void
+Sussman.Salesforce.Reports.SalesforceReportColumn
+Sussman.Salesforce.Reports.SalesforceReportColumn.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceReportColumn!
+Sussman.Salesforce.Reports.SalesforceReportColumn.DataType.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportColumn.DataType.init -> void
+Sussman.Salesforce.Reports.SalesforceReportColumn.Deconstruct(out string! Name, out string? Label, out string? DataType, out string? Field, out bool IsLookup) -> void
+Sussman.Salesforce.Reports.SalesforceReportColumn.Equals(Sussman.Salesforce.Reports.SalesforceReportColumn? other) -> bool
+Sussman.Salesforce.Reports.SalesforceReportColumn.Field.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportColumn.Field.init -> void
+Sussman.Salesforce.Reports.SalesforceReportColumn.IsLookup.get -> bool
+Sussman.Salesforce.Reports.SalesforceReportColumn.IsLookup.init -> void
+Sussman.Salesforce.Reports.SalesforceReportColumn.Label.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportColumn.Label.init -> void
+Sussman.Salesforce.Reports.SalesforceReportColumn.Name.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportColumn.Name.init -> void
+Sussman.Salesforce.Reports.SalesforceReportColumn.SalesforceReportColumn(string! Name, string? Label, string? DataType, string? Field, bool IsLookup = false) -> void
+Sussman.Salesforce.Reports.SalesforceReportColumnAttribute
+Sussman.Salesforce.Reports.SalesforceReportColumnAttribute.Name.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportColumnAttribute.SalesforceReportColumnAttribute(string! name) -> void
+Sussman.Salesforce.Reports.SalesforceReportFilter
+Sussman.Salesforce.Reports.SalesforceReportFilter.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceReportFilter!
+Sussman.Salesforce.Reports.SalesforceReportFilter.Column.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportFilter.Column.init -> void
+Sussman.Salesforce.Reports.SalesforceReportFilter.Deconstruct(out string! Column, out string! Operator, out string! Value) -> void
+Sussman.Salesforce.Reports.SalesforceReportFilter.Equals(Sussman.Salesforce.Reports.SalesforceReportFilter? other) -> bool
+Sussman.Salesforce.Reports.SalesforceReportFilter.Operator.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportFilter.Operator.init -> void
+Sussman.Salesforce.Reports.SalesforceReportFilter.SalesforceReportFilter(string! Column, string! Operator, string! Value) -> void
+Sussman.Salesforce.Reports.SalesforceReportFilter.Value.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportFilter.Value.init -> void
+Sussman.Salesforce.Reports.SalesforceReportFormat
+Sussman.Salesforce.Reports.SalesforceReportFormat.Matrix = 2 -> Sussman.Salesforce.Reports.SalesforceReportFormat
+Sussman.Salesforce.Reports.SalesforceReportFormat.Summary = 1 -> Sussman.Salesforce.Reports.SalesforceReportFormat
+Sussman.Salesforce.Reports.SalesforceReportFormat.Tabular = 0 -> Sussman.Salesforce.Reports.SalesforceReportFormat
+Sussman.Salesforce.Reports.SalesforceReportGrouping
+Sussman.Salesforce.Reports.SalesforceReportGrouping.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceReportGrouping!
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Aggregates.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportCell!>!
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Aggregates.init -> void
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Equals(Sussman.Salesforce.Reports.SalesforceReportGrouping? other) -> bool
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Groupings.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportGrouping!>!
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Groupings.init -> void
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Key.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Key.init -> void
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Label.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Label.init -> void
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Rows.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportRow!>!
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Rows.init -> void
+Sussman.Salesforce.Reports.SalesforceReportGrouping.SalesforceReportGrouping() -> void
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Value.get -> System.Text.Json.JsonElement
+Sussman.Salesforce.Reports.SalesforceReportGrouping.Value.init -> void
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceReportGroupingSpec!
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.DateGranularity.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.DateGranularity.init -> void
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.Deconstruct(out string! Name) -> void
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.Equals(Sussman.Salesforce.Reports.SalesforceReportGroupingSpec? other) -> bool
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.Name.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.Name.init -> void
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.SalesforceReportGroupingSpec(string! Name) -> void
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.SortOrder.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.SortOrder.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMatrixCell
+Sussman.Salesforce.Reports.SalesforceReportMatrixCell.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceReportMatrixCell!
+Sussman.Salesforce.Reports.SalesforceReportMatrixCell.Aggregates.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportCell!>!
+Sussman.Salesforce.Reports.SalesforceReportMatrixCell.Aggregates.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMatrixCell.Deconstruct(out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportCell!>! Aggregates, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportRow!>! Rows) -> void
+Sussman.Salesforce.Reports.SalesforceReportMatrixCell.Equals(Sussman.Salesforce.Reports.SalesforceReportMatrixCell? other) -> bool
+Sussman.Salesforce.Reports.SalesforceReportMatrixCell.Rows.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportRow!>!
+Sussman.Salesforce.Reports.SalesforceReportMatrixCell.Rows.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMatrixCell.SalesforceReportMatrixCell(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportCell!>! Aggregates, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportRow!>! Rows) -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata
+Sussman.Salesforce.Reports.SalesforceReportMetadata.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceReportMetadata!
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Aggregates.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Aggregates.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.BooleanFilter.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportMetadata.BooleanFilter.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Deconstruct(out string! Name, out string! ReportType) -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Description.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Description.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.DetailColumns.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Sussman.Salesforce.Reports.SalesforceReportMetadata.DetailColumns.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Equals(Sussman.Salesforce.Reports.SalesforceReportMetadata? other) -> bool
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Filters.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportFilter!>?
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Filters.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.FolderId.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportMetadata.FolderId.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Format.get -> Sussman.Salesforce.Reports.SalesforceReportFormat
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Format.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.GroupingsAcross.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportGroupingSpec!>?
+Sussman.Salesforce.Reports.SalesforceReportMetadata.GroupingsAcross.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.GroupingsDown.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportGroupingSpec!>?
+Sussman.Salesforce.Reports.SalesforceReportMetadata.GroupingsDown.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Name.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportMetadata.Name.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.ReportType.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportMetadata.ReportType.init -> void
+Sussman.Salesforce.Reports.SalesforceReportMetadata.SalesforceReportMetadata(string! Name, string! ReportType) -> void
+Sussman.Salesforce.Reports.SalesforceReportResult
+Sussman.Salesforce.Reports.SalesforceReportResult.AggregateNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Reports.SalesforceReportResult.Aggregates.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportCell!>!
+Sussman.Salesforce.Reports.SalesforceReportResult.AllRows.get -> bool
+Sussman.Salesforce.Reports.SalesforceReportResult.Cell(Sussman.Salesforce.Reports.SalesforceReportGrouping? down, Sussman.Salesforce.Reports.SalesforceReportGrouping? across) -> Sussman.Salesforce.Reports.SalesforceReportMatrixCell!
+Sussman.Salesforce.Reports.SalesforceReportResult.ColumnIndex(string! column) -> int
+Sussman.Salesforce.Reports.SalesforceReportResult.Columns.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportColumn!>!
+Sussman.Salesforce.Reports.SalesforceReportResult.Groupings.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportGrouping!>!
+Sussman.Salesforce.Reports.SalesforceReportResult.GroupingsAcross.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportGrouping!>!
+Sussman.Salesforce.Reports.SalesforceReportResult.HasExceededRowLimit.get -> bool
+Sussman.Salesforce.Reports.SalesforceReportResult.Name.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportResult.Raw.get -> System.Text.Json.JsonElement
+Sussman.Salesforce.Reports.SalesforceReportResult.ReportId.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportResult.Rows.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportRow!>!
+Sussman.Salesforce.Reports.SalesforceReportResult.RowsAs<T>() -> System.Collections.Generic.IReadOnlyList<T>!
+Sussman.Salesforce.Reports.SalesforceReportRow
+Sussman.Salesforce.Reports.SalesforceReportRow.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceReportRow!
+Sussman.Salesforce.Reports.SalesforceReportRow.Cells.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportCell!>!
+Sussman.Salesforce.Reports.SalesforceReportRow.Cells.init -> void
+Sussman.Salesforce.Reports.SalesforceReportRow.Deconstruct(out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportCell!>! Cells) -> void
+Sussman.Salesforce.Reports.SalesforceReportRow.Equals(Sussman.Salesforce.Reports.SalesforceReportRow? other) -> bool
+Sussman.Salesforce.Reports.SalesforceReportRow.SalesforceReportRow(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportCell!>! Cells) -> void
+Sussman.Salesforce.Reports.SalesforceReportRunOptions
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceReportRunOptions!
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.Asynchronous.get -> bool
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.Asynchronous.init -> void
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.BooleanFilter.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.BooleanFilter.init -> void
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.Equals(Sussman.Salesforce.Reports.SalesforceReportRunOptions? other) -> bool
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.Filters.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportFilter!>!
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.Filters.init -> void
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.IncludeDetails.get -> bool
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.IncludeDetails.init -> void
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.PollInterval.get -> System.TimeSpan
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.PollInterval.init -> void
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.SalesforceReportRunOptions() -> void
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.Timeout.get -> System.TimeSpan
+Sussman.Salesforce.Reports.SalesforceReportRunOptions.Timeout.init -> void
+Sussman.Salesforce.Reports.SalesforceReportSummary
+Sussman.Salesforce.Reports.SalesforceReportSummary.<Clone>$() -> Sussman.Salesforce.Reports.SalesforceReportSummary!
+Sussman.Salesforce.Reports.SalesforceReportSummary.Deconstruct(out string! Id, out string! Name, out string? Url) -> void
+Sussman.Salesforce.Reports.SalesforceReportSummary.Equals(Sussman.Salesforce.Reports.SalesforceReportSummary? other) -> bool
+Sussman.Salesforce.Reports.SalesforceReportSummary.Id.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportSummary.Id.init -> void
+Sussman.Salesforce.Reports.SalesforceReportSummary.Name.get -> string!
+Sussman.Salesforce.Reports.SalesforceReportSummary.Name.init -> void
+Sussman.Salesforce.Reports.SalesforceReportSummary.SalesforceReportSummary(string! Id, string! Name, string? Url = null) -> void
+Sussman.Salesforce.Reports.SalesforceReportSummary.Url.get -> string?
+Sussman.Salesforce.Reports.SalesforceReportSummary.Url.init -> void
+Sussman.Salesforce.Reports.SalesforceReportsClient
+Sussman.Salesforce.Reports.SalesforceReportsClient.CreateDashboardAsync(string! name, string! folderId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.CreateReportAsync(Sussman.Salesforce.Reports.SalesforceReportMetadata! reportMetadata, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.CreateReportAsync(System.Text.Json.JsonElement reportMetadata, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.DeleteDashboardAsync(string! dashboardId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Reports.SalesforceReportsClient.DeleteReportAsync(string! reportId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Reports.SalesforceReportsClient.DescribeDashboardAsync(string! dashboardId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Text.Json.JsonElement>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.DescribeReportAsync(string! reportId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Text.Json.JsonElement>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.GetDashboardAsync(string! dashboardId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Reports.SalesforceDashboardResult!>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.GetDashboardsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceDashboardSummary!>!>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.GetReportsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Reports.SalesforceReportSummary!>!>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.RefreshDashboardAsync(string! dashboardId, Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Reports.SalesforceDashboardResult!>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.RunReportAsync(string! reportId, Sussman.Salesforce.Reports.SalesforceReportRunOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Reports.SalesforceReportResult!>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.SalesforceReportsClient(System.Net.Http.HttpClient! httpClient) -> void
+Sussman.Salesforce.Reports.SalesforceReportsClient.UpdateDashboardAsync(string! dashboardId, Sussman.Salesforce.Reports.SalesforceDashboardUpdate! update, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Reports.SalesforceDashboardResult!>!
+Sussman.Salesforce.Reports.SalesforceReportsClient.UserContext.get -> Sussman.Salesforce.Authentication.ISalesforceUserContext?
+Sussman.Salesforce.Reports.SalesforceReportsClient.UserContext.init -> void
+override Sussman.Salesforce.Reports.SalesforceDashboardComponent.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceDashboardComponent.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceDashboardComponent.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceDashboardGrouping.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceDashboardGrouping.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceDashboardGrouping.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceDashboardPosition.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceDashboardPosition.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceDashboardPosition.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceDashboardSummary.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceDashboardSummary.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceDashboardSummary.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceDashboardUpdate.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceDashboardUpdate.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceDashboardUpdate.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceReportCell.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceReportCell.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceReportCell.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceReportColumn.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceReportColumn.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceReportColumn.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceReportFilter.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceReportFilter.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceReportFilter.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceReportGrouping.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceReportGrouping.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceReportGrouping.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceReportMatrixCell.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceReportMatrixCell.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceReportMatrixCell.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceReportMetadata.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceReportMetadata.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceReportMetadata.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceReportRow.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceReportRow.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceReportRow.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceReportRunOptions.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceReportRunOptions.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceReportRunOptions.ToString() -> string!
+override Sussman.Salesforce.Reports.SalesforceReportSummary.Equals(object? obj) -> bool
+override Sussman.Salesforce.Reports.SalesforceReportSummary.GetHashCode() -> int
+override Sussman.Salesforce.Reports.SalesforceReportSummary.ToString() -> string!
+static Microsoft.Extensions.DependencyInjection.SalesforceReportsBuilderExtensions.AddReportsClient(this Sussman.Salesforce.SalesforceBuilder! builder) -> Sussman.Salesforce.SalesforceBuilder!
+static Sussman.Salesforce.Reports.SalesforceDashboardComponent.operator !=(Sussman.Salesforce.Reports.SalesforceDashboardComponent? left, Sussman.Salesforce.Reports.SalesforceDashboardComponent? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardComponent.operator ==(Sussman.Salesforce.Reports.SalesforceDashboardComponent? left, Sussman.Salesforce.Reports.SalesforceDashboardComponent? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.operator !=(Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition? left, Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition.operator ==(Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition? left, Sussman.Salesforce.Reports.SalesforceDashboardComponentDefinition? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.operator !=(Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus? left, Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus.operator ==(Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus? left, Sussman.Salesforce.Reports.SalesforceDashboardComponentStatus? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardGrouping.operator !=(Sussman.Salesforce.Reports.SalesforceDashboardGrouping? left, Sussman.Salesforce.Reports.SalesforceDashboardGrouping? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardGrouping.operator ==(Sussman.Salesforce.Reports.SalesforceDashboardGrouping? left, Sussman.Salesforce.Reports.SalesforceDashboardGrouping? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardPosition.operator !=(Sussman.Salesforce.Reports.SalesforceDashboardPosition? left, Sussman.Salesforce.Reports.SalesforceDashboardPosition? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardPosition.operator ==(Sussman.Salesforce.Reports.SalesforceDashboardPosition? left, Sussman.Salesforce.Reports.SalesforceDashboardPosition? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.operator !=(Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions? left, Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions.operator ==(Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions? left, Sussman.Salesforce.Reports.SalesforceDashboardRefreshOptions? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardSummary.operator !=(Sussman.Salesforce.Reports.SalesforceDashboardSummary? left, Sussman.Salesforce.Reports.SalesforceDashboardSummary? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardSummary.operator ==(Sussman.Salesforce.Reports.SalesforceDashboardSummary? left, Sussman.Salesforce.Reports.SalesforceDashboardSummary? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardUpdate.operator !=(Sussman.Salesforce.Reports.SalesforceDashboardUpdate? left, Sussman.Salesforce.Reports.SalesforceDashboardUpdate? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceDashboardUpdate.operator ==(Sussman.Salesforce.Reports.SalesforceDashboardUpdate? left, Sussman.Salesforce.Reports.SalesforceDashboardUpdate? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportCell.operator !=(Sussman.Salesforce.Reports.SalesforceReportCell? left, Sussman.Salesforce.Reports.SalesforceReportCell? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportCell.operator ==(Sussman.Salesforce.Reports.SalesforceReportCell? left, Sussman.Salesforce.Reports.SalesforceReportCell? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportColumn.operator !=(Sussman.Salesforce.Reports.SalesforceReportColumn? left, Sussman.Salesforce.Reports.SalesforceReportColumn? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportColumn.operator ==(Sussman.Salesforce.Reports.SalesforceReportColumn? left, Sussman.Salesforce.Reports.SalesforceReportColumn? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportFilter.operator !=(Sussman.Salesforce.Reports.SalesforceReportFilter? left, Sussman.Salesforce.Reports.SalesforceReportFilter? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportFilter.operator ==(Sussman.Salesforce.Reports.SalesforceReportFilter? left, Sussman.Salesforce.Reports.SalesforceReportFilter? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportGrouping.operator !=(Sussman.Salesforce.Reports.SalesforceReportGrouping? left, Sussman.Salesforce.Reports.SalesforceReportGrouping? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportGrouping.operator ==(Sussman.Salesforce.Reports.SalesforceReportGrouping? left, Sussman.Salesforce.Reports.SalesforceReportGrouping? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.operator !=(Sussman.Salesforce.Reports.SalesforceReportGroupingSpec? left, Sussman.Salesforce.Reports.SalesforceReportGroupingSpec? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportGroupingSpec.operator ==(Sussman.Salesforce.Reports.SalesforceReportGroupingSpec? left, Sussman.Salesforce.Reports.SalesforceReportGroupingSpec? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportMatrixCell.operator !=(Sussman.Salesforce.Reports.SalesforceReportMatrixCell? left, Sussman.Salesforce.Reports.SalesforceReportMatrixCell? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportMatrixCell.operator ==(Sussman.Salesforce.Reports.SalesforceReportMatrixCell? left, Sussman.Salesforce.Reports.SalesforceReportMatrixCell? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportMetadata.operator !=(Sussman.Salesforce.Reports.SalesforceReportMetadata? left, Sussman.Salesforce.Reports.SalesforceReportMetadata? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportMetadata.operator ==(Sussman.Salesforce.Reports.SalesforceReportMetadata? left, Sussman.Salesforce.Reports.SalesforceReportMetadata? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportRow.operator !=(Sussman.Salesforce.Reports.SalesforceReportRow? left, Sussman.Salesforce.Reports.SalesforceReportRow? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportRow.operator ==(Sussman.Salesforce.Reports.SalesforceReportRow? left, Sussman.Salesforce.Reports.SalesforceReportRow? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportRunOptions.operator !=(Sussman.Salesforce.Reports.SalesforceReportRunOptions? left, Sussman.Salesforce.Reports.SalesforceReportRunOptions? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportRunOptions.operator ==(Sussman.Salesforce.Reports.SalesforceReportRunOptions? left, Sussman.Salesforce.Reports.SalesforceReportRunOptions? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportSummary.operator !=(Sussman.Salesforce.Reports.SalesforceReportSummary? left, Sussman.Salesforce.Reports.SalesforceReportSummary? right) -> bool
+static Sussman.Salesforce.Reports.SalesforceReportSummary.operator ==(Sussman.Salesforce.Reports.SalesforceReportSummary? left, Sussman.Salesforce.Reports.SalesforceReportSummary? right) -> bool

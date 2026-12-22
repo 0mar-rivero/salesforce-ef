@@ -1,0 +1,146 @@
+#nullable enable
+Microsoft.Extensions.DependencyInjection.SalesforcePubSubBuilderExtensions
+Sussman.Salesforce.PubSub.ISalesforcePubSubClient
+Sussman.Salesforce.PubSub.ISalesforcePubSubClient.GetTopicAsync(string! topicName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.PubSub.SalesforceTopicInfo!>!
+Sussman.Salesforce.PubSub.ISalesforcePubSubClient.PublishAsync(string! topicName, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! events, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.PubSub.SalesforcePublishResult!>!>!
+Sussman.Salesforce.PubSub.ISalesforcePubSubClient.SubscribeAsync(string! topicName, Sussman.Salesforce.PubSub.SalesforceSubscribeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Sussman.Salesforce.PubSub.SalesforceEvent!>!
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.<Clone>$() -> Sussman.Salesforce.PubSub.SalesforceChangeEventHeader!
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.ChangeOrigin.get -> string?
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.ChangeOrigin.init -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.ChangeType.get -> string!
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.ChangeType.init -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.ChangedFields.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.ChangedFields.init -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.CommitTimestamp.get -> System.DateTimeOffset
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.CommitTimestamp.init -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.CommitUser.get -> string?
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.CommitUser.init -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.DiffFields.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.DiffFields.init -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.EntityName.get -> string!
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.EntityName.init -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.Equals(Sussman.Salesforce.PubSub.SalesforceChangeEventHeader? other) -> bool
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.NulledFields.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.NulledFields.init -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.RecordIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.RecordIds.init -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.SalesforceChangeEventHeader() -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.SequenceNumber.get -> int
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.SequenceNumber.init -> void
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.TransactionKey.get -> string?
+Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.TransactionKey.init -> void
+Sussman.Salesforce.PubSub.SalesforceEvent
+Sussman.Salesforce.PubSub.SalesforceEvent.<Clone>$() -> Sussman.Salesforce.PubSub.SalesforceEvent!
+Sussman.Salesforce.PubSub.SalesforceEvent.ChangeEventHeader.get -> Sussman.Salesforce.PubSub.SalesforceChangeEventHeader?
+Sussman.Salesforce.PubSub.SalesforceEvent.ChangeEventHeader.init -> void
+Sussman.Salesforce.PubSub.SalesforceEvent.Equals(Sussman.Salesforce.PubSub.SalesforceEvent? other) -> bool
+Sussman.Salesforce.PubSub.SalesforceEvent.EventId.get -> string!
+Sussman.Salesforce.PubSub.SalesforceEvent.EventId.init -> void
+Sussman.Salesforce.PubSub.SalesforceEvent.EventName.get -> string?
+Sussman.Salesforce.PubSub.SalesforceEvent.EventName.init -> void
+Sussman.Salesforce.PubSub.SalesforceEvent.Fields.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>!
+Sussman.Salesforce.PubSub.SalesforceEvent.Fields.init -> void
+Sussman.Salesforce.PubSub.SalesforceEvent.ReplayId.get -> string!
+Sussman.Salesforce.PubSub.SalesforceEvent.ReplayId.init -> void
+Sussman.Salesforce.PubSub.SalesforceEvent.SalesforceEvent() -> void
+Sussman.Salesforce.PubSub.SalesforceEvent.SchemaId.get -> string!
+Sussman.Salesforce.PubSub.SalesforceEvent.SchemaId.init -> void
+Sussman.Salesforce.PubSub.SalesforceEvent.Topic.get -> string!
+Sussman.Salesforce.PubSub.SalesforceEvent.Topic.init -> void
+Sussman.Salesforce.PubSub.SalesforcePubSubClient
+Sussman.Salesforce.PubSub.SalesforcePubSubClient.GetTopicAsync(string! topicName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.PubSub.SalesforceTopicInfo!>!
+Sussman.Salesforce.PubSub.SalesforcePubSubClient.PublishAsync(string! topicName, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! events, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.PubSub.SalesforcePublishResult!>!>!
+Sussman.Salesforce.PubSub.SalesforcePubSubClient.SubscribeAsync(string! topicName, Sussman.Salesforce.PubSub.SalesforceSubscribeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Sussman.Salesforce.PubSub.SalesforceEvent!>!
+Sussman.Salesforce.PubSub.SalesforcePubSubOptions
+Sussman.Salesforce.PubSub.SalesforcePubSubOptions.<Clone>$() -> Sussman.Salesforce.PubSub.SalesforcePubSubOptions!
+Sussman.Salesforce.PubSub.SalesforcePubSubOptions.Endpoint.get -> System.Uri!
+Sussman.Salesforce.PubSub.SalesforcePubSubOptions.Endpoint.set -> void
+Sussman.Salesforce.PubSub.SalesforcePubSubOptions.Equals(Sussman.Salesforce.PubSub.SalesforcePubSubOptions? other) -> bool
+Sussman.Salesforce.PubSub.SalesforcePubSubOptions.SalesforcePubSubOptions() -> void
+Sussman.Salesforce.PubSub.SalesforcePubSubOptions.TenantId.get -> string?
+Sussman.Salesforce.PubSub.SalesforcePubSubOptions.TenantId.set -> void
+Sussman.Salesforce.PubSub.SalesforcePublishResult
+Sussman.Salesforce.PubSub.SalesforcePublishResult.<Clone>$() -> Sussman.Salesforce.PubSub.SalesforcePublishResult!
+Sussman.Salesforce.PubSub.SalesforcePublishResult.Deconstruct(out string? ReplayId, out string? Error) -> void
+Sussman.Salesforce.PubSub.SalesforcePublishResult.Equals(Sussman.Salesforce.PubSub.SalesforcePublishResult? other) -> bool
+Sussman.Salesforce.PubSub.SalesforcePublishResult.Error.get -> string?
+Sussman.Salesforce.PubSub.SalesforcePublishResult.Error.init -> void
+Sussman.Salesforce.PubSub.SalesforcePublishResult.IsSuccess.get -> bool
+Sussman.Salesforce.PubSub.SalesforcePublishResult.ReplayId.get -> string?
+Sussman.Salesforce.PubSub.SalesforcePublishResult.ReplayId.init -> void
+Sussman.Salesforce.PubSub.SalesforcePublishResult.SalesforcePublishResult(string? ReplayId, string? Error) -> void
+Sussman.Salesforce.PubSub.SalesforceReplayPreset
+Sussman.Salesforce.PubSub.SalesforceReplayPreset.Earliest = 1 -> Sussman.Salesforce.PubSub.SalesforceReplayPreset
+Sussman.Salesforce.PubSub.SalesforceReplayPreset.Latest = 0 -> Sussman.Salesforce.PubSub.SalesforceReplayPreset
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.<Clone>$() -> Sussman.Salesforce.PubSub.SalesforceSubscribeOptions!
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.BatchSize.get -> int
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.BatchSize.init -> void
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.Equals(Sussman.Salesforce.PubSub.SalesforceSubscribeOptions? other) -> bool
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.MaxReconnectAttempts.get -> int
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.MaxReconnectAttempts.init -> void
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.ReplayAfter.get -> string?
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.ReplayAfter.init -> void
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.ReplayPreset.get -> Sussman.Salesforce.PubSub.SalesforceReplayPreset
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.ReplayPreset.init -> void
+Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.SalesforceSubscribeOptions() -> void
+Sussman.Salesforce.PubSub.SalesforceTopicInfo
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.<Clone>$() -> Sussman.Salesforce.PubSub.SalesforceTopicInfo!
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.CanPublish.get -> bool
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.CanPublish.init -> void
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.CanSubscribe.get -> bool
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.CanSubscribe.init -> void
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.Deconstruct(out string! TopicName, out string! SchemaId, out bool CanPublish, out bool CanSubscribe) -> void
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.Equals(Sussman.Salesforce.PubSub.SalesforceTopicInfo? other) -> bool
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.SalesforceTopicInfo(string! TopicName, string! SchemaId, bool CanPublish, bool CanSubscribe) -> void
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.SchemaId.get -> string!
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.SchemaId.init -> void
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.TopicName.get -> string!
+Sussman.Salesforce.PubSub.SalesforceTopicInfo.TopicName.init -> void
+[SFEXP001]Sussman.Salesforce.PubSub.ISalesforcePubSubClient.SubscribeManagedAsync(string! subscription, Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Sussman.Salesforce.PubSub.SalesforceEvent!>!
+[SFEXP001]Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions
+[SFEXP001]Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.<Clone>$() -> Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions!
+[SFEXP001]Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.BatchSize.get -> int
+[SFEXP001]Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.BatchSize.init -> void
+[SFEXP001]Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.Equals(Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions? other) -> bool
+[SFEXP001]Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.MaxReconnectAttempts.get -> int
+[SFEXP001]Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.MaxReconnectAttempts.init -> void
+[SFEXP001]Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.SalesforceManagedSubscribeOptions() -> void
+[SFEXP001]Sussman.Salesforce.PubSub.SalesforcePubSubClient.SubscribeManagedAsync(string! subscription, Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Sussman.Salesforce.PubSub.SalesforceEvent!>!
+[SFEXP001]override Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.Equals(object? obj) -> bool
+[SFEXP001]override Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.GetHashCode() -> int
+[SFEXP001]override Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.ToString() -> string!
+[SFEXP001]static Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.operator !=(Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions? left, Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions? right) -> bool
+[SFEXP001]static Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions.operator ==(Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions? left, Sussman.Salesforce.PubSub.SalesforceManagedSubscribeOptions? right) -> bool
+override Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.Equals(object? obj) -> bool
+override Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.GetHashCode() -> int
+override Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.ToString() -> string!
+override Sussman.Salesforce.PubSub.SalesforceEvent.Equals(object? obj) -> bool
+override Sussman.Salesforce.PubSub.SalesforceEvent.GetHashCode() -> int
+override Sussman.Salesforce.PubSub.SalesforceEvent.ToString() -> string!
+override Sussman.Salesforce.PubSub.SalesforcePubSubOptions.Equals(object? obj) -> bool
+override Sussman.Salesforce.PubSub.SalesforcePubSubOptions.GetHashCode() -> int
+override Sussman.Salesforce.PubSub.SalesforcePubSubOptions.ToString() -> string!
+override Sussman.Salesforce.PubSub.SalesforcePublishResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.PubSub.SalesforcePublishResult.GetHashCode() -> int
+override Sussman.Salesforce.PubSub.SalesforcePublishResult.ToString() -> string!
+override Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.Equals(object? obj) -> bool
+override Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.GetHashCode() -> int
+override Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.ToString() -> string!
+override Sussman.Salesforce.PubSub.SalesforceTopicInfo.Equals(object? obj) -> bool
+override Sussman.Salesforce.PubSub.SalesforceTopicInfo.GetHashCode() -> int
+override Sussman.Salesforce.PubSub.SalesforceTopicInfo.ToString() -> string!
+static Microsoft.Extensions.DependencyInjection.SalesforcePubSubBuilderExtensions.AddPubSubClient(this Sussman.Salesforce.SalesforceBuilder! builder, System.Action<Sussman.Salesforce.PubSub.SalesforcePubSubOptions!>? configure = null) -> Sussman.Salesforce.SalesforceBuilder!
+static Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.operator !=(Sussman.Salesforce.PubSub.SalesforceChangeEventHeader? left, Sussman.Salesforce.PubSub.SalesforceChangeEventHeader? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.operator ==(Sussman.Salesforce.PubSub.SalesforceChangeEventHeader? left, Sussman.Salesforce.PubSub.SalesforceChangeEventHeader? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforceEvent.operator !=(Sussman.Salesforce.PubSub.SalesforceEvent? left, Sussman.Salesforce.PubSub.SalesforceEvent? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforceEvent.operator ==(Sussman.Salesforce.PubSub.SalesforceEvent? left, Sussman.Salesforce.PubSub.SalesforceEvent? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforcePubSubOptions.operator !=(Sussman.Salesforce.PubSub.SalesforcePubSubOptions? left, Sussman.Salesforce.PubSub.SalesforcePubSubOptions? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforcePubSubOptions.operator ==(Sussman.Salesforce.PubSub.SalesforcePubSubOptions? left, Sussman.Salesforce.PubSub.SalesforcePubSubOptions? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforcePublishResult.operator !=(Sussman.Salesforce.PubSub.SalesforcePublishResult? left, Sussman.Salesforce.PubSub.SalesforcePublishResult? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforcePublishResult.operator ==(Sussman.Salesforce.PubSub.SalesforcePublishResult? left, Sussman.Salesforce.PubSub.SalesforcePublishResult? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.operator !=(Sussman.Salesforce.PubSub.SalesforceSubscribeOptions? left, Sussman.Salesforce.PubSub.SalesforceSubscribeOptions? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforceSubscribeOptions.operator ==(Sussman.Salesforce.PubSub.SalesforceSubscribeOptions? left, Sussman.Salesforce.PubSub.SalesforceSubscribeOptions? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforceTopicInfo.operator !=(Sussman.Salesforce.PubSub.SalesforceTopicInfo? left, Sussman.Salesforce.PubSub.SalesforceTopicInfo? right) -> bool
+static Sussman.Salesforce.PubSub.SalesforceTopicInfo.operator ==(Sussman.Salesforce.PubSub.SalesforceTopicInfo? left, Sussman.Salesforce.PubSub.SalesforceTopicInfo? right) -> bool
