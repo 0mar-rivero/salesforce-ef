@@ -1,9 +1,12 @@
 namespace Sussman.Salesforce.Authentication;
 
-/// <summary>Request options the client passes to its HTTP handlers.</summary>
+/// <summary>
+/// Request options (<see cref="HttpRequestMessage.Options"/>) that an API client passes to the Salesforce pipeline: set them
+/// on the requests of a client of your own, registered with <see cref="SalesforceBuilder.AddApiClient{TClient}"/>.
+/// </summary>
 public static class SalesforceRequestOptions
 {
-    /// <summary>The user the request acts for (see <see cref="ISalesforceUserContext"/>).</summary>
+    /// <summary>The user the request acts for (see <see cref="ISalesforceUserContext"/>); without it, the configured user.</summary>
     public static readonly HttpRequestOptionsKey<ISalesforceUserContext> UserContext = new("Sussman.Salesforce.UserContext");
 
     /// <summary>The request's content can only be sent once (a stream): it isn't resent after a 401.</summary>

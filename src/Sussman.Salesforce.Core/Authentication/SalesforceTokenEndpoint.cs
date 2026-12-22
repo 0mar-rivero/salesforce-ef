@@ -3,7 +3,7 @@ using System.Net.Http.Json;
 namespace Sussman.Salesforce.Authentication;
 
 /// <summary>Shared plumbing for authenticators that call <c>/services/oauth2/token</c>.</summary>
-public static class SalesforceTokenEndpoint
+internal static class SalesforceTokenEndpoint
 {
     /// <summary>Key of the <see cref="HttpClient"/> (base address: the domain URL) used to request tokens.</summary>
     public const string HttpClientName = "Sussman.Salesforce.Token";

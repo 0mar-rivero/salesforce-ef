@@ -6,7 +6,7 @@ namespace Sussman.Salesforce.Configuration;
 /// <summary>
 /// Validates <see cref="SalesforceConfig"/> when options are first used, reporting every problem at once.
 /// </summary>
-public sealed partial class SalesforceConfigValidator : IValidateOptions<SalesforceConfig>
+internal sealed partial class SalesforceConfigValidator : IValidateOptions<SalesforceConfig>
 {
     public ValidateOptionsResult Validate(string? name, SalesforceConfig options)
     {

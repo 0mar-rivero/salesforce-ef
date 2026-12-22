@@ -67,7 +67,7 @@ public static class SalesforceTelemetry
 }
 
 /// <summary>Traces each Salesforce API call and records its duration (see <see cref="SalesforceTelemetry"/>).</summary>
-public sealed class SalesforceTelemetryHandler(SalesforceClientMetrics metrics, IOptions<SalesforceConfig> options) : DelegatingHandler
+internal sealed class SalesforceTelemetryHandler(SalesforceClientMetrics metrics, IOptions<SalesforceConfig> options) : DelegatingHandler
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -162,7 +162,7 @@ public sealed class SalesforceTelemetryHandler(SalesforceClientMetrics metrics, 
 }
 
 /// <summary>The client's metrics (see <see cref="SalesforceTelemetry"/>). Registered as a singleton by <c>AddSalesforceClient</c>.</summary>
-public sealed class SalesforceClientMetrics : IDisposable
+internal sealed class SalesforceClientMetrics : IDisposable
 {
     private readonly Meter _meter;
     private readonly bool _ownsMeter;

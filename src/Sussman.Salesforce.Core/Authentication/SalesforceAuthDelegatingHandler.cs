@@ -12,7 +12,7 @@ namespace Sussman.Salesforce.Authentication;
 /// token's <c>instance_url</c> (so <see cref="SalesforceConfig.DomainUrl"/> may be a login host such as
 /// <c>https://login.salesforce.com</c>).
 /// </summary>
-public class SalesforceAuthDelegatingHandler(
+internal sealed class SalesforceAuthDelegatingHandler(
     IOptions<SalesforceConfig> options,
     IServiceProvider serviceProvider,
     HybridCache cache)

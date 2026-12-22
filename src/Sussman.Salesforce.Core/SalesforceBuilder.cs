@@ -59,7 +59,8 @@ public sealed class SalesforceBuilder(IServiceCollection services)
     /// <summary>
     /// Registers an API client of type <typeparamref name="TClient"/> over an <see cref="HttpClient"/> with the Salesforce
     /// pipeline: base address <c>{DomainUrl}/services/data/v{ApiVersion}/</c>, tracing, API-limit tracking, retries and
-    /// timeouts, and authentication (as the current user, see <see cref="ISalesforceUserContext"/>). For API packages.
+    /// timeouts, and authentication: as the user in the request's <see cref="SalesforceRequestOptions.UserContext"/> option, or
+    /// as the configured one. For API packages, and your own clients of other Salesforce APIs.
     /// </summary>
     /// <param name="factory">Creates the client from its <see cref="HttpClient"/>, in the caller's scope.</param>
     public IHttpClientBuilder AddApiClient<TClient>(Func<HttpClient, IServiceProvider, TClient> factory)

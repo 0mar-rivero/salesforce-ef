@@ -5,7 +5,7 @@ using Sussman.Salesforce.Configuration;
 namespace Sussman.Salesforce.Authentication;
 
 /// <summary>OAuth 2.0 client credentials flow.</summary>
-public class ClientCredentialsAuthenticator(
+internal sealed class ClientCredentialsAuthenticator(
     [FromKeyedServices(SalesforceTokenEndpoint.HttpClientName)] HttpClient httpClient,
     IOptions<SalesforceConfig> options)
     : ISalesforceAuthenticator
