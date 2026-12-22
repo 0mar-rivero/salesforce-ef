@@ -52,6 +52,31 @@ public class SalesforceGroupConditionalAggregateTests
     }
 
     [Fact]
+    public async Task Counts_of_groups_keyed_by_the_Id_count_another_field()
+    {
+        // Salesforce rejects COUNT(Id) with GROUP BY Id.
+        Seed();
+        await using var context = CreateContext();
+
+        var counted = await context.Opportunities.GroupBy(o => o.Id).Select(g => new { g.Key, Count = g.Count(), Total = g.Sum(o => o.Amount) }).ToListAsync();
+        Assert.Equal("SELECT Id g0, COUNT(SystemModstamp) a1, SUM(Amount) a2 FROM Opportunity GROUP BY Id", Assert.Single(Queries()));
+        Assert.Equal(_rows.Select(o => (o.Id, 1, o.Amount ?? 0)).Order(), counted.Select(x => (x.Key, x.Count, x.Total ?? 0)).Order());
+
+        // With other keys, a condition, and in filters and orderings of the groups.
+        _log.Clear();
+        var won = await context.Opportunities.GroupBy(o => new { o.StageName, o.Id }).Where(g => g.Count() == 1).OrderByDescending(g => g.LongCount())
+            .Select(g => new { g.Key.Id, Won = g.Count(o => o.IsWon) }).ToListAsync();
+        Assert.Equal(_rows.Select(o => (o.Id, o.IsWon ? 1 : 0)).Order(), won.Select(x => (x.Id, x.Won)).Order());
+        Assert.All(Queries(), q => Assert.DoesNotContain("COUNT(Id)", q));
+        Assert.Empty(await context.Opportunities.GroupBy(o => o.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToListAsync());
+
+        // By another key, or a lookup: the Id, as before.
+        _log.Clear();
+        _ = await context.Opportunities.GroupBy(o => o.AccountId).Select(g => new { g.Key, Count = g.Count() }).ToListAsync();
+        Assert.Contains("COUNT(Id)", Assert.Single(Queries()));
+    }
+
+    [Fact]
     public async Task Conditional_counts_and_sums_are_read_from_a_query_per_condition_joined_by_the_key()
     {
         Seed();

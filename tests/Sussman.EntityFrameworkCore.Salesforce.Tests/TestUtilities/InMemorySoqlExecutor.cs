@@ -334,6 +334,12 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
         {
             if (field.IsAggregate)
             {
+                // Counts the rows of a query grouped by the Id; the objects here have no such field.
+                if (field is { Function: "COUNT", Name: "SystemModstamp" })
+                {
+                    return group?.Count ?? 0;
+                }
+
                 var values = (group ?? []).Select(r => Value(field with { Function = null, IsAggregate = false }, r)).Where(v => v != null).ToList();
                 return field.Function switch
                 {
