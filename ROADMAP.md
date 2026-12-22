@@ -37,7 +37,7 @@ Checked in a developer org; each fails with an error saying what to write instea
 ### Pub/Sub follow-ups
 
 ### Publishing
-A version tag runs the Release workflow, which publishes to NuGet.org with trusted publishing after an approval in the `nuget` environment, and creates the GitHub release ([Releasing](docs/development.md#releasing)); 0.1.0-preview.1 to 0.1.0-preview.13 went out this way. The live-tests workflow runs weekly, but skips the tests until the `SALESFORCE_DOMAIN_URL`, `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` repository secrets are set (they aren't yet). Possible later: package signing.
+A version tag runs the Release workflow, which publishes to NuGet.org with trusted publishing after an approval in the `nuget` environment, and creates the GitHub release ([Releasing](docs/development.md#releasing)); 0.1.0-preview.1 to 0.1.0-preview.13 went out this way. The live-tests workflow runs weekly against an org, without the tests that change its setup while the repository variable `SALESFORCE_LIVE_ORG_SETUP` is `0` ([Testing](docs/testing.md#live-tests)). Possible later: package signing.
 
 ### The public API before 0.1.0
 At the 0.1.0 release: move the recorded API to the shipped files, and set `PackageValidationBaselineVersion` once it's on NuGet.org ([Releasing](docs/development.md#releasing)).
