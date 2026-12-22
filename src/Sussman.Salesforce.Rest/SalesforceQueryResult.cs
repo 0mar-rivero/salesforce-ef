@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Sussman.Salesforce.Rest;
 
-public record SalesforceQueryResult(
+public sealed record SalesforceQueryResult(
     [property: JsonPropertyName("totalSize")] int TotalSize,
     [property: JsonPropertyName("done")] bool Done,
     [property: JsonPropertyName("nextRecordsUrl")] string? NextRecordsUrl,

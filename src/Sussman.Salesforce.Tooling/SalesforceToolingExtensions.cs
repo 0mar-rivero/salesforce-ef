@@ -40,7 +40,7 @@ public static class SalesforceToolingExtensions
     private const string ChangeEventsChannel = "ChangeEvents";
 
     /// <summary>An object's change event entity: <c>Account</c> → <c>AccountChangeEvent</c>, <c>Invoice__c</c> → <c>Invoice__ChangeEvent</c>.</summary>
-    public static string ChangeEventName(string objectName)
+    internal static string ChangeEventName(string objectName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);
         return objectName.EndsWith("__c", StringComparison.OrdinalIgnoreCase) ? objectName[..^1] + "ChangeEvent" : objectName + "ChangeEvent";
@@ -66,7 +66,7 @@ public static class SalesforceToolingExtensions
         }
 
         var entity = ChangeEventName(objectName);
-        await tooling.CreateAsync("PlatformEventChannelMember", new Dictionary<string, object>
+        await tooling.CreateAsync("PlatformEventChannelMember", new Dictionary<string, object?>
         {
             ["FullName"] = $"{ChangeEventsChannel}_{entity}",
             ["Metadata"] = new Dictionary<string, object> { ["eventChannel"] = ChangeEventsChannel, ["selectedEntity"] = entity }
@@ -120,7 +120,7 @@ public static class SalesforceToolingExtensions
         ArgumentException.ThrowIfNullOrWhiteSpace(developerName);
         ArgumentException.ThrowIfNullOrWhiteSpace(topicName);
         var replay = fromEarliest ? "EARLIEST" : "LATEST";
-        return tooling.CreateAsync("ManagedEventSubscription", new Dictionary<string, object>
+        return tooling.CreateAsync("ManagedEventSubscription", new Dictionary<string, object?>
         {
             ["FullName"] = developerName,
             ["Metadata"] = new Dictionary<string, object>
@@ -186,7 +186,7 @@ public static class SalesforceToolingExtensions
             metadata[name] = value;
         }
 
-        return tooling.CreateAsync("CustomField", new Dictionary<string, object>
+        return tooling.CreateAsync("CustomField", new Dictionary<string, object?>
         {
             ["FullName"] = $"{field.ObjectName}.{field.FieldName}",
             ["Metadata"] = metadata

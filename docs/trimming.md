@@ -6,9 +6,8 @@ The API clients (`Sussman.Salesforce.*`: Core, REST, Bulk, SOAP, Pub/Sub, Toolin
   - an Apex REST body or result (`CallApexAsync<T>`)
   - an action's output (`GetOutput<T>`)
   - GraphQL variables
-  - a Tooling record
+  - a value in a Tooling record
   - a composite subrequest's body
-  - a report's metadata (`CreateReportAsync(object)`)
 
   In a trimmed or AOT app, pass and read JSON instead:
 

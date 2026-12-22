@@ -188,10 +188,12 @@ public class ReportsTests
         _respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("") };
         var reports = CreateClient();
 
-        Assert.Empty(await reports.ListReportsAsync());
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CreateReportAsync(new Dictionary<string, object?> { ["name"] = "x" }));
+        Assert.Empty(await reports.GetReportsAsync());
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CreateReportAsync(Element("""{"name":"x"}""")));
         Assert.Contains("was empty", exception.Message);
         await Assert.ThrowsAsync<ArgumentNullException>(() => reports.RunReportAsync("00O1", new SalesforceReportRunOptions { Filters = null! }));
+        await Assert.ThrowsAsync<ArgumentException>(() => reports.CreateReportAsync(default(JsonElement)));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => reports.CreateReportAsync(null!));
     }
 
     [Fact]
@@ -209,21 +211,6 @@ public class ReportsTests
         }
 
         Assert.Equal("A39", JsonDocument.Parse(_requests[^1].Body!).RootElement.GetProperty("reportMetadata").GetProperty("reportFilters")[1].GetProperty("value").GetString());
-    }
-
-    [ReflectionFact]
-    public async Task An_app_s_own_types_in_a_report_s_metadata_are_serialized_after_many_requests()
-    {
-        _respond = _ => Json("""{"reportMetadata":{"id":"00O1"}}""");
-        var reports = CreateClient();
-
-        for (var i = 0; i < 40; i++)
-        {
-            await reports.CreateReportAsync(new Dictionary<string, object?> { ["name"] = "R" + i, ["reportType"] = new { type = "AccountList" }, ["buckets"] = new List<Dictionary<string, object?>> { new() { ["value"] = new { n = i } } } });
-        }
-
-        Assert.Contains("{\"type\":\"AccountList\"}", _requests[^1].Body);
-        Assert.Contains("[{\"value\":{\"n\":39}}]", _requests[^1].Body);
     }
 
     [Fact]
@@ -288,11 +275,9 @@ public class ReportsTests
             : Json("""[{"id":"00O1","name":"Accounts","url":"/services/data/v67.0/analytics/reports/00O1"}]""");
         var reports = CreateClient();
 
-        var list = await reports.ListReportsAsync();
-        var id = await reports.CreateReportAsync(new Dictionary<string, object?>
-        {
-            ["name"] = "New", ["reportFormat"] = "TABULAR", ["reportType"] = new Dictionary<string, string> { ["type"] = "AccountList" }, ["detailColumns"] = new[] { "ACCOUNT.NAME" }
-        });
+        var list = await reports.GetReportsAsync();
+        var id = await reports.CreateReportAsync(Element(
+            """{"name":"New","reportFormat":"TABULAR","reportType":{"type":"AccountList"},"detailColumns":["ACCOUNT.NAME"]}"""));
         await reports.DeleteReportAsync(id);
 
         Assert.Equal("Accounts", list.Single().Name);
@@ -300,6 +285,8 @@ public class ReportsTests
         Assert.Equal("""{"reportMetadata":{"name":"New","reportFormat":"TABULAR","reportType":{"type":"AccountList"},"detailColumns":["ACCOUNT.NAME"]}}""", _requests[1].Body);
         Assert.Equal((HttpMethod.Delete, "/services/data/v67.0/analytics/reports/00O9"), (_requests[2].Method, _requests[2].Url));
     }
+
+    private static JsonElement Element(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
     private const string DashboardResult = """
         {"attributes":{"dashboardId":"01Z1","type":"Dashboard"},
@@ -397,7 +384,7 @@ public class ReportsTests
             : Json("""[{"id":"01Z1","name":"Pipeline","statusUrl":"/services/data/v67.0/analytics/dashboards/01Z1/status"}]""");
         var reports = CreateClient();
 
-        Assert.Equal("Pipeline", (await reports.ListDashboardsAsync()).Single().Name);
+        Assert.Equal("Pipeline", (await reports.GetDashboardsAsync()).Single().Name);
         Assert.Equal("01Z9", await reports.CreateDashboardAsync("New", "00l1"));
         await reports.DeleteDashboardAsync("01Z9");
 

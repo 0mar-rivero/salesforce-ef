@@ -290,7 +290,7 @@ public interface ISalesforceClient
 /// <see cref="HttpClient.BaseAddress"/> set to the versioned data endpoint
 /// (e.g. <c>https://example.my.salesforce.com/services/data/v67.0/</c>) and must attach authentication.
 /// </summary>
-public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISalesforceSyncClient
+public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient, ISalesforceSyncClient
 {
     /// <summary>The Composite API's limit on subrequests per call.</summary>
     public const int MaxCompositeSubrequests = 25;

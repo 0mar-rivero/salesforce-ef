@@ -60,7 +60,7 @@ public static class SalesforceDebugLogExtensions
     /// The prefix of the debug levels the trace flags use: one per set of levels (<c>Sussman_Debug_</c> and a hash of them),
     /// created once and never changed, so flags with different levels don't change each other's.
     /// </summary>
-    public const string DebugLevelPrefix = "Sussman_Debug_";
+    internal const string DebugLevelPrefix = "Sussman_Debug_";
 
     /// <summary>The longest Salesforce lets logging run.</summary>
     public static readonly TimeSpan MaxDuration = TimeSpan.FromHours(24);

@@ -20,17 +20,17 @@ public class DebugLogTests
         _tooling.QueryAsync(Arg.Is<string>(q => q.Contains("FROM DebugLevel")), Arg.Any<CancellationToken>()).Returns(Rows("[]"));
         _tooling.QueryAsync(Arg.Is<string>(q => q.Contains("FROM TraceFlag")), Arg.Any<CancellationToken>())
             .Returns(Rows("""[{"Id":"7tf000000000001AAA","ExpirationDate":"2026-12-15T10:00:00.000+0000","DebugLevel":{"DeveloperName":"Sussman_Debug_0123456789"}}]"""));
-        _tooling.CreateAsync("DebugLevel", Arg.Any<object>(), Arg.Any<CancellationToken>()).Returns("7dl000000000001AAA");
+        _tooling.CreateAsync("DebugLevel", Arg.Any<IReadOnlyDictionary<string, object?>>(), Arg.Any<CancellationToken>()).Returns("7dl000000000001AAA");
 
         var flag = await _tooling.StartDebugLogsAsync(duration: TimeSpan.FromHours(24), levels: new SalesforceDebugLevels { ApexCode = "FINEST" });
 
         // A debug level named by its levels; our existing flag moved onto it, for 24 hours (its span within them).
         Assert.Equal(("7tf000000000001AAA", UserId), (flag.Id, flag.UserId));
         await _tooling.Received().CreateAsync("DebugLevel",
-            Arg.Is<object>(o => Has(o, "ApexCode", "FINEST") && ((string)((Dictionary<string, object?>)o)["DeveloperName"]!).StartsWith(SalesforceDebugLogExtensions.DebugLevelPrefix)),
+            Arg.Is<IReadOnlyDictionary<string, object?>>(o => Has(o, "ApexCode", "FINEST") && ((string)o["DeveloperName"]!).StartsWith(SalesforceDebugLogExtensions.DebugLevelPrefix)),
             Arg.Any<CancellationToken>());
-        await _tooling.Received().UpdateAsync("TraceFlag", "7tf000000000001AAA", Arg.Is<object>(o => Has(o, "DebugLevelId", "7dl000000000001AAA") && SpansAtMost24Hours(o)), Arg.Any<CancellationToken>());
-        await _tooling.DidNotReceive().CreateAsync("TraceFlag", Arg.Any<object>(), Arg.Any<CancellationToken>());
+        await _tooling.Received().UpdateAsync("TraceFlag", "7tf000000000001AAA", Arg.Is<IReadOnlyDictionary<string, object?>>(o => Has(o, "DebugLevelId", "7dl000000000001AAA") && SpansAtMost24Hours(o)), Arg.Any<CancellationToken>());
+        await _tooling.DidNotReceive().CreateAsync("TraceFlag", Arg.Any<IReadOnlyDictionary<string, object?>>(), Arg.Any<CancellationToken>());
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => _tooling.StartDebugLogsAsync(duration: TimeSpan.FromHours(25)));
     }
 
@@ -45,7 +45,7 @@ public class DebugLogTests
         await _tooling.StopDebugLogsAsync();
 
         Assert.Contains("'AdminFinest'", exception.Message);
-        await _tooling.DidNotReceive().UpdateAsync("TraceFlag", Arg.Any<string>(), Arg.Any<object>(), Arg.Any<CancellationToken>());
+        await _tooling.DidNotReceive().UpdateAsync("TraceFlag", Arg.Any<string>(), Arg.Any<IReadOnlyDictionary<string, object?>>(), Arg.Any<CancellationToken>());
         await _tooling.Received().QueryAsync(Arg.Is<string>(q => q.Contains("FROM TraceFlag") && q.Contains("DebugLevel.DeveloperName LIKE 'Sussman_Debug_%'")), Arg.Any<CancellationToken>());
     }
 

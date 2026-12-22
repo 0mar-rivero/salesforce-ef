@@ -85,7 +85,7 @@ public sealed record SalesforceQuickActionResult
     public IReadOnlyList<SalesforceError> Errors { get; init; } = [];
 }
 
-public partial class SalesforceClient
+public sealed partial class SalesforceClient
 {
     public async Task<SalesforceLayout> DescribeLayoutAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default)
     {

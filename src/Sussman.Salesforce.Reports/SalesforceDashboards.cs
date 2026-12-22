@@ -375,7 +375,7 @@ public sealed class SalesforceDashboardResult
 
 public sealed partial class SalesforceReportsClient
 {
-    public async Task<IReadOnlyList<SalesforceDashboardSummary>> ListDashboardsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<SalesforceDashboardSummary>> GetDashboardsAsync(CancellationToken cancellationToken = default)
         => await SendAsync(HttpMethod.Get, "analytics/dashboards", null, cancellationToken).ConfigureAwait(false) is { ValueKind: JsonValueKind.Array } list
             ? list.Deserialize(AsWritten.Info<List<SalesforceDashboardSummary>>()) ?? []
             : [];

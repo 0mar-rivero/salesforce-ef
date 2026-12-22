@@ -10,7 +10,7 @@ namespace Sussman.Salesforce.Rest;
 /// Checks that the org is reachable and the client can authenticate, by reading the org's limits (which doesn't count
 /// against the API request limit). Degraded when daily API usage reaches <c>Resilience.ApiUsageWarningThreshold</c>.
 /// </summary>
-public sealed class SalesforceHealthCheck(ISalesforceClient client, IOptions<SalesforceConfig> options) : IHealthCheck
+internal sealed class SalesforceHealthCheck(ISalesforceClient client, IOptions<SalesforceConfig> options) : IHealthCheck
 {
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {

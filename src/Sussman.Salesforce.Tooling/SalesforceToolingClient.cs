@@ -18,10 +18,10 @@ public interface ISalesforceToolingClient
     Task<IReadOnlyList<JsonElement>> QueryAsync(string soql, CancellationToken cancellationToken = default);
 
     /// <summary>Creates a tooling record (e.g. <c>CustomField</c> with <c>FullName</c> and <c>Metadata</c>) and returns its Id.</summary>
-    Task<string> CreateAsync(string type, object record, CancellationToken cancellationToken = default);
+    Task<string> CreateAsync(string type, IReadOnlyDictionary<string, object?> record, CancellationToken cancellationToken = default);
 
-    /// <summary>Updates a tooling record.</summary>
-    Task UpdateAsync(string type, string id, object fields, CancellationToken cancellationToken = default);
+    /// <summary>Updates a tooling record's fields.</summary>
+    Task UpdateAsync(string type, string id, IReadOnlyDictionary<string, object?> fields, CancellationToken cancellationToken = default);
 
     /// <summary>Deletes a tooling record.</summary>
     Task DeleteAsync(string type, string id, CancellationToken cancellationToken = default);
@@ -88,16 +88,21 @@ public sealed record SalesforceAnonymousApexResult
 }
 
 /// <summary><see cref="ISalesforceToolingClient"/> over the REST endpoints of the Tooling API.</summary>
-public sealed partial class SalesforceToolingClient(HttpClient httpClient) : ISalesforceToolingClient
+public sealed partial class SalesforceToolingClient : ISalesforceToolingClient
 {
+    private readonly HttpClient _httpClient;
+
+    // Internal: AddToolingClient() registers it.
+    internal SalesforceToolingClient(HttpClient httpClient) => _httpClient = httpClient;
+
     /// <summary>The user requests act for (see <see cref="ISalesforceUserContext"/>); <c>null</c> for the configured user.</summary>
-    public ISalesforceUserContext? UserContext { get; init; }
+    internal ISalesforceUserContext? UserContext { get; init; }
 
     /// <summary>The tokens of the connection, whose identity URL names the user (see <see cref="GetUserIdAsync"/>).</summary>
-    public ISalesforceTokenProvider? Tokens { get; init; }
+    internal ISalesforceTokenProvider? Tokens { get; init; }
 
     private ValueTask<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        => SalesforceHttp.SendAsync(httpClient, request, UserContext, sync: false, cancellationToken);
+        => SalesforceHttp.SendAsync(_httpClient, request, UserContext, sync: false, cancellationToken);
 
     public async Task<IReadOnlyList<JsonElement>> QueryAsync(string soql, CancellationToken cancellationToken = default)
     {
@@ -117,24 +122,24 @@ public sealed partial class SalesforceToolingClient(HttpClient httpClient) : ISa
         return records;
     }
 
-    public async Task<string> CreateAsync(string type, object record, CancellationToken cancellationToken = default)
+    public async Task<string> CreateAsync(string type, IReadOnlyDictionary<string, object?> record, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
         using var request = new HttpRequestMessage(HttpMethod.Post, $"tooling/sobjects/{SalesforceHttp.EscapeSegment(type)}/")
         {
-            Content = JsonContent.Create(record, AsWritten.GetTypeInfo(record.GetType()))
+            Content = JsonContent.Create(record, AsWritten.Info<IReadOnlyDictionary<string, object?>>())
         };
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
         var created = await SalesforceHttp.ReadJsonAsync<CreateResult>(response, sync: false, Read, cancellationToken).ConfigureAwait(false);
         return created?.Id ?? throw new InvalidOperationException($"Salesforce didn't return the new {type}'s Id.");
     }
 
-    public async Task UpdateAsync(string type, string id, object fields, CancellationToken cancellationToken = default)
+    public async Task UpdateAsync(string type, string id, IReadOnlyDictionary<string, object?> fields, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fields);
         using var request = new HttpRequestMessage(HttpMethod.Patch, $"tooling/sobjects/{SalesforceHttp.EscapeSegment(type)}/{SalesforceHttp.EscapeSegment(id)}")
         {
-            Content = JsonContent.Create(fields, AsWritten.GetTypeInfo(fields.GetType()))
+            Content = JsonContent.Create(fields, AsWritten.Info<IReadOnlyDictionary<string, object?>>())
         };
         using var _ = await SendAsync(request, cancellationToken).ConfigureAwait(false);
     }
@@ -183,7 +188,7 @@ public sealed partial class SalesforceToolingClient(HttpClient httpClient) : ISa
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         // Checked as the request will resolve it (Uri turns \ into / and decodes %2e before removing dot segments).
         var pathOnly = path.Split('?', 2)[0];
-        var baseAddress = httpClient.BaseAddress ?? throw new InvalidOperationException("The HttpClient must have a BaseAddress.");
+        var baseAddress = _httpClient.BaseAddress ?? throw new InvalidOperationException("The HttpClient must have a BaseAddress.");
         var target = new Uri(baseAddress, path);
         if (path.Contains("://", StringComparison.Ordinal) || path.StartsWith('/') || pathOnly.Contains('\\')
             || pathOnly.Contains("%2e", StringComparison.OrdinalIgnoreCase) || pathOnly.Split('/').Any(s => s is "." or "..")

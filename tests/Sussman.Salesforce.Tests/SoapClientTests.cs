@@ -121,6 +121,9 @@ public class SoapClientTests
 
         Assert.Equal(2, _tokens);
         Assert.Contains("token-2", _requests[1].Body);
+
+        // All or none by default, as the REST calls.
+        Assert.Equal("true", XDocument.Parse(_requests[1].Body).Descendants(XName.Get("allOrNone", Partner)).Single().Value);
         Assert.Equal("REQUEST_LIMIT_EXCEEDED", limit.ErrorCode);
     }
 

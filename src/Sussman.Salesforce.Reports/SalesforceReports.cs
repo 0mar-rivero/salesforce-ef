@@ -120,7 +120,7 @@ public sealed record SalesforceReportGroupingSpec([property: JsonPropertyName("n
 }
 
 /// <summary>
-/// A new report's metadata for <see cref="ISalesforceReportsClient.CreateReportAsync"/>: what isn't set is left to
+/// A new report's metadata for <see cref="ISalesforceReportsClient.CreateReportAsync(SalesforceReportMetadata, CancellationToken)"/>: what isn't set is left to
 /// Salesforce's defaults. It's written for the API, not read back (describe a report for its metadata).
 /// </summary>
 /// <param name="Name">The report's name.</param>
@@ -500,7 +500,7 @@ internal static class SalesforceReportValues
 public interface ISalesforceReportsClient
 {
     /// <summary>The reports the user recently viewed (the API's list).</summary>
-    Task<IReadOnlyList<SalesforceReportSummary>> ListReportsAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SalesforceReportSummary>> GetReportsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>A report's metadata (columns, filters, groupings, report type), as JSON.</summary>
     Task<JsonElement> DescribeReportAsync(string reportId, CancellationToken cancellationToken = default);
@@ -508,18 +508,21 @@ public interface ISalesforceReportsClient
     /// <summary>Runs a report (with <paramref name="options"/>' filters) and returns its rows, groupings and aggregates.</summary>
     Task<SalesforceReportResult> RunReportAsync(string reportId, SalesforceReportRunOptions? options = null, CancellationToken cancellationToken = default);
 
+    /// <summary>Creates a report and returns its Id.</summary>
+    Task<string> CreateReportAsync(SalesforceReportMetadata reportMetadata, CancellationToken cancellationToken = default);
+
     /// <summary>
-    /// Creates a report from its <c>reportMetadata</c> and returns its Id: a <see cref="SalesforceReportMetadata"/>, or any
-    /// object serialized as written (name, <c>reportFormat</c>, <c>reportType</c>, <c>detailColumns</c>, <c>groupingsDown</c>,
-    /// <c>aggregates</c>, <c>reportFilters</c>, ...).
+    /// Creates a report from its <c>reportMetadata</c> as JSON (<c>name</c>, <c>reportFormat</c>, <c>reportType</c>,
+    /// <c>detailColumns</c>, <c>groupingsDown</c>, <c>aggregates</c>, <c>reportFilters</c>, ...), sent as given, e.g. a copy
+    /// of what <see cref="DescribeReportAsync"/> returns, and returns its Id.
     /// </summary>
-    Task<string> CreateReportAsync(object reportMetadata, CancellationToken cancellationToken = default);
+    Task<string> CreateReportAsync(JsonElement reportMetadata, CancellationToken cancellationToken = default);
 
     /// <summary>Deletes a report.</summary>
     Task DeleteReportAsync(string reportId, CancellationToken cancellationToken = default);
 
     /// <summary>The dashboards the user recently viewed (the API's list).</summary>
-    Task<IReadOnlyList<SalesforceDashboardSummary>> ListDashboardsAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SalesforceDashboardSummary>> GetDashboardsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>A dashboard's metadata (components, layout, filters, running user), as JSON.</summary>
     Task<JsonElement> DescribeDashboardAsync(string dashboardId, CancellationToken cancellationToken = default);
@@ -607,7 +610,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
         return document.RootElement.Clone();
     }
 
-    public async Task<IReadOnlyList<SalesforceReportSummary>> ListReportsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<SalesforceReportSummary>> GetReportsAsync(CancellationToken cancellationToken = default)
         => await SendAsync(HttpMethod.Get, "analytics/reports", null, cancellationToken).ConfigureAwait(false) is { ValueKind: JsonValueKind.Array } list
             ? list.Deserialize(AsWritten.Info<List<SalesforceReportSummary>>()) ?? []
             : [];
@@ -693,9 +696,19 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
         }
     }
 
-    public async Task<string> CreateReportAsync(object reportMetadata, CancellationToken cancellationToken = default)
+    public Task<string> CreateReportAsync(SalesforceReportMetadata reportMetadata, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(reportMetadata);
+        return CreateReportCoreAsync(reportMetadata, cancellationToken);
+    }
+
+    public Task<string> CreateReportAsync(JsonElement reportMetadata, CancellationToken cancellationToken = default)
+        => reportMetadata.ValueKind == JsonValueKind.Object
+            ? CreateReportCoreAsync(reportMetadata, cancellationToken)
+            : throw new ArgumentException($"A report's metadata is a JSON object, not {reportMetadata.ValueKind}.", nameof(reportMetadata));
+
+    private async Task<string> CreateReportCoreAsync(object reportMetadata, CancellationToken cancellationToken)
+    {
         var created = await SendAsync(HttpMethod.Post, "analytics/reports", new Dictionary<string, object> { ["reportMetadata"] = reportMetadata }, cancellationToken)
             .ConfigureAwait(false);
         return created.GetProperty("reportMetadata").GetProperty("id").GetString()

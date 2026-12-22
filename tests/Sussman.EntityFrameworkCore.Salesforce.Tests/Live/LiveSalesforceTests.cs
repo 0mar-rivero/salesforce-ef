@@ -943,7 +943,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             await tooling.DeleteAsync("ApexClass", leftover.GetProperty("Id").GetString()!);
         }
 
-        var classId = await tooling.CreateAsync("ApexClass", new Dictionary<string, object>
+        var classId = await tooling.CreateAsync("ApexClass", new Dictionary<string, object?>
         {
             ["Name"] = className,
             ["Body"] = "@RestResource(urlMapping='/efcorelive/*') global with sharing class EfCoreLiveEcho { "
@@ -1066,14 +1066,14 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             accounts.Select((a, i) => new SalesforceRecord("Account", a.Id, new Dictionary<string, object?> { ["NumberOfEmployees"] = (i + 1) * 10 })).ToList(),
             true);
         var reports = services.GetRequiredService<ISalesforceReportsClient>();
-        var reportId = await reports.CreateReportAsync(new
+        var reportId = await reports.CreateReportAsync(System.Text.Json.JsonSerializer.SerializeToElement(new
         {
             name = _runName,
             reportFormat = "TABULAR",
             reportType = new { type = "AccountList" },
             detailColumns = new[] { "ACCOUNT.NAME", "EMPLOYEES" },
             reportFilters = new[] { new { column = "ACCOUNT.NAME", @operator = "startsWith", value = LiveSettings.RecordPrefix } }
-        });
+        }));
         try
         {
             // Narrowed to this run's records, synchronously and as an asynchronous instance.
@@ -1469,7 +1469,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
 
             // And with the result pages downloaded in parallel.
             await using (var parallel = new LiveContext(new DbContextOptionsBuilder<LiveContext>()
-                             .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseBulkApi(options: new SalesforceBulkOptions { QueryParallelDownloads = 4 }))
+                             .UseSalesforce(LiveSettings.CreateConfig(), o => o.UseBulkApi(options: new SalesforceBulkOptions { MaxParallelDownloads = 4 }))
                              .Options))
             {
                 var parallelLoaded = await parallel.Accounts.AsNoTracking().Where(a => a.Name!.StartsWith(_runName + "-bulk-")).WithBulkApi().ToListAsync();

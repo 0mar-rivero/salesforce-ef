@@ -33,7 +33,7 @@ internal sealed partial class InMemorySalesforceClient
         }
     }
 
-    public Task<IReadOnlyList<SalesforceUndeleteResult>> UndeleteAsync(IReadOnlyList<string> ids, bool allOrNone = false, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SalesforceUndeleteResult>> UndeleteAsync(IReadOnlyList<string> ids, bool allOrNone = true, CancellationToken cancellationToken = default)
     {
         SalesforceSoapInputs.CheckIds(ids, SalesforceSoapClient.MaxRecords);
         lock (Org.Lock)

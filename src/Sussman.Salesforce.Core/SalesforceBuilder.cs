@@ -13,8 +13,11 @@ namespace Sussman.Salesforce;
 /// Adds Salesforce API clients that share the connection registered by <c>AddSalesforce()</c> (or by
 /// <c>AddKeyedSalesforce(key, ...)</c>, then resolved by its key).
 /// </summary>
-public sealed class SalesforceBuilder(IServiceCollection services)
+public sealed class SalesforceBuilder
 {
+    // Internal: AddSalesforce() returns it.
+    internal SalesforceBuilder(IServiceCollection services) => Services = services;
+
     internal SalesforceBuilder(IServiceCollection connectionServices, IServiceCollection applicationServices, SalesforceKeyedConnection connection)
         : this(connectionServices)
     {
@@ -23,7 +26,7 @@ public sealed class SalesforceBuilder(IServiceCollection services)
     }
 
     /// <summary>The connection's services: the application's, or for a keyed connection, its own.</summary>
-    public IServiceCollection Services { get; } = services;
+    public IServiceCollection Services { get; }
 
     /// <summary>For a keyed connection, the application's services (where its clients are resolved by key).</summary>
     internal IServiceCollection? ApplicationServices { get; }
