@@ -1,19 +1,6 @@
-using System.Globalization;
-using System.Net;
-using System.Text.Json;
-using System.Text.RegularExpressions;
-using System.Xml.Linq;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Metadata;
-using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
-using Sussman.Salesforce.Rest;
-using Sussman.Salesforce.Tooling;
-using Sussman.Salesforce;
-
 namespace Sussman.EntityFrameworkCore.Salesforce;
 
-/// <summary>Options of <see cref="SalesforceDatabaseFacadeExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
+/// <summary>Options of <see cref="SalesforceSchemaExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
 public sealed record SalesforceSchemaOptions
 {
     /// <summary>
@@ -29,7 +16,7 @@ public sealed record SalesforceSchemaOptions
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(10);
 }
 
-/// <summary>The outcome of <see cref="SalesforceDatabaseFacadeExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
+/// <summary>The outcome of <see cref="SalesforceSchemaExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
 public sealed class SalesforceSchemaResult(
     IReadOnlyList<string> createdObjects, IReadOnlyList<string> createdFields, IReadOnlyList<SalesforceModelIssue> skipped, bool checkOnly)
 {

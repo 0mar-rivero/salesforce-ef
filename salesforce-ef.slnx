@@ -13,6 +13,7 @@
   <Project Path="src/Sussman.EntityFrameworkCore.Salesforce.Generators/Sussman.EntityFrameworkCore.Salesforce.Generators.csproj" />
   <Project Path="src/Sussman.EntityFrameworkCore.Salesforce.CodeFixes/Sussman.EntityFrameworkCore.Salesforce.CodeFixes.csproj" />
   <Project Path="src/Sussman.EntityFrameworkCore.Salesforce.PubSub/Sussman.EntityFrameworkCore.Salesforce.PubSub.csproj" />
+  <Project Path="src/Sussman.EntityFrameworkCore.Salesforce.Schema/Sussman.EntityFrameworkCore.Salesforce.Schema.csproj" />
   <Project Path="src/Sussman.EntityFrameworkCore.Salesforce.Testing/Sussman.EntityFrameworkCore.Salesforce.Testing.csproj" />
   <Project Path="src/Sussman.Salesforce.PubSub/Sussman.Salesforce.PubSub.csproj" />
   <Project Path="src/Sussman.Salesforce.Tooling/Sussman.Salesforce.Tooling.csproj" />

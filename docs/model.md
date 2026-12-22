@@ -208,7 +208,7 @@ It describes each mapped object once and reports every issue together. **Errors:
 
 ### Creating the schema in a sandbox
 
-In a sandbox or developer org, what the model maps and the org lacks can be created from the model itself, e.g. in a test fixture or a dev environment's startup:
+In a sandbox or developer org, what the model maps and the org lacks can be created from the model itself, e.g. in a test fixture or a dev environment's startup, with the `Sussman.EntityFrameworkCore.Salesforce.Schema` package:
 
 ```csharp
 var tooling = services.GetRequiredService<ISalesforceToolingClient>();   // AddSalesforce().AddToolingClient()

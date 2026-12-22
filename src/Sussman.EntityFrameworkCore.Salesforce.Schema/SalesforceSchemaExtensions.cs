@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore;
+using Sussman.EntityFrameworkCore.Salesforce.Metadata.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 using Sussman.EntityFrameworkCore.Salesforce;
 using Sussman.Salesforce.Rest;
@@ -14,7 +15,8 @@ using System.Xml.Linq;
 
 namespace Microsoft.EntityFrameworkCore;
 
-public static partial class SalesforceDatabaseFacadeExtensions
+/// <summary>Creating what the model maps in a sandbox or developer org.</summary>
+public static partial class SalesforceSchemaExtensions
 {
     private static readonly XNamespace Metadata = "http://soap.sforce.com/2006/04/metadata";
 
@@ -34,7 +36,7 @@ public static partial class SalesforceDatabaseFacadeExtensions
     /// <remarks>
     /// <para>
     /// Additive only: nothing is changed or deleted, and what exists isn't compared (see
-    /// <see cref="ValidateSalesforceModelAsync"/>). What can't be created from the model is in
+    /// <see cref="SalesforceDatabaseFacadeExtensions.ValidateSalesforceModelAsync"/>). What can't be created from the model is in
     /// <see cref="SalesforceSchemaResult.Skipped"/>: standard objects and fields that don't exist, formulas and roll-ups
     /// (store-generated properties), binary content, multi-select picklists of strings (no values to define), polymorphic
     /// lookups and record types.
@@ -345,7 +347,7 @@ public static partial class SalesforceDatabaseFacadeExtensions
             // An enum stored as text is a picklist (a text field when marked IsSalesforcePicklist(false)); one converted to
             // a number is a number.
             var storedType = Nullable.GetUnderlyingType(providerType) ?? providerType;
-            if (type.IsEnum && (storedType == typeof(string) || storedType.IsEnum) && property.IsSalesforceTextEnum() && !SalesforceMultiSelect.IsFlagsEnum(type))
+            if (type.IsEnum && (storedType == typeof(string) || storedType.IsEnum) && property.FindAnnotation(SalesforceAnnotationNames.Picklist)?.Value is false && !SalesforceMultiSelect.IsFlagsEnum(type))
             {
                 return [("type", "Text"), ("length", Math.Min(property.GetMaxLength() ?? 255, 255).ToString(CultureInfo.InvariantCulture)), .. external];
             }
