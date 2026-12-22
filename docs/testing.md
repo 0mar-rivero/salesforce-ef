@@ -49,7 +49,7 @@ In GitHub Actions, the **Live tests** workflow runs them on both frameworks ever
 | `SALESFORCE_JWT_USERNAME` | Optional, for the JWT bearer test |
 | `SALESFORCE_JWT_PRIVATE_KEY` | Optional: the PEM private key's contents |
 
-Without the first three, the workflow is skipped with a notice. The upsert test's field can be changed with the repository variable `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` (Settings → Secrets and variables → Actions → Variables).
+Without the first three, the workflow is skipped with a notice. Two optional repository variables (Settings → Secrets and variables → Actions → Variables): `SALESFORCE_LIVE_ORG_SETUP` set to `0` skips the tests that change the org's setup, and `SALESFORCE_LIVE_EXTERNAL_ID_FIELD` changes the upsert test's field. A run takes about an hour. In a public repository the job log is public too: secrets are masked in it, but a failed test's message can name the org's records.
 
 ### Scenario tests
 
