@@ -47,7 +47,7 @@ python eng/update-public-api.py          # "-- -m:1" at the end for a machine wi
 
 - The diff of these files is the API change to review. Something there that shouldn't be public is best made `internal` before it's released.
 - After a rebase or merge, run it again: git keeps both sides' lines (`merge=union` in `.gitattributes`), and this rewrites the list.
-- The list is the same for .NET 10 and .NET 11; the command fails when they differ.
+- One list covers .NET 10 and .NET 11. A public API in only one of them (under `#if NET11_0_OR_GREATER`) isn't supported: the command names it, fails and records nothing. Give both frameworks the same API (where it can't work, it can throw), or make it `internal`.
 - `.Internal` namespaces aren't tracked. They're listed in `eng/PublicApi.globalconfig`; the command fails when a new one isn't.
 - A new library is checked without any setup: run the command to create its files.
 

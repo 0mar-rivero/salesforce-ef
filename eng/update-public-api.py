@@ -12,6 +12,9 @@ When a stable version is released, move the unshipped API to the shipped files:
 
   python eng/update-public-api.py --ship
 
+One list covers all the target frameworks, so an API that only some of them have isn't supported: the command says which
+one it is, and fails. It changes no file when it fails.
+
 Options after "--" go to dotnet build (e.g. "-- -m:1" on a machine with little memory).
 """
 
@@ -38,6 +41,18 @@ def libraries():
         text = project.read_text(encoding="utf-8-sig")
         if "<IsPackable>false</IsPackable>" not in text and "<PackAsTool>true</PackAsTool>" not in text:
             yield project
+
+
+def target_frameworks(project):
+    """The frameworks a project builds for: its own, or the shared ones of Directory.Build.props."""
+    text = project.read_text(encoding="utf-8-sig")
+    value = re.search(r"<TargetFrameworks?>(.+?)</TargetFrameworks?>", text)[1]
+    if value == "$(SalesforceTargetFrameworks)":
+        shared = (ROOT / "Directory.Build.props").read_text(encoding="utf-8-sig")
+        value = re.search(r"<SalesforceTargetFrameworks>(.+?)</SalesforceTargetFrameworks>", shared)[1]
+    if "$" in value:
+        raise RuntimeError(f"{project.name}: can't tell the target frameworks from '{value}'.")
+    return [framework.strip() for framework in value.split(";") if framework.strip()]
 
 
 def read(path):
@@ -72,6 +87,7 @@ def build(projects, arguments):
 
 def update(projects, arguments):
     before = {}
+    frameworks = {project: target_frameworks(project) for project in projects}
     for project in projects:
         shipped, unshipped = files(project)
         for path in (shipped, unshipped):
@@ -81,7 +97,7 @@ def update(projects, arguments):
         # Without its unshipped API, the build reports all of it. The changed file also makes the project compile again.
         write(unshipped, [])
     try:
-        output = build(projects, arguments)
+        record(projects, frameworks, build(projects, arguments))
     except BaseException:
         for path, content in before.items():
             if content is None:
@@ -90,6 +106,9 @@ def update(projects, arguments):
                 path.write_bytes(content)
         raise
 
+
+def record(projects, frameworks, output):
+    """Writes the unshipped API from a build's output, or raises without writing any."""
     added = {}
     removed = {}
     for line in output:
@@ -100,24 +119,31 @@ def update(projects, arguments):
                 changes.setdefault(name, {}).setdefault(match[3], set()).add(match[1])
 
     problems = []
-    all_frameworks = {f for changes in (added, removed) for found in changes.values() for f in found if f}
+    results = {}
     for project in projects:
-        # One list for all the target frameworks: a build only warns about what it compiles, so they must agree.
-        for change in (added, removed):
-            frameworks = change.get(project.name, {})
-            if frameworks and "$(SalesforceTargetFrameworks)" in project.read_text(encoding="utf-8-sig"):
-                frameworks = {framework: frameworks.get(framework, set()) for framework in all_frameworks}
-            if len({frozenset(apis) for apis in frameworks.values()}) > 1:
-                common = set.intersection(*frameworks.values())
-                problems += [f"{project.stem} has this only in {framework}: {api}"
-                             for framework, apis in frameworks.items() for api in sorted(apis - common)]
+        for changes, change in ((added, "is new"), (removed, "is gone")):
+            found = changes.get(project.name, {})
+            # A project with one target framework doesn't name it. One that reported nothing has no such change.
+            expected = frameworks[project] if len(frameworks[project]) > 1 else [None]
+            for api in sorted(set().union(*found.values())):
+                having = [framework for framework in expected if api in found.get(framework, ())]
+                if len(having) != len(expected):
+                    problems.append(f"{project.stem}: this {change} only in {', '.join(having)}, not in all of "
+                                    f"{', '.join(expected)}: {api}")
         additions = set().union(*added.get(project.name, {}).values())
         removals = set().union(*removed.get(project.name, {}).values())
         for namespace in sorted({match[1] for api in additions if (match := INTERNAL_TYPE.match(api))}):
             problems.append(f"{namespace} isn't in eng/PublicApi.globalconfig: add it, so it isn't tracked.")
+        results[project] = additions, removals
+
+    if any(": this is " in problem for problem in problems):
+        problems.append("A public API that differs between target frameworks isn't supported: give every framework the same "
+                        "API (one that can't work there can throw), or make it internal (docs/development.md).")
+    if problems:
+        raise RuntimeError("Nothing was recorded:\n" + "\n".join(problems))
+    for project, (additions, removals) in results.items():
         write(files(project)[1], additions | {REMOVED + api for api in removals})
         print(f"{project.stem}: {len(additions)} unshipped, {len(removals)} removed")
-    return problems
 
 
 def ship(projects):
@@ -140,13 +166,11 @@ def main():
         ship(projects)
         return 0
     try:
-        problems = update(projects, options.arguments)
+        update(projects, options.arguments)
     except RuntimeError as error:
         print(error, file=sys.stderr)
         return 1
-    for problem in problems:
-        print(f"error: {problem}", file=sys.stderr)
-    return 1 if problems else 0
+    return 0
 
 
 if __name__ == "__main__":
