@@ -64,8 +64,9 @@ public class LiveNullSemanticsTests(ITestOutputHelper output)
                 _ => "M"
             } : values[values.Count / 2] switch
             {
-                // Literals are sent to the second.
-                DateTimeOffset d => new DateTimeOffset(d.Ticks - d.Ticks % TimeSpan.TicksPerSecond, d.Offset),
+                // Literals are sent to the second. A second earlier: when this is the API user's LastLoginDate, a sign-in of
+                // another test between the queries moves it later, but not across the value.
+                DateTimeOffset d => new DateTimeOffset(d.Ticks - d.Ticks % TimeSpan.TicksPerSecond, d.Offset).AddSeconds(-1),
                 var middle => middle
             };
             var literal = value switch
@@ -184,10 +185,11 @@ public class LiveNullSemanticsTests(ITestOutputHelper output)
         var managerFailed = users.ToDictionary(u => u.User.Id, u => u.ManagerFailed);
 
         var failed = Middle(rows.Select(u => u.NumberOfFailedLogins).OfType<int>()) ?? 0;
-        // Between values, and to the second (as literals are sent).
+        // Between values, and to the second (as literals are sent). The login is a second earlier: when it's the API user's, a
+        // sign-in of another test between the queries moves it later, but not across the value.
         var latitude = Math.Floor(Middle(rows.Select(u => u.Latitude).OfType<double>()) ?? 0) + 0.5;
         var login = Middle(rows.Select(u => u.LastLoginDate).OfType<DateTimeOffset>()) is { } middleLogin
-            ? new DateTimeOffset(middleLogin.Ticks - middleLogin.Ticks % TimeSpan.TicksPerSecond, middleLogin.Offset)
+            ? new DateTimeOffset(middleLogin.Ticks - middleLogin.Ticks % TimeSpan.TicksPerSecond, middleLogin.Offset).AddSeconds(-1)
             : DateTimeOffset.UnixEpoch;
         var expiry = Middle(rows.Select(u => u.SuAccessExpirationDate).OfType<DateOnly>()) ?? new DateOnly(2020, 1, 1);
         output.WriteLine($"{rows.Count} users, {rows.Count(u => u.NumberOfFailedLogins == null)} without NumberOfFailedLogins, "

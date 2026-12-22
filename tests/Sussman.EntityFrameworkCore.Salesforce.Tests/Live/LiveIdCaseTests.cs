@@ -34,19 +34,21 @@ public class LiveIdCaseTests(ITestOutputHelper output)
                 => (await client.ExecuteSoqlAsync($"SELECT Id FROM Contact WHERE AccountId = '{accountId}' AND ({condition})")).Records.Count();
 
             // = with case: the 18 characters or the first 15, not another case of either, nor the first 15 with another suffix.
-            foreach (var (value, matches) in new[]
+            foreach (var value in new[]
                      {
-                         (contactId, true),
-                         (contactId[..15], true),
-                         (contactId.ToLowerInvariant(), false),
-                         (contactId.ToUpperInvariant(), false),
-                         (contactId[..15].ToLowerInvariant(), false),
-                         (contactId[..15].ToLowerInvariant() + contactId[15..], false),
-                         (contactId[..15] + contactId[15..].ToLowerInvariant(), false),
-                         (contactId[..15] + "AAA", false),
-                         (contactId[..15] + "999", false),
+                         contactId,
+                         contactId[..15],
+                         contactId.ToLowerInvariant(),
+                         contactId.ToUpperInvariant(),
+                         contactId[..15].ToLowerInvariant(),
+                         contactId[..15].ToLowerInvariant() + contactId[15..],
+                         contactId[..15] + contactId[15..].ToLowerInvariant(),
+                         contactId[..15] + "AAA",
+                         contactId[..15] + "999",
                      })
             {
+                // Compared here, not listed: an Id without capitals (suffix AAA) is the same as some of its variants.
+                var matches = value == contactId || value == contactId[..15];
                 var count = await CountAsync($"Id = '{value}'");
                 output.WriteLine($"Id = '{value}': {count}");
                 Assert.Equal(matches ? 1 : 0, count);
