@@ -5,7 +5,7 @@
   -->
   <ItemGroup>
     <AssemblyAttribute Include="Microsoft.EntityFrameworkCore.Design.DesignTimeServicesReferenceAttribute">
-      <_Parameter1>Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceDotnetEfDesignTimeServices, Sussman.EntityFrameworkCore.Salesforce.Design</_Parameter1>
+      <_Parameter1>Sussman.EntityFrameworkCore.Salesforce.Design.Internal.SalesforceDotnetEfDesignTimeServices, Sussman.EntityFrameworkCore.Salesforce.Design</_Parameter1>
       <_Parameter2>Sussman.EntityFrameworkCore.Salesforce</_Parameter2>
     </AssemblyAttribute>
   </ItemGroup>

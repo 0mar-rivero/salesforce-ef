@@ -24,7 +24,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
     };
 
     /// <summary>Describes the objects and generates the code.</summary>
-    public async Task<IReadOnlyList<ScaffoldedFile>> ScaffoldAsync(
+    public async Task<IReadOnlyList<SalesforceScaffoldedFile>> ScaffoldAsync(
         SalesforceScaffoldingOptions options,
         CancellationToken cancellationToken = default)
     {
@@ -49,7 +49,7 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
     /// The objects to scaffold: names as given, patterns (<c>*</c>, <c>?</c>) expanded over the org's queryable objects,
     /// every custom object with <paramref name="allCustomObjects"/>, minus what <c>!</c> entries match.
     /// </summary>
-    public static IReadOnlyList<string> SelectObjects(
+    internal static IReadOnlyList<string> SelectObjects(
         IReadOnlyList<SalesforceObjectSummary>? org, IReadOnlyList<string> entries, bool allCustomObjects)
     {
         ArgumentNullException.ThrowIfNull(entries);
@@ -119,18 +119,18 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>Generates the code from object descriptions.</summary>
-    public static IReadOnlyList<ScaffoldedFile> Generate(
+    public static IReadOnlyList<SalesforceScaffoldedFile> Generate(
         IReadOnlyList<SalesforceObjectDescription> descriptions,
         SalesforceScaffoldingOptions options)
     {
         var plan = new ModelPlan(descriptions, options);
-        var files = plan.Entities.Select(e => new ScaffoldedFile(e.ClassName + ".cs", GenerateEntity(e, options))).ToList();
+        var files = plan.Entities.Select(e => new SalesforceScaffoldedFile(e.ClassName + ".cs", GenerateEntity(e, options))).ToList();
         if (plan.Address is { } address)
         {
-            files.Add(new ScaffoldedFile(address.ClassName + ".cs", GenerateAddress(address, options)));
+            files.Add(new SalesforceScaffoldedFile(address.ClassName + ".cs", GenerateAddress(address, options)));
         }
 
-        files.Add(new ScaffoldedFile(options.ContextName + ".cs", GenerateContext(plan, options)));
+        files.Add(new SalesforceScaffoldedFile(options.ContextName + ".cs", GenerateContext(plan, options)));
         return files.Select(f => f with { Content = SalesforceScaffoldedFiles.Stamp(f.Content) }).ToList();
     }
 
