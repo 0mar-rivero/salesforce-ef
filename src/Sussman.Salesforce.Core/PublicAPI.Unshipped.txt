@@ -99,8 +99,8 @@ Sussman.Salesforce.SalesforceApiException
 Sussman.Salesforce.SalesforceApiException.ErrorCode.get -> string?
 Sussman.Salesforce.SalesforceApiException.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
 Sussman.Salesforce.SalesforceApiException.RawBody.get -> string?
-Sussman.Salesforce.SalesforceApiException.SalesforceApiException(System.Net.HttpStatusCode statusCode, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! errors, string? rawBody) -> void
-Sussman.Salesforce.SalesforceApiException.StatusCode.get -> System.Net.HttpStatusCode
+Sussman.Salesforce.SalesforceApiException.SalesforceApiException(System.Net.HttpStatusCode? statusCode, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! errors, string? rawBody = null, System.Exception? innerException = null) -> void
+Sussman.Salesforce.SalesforceApiException.StatusCode.get -> System.Net.HttpStatusCode?
 Sussman.Salesforce.SalesforceApiLimits
 Sussman.Salesforce.SalesforceApiLimits.Max.get -> int?
 Sussman.Salesforce.SalesforceApiLimits.SalesforceApiLimits() -> void
@@ -121,6 +121,12 @@ Sussman.Salesforce.SalesforceError.Fields.init -> void
 Sussman.Salesforce.SalesforceError.Message.get -> string?
 Sussman.Salesforce.SalesforceError.Message.init -> void
 Sussman.Salesforce.SalesforceError.SalesforceError(string? ErrorCode, string? Message, System.Collections.Generic.IReadOnlyList<string!>? Fields = null) -> void
+Sussman.Salesforce.SalesforceErrorCodes
+Sussman.Salesforce.SalesforceException
+Sussman.Salesforce.SalesforceException.SalesforceException(string! message, System.Exception? innerException = null, bool isTransient = false) -> void
+Sussman.Salesforce.SalesforceOperationTimeoutException
+Sussman.Salesforce.SalesforceOperationTimeoutException.OperationId.get -> string!
+Sussman.Salesforce.SalesforceOperationTimeoutException.SalesforceOperationTimeoutException(string! message, string! operationId, System.Exception? innerException = null) -> void
 Sussman.Salesforce.SalesforceOrgLimit
 Sussman.Salesforce.SalesforceOrgLimit.<Clone>$() -> Sussman.Salesforce.SalesforceOrgLimit!
 Sussman.Salesforce.SalesforceOrgLimit.Deconstruct(out long Max, out long Remaining) -> void
@@ -132,6 +138,7 @@ Sussman.Salesforce.SalesforceOrgLimit.Remaining.init -> void
 Sussman.Salesforce.SalesforceOrgLimit.SalesforceOrgLimit(long Max, long Remaining) -> void
 Sussman.Salesforce.SalesforceOrgLimit.UsageRatio.get -> double?
 Sussman.Salesforce.SalesforceTelemetry
+const Sussman.Salesforce.SalesforceErrorCodes.ApiBudgetExceeded = "API_BUDGET_EXCEEDED" -> string!
 const Sussman.Salesforce.SalesforceTelemetry.ActivitySourceName = "Sussman.Salesforce" -> string!
 const Sussman.Salesforce.SalesforceTelemetry.MeterName = "Sussman.Salesforce" -> string!
 override Sussman.Salesforce.Authentication.SalesforceToken.Equals(object? obj) -> bool
@@ -149,6 +156,7 @@ override Sussman.Salesforce.Configuration.SalesforceResilienceConfig.ToString() 
 override Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.Equals(object? obj) -> bool
 override Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.GetHashCode() -> int
 override Sussman.Salesforce.Configuration.SalesforceTelemetryConfig.ToString() -> string!
+override Sussman.Salesforce.SalesforceApiException.IsTransient.get -> bool
 override Sussman.Salesforce.SalesforceError.Equals(object? obj) -> bool
 override Sussman.Salesforce.SalesforceError.GetHashCode() -> int
 override Sussman.Salesforce.SalesforceError.ToString() -> string!
@@ -178,3 +186,4 @@ static Sussman.Salesforce.SalesforceOrgLimit.operator ==(Sussman.Salesforce.Sale
 static readonly Sussman.Salesforce.Authentication.SalesforceRequestOptions.NoRetry -> System.Net.Http.HttpRequestOptionsKey<bool>
 static readonly Sussman.Salesforce.Authentication.SalesforceRequestOptions.NotReplayable -> System.Net.Http.HttpRequestOptionsKey<bool>
 static readonly Sussman.Salesforce.Authentication.SalesforceRequestOptions.UserContext -> System.Net.Http.HttpRequestOptionsKey<Sussman.Salesforce.Authentication.ISalesforceUserContext!>
+virtual Sussman.Salesforce.SalesforceException.IsTransient.get -> bool

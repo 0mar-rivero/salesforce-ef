@@ -112,6 +112,9 @@ Sussman.EntityFrameworkCore.Salesforce.SalesforceModelValidationResult.ThrowIfIn
 Sussman.EntityFrameworkCore.Salesforce.SalesforceObjectAttribute
 Sussman.EntityFrameworkCore.Salesforce.SalesforceObjectAttribute.Name.get -> string!
 Sussman.EntityFrameworkCore.Salesforce.SalesforceObjectAttribute.SalesforceObjectAttribute(string! name) -> void
+Sussman.EntityFrameworkCore.Salesforce.SalesforcePartialSaveException
+Sussman.EntityFrameworkCore.Salesforce.SalesforcePartialSaveException.Failures.get -> System.Collections.Generic.IReadOnlyList<Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveFailure!>!
+Sussman.EntityFrameworkCore.Salesforce.SalesforcePartialSaveException.SalesforcePartialSaveException(string! message, System.Collections.Generic.IReadOnlyList<Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveFailure!>! failures, System.Collections.Generic.IReadOnlyList<Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry!>! entries, System.Exception? innerException = null) -> void
 Sussman.EntityFrameworkCore.Salesforce.SalesforcePicklistAttribute
 Sussman.EntityFrameworkCore.Salesforce.SalesforcePicklistAttribute.SalesforcePicklistAttribute() -> void
 Sussman.EntityFrameworkCore.Salesforce.SalesforcePicklistAttribute.SalesforcePicklistAttribute(params string![]! values) -> void
@@ -131,6 +134,7 @@ Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveFailure.Entry.get -> Micros
 Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveFailure.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
 Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveFailure.IsConcurrencyConflict.get -> bool
 Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveFailure.Message.get -> string!
+Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveFailure.SalesforceSaveFailure(Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry! entry, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! errors, bool isConcurrencyConflict = false) -> void
 Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveResult
 Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveResult.Failures.get -> System.Collections.Generic.IReadOnlyList<Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveFailure!>!
 Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveResult.IsSuccess.get -> bool
@@ -145,7 +149,6 @@ Sussman.EntityFrameworkCore.Salesforce.SalesforceSearchScope.SidebarFields = 4 -
 Sussman.EntityFrameworkCore.Salesforce.SalesforceSortableAttribute
 Sussman.EntityFrameworkCore.Salesforce.SalesforceSortableAttribute.SalesforceSortableAttribute(bool sortable = true) -> void
 Sussman.EntityFrameworkCore.Salesforce.SalesforceSortableAttribute.Sortable.get -> bool
-const Sussman.EntityFrameworkCore.Salesforce.SalesforceSaveResult.FailuresDataKey = "Sussman.Salesforce.SaveFailures" -> string!
 override Sussman.EntityFrameworkCore.Salesforce.Metadata.Conventions.SalesforceConventionSetBuilder.CreateConventionSet() -> Microsoft.EntityFrameworkCore.Metadata.Conventions.ConventionSet!
 override Sussman.EntityFrameworkCore.Salesforce.Metadata.Conventions.SalesforceExternalIdAttributeConvention.ProcessPropertyAdded(Microsoft.EntityFrameworkCore.Metadata.Builders.IConventionPropertyBuilder! propertyBuilder, Sussman.EntityFrameworkCore.Salesforce.SalesforceExternalIdAttribute! attribute, System.Reflection.MemberInfo! clrMember, Microsoft.EntityFrameworkCore.Metadata.Conventions.IConventionContext! context) -> void
 override Sussman.EntityFrameworkCore.Salesforce.Metadata.Conventions.SalesforceFieldAttributeConvention.ProcessPropertyAdded(Microsoft.EntityFrameworkCore.Metadata.Builders.IConventionPropertyBuilder! propertyBuilder, Sussman.EntityFrameworkCore.Salesforce.SalesforceFieldAttribute! attribute, System.Reflection.MemberInfo! clrMember, Microsoft.EntityFrameworkCore.Metadata.Conventions.IConventionContext! context) -> void

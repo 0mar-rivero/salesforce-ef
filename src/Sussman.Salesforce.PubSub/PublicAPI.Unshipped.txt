@@ -52,6 +52,9 @@ Sussman.Salesforce.PubSub.SalesforcePubSubClient
 Sussman.Salesforce.PubSub.SalesforcePubSubClient.GetTopicAsync(string! topicName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.PubSub.SalesforceTopicInfo!>!
 Sussman.Salesforce.PubSub.SalesforcePubSubClient.PublishAsync(string! topicName, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! events, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.PubSub.SalesforcePublishResult!>!>!
 Sussman.Salesforce.PubSub.SalesforcePubSubClient.SubscribeAsync(string! topicName, Sussman.Salesforce.PubSub.SalesforceSubscribeOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Sussman.Salesforce.PubSub.SalesforceEvent!>!
+Sussman.Salesforce.PubSub.SalesforcePubSubException
+Sussman.Salesforce.PubSub.SalesforcePubSubException.SalesforcePubSubException(string! message, string? statusCode, System.Exception? innerException = null) -> void
+Sussman.Salesforce.PubSub.SalesforcePubSubException.StatusCode.get -> string?
 Sussman.Salesforce.PubSub.SalesforcePubSubOptions
 Sussman.Salesforce.PubSub.SalesforcePubSubOptions.<Clone>$() -> Sussman.Salesforce.PubSub.SalesforcePubSubOptions!
 Sussman.Salesforce.PubSub.SalesforcePubSubOptions.Endpoint.get -> System.Uri!
@@ -119,6 +122,7 @@ override Sussman.Salesforce.PubSub.SalesforceChangeEventHeader.ToString() -> str
 override Sussman.Salesforce.PubSub.SalesforceEvent.Equals(object? obj) -> bool
 override Sussman.Salesforce.PubSub.SalesforceEvent.GetHashCode() -> int
 override Sussman.Salesforce.PubSub.SalesforceEvent.ToString() -> string!
+override Sussman.Salesforce.PubSub.SalesforcePubSubException.IsTransient.get -> bool
 override Sussman.Salesforce.PubSub.SalesforcePubSubOptions.Equals(object? obj) -> bool
 override Sussman.Salesforce.PubSub.SalesforcePubSubOptions.GetHashCode() -> int
 override Sussman.Salesforce.PubSub.SalesforcePubSubOptions.ToString() -> string!
