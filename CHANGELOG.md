@@ -7,6 +7,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 - `.DayOfWeek` of dates and date/times translates to SOQL's `DAY_IN_WEEK` (in UTC for date/times, as the other date parts; `EF.Functions.ConvertTimezone(...)` for the user's time zone): compared with a day or its number (`c.CreatedDate.DayOfWeek == DayOfWeek.Monday`, `!=`, ranges, `(int)c.CreatedDate.DayOfWeek < 3`, on either side), of a nullable date (`.Value.DayOfWeek`) or a `??` of one, and as a `GroupBy` key; it failed translation. SOQL's 1 (Sunday) to 7 (Saturday) are converted from and to .NET's `DayOfWeek`.
 - `Contains` of a part of a date in a list translates (`weekend.Contains(o.CreatedDate.DayOfWeek)`, `years.Contains(o.CloseDate.Year)`, `days.Contains(o.CreatedDate.Date)`), as `CALENDAR_YEAR(CloseDate) IN (...)`; it failed translation.
 - `Any`, `All` and `Contains` with a condition after a page (`OrderBy(a => a.Contacts.Count).Take(1000).Any(a => a.Industry == "Tech")`), counted over the page's Ids in several queries when they don't fit in one, stop at the first query that decides the answer; they ran all of them.
+- The queries of a group's conditional aggregates (`new { Won = g.Count(o => o.IsWon), Big = g.Count(o => o.Amount > 1000) }`) are sent together after the groups' query, in Composite requests of up to 5 queries, instead of one request each, one after the other. A single one is still sent by itself. `ISalesforceQueryExecutor` (internal) has an `ExecuteBatch` for synchronous calls, which by default runs one query at a time.
 
 ## 0.1.0-preview.11
 

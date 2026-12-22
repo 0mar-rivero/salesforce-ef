@@ -42,6 +42,15 @@ public interface ISalesforceQueryExecutor
 
         return results;
     }
+
+    /// <summary>
+    /// Runs several batches together for a synchronous EF Core call, returning their results in order. By default, runs
+    /// each with <see cref="Execute"/>.
+    /// </summary>
+    IReadOnlyList<SalesforceQueryResult> ExecuteBatch(
+        IReadOnlyList<(SoqlBatch Batch, IReadOnlyDictionary<string, object?> Parameters)> batches,
+        CancellationToken cancellationToken)
+        => batches.Select(b => Execute(b.Batch, b.Parameters, cancellationToken)).ToList();
 }
 
 public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQueryExecutor
@@ -63,8 +72,21 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
     public const int MaxCompositeQueries = 5;
 
     /// <summary>Composite requests of up to <see cref="MaxCompositeQueries"/> GET subrequests.</summary>
-    public async Task<IReadOnlyList<SalesforceQueryResult>> ExecuteBatchAsync(
+    public Task<IReadOnlyList<SalesforceQueryResult>> ExecuteBatchAsync(
         IReadOnlyList<(SoqlBatch Batch, IReadOnlyDictionary<string, object?> Parameters)> batches,
+        CancellationToken cancellationToken)
+        => ExecuteBatchCoreAsync(batches, async: true, cancellationToken);
+
+    /// <inheritdoc cref="ExecuteBatchAsync" />
+    public IReadOnlyList<SalesforceQueryResult> ExecuteBatch(
+        IReadOnlyList<(SoqlBatch Batch, IReadOnlyDictionary<string, object?> Parameters)> batches,
+        CancellationToken cancellationToken)
+        => ExecuteBatchCoreAsync(batches, async: false, cancellationToken).GetAwaiter().GetResult();
+
+    // Completes synchronously when async is false (see SalesforceCalls).
+    private async Task<IReadOnlyList<SalesforceQueryResult>> ExecuteBatchCoreAsync(
+        IReadOnlyList<(SoqlBatch Batch, IReadOnlyDictionary<string, object?> Parameters)> batches,
+        bool async,
         CancellationToken cancellationToken)
     {
         var results = new List<SalesforceQueryResult>(batches.Count);
@@ -76,7 +98,12 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
                 (b.Query.IsSearch ? "search" : b.Query.IncludeDeleted ? "queryAll" : "query") + "?q=" + Uri.EscapeDataString(b.Text),
                 "q" + i)).ToList();
 
-            var responses = await WithMismatchHint(() => client.ExecuteCompositeAsync(subrequests, allOrNone: false, cancellationToken)).ConfigureAwait(false);
+            var responses = await WithMismatchHint(() => Storage.Internal.SalesforceCalls.RunAsync(
+                client,
+                async,
+                ct => client.ExecuteCompositeAsync(subrequests, allOrNone: false, ct),
+                (sync, ct) => sync.ExecuteComposite(subrequests, allOrNone: false, ct),
+                cancellationToken)).ConfigureAwait(false);
             for (var i = 0; i < chunk.Count; i++)
             {
                 var response = responses.FirstOrDefault(r => r.ReferenceId == "q" + i)

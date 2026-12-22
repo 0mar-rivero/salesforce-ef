@@ -1,5 +1,9 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using NSubstitute;
+using Sussman.Salesforce;
+using Sussman.Salesforce.Rest;
 using Sussman.EntityFrameworkCore.Salesforce.Testing;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
@@ -346,6 +350,144 @@ public class SalesforceGroupConditionalAggregateTests
             "SELECT AccountId g0 FROM Opportunity GROUP BY AccountId" + Environment.NewLine
             + "SELECT AccountId g0, COUNT(Id) a1 FROM Opportunity WHERE (IsWon = TRUE) GROUP BY AccountId",
             text);
+    }
+
+    private const string TwoGroups = """{"totalSize":2,"done":true,"records":[{"g0":"001A"},{"g0":"001B"}]}""";
+
+    /// <summary>A client whose groups' query returns <paramref name="groups"/>, and whose Composite requests are recorded and answered.</summary>
+    private static (ISalesforceClient Client, List<List<string>> Composites) HttpClient(
+        string groups, Func<string, (int Status, string Body)> respond, bool sync = false)
+    {
+        var client = sync ? Substitute.For<ISalesforceClient, ISalesforceSyncClient>() : Substitute.For<ISalesforceClient>();
+        var composites = new List<List<string>>();
+        IReadOnlyList<SalesforceCompositeSubresponse> Composite(NSubstitute.Core.CallInfo call)
+        {
+            var subrequests = call.Arg<IReadOnlyList<SalesforceCompositeSubrequest>>();
+            composites.Add(subrequests.Select(r => Uri.UnescapeDataString(r.Url[(r.Url.IndexOf("?q=", StringComparison.Ordinal) + 3)..])).ToList());
+            return subrequests.Select((r, i) =>
+            {
+                var (status, body) = respond(composites[^1][i]);
+                return new SalesforceCompositeSubresponse(r.ReferenceId, status, JsonDocument.Parse(body).RootElement.Clone());
+            }).ToList();
+        }
+
+        SalesforceQueryResult Groups() => JsonSerializer.Deserialize<SalesforceQueryResult>(groups)!;
+        if (sync)
+        {
+            var syncClient = (ISalesforceSyncClient)client;
+            syncClient.SupportsSynchronousIO.Returns(true);
+            syncClient.ExecuteSoql(default!).ReturnsForAnyArgs(_ => Groups());
+            syncClient.ExecuteComposite(default!, false).ReturnsForAnyArgs(Composite);
+        }
+        else
+        {
+            client.ExecuteSoqlAsync(default!).ReturnsForAnyArgs(_ => Groups());
+            client.ExecuteCompositeAsync(default!, false).ReturnsForAnyArgs(Composite);
+        }
+
+        return (client, composites);
+    }
+
+    private CrmContext CreateContext(ISalesforceClient client)
+        => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforce(client).LogTo(_log.Add, LogLevel.Information).Options);
+
+    private static (int, string) Counts(string soql)
+        => (200, soql.Contains("IsWon = TRUE")
+            ? """{"totalSize":1,"done":true,"records":[{"g0":"001A","a1":3}]}"""
+            // A page and its rest, fetched as any query's.
+            : """{"totalSize":2,"done":false,"nextRecordsUrl":"/next","records":[{"g0":"001A","a2":5}]}""");
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_conditions_queries_are_sent_together_in_a_Composite_request(bool async)
+    {
+        var (client, composites) = HttpClient(TwoGroups, Counts, sync: !async);
+        var rest = JsonSerializer.Deserialize<SalesforceQueryResult>("""{"totalSize":2,"done":true,"records":[{"g0":"001B","a2":7}]}""")!;
+        client.GetNextRecordsAsync("/next", Arg.Any<CancellationToken>()).Returns(rest);
+        (client as ISalesforceSyncClient)?.GetNextRecords("/next", Arg.Any<CancellationToken>()).Returns(rest);
+        await using var context = CreateContext(client);
+        using var cancellation = new CancellationTokenSource();
+
+        var query = context.Opportunities.GroupBy(o => o.AccountId)
+            .Select(g => new { g.Key, Won = g.Count(o => o.IsWon), Big = g.Count(o => o.Amount > 1000) });
+        var groups = async ? await query.ToListAsync(cancellation.Token) : query.ToList();
+
+        Assert.Equal([("001A", 3, 5), ("001B", 0, 7)], groups.Select(g => (g.Key!, g.Won, g.Big)));
+        Assert.Equal(
+            [
+                "SELECT AccountId g0, COUNT(Id) a1 FROM Opportunity WHERE (IsWon = TRUE) GROUP BY AccountId",
+                "SELECT AccountId g0, COUNT(Id) a2 FROM Opportunity WHERE (Amount > 1000) GROUP BY AccountId"
+            ],
+            Assert.Single(composites));
+        if (async)
+        {
+            await client.Received(1).ExecuteSoqlAsync(Arg.Any<string>(), cancellation.Token);
+            await client.Received(1).ExecuteCompositeAsync(Arg.Any<IReadOnlyList<SalesforceCompositeSubrequest>>(), false, cancellation.Token);
+        }
+        else
+        {
+            // Synchronous I/O only.
+            await client.DidNotReceiveWithAnyArgs().ExecuteSoqlAsync(default!);
+            await client.DidNotReceiveWithAnyArgs().ExecuteCompositeAsync(default!);
+        }
+
+        // Each is logged, as part of the batch.
+        Assert.Equal(3, Queries().Count);
+        Assert.Equal(2, _log.Count(l => l.Contains("(batch of 2) SELECT", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task One_condition_s_query_is_sent_by_itself()
+    {
+        var (client, composites) = HttpClient(TwoGroups, Counts);
+        await using var context = CreateContext(client);
+
+        await context.Opportunities.GroupBy(o => o.AccountId)
+            .Select(g => new { g.Key, Won = g.Count(o => o.IsWon), WonAmount = g.Sum(o => o.IsWon ? o.Amount : 0) }).ToListAsync();
+
+        Assert.Empty(composites);
+        await client.ReceivedWithAnyArgs(2).ExecuteSoqlAsync(default!);
+    }
+
+    [Fact]
+    public async Task Conditions_queries_split_by_a_long_key_list_are_sent_5_per_request()
+    {
+        // 700 keys of 18 characters: 3 lists of keys for each of the 2 conditions.
+        var keys = Enumerable.Range(0, 700).Select(i => $"001{i:D15}").ToList();
+        var groups = JsonSerializer.Serialize(new { totalSize = 700, done = true, records = keys.Select(k => new { g0 = k }) });
+        var (client, composites) = HttpClient(groups, soql =>
+        {
+            var alias = soql.Contains("IsWon = TRUE") ? "a1" : "a2";
+            var records = keys.Where(soql.Contains).Select(k => new Dictionary<string, object> { ["g0"] = k, [alias] = alias == "a1" ? 1 : 2 }).ToList();
+            return (200, JsonSerializer.Serialize(new { totalSize = records.Count, done = true, records }));
+        });
+        await using var context = CreateContext(client);
+
+        var page = await context.Opportunities.GroupBy(o => o.AccountId)
+            .Select(g => new { g.Key, Won = g.Count(o => o.IsWon), Big = g.Count(o => o.Amount > 1000) })
+            .OrderBy(x => x.Key).Take(700).ToListAsync();
+
+        Assert.Equal(keys.Select(k => (k, 1, 2)), page.Select(g => (g.Key!, g.Won, g.Big)));
+        Assert.Equal([5, 1], composites.Select(c => c.Count));
+        Assert.All(composites.SelectMany(c => c), q => Assert.Contains("AccountId IN ('", q));
+    }
+
+    [Fact]
+    public async Task A_condition_s_query_of_too_many_groups_says_what_to_do()
+    {
+        var (client, _) = HttpClient(TwoGroups, soql => soql.Contains("Amount > 1000")
+            ? (400, """[{"errorCode":"EXCEEDED_ID_LIMIT","message":"Aggregate query does not support queryMore(), use LIMIT to restrict the results to a single batch"}]""")
+            : Counts(soql));
+        await using var context = CreateContext(client);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Opportunities.GroupBy(o => o.AccountId)
+            .Select(g => new { g.Key, Won = g.Count(o => o.IsWon), Big = g.Count(o => o.Amount > 1000) }).ToListAsync());
+
+        Assert.Contains("over 2,000", error.Message);
+        Assert.Contains("WHERE (Amount > 1000)", error.Message);
+        Assert.Contains("page the groups (Take)", error.Message);
+        Assert.Equal("EXCEEDED_ID_LIMIT", Assert.IsType<SalesforceApiException>(error.InnerException).ErrorCode);
     }
 
     private string? Name(string? accountId) => accountId == null ? null : _org.Records("Account").Single(a => (string?)a["Id"] == accountId)["Name"] as string;

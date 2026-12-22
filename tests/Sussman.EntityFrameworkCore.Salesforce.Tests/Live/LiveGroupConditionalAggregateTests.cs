@@ -101,6 +101,84 @@ public class LiveGroupConditionalAggregateTests(ITestOutputHelper output)
                 await client.DeleteAsync("Opportunity", id);
             }
         }
+
+        Assert.Equal(0, (await client.ExecuteSoqlAsync($"SELECT COUNT() FROM Opportunity WHERE Name = '{run}'")).TotalSize);
+    }
+
+    [LiveFact]
+    public async Task The_conditions_queries_run_in_Composite_requests()
+    {
+        // Read only: the org's field permissions, of which there are thousands.
+        await using var services = LiveSettings.CreateServices();
+        var client = services.GetRequiredService<ISalesforceClient>();
+        var log = new List<string>();
+        await using var context = new PermissionContext(new DbContextOptionsBuilder<PermissionContext>()
+            .UseSalesforce(LiveSettings.CreateConfig())
+            .LogTo(log.Add, LogLevel.Information)
+            .Options);
+        var parents = await context.Permissions.GroupBy(p => p.ParentId).Select(g => new { g.Key, Count = g.Count() }).ToListAsync();
+        var largest = parents.MaxBy(p => p.Count)!;
+        output.WriteLine($"{parents.Sum(p => p.Count)} field permissions, {largest.Count} of one parent");
+
+        // A page of its permissions: each condition's query is restricted to them by several lists of Ids. (Aggregates of
+        // another field, as a query grouped by Id can't COUNT(Id).) As each condition's query reads them alone.
+        var ofParent = context.Permissions.Where(p => p.ParentId == largest.Key).GroupBy(p => p.Id);
+        var edit = await ofParent.Select(g => new { g.Key, Last = g.Where(p => p.PermissionsEdit).Max(p => p.SystemModstamp) })
+            .OrderBy(x => x.Key).ToListAsync();
+        var noEdit = await ofParent.Select(g => new { g.Key, Last = g.Where(p => !p.PermissionsEdit).Max(p => p.SystemModstamp) })
+            .OrderBy(x => x.Key).ToListAsync();
+        Assert.DoesNotContain(log, l => l.Contains("(batch of ", StringComparison.Ordinal));
+        var page = await ofParent
+            .Select(g => new
+            {
+                g.Key,
+                Edit = g.Where(p => p.PermissionsEdit).Max(p => p.SystemModstamp),
+                NoEdit = g.Where(p => !p.PermissionsEdit).Max(p => p.SystemModstamp)
+            })
+            .OrderBy(x => x.Key).Take(1000).ToListAsync();
+        Assert.Equal(edit.Zip(noEdit, (e, n) => (e.Key, e.Last, n.Last)).Take(1000), page.Select(g => (g.Key, g.Edit, g.NoEdit)));
+        Assert.Contains(page, g => g.Edit != null);
+        Assert.Contains(page, g => g.NoEdit != null);
+        var sent = log.Count(l => l.Contains("(batch of ", StringComparison.Ordinal));
+        output.WriteLine($"{page.Count} groups read, {sent} queries in Composite requests");
+        Assert.True(sent > 5, $"{sent} queries sent together");
+
+        // A condition's query of more groups than an aggregate query returns (it's restricted to the page by the key's first
+        // field only, and most permissions can be read): the same error from a Composite request, and what to do.
+        if (parents.Sum(p => p.Count) > 5000)
+        {
+            var exceeded = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Permissions
+                .GroupBy(p => new { p.PermissionsRead, p.Id })
+                .Select(g => new { g.Key.Id, All = g.Where(p => p.ParentId != null).Max(p => p.SystemModstamp), Edit = g.Where(p => p.PermissionsEdit).Max(p => p.SystemModstamp) })
+                .OrderBy(x => x.Id).Take(5).ToListAsync());
+            output.WriteLine(exceeded.Message);
+            output.WriteLine(exceeded.InnerException!.Message);
+            Assert.Contains("over 2,000", exceeded.Message);
+            Assert.Equal("EXCEEDED_ID_LIMIT", Assert.IsType<SalesforceApiException>(exceeded.InnerException).ErrorCode);
+        }
+
+        // The limit on queries in a Composite request the provider splits by: the sixth fails.
+        var six = Enumerable.Range(0, 6).Select(i => new SalesforceCompositeSubrequest("GET", "query?q=" + Uri.EscapeDataString("SELECT COUNT() FROM Organization"), "q" + i)).ToList();
+        var responses = await client.ExecuteCompositeAsync(six, allOrNone: false);
+        Assert.Equal([200, 200, 200, 200, 200, 400], responses.Select(r => r.HttpStatusCode));
+        output.WriteLine(responses[5].Errors[0].Message);
+    }
+
+    private class PermissionContext(DbContextOptions options) : DbContext(options)
+    {
+        public DbSet<FieldPermission> Permissions => Set<FieldPermission>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<FieldPermission>().ToSalesforceObject("FieldPermissions");
+    }
+
+    private class FieldPermission
+    {
+        public string Id { get; set; } = null!;
+        public string ParentId { get; set; } = null!;
+        public bool PermissionsEdit { get; set; }
+        public bool PermissionsRead { get; set; }
+        public DateTime? SystemModstamp { get; set; }
     }
 
     private class OpportunityContext(DbContextOptions options) : DbContext(options)
