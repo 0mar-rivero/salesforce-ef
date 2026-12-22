@@ -41,7 +41,6 @@ A version tag runs the Release workflow, which publishes to NuGet.org with trust
 
 ### Failures whose outcome isn't known
 Left from the exceptions' review ([Errors](docs/errors.md)):
-- A bulk job that started and whose status or results then can't be read because of a network error or a 5xx (not a timeout): `SaveChanges` reports its records as not processed, so saving again may insert them twice. Mark them as after a timeout.
 - A response whose body stalls after its headers has no timeout of its own.
 - `PublishAsync` and `GetTopicAsync` of the Pub/Sub client don't sign in again when the token is rejected (`Unauthenticated`), as subscriptions do.
 

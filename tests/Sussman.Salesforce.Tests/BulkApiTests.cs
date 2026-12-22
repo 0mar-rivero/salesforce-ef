@@ -92,7 +92,7 @@ public class BulkApiTests
     {
         var chunks = SalesforceBulkClient.Csv.Chunks("\"Id\"\n", ["\"1\"\n", "\"2\"\n", "\"3\"\n"], maxBytes: 13).ToList();
 
-        Assert.Equal(["\"Id\"\n\"1\"\n\"2\"\n", "\"Id\"\n\"3\"\n"], chunks);
+        Assert.Equal([("\"Id\"\n\"1\"\n\"2\"\n", 2), ("\"Id\"\n\"3\"\n", 1)], chunks);
     }
 
     [Fact]

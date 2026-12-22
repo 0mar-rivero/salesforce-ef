@@ -314,6 +314,137 @@ public class ExceptionTests
         Assert.Equal(timesOut != "job", failure.IsTransient);
     }
 
+    private static HttpResponseMessage? Fail(string how) => how switch
+    {
+        "timeout" => null,
+        "503" => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("Service Unavailable") },
+        "error" => new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("""[{"errorCode":"UNKNOWN_EXCEPTION","message":"oops"}]""") },
+        "malformed" => Json("<html>Maintenance</html>"),
+        "refused" => new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""[{"errorCode":"INVALIDJOB","message":"no"}]""") },
+        _ => throw new HttpRequestException(HttpRequestError.ResponseEnded, "network")
+    };
+
+    /// <summary>One record per job: the first job completes, and the second fails at a phase.</summary>
+    [Theory]
+    [InlineData("create", "network", false, 1)]
+    [InlineData("create", "503", false, 1)]
+    [InlineData("upload", "network", false, 1)]
+    [InlineData("upload", "503", false, 1)]
+    [InlineData("close", "refused", false, 1)]       // Salesforce said no: never closed, never processed
+    [InlineData("state", "network", true, 2)]
+    [InlineData("state", "503", true, 2)]
+    [InlineData("state", "malformed", true, 2)]
+    [InlineData("state", "refused", true, 2)]
+    [InlineData("successfulResults", "network", true, 2)]
+    [InlineData("successfulResults", "503", true, 2)]
+    [InlineData("successfulResults", "malformed", true, 2)]
+    [InlineData("failedResults", "network", true, 2)]
+    [InlineData("unprocessedrecords", "503", true, 2)]
+    public async Task Records_of_a_job_that_was_started_have_an_unknown_outcome_whatever_failed(string phase, string how, bool unknown, int started)
+    {
+        const string results = "\"sf__Id\",\"sf__Created\",\"Name\"\n\"001A\",\"true\",\"a\"\n";
+        var jobs = 0;
+        var reads = 0;
+        _respond = r =>
+        {
+            var path = r.RequestUri!.AbsolutePath.Replace("/services/data/v67.0/jobs/ingest/", "");
+            var at = r.Method.Method switch
+            {
+                "POST" => "create",
+                "PUT" => "upload",
+                "PATCH" => r.Content!.ReadAsStringAsync().Result.Contains("Aborted") ? "abort" : "close",
+                _ => path.Split('/')[1] is { Length: > 0 } kind ? kind : "state"
+            };
+            if (at == phase && (at == "create" ? jobs == 1 : path.StartsWith("750B")))
+            {
+                reads++;
+                return Fail(how);
+            }
+
+            return at switch
+            {
+                "create" => Json(jobs++ == 0 ? """{"id":"750A"}""" : """{"id":"750B"}"""),
+                "state" => Json("""{"id":"x","state":"JobComplete"}"""),
+                "successfulResults" => Json(results),
+                "failedResults" => Json("\"sf__Id\",\"sf__Error\",\"Name\"\n"),
+                "unprocessedrecords" => Json("\"Name\"\n"),
+                _ => Json("{}")
+            };
+        };
+        await using var services = BuildServices(retries: 2);
+
+        var previous = SalesforceBulkClient.MaxBulkJobBytes;
+        SalesforceBulkClient.MaxBulkJobBytes = 11;
+        SalesforceBulkException failure;
+        try
+        {
+            failure = await Assert.ThrowsAsync<SalesforceBulkException>(() => services.GetRequiredService<ISalesforceBulkClient>().RunBulkJobAsync(
+                new SalesforceBulkJob("Account", SalesforceBulkOperation.Insert),
+                [new Dictionary<string, object?> { ["Name"] = "a" }, new Dictionary<string, object?> { ["Name"] = "b" }, new Dictionary<string, object?> { ["Name"] = "c" }],
+                new SalesforceBulkOptions { PollInterval = TimeSpan.FromMilliseconds(1) }));
+        }
+        finally
+        {
+            SalesforceBulkClient.MaxBulkJobBytes = previous;
+        }
+
+        Assert.Equal((unknown, started), (failure.OutcomeUnknown, failure.StartedRecords));
+        Assert.Equal(phase == "create" ? ["750A"] : ["750A", "750B"], failure.PartialResult.JobIds);
+        Assert.Equal(unknown, failure.Message.Contains("Whether job 750B processed"));
+        // What was read before the failure counts.
+        Assert.Equal(phase is "failedResults" or "unprocessedrecords" ? 2 : 1, failure.PartialResult.Successful.Count);
+        // The reads are retried by the pipeline first; the writes never.
+        Assert.Equal(started == 2 && how is "network" or "503" && unknown ? 3 : 1, reads);
+    }
+
+    /// <summary>Closing the job got no answer: the job's own state tells whether it was closed.</summary>
+    [Theory]
+    [InlineData("network", "JobComplete", 1)]
+    [InlineData("timeout", "JobComplete", 1)]
+    [InlineData("503", "Open", 2)]
+    [InlineData("error", "Open", 2)]
+    public async Task A_job_whose_closing_got_no_answer_goes_on(string how, string state, int closes)
+    {
+        var closed = 0;
+        _respond = r =>
+        {
+            var path = r.RequestUri!.AbsolutePath;
+            if (r.Method == HttpMethod.Patch)
+            {
+                Assert.DoesNotContain("Aborted", r.Content!.ReadAsStringAsync().Result);
+                return closed++ == 0 ? Fail(how) : Json("{}");
+            }
+
+            return path.EndsWith("Results/", StringComparison.Ordinal)
+                ? Json(path.Contains("successful") ? "\"sf__Id\",\"sf__Created\",\"Name\"\n\"001A\",\"true\",\"a\"\n" : "\"sf__Id\",\"sf__Error\",\"Name\"\n")
+                : path.EndsWith("unprocessedrecords/", StringComparison.Ordinal) ? Json("\"Name\"\n")
+                : Json($$"""{"id":"750A","state":"{{(closed > 1 ? "JobComplete" : state)}}"}""");
+        };
+        await using var services = BuildServices(how == "timeout" ? Short : null);
+
+        var result = await services.GetRequiredService<ISalesforceBulkClient>().RunBulkJobAsync(
+            new SalesforceBulkJob("Account", SalesforceBulkOperation.Insert), [new Dictionary<string, object?> { ["Name"] = "a" }],
+            new SalesforceBulkOptions { PollInterval = TimeSpan.FromMilliseconds(1) });
+
+        Assert.Equal(("001A", closes), (result.Successful.Single().Id, closed));
+    }
+
+    [Theory]
+    [InlineData("Failed", ",\"numberRecordsProcessed\":0", false)]
+    [InlineData("Failed", "", true)]
+    [InlineData("Aborted", ",\"numberRecordsProcessed\":0", true)]
+    public async Task Only_a_failed_job_that_counts_no_processed_records_has_a_known_outcome(string state, string count, bool unknown)
+    {
+        _respond = _ => Json($$"""{"id":"750A","state":"{{state}}","errorMessage":"InvalidBatch"{{count}}}""");
+        await using var services = BuildServices();
+
+        var failure = await Assert.ThrowsAsync<SalesforceBulkException>(() => services.GetRequiredService<ISalesforceBulkClient>().RunBulkJobAsync(
+            new SalesforceBulkJob("Account", SalesforceBulkOperation.Insert), [new Dictionary<string, object?> { ["Name"] = "a" }]));
+
+        Assert.Equal((unknown, unknown ? 1 : 0), (failure.OutcomeUnknown, failure.StartedRecords));
+        Assert.Contains(unknown ? "Whether job 750A processed its records isn't known" : "None of the records of job 750A were processed", failure.Message);
+    }
+
     [Theory]
     [InlineData(503, "SERVER_UNAVAILABLE", "", true)]
     [InlineData(500, null, "", true)]

@@ -830,19 +830,25 @@ public class SalesforceDatabase(
                 }
             }
 
-            // Records without a result: after a timeout (the job keeps running), or when a success couldn't be matched,
-            // their outcome is unknown, and they must not be sent again. Otherwise (the job failed first) they weren't saved.
-            var unknown = batch.Where(o => !outcomes.ContainsKey(o)).ToList();
-            var outcomeUnknown = unknown.Count > 0 && (unmatchedSuccesses > 0 || JobOutcomeUnknown(jobFailure));
+            // Records without a result, in a job that was started: their outcome is unknown, and they must not be sent again,
+            // unless Salesforce says they weren't processed (it counts them, and every success was matched). Those of a job
+            // that wasn't started weren't saved.
+            var withoutResult = batch.Where(o => !outcomes.ContainsKey(o)).ToList();
+            var unknown = batch.Take(jobFailure?.StartedRecords ?? batch.Count).Where(o => !outcomes.ContainsKey(o)).ToList();
+            var outcomeUnknown = unknown.Count > 0
+                                 && (unmatchedSuccesses > 0 || JobOutcomeUnknown(jobFailure)
+                                     // Not for an exception made elsewhere, which may not count them.
+                                     || jobFailure is null or { StartedRecords: not null } && unknown.Count > result.Unprocessed);
             if (outcomeUnknown)
             {
                 MarkUnknown(unknown.Select(o => o.Entry), string.Join(", ", result.JobIds.DefaultIfEmpty("(unknown)")));
             }
 
-            foreach (var o in unknown)
+            var unknownSet = outcomeUnknown ? unknown.ToHashSet() : [];
+            foreach (var o in withoutResult)
             {
                 outcomes[o] = new SalesforceRecordResult(null, false,
-                    [new SalesforceError(outcomeUnknown ? "OUTCOME_UNKNOWN" : "NOT_PROCESSED", jobFailure?.Message ?? "The Bulk API job didn't report this record.")]);
+                    [new SalesforceError(unknownSet.Contains(o) ? "OUTCOME_UNKNOWN" : "NOT_PROCESSED", jobFailure?.Message ?? "The Bulk API job didn't report this record.")]);
             }
 
             var resultsById = batch.ToDictionary(o => o.Write.ReferenceId, o => ToSubresponse(o, outcomes[o]));
@@ -860,7 +866,7 @@ public class SalesforceDatabase(
                     $"Saving {objectName} records through the Bulk API failed for {failed.Count} of {batch.Count} records: {string.Join("; ", reasons)}. "
                     + $"The other {succeeded.Count} were saved: Bulk API jobs aren't atomic. "
                     + (outcomeUnknown
-                        ? $"{unknown.Count} record(s) have an unknown outcome (the job may still apply them): SaveChanges won't send them again; "
+                        ? $"{unknown.Count} record(s) have an unknown outcome (the job may have applied them, or still do): SaveChanges won't send them again; "
                           + "reload or detach them after checking the job in Setup > Bulk Data Load Jobs. "
                         : "")
                     + $"Job(s): {string.Join(", ", result.JobIds)}." + EarlierChangesNote(savedBefore),
@@ -1792,7 +1798,7 @@ public class SalesforceDatabase(
 
     // Whether the records without a result may have been (or still be) applied by the job.
     private static bool JobOutcomeUnknown(SalesforceBulkException? failure)
-        => failure != null && (failure.OutcomeUnknown ?? failure.InnerException is TimeoutException);
+        => failure != null && (failure.OutcomeUnknown ?? SalesforceUnsent.MayHaveBeenApplied(failure.InnerException!));
 
     private static string EarlierChangesNote(int savedBefore)
         => savedBefore > 0

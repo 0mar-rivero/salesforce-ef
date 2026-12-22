@@ -43,7 +43,7 @@ public class DocumentedErrorHandlingTests
         }
         // <catch>
         catch (DbUpdateException e) when (e.InnerException is TimeoutException or HttpRequestException
-                                              or SalesforceBulkException { InnerException: TimeoutException or HttpRequestException })
+                                              or SalesforceBulkException)
         // </catch>
         {
             return "unanswered";

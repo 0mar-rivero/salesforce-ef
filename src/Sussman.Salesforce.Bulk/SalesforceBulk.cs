@@ -83,10 +83,17 @@ public sealed class SalesforceBulkException(string message, SalesforceBulkResult
     public SalesforceBulkResult PartialResult { get; } = partialResult;
 
     /// <summary>
-    /// Whether records without a result may have been processed, or still will be: the failure came after the job started. Null
-    /// when not known (an exception made elsewhere, e.g. by a test's mock).
+    /// Whether records without a result may have been processed, or still will be: the failure came once the last job of
+    /// <see cref="PartialResult"/> was started (its data closed, or perhaps closed). Null when not known (an exception made
+    /// elsewhere, e.g. by a test's mock).
     /// </summary>
     internal bool? OutcomeUnknown { get; init; }
+
+    /// <summary>
+    /// How many of the records, from the first, were in jobs that were started: Salesforce never processes the others. Null as
+    /// for <see cref="OutcomeUnknown"/>.
+    /// </summary>
+    internal int? StartedRecords { get; init; }
 }
 
 /// <summary>A record processed by a bulk job.</summary>
@@ -245,7 +252,8 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
         var header = string.Join(",", columns.Select(Csv.Quote)) + "\n";
         var clearNulls = job.Operation is SalesforceBulkOperation.Update or SalesforceBulkOperation.Upsert;
 
-        foreach (var csv in Csv.Chunks(header, records.Select(r => Csv.Row(columns, r, clearNulls)), MaxBulkJobBytes))
+        var startedRecords = 0;
+        foreach (var (csv, count) in Csv.Chunks(header, records.Select(r => Csv.Row(columns, r, clearNulls)), MaxBulkJobBytes))
         {
             string jobId;
             try
@@ -254,10 +262,11 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
             }
             catch (Exception e) when (e is not OperationCanceledException && jobIds.Count > 0)
             {
-                throw Partial(e, outcomeUnknown: false);
+                throw Partial(e, outcomeUnknown: false, "The next job couldn't be created: its records weren't sent.");
             }
 
             jobIds.Add(jobId);
+            var (earlierSuccessful, earlierFailed) = (successful.Count, failed.Count);
             var started = false;
             try
             {
@@ -269,11 +278,28 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
                     using var _ = await SendAsync(upload, sync: false, cancellationToken).ConfigureAwait(false);
                 }
 
-                started = true;
-                await SetJobStateAsync(jobId, "UploadComplete", CancellationToken.None).ConfigureAwait(false);
-                var info = await WaitForJobAsync(jobId, options, cancellationToken).ConfigureAwait(false);
-                if (info.State is "Failed" or "Aborted" && info.NumberRecordsProcessed == 0)
+                // Salesforce processes a job once it's closed, and not before.
+                try
                 {
+                    await SetJobStateAsync(jobId, "UploadComplete", CancellationToken.None).ConfigureAwait(false);
+                    started = true;
+                }
+                catch (Exception e) when (SalesforceUnsent.MayHaveBeenApplied(e) || e is SalesforceApiException { StatusCode: >= System.Net.HttpStatusCode.InternalServerError } && !SalesforceUnsent.Contains(e))
+                {
+                    // No answer: the job says whether it was closed. If not, closing it is asked once more: the job runs once.
+                    started = true;
+                    if ((await GetJobAsync(jobId, "ingest", cancellationToken).ConfigureAwait(false)).State == "Open")
+                    {
+                        await SetJobStateAsync(jobId, "UploadComplete", CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+
+                var info = await WaitForJobAsync(jobId, options, cancellationToken).ConfigureAwait(false);
+                if (info.State is "Failed" or "Aborted" && info.NumberRecordsProcessed is null or 0)
+                {
+                    // Only Salesforce's own word for it says that nothing was processed: not an answer without the count, nor
+                    // a job stopped while it ran, which may have had records under way.
+                    started = info is not { State: "Failed", NumberRecordsProcessed: 0 };
                     throw new SalesforceException(
                         $"The Bulk API job {jobId} ({job.Operation} {job.ObjectName}) {info.State.ToLowerInvariant()}: {info.ErrorMessage}");
                 }
@@ -294,14 +320,16 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
                     throw;
                 }
 
-                // A request that timed out: the job may have run, or been stopped midway.
-                throw Partial(e, outcomeUnknown: started && e is TimeoutException);
+                // Once started, the job may have run, whatever failed since, or been stopped midway.
+                throw Started(e);
             }
             catch (SalesforceOperationTimeoutException e)
             {
                 // The job keeps running: it isn't aborted.
-                throw Partial(e, outcomeUnknown: true);
+                throw Started(e);
             }
+
+            startedRecords += count;
 
             try
             {
@@ -311,23 +339,36 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                throw Partial(e, outcomeUnknown: e is TimeoutException);
+                // It ran, and only the results that were read say what happened to their records.
+                throw Partial(e, outcomeUnknown: true, UnknownNote());
             }
+
+            SalesforceBulkException Started(Exception e)
+            {
+                startedRecords += started ? count : 0;
+                return Partial(e, started, started ? UnknownNote() : $"None of the records of job {jobId} were processed.");
+            }
+
+            string UnknownNote()
+                => $"Whether job {jobId} processed "
+                   + (successful.Count + failed.Count > earlierSuccessful + earlierFailed ? "its other records" : "its records")
+                   + " isn't known: check it in Setup > Bulk Data Load Jobs before sending them again.";
         }
 
         return new SalesforceBulkResult(jobIds, successful, failed, unprocessed);
 
         // The jobs that finished before the failure were applied: report them with it.
-        SalesforceBulkException Partial(Exception e, bool outcomeUnknown)
-            => new($"The bulk {job.Operation.ToString().ToLowerInvariant()} of {job.ObjectName} records failed: {e.Message} "
+        SalesforceBulkException Partial(Exception e, bool outcomeUnknown, string note)
+            => new($"The bulk {job.Operation.ToString().ToLowerInvariant()} of {job.ObjectName} records failed: {e.Message} {note} "
                    + (successful.Count + failed.Count > 0
-                       ? $"Earlier jobs ({string.Join(", ", jobIds.Take(jobIds.Count - 1))}) processed {successful.Count + failed.Count} records "
-                         + $"({successful.Count} successfully), which weren't undone."
+                       ? $"{successful.Count + failed.Count} records are known to have been processed ({successful.Count} successfully) by "
+                         + $"{string.Join(", ", jobIds)}, which weren't undone."
                        : "No records were changed by earlier jobs."),
                 new SalesforceBulkResult(jobIds.ToList(), successful.ToList(), failed.ToList(), unprocessed),
                 e)
             {
-                OutcomeUnknown = outcomeUnknown
+                OutcomeUnknown = outcomeUnknown,
+                StartedRecords = startedRecords
             };
     }
 
@@ -687,6 +728,14 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
     private Task<BulkJobInfo> WaitForJobAsync(string jobId, SalesforceBulkOptions options, CancellationToken cancellationToken)
         => WaitForJobAsync(jobId, "ingest", options.PollInterval, options.Timeout, cancellationToken);
 
+    private async Task<BulkJobInfo> GetJobAsync(string jobId, string kind, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"jobs/{kind}/{EscapeSegment(jobId)}/");
+        using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
+        return await ReadJsonAsync<BulkJobInfo>(response, sync: false, cancellationToken).ConfigureAwait(false)
+               ?? throw new SalesforceException($"Received an empty state for Bulk API job {jobId}.");
+    }
+
     private async Task<BulkJobInfo> WaitForJobAsync(
         string jobId, string kind, TimeSpan pollInterval, TimeSpan timeout, CancellationToken cancellationToken)
     {
@@ -694,15 +743,10 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
         var delay = pollInterval;
         while (true)
         {
-            using (var request = new HttpRequestMessage(HttpMethod.Get, $"jobs/{kind}/{EscapeSegment(jobId)}/"))
+            var info = await GetJobAsync(jobId, kind, cancellationToken).ConfigureAwait(false);
+            if (info.State is "JobComplete" or "Failed" or "Aborted")
             {
-                using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
-                var info = await ReadJsonAsync<BulkJobInfo>(response, sync: false, cancellationToken).ConfigureAwait(false)
-                           ?? throw new SalesforceException($"Received an empty state for Bulk API job {jobId}.");
-                if (info.State is "JobComplete" or "Failed" or "Aborted")
-                {
-                    return info;
-                }
+                return info;
             }
 
             if (DateTimeOffset.UtcNow + delay > deadline)
@@ -730,6 +774,12 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
         }
 
         var header = rows[0];
+        if (kind != "unprocessedrecords" && !header.Contains("sf__Id"))
+        {
+            // A proxy's page, ...: not that no record had this result.
+            throw new SalesforceException($"The {kind} of Bulk API job {jobId} couldn't be read: they have no sf__Id column.");
+        }
+
         var results = new List<SalesforceBulkRecord>();
         foreach (var row in rows.Skip(1))
         {
@@ -764,7 +814,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
     private sealed record BulkJobInfo(
         [property: JsonPropertyName("id")] string? Id,
         [property: JsonPropertyName("state")] string? State,
-        [property: JsonPropertyName("numberRecordsProcessed")] long NumberRecordsProcessed = 0,
+        [property: JsonPropertyName("numberRecordsProcessed")] long? NumberRecordsProcessed = null,
         [property: JsonPropertyName("numberRecordsFailed")] long NumberRecordsFailed = 0,
         [property: JsonPropertyName("errorMessage")] string? ErrorMessage = null);
 
@@ -828,8 +878,8 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
             return false;
         }
 
-        /// <summary>Splits rows into CSV documents of at most <paramref name="maxBytes"/>, each with the header.</summary>
-        public static IEnumerable<string> Chunks(string header, IEnumerable<string> rows, int maxBytes)
+        /// <summary>Splits rows into CSV documents of at most <paramref name="maxBytes"/>, each with the header, and how many rows each has.</summary>
+        public static IEnumerable<(string Csv, int Count)> Chunks(string header, IEnumerable<string> rows, int maxBytes)
         {
             var headerBytes = Encoding.UTF8.GetByteCount(header);
             var builder = new StringBuilder(header);
@@ -840,7 +890,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
                 var rowBytes = Encoding.UTF8.GetByteCount(row);
                 if (count > 0 && bytes + rowBytes > maxBytes)
                 {
-                    yield return builder.ToString();
+                    yield return (builder.ToString(), count);
                     builder.Clear().Append(header);
                     bytes = headerBytes;
                     count = 0;
@@ -853,7 +903,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
 
             if (count > 0)
             {
-                yield return builder.ToString();
+                yield return (builder.ToString(), count);
             }
         }
 

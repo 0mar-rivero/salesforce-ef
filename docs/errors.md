@@ -58,7 +58,7 @@ static bool IsTransient(Exception? exception) => exception switch
 
 - `Entries` are the entities of that request. They keep their state (`Added`, `Modified`, `Deleted`). Entities saved by earlier requests of the same `SaveChanges` are already accepted.
 - Updates can be saved again; with a [concurrency token](saving.md#optimistic-concurrency), one that was applied then fails as a conflict: reload the entity. For new records, look in Salesforce first, or save them as [upserts by an external Id](saving.md#upsert-by-external-id), which can be repeated without duplicates.
-- **Bulk API jobs** (`UseBulkApi`): when a job that started timed out, `SaveChanges` refuses to send its entities again until they're reloaded or detached (see [Bulk API 2.0](bulk.md)).
+- **Bulk API jobs** (`UseBulkApi`): when a job was started and its state or results can't be read, whatever the failure, `SaveChanges` refuses to send its entities again until they're reloaded or detached (see [Bulk API 2.0](bulk.md)). Those whose results were read are saved or failed as usual, and those of a job that never started can be saved again.
 - **A canceled save** throws the `OperationCanceledException` with the caller's token, and its outcome isn't known either. During a Bulk API job, it's inside a `DbUpdateException`, and the entities are refused as after the job's timeout.
 
 ```csharp
@@ -75,9 +75,9 @@ catch (DbUpdateException e) when (e.InnerException is SalesforceApiException { E
     // A validation rule: show refused.Errors.
 }
 catch (DbUpdateException e) when (e.InnerException is TimeoutException or HttpRequestException
-                                      or SalesforceBulkException { InnerException: TimeoutException or HttpRequestException })
+                                      or SalesforceBulkException)
 {
-    // No answer. If e.Message says the changes may have been saved, check e.Entries in Salesforce before saving again.
+    // No answer, or a failed bulk job. If e.Message says that the outcome isn't known, check e.Entries in Salesforce before saving again.
 }
 ```
 
@@ -87,7 +87,9 @@ The last filter is the same for every write: `SaveChanges`, a partial save (whos
 
 Bulk jobs, asynchronous reports, dashboard refreshes, deployments, metadata retrieves and Apex test runs go on in Salesforce when the client stops waiting (the options' `Timeout`, or a status check without an answer). They throw a `SalesforceOperationTimeoutException`, whose `OperationId` is the job's, run's or deployment's Id to look it up with; a dashboard refresh has no Id of its own, so it's the dashboard's.
 
-`RunBulkJobAsync` puts it inside its `SalesforceBulkException` when the job isn't done within `Timeout`. If one of its requests times out before the job is done, it tries to stop the job.
+`RunBulkJobAsync` puts it inside its `SalesforceBulkException` when the job isn't done within `Timeout`. If one of its requests fails before the job is done, it tries to stop the job.
+
+Salesforce processes a job's records once its data is uploaded and the job closed. When a later request fails, after the retries of a read, the `SalesforceBulkException`'s message says that it isn't known whether the job processed its records: check it in Setup > Bulk Data Load Jobs, by the last Id in `PartialResult.JobIds`, before sending them again. When the job was never started, the message says that none of its records were processed.
 
 ## In tests
 
