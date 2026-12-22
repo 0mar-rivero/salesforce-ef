@@ -124,6 +124,26 @@ public class SalesforceRecordOperationTests
     }
 
     [Fact]
+    public async Task A_property_bag_entity_is_merged_as_a_duplicate_though_it_is_a_sequence()
+    {
+        var masterId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        var duplicateId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Duplicate" });
+        await using var context = new BagContext(new DbContextOptionsBuilder<BagContext>().UseSalesforceInMemory(_org).Options);
+        var accounts = await context.Set<Dictionary<string, object>>("Account").ToListAsync();
+        var master = accounts.Single(a => (string)a["Id"] == masterId);
+        var duplicate = accounts.Single(a => (string)a["Id"] == duplicateId);
+
+        // Another sequence is still refused.
+        Assert.Contains("pass the duplicates as a list",
+            (await Assert.ThrowsAsync<ArgumentException>(() => context.MergeAsync(master, new[] { duplicate }.Where(_ => true)))).Message);
+
+        var merged = await context.MergeAsync(master, duplicate);
+
+        Assert.Equal([duplicateId], merged.MergedIds!);
+        Assert.Null(_org.Find(duplicateId));
+    }
+
+    [Fact]
     public async Task The_in_memory_org_refuses_what_Salesforce_refuses()
     {
         var accountId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
@@ -212,6 +232,18 @@ public class SalesforceRecordOperationTests
         await context.FindDuplicatesAsync(contact);
 
         Assert.Null(contact.AccountId);
+    }
+
+    private class BagContext(DbContextOptions options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.SharedTypeEntity<Dictionary<string, object>>("Account", b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.IndexerProperty<string>("Id");
+                b.IndexerProperty<string>("Name");
+                b.HasKey("Id");
+            });
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

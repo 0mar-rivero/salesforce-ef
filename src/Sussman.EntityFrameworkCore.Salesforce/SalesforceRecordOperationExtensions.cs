@@ -68,7 +68,9 @@ public static class SalesforceRecordOperationExtensions
                 nameof(duplicate));
         }
 
-        if (duplicate is System.Collections.IEnumerable and not string && context.Model.FindRuntimeEntityType(duplicate.GetType()) == null)
+        // (An entity can be a sequence too: a property bag, a Dictionary of a shared-type entity, which the model knows by name.)
+        if (duplicate is System.Collections.IEnumerable and not string
+            && context.Model.FindRuntimeEntityType(duplicate.GetType()) == null && !context.Model.IsShared(duplicate.GetType()))
         {
             throw new ArgumentException(
                 $"A sequence ('{duplicate.GetType().ShortDisplayName()}') was passed as the duplicate: pass the duplicates as a list "
