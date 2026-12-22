@@ -31,21 +31,29 @@ public sealed record SalesforceApprovalRequest(
     bool? SkipEntryCriteria = null);
 
 /// <summary>The outcome of an approval request.</summary>
-/// <param name="IsSuccess">Whether it was applied.</param>
-/// <param name="EntityId">The record's Id.</param>
-/// <param name="InstanceId">The approval's process instance (<c>04g...</c>).</param>
-/// <param name="InstanceStatus">Its status after the request: <c>Pending</c>, <c>Approved</c>, <c>Rejected</c>, ...</param>
-/// <param name="NewWorkitemIds">The work items it created (the next step's, for its approvers).</param>
-/// <param name="ActorIds">The users (or queues) the new work items are assigned to.</param>
-/// <param name="Errors">Why it wasn't applied.</param>
-public sealed record SalesforceApprovalResult(
-    bool IsSuccess,
-    string? EntityId,
-    string? InstanceId,
-    string? InstanceStatus,
-    IReadOnlyList<string> NewWorkitemIds,
-    IReadOnlyList<string> ActorIds,
-    IReadOnlyList<SalesforceError> Errors);
+public sealed record SalesforceApprovalResult
+{
+    /// <summary>Whether it was applied.</summary>
+    public bool IsSuccess { get; init; }
+
+    /// <summary>The record's Id.</summary>
+    public string? EntityId { get; init; }
+
+    /// <summary>The approval's process instance (<c>04g...</c>).</summary>
+    public string? InstanceId { get; init; }
+
+    /// <summary>Its status after the request: <c>Pending</c>, <c>Approved</c>, <c>Rejected</c>, ...</summary>
+    public string? InstanceStatus { get; init; }
+
+    /// <summary>The work items it created (the next step's, for its approvers).</summary>
+    public IReadOnlyList<string> NewWorkitemIds { get; init; } = [];
+
+    /// <summary>The users (or queues) the new work items are assigned to.</summary>
+    public IReadOnlyList<string> ActorIds { get; init; } = [];
+
+    /// <summary>Why it wasn't applied.</summary>
+    public IReadOnlyList<SalesforceError> Errors { get; init; } = [];
+}
 
 /// <summary>A record's pending approval step for one approver (a <c>ProcessInstanceWorkitem</c>).</summary>
 /// <param name="Id">The work item's Id (<c>04i...</c>), which approval requests take.</param>

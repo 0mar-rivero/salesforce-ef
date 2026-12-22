@@ -50,8 +50,24 @@ public class EventLogFileTests
 
         Assert.Equal(
             [
-                new SalesforceEventLogFile("0ATA", "Login", new DateTimeOffset(2026, 12, 13, 0, 0, 0, TimeSpan.Zero), "Daily", 2048, 1),
-                new SalesforceEventLogFile("0ATB", "Login", new DateTimeOffset(2026, 12, 12, 0, 0, 0, TimeSpan.Zero), "Daily", 512, 1)
+                new SalesforceEventLogFile
+                {
+                    Id = "0ATA",
+                    EventType = "Login",
+                    LogDate = new DateTimeOffset(2026, 12, 13, 0, 0, 0, TimeSpan.Zero),
+                    Interval = "Daily",
+                    LogFileLength = 2048,
+                    Sequence = 1
+                },
+                new SalesforceEventLogFile
+                {
+                    Id = "0ATB",
+                    EventType = "Login",
+                    LogDate = new DateTimeOffset(2026, 12, 12, 0, 0, 0, TimeSpan.Zero),
+                    Interval = "Daily",
+                    LogFileLength = 512,
+                    Sequence = 1
+                }
             ],
             files);
         Assert.Equal(
@@ -87,7 +103,15 @@ public class EventLogFileTests
 
         // Not enumerated: the checks don't wait for the first row.
         Assert.Throws<ArgumentNullException>(() => client!.ReadEventLogFileAsync("0ATA"));
-        Assert.Throws<ArgumentNullException>(() => client!.ReadEventLogFileAsync(new SalesforceEventLogFile("0ATA", "Login", default, "Daily", 0, 1)));
+        Assert.Throws<ArgumentNullException>(() => client!.ReadEventLogFileAsync(new SalesforceEventLogFile
+        {
+            Id = "0ATA",
+            EventType = "Login",
+            LogDate = default,
+            Interval = "Daily",
+            LogFileLength = 0,
+            Sequence = 1
+        }));
         using var services = BuildServices();
         var real = services.GetRequiredService<ISalesforceClient>();
         Assert.Throws<ArgumentException>(() => real.ReadEventLogFileAsync(" "));
@@ -200,7 +224,15 @@ public class EventLogFileTests
         await using var services = BuildServices();
 
         await using var rows = services.GetRequiredService<ISalesforceClient>()
-            .ReadEventLogFileAsync(new SalesforceEventLogFile("0ATA", "Login", default, "Daily", 0, 1)).GetAsyncEnumerator();
+            .ReadEventLogFileAsync(new SalesforceEventLogFile
+            {
+                Id = "0ATA",
+                EventType = "Login",
+                LogDate = default,
+                Interval = "Daily",
+                LogFileLength = 0,
+                Sequence = 1
+            }).GetAsyncEnumerator();
 
         Assert.True(await rows.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal("Login", rows.Current.EventType);

@@ -35,4 +35,15 @@ public class PublicApiTests
             .Where(p => p.Name == "Errors" && nullability.Create(p).ReadState != NullabilityState.NotNull)
             .Select(p => $"{p.DeclaringType!.Name}.{p.Name}"));
     }
+
+    [Fact]
+    public void Signatures_have_no_tuples()
+    {
+        static bool HasTuple(Type type) => type.FullName?.Contains("System.ValueTuple`") == true
+                                           || type.IsGenericType && type.GetGenericArguments().Any(HasTuple);
+
+        Assert.Empty(PublicTypes.SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            .Where(m => HasTuple(m.ReturnType) || m.GetParameters().Any(p => HasTuple(p.ParameterType)))
+            .Select(m => $"{m.DeclaringType!.Name}.{m.Name}"));
+    }
 }

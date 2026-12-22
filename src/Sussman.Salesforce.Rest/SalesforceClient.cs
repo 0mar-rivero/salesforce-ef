@@ -725,8 +725,16 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
             throw new InvalidOperationException($"Salesforce returned {results.Count} approval results for {requests.Count} requests.");
         }
 
-        return results.Select(r => new SalesforceApprovalResult(
-            r.Success, r.EntityId, r.InstanceId, r.InstanceStatus, r.NewWorkitemIds ?? [], r.ActorIds ?? [], Errors(r.Errors))).ToList();
+        return results.Select(r => new SalesforceApprovalResult
+        {
+            IsSuccess = r.Success,
+            EntityId = r.EntityId,
+            InstanceId = r.InstanceId,
+            InstanceStatus = r.InstanceStatus,
+            NewWorkitemIds = r.NewWorkitemIds ?? [],
+            ActorIds = r.ActorIds ?? [],
+            Errors = Errors(r.Errors)
+        }).ToList();
     }
 
     private static readonly JsonSerializerOptions ApprovalSerializerOptions = SalesforceJson.Options(

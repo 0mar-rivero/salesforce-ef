@@ -13,8 +13,21 @@ public class SalesforceChangeDataCaptureTests
 
     private static SalesforceEvent Event(
         string changeType, Dictionary<string, object?> fields, string[] changed, string[]? nulled = null, string[]? diff = null)
-        => new("/data/AccountChangeEvent", "e1", "AAAB", "schema", fields,
-            new SalesforceChangeEventHeader("Account", changeType, ["001A"], changed, nulled ?? [], diff ?? [], Commit, "005U", "tx", 1, null));
+        => new() { Topic = "/data/AccountChangeEvent", EventId = "e1", ReplayId = "AAAB", SchemaId = "schema", Fields = fields,
+            ChangeEventHeader = new SalesforceChangeEventHeader
+            {
+                EntityName = "Account",
+                ChangeType = changeType,
+                RecordIds = ["001A"],
+                ChangedFields = changed,
+                NulledFields = nulled ?? [],
+                DiffFields = diff ?? [],
+                CommitTimestamp = Commit,
+                CommitUser = "005U",
+                TransactionKey = "tx",
+                SequenceNumber = 1,
+                ChangeOrigin = null
+            } };
 
     private static CrmContext CreateContext()
         => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforce(Substitute.For<ISalesforceClient>()).Options);

@@ -90,7 +90,7 @@ public sealed class SignedInSalesforceUser(IHttpContextAccessor http) : ISalesfo
         => http.HttpContext is { } context
            && await context.GetTokenAsync("access_token") is { } token
            && context.User.FindFirst("salesforce_instance_url")?.Value is { } instanceUrl
-            ? new SalesforceToken(token, instanceUrl)
+            ? new SalesforceToken { AccessToken = token, InstanceUrl = instanceUrl }
             : null;
 }
 ```

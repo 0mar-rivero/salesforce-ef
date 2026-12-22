@@ -50,14 +50,42 @@ public interface ISalesforceToolingClient
 }
 
 /// <summary>The outcome of anonymous Apex.</summary>
-public sealed record SalesforceAnonymousApexResult(
-    [property: JsonPropertyName("compiled")] bool Compiled,
-    [property: JsonPropertyName("success")] bool IsSuccess,
-    [property: JsonPropertyName("compileProblem")] string? CompileProblem = null,
-    [property: JsonPropertyName("exceptionMessage")] string? ExceptionMessage = null,
-    [property: JsonPropertyName("exceptionStackTrace")] string? ExceptionStackTrace = null,
-    [property: JsonPropertyName("line")] int Line = -1,
-    [property: JsonPropertyName("column")] int Column = -1);
+public sealed record SalesforceAnonymousApexResult
+{
+    public SalesforceAnonymousApexResult()
+    {
+    }
+
+    // The source-generated JSON metadata sets init properties to their type's default when the JSON doesn't have them, not
+    // to these values: it needs them as a constructor's.
+    [JsonConstructor]
+    internal SalesforceAnonymousApexResult(int line = -1, int column = -1)
+    {
+        Line = line;
+        Column = column;
+    }
+
+    [JsonPropertyName("compiled")]
+    public bool Compiled { get; init; }
+
+    [JsonPropertyName("success")]
+    public bool IsSuccess { get; init; }
+
+    [JsonPropertyName("compileProblem")]
+    public string? CompileProblem { get; init; }
+
+    [JsonPropertyName("exceptionMessage")]
+    public string? ExceptionMessage { get; init; }
+
+    [JsonPropertyName("exceptionStackTrace")]
+    public string? ExceptionStackTrace { get; init; }
+
+    [JsonPropertyName("line")]
+    public int Line { get; init; } = -1;
+
+    [JsonPropertyName("column")]
+    public int Column { get; init; } = -1;
+}
 
 /// <summary><see cref="ISalesforceToolingClient"/> over the REST endpoints of the Tooling API.</summary>
 public sealed partial class SalesforceToolingClient(HttpClient httpClient) : ISalesforceToolingClient

@@ -67,7 +67,7 @@ public class SalesforcePolymorphicUnionTests
             context.Model.FindEntityType(typeof(SalesforceEvent))!.GetForeignKeys()
                 .Select(fk => $"{fk.Properties.Single().Name} -> {fk.PrincipalEntityType.ClrType.Name}").Order());
 
-        Event_assignments_only_accept_allowed_types(new SalesforceEvent());
+        Event_assignments_only_accept_allowed_types(new SalesforceEvent { });
     }
 
     private static void Event_assignments_only_accept_allowed_types(SalesforceEvent e)

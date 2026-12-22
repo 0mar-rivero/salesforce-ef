@@ -101,7 +101,7 @@ public class UserContextAndHealthTests
     {
         _respond = _ => Json(HttpStatusCode.Unauthorized, """[{"message":"Session expired or invalid","errorCode":"INVALID_SESSION_ID"}]""");
         await using var services = BuildServices(SalesforceAuthenticationFlow.ClientCredentials, s => s.AddSingleton<ISalesforceUserContext>(
-            new TestUserContext { Token = new SalesforceToken("user-session", "https://acme.my.salesforce.com") }));
+            new TestUserContext { Token = new SalesforceToken { AccessToken = "user-session", InstanceUrl = "https://acme.my.salesforce.com" } }));
 
         var exception = await Assert.ThrowsAsync<SalesforceApiException>(() =>
             services.GetRequiredService<ISalesforceClient>().ExecuteSoqlAsync("SELECT Id FROM Account"));

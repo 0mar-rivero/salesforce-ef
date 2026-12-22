@@ -761,7 +761,15 @@ public class SalesforceClientTests
         Assert.StartsWith("POST /services/data/v67.0/sobjects/ContentVersion", requests[0]);
         Assert.Contains("\"FirstPublishLocationId\":\"001A00000000001AAA\"", multipart);
         Assert.Contains("\"PathOnClient\":\"report.pdf\"", multipart);
-        Assert.Equal(new SalesforceFile("069A00000000001AAA", "068A00000000001AAA", "report", "pdf", 3, new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero)), file);
+        Assert.Equal(new SalesforceFile
+        {
+            ContentDocumentId = "069A00000000001AAA",
+            LatestVersionId = "068A00000000001AAA",
+            Title = "report",
+            FileExtension = "pdf",
+            ContentSize = 3,
+            CreatedDate = new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero)
+        }, file);
         Assert.Contains("FROM ContentDocumentLink WHERE LinkedEntityId = '001A00000000001AAA'", requests[^1]);
         Assert.Equal([file], files);
 
@@ -1129,9 +1137,26 @@ public class SalesforceClientTests
 
         Assert.Equal(BaseAddress + "sobjects", handler.Requests.Single().RequestUri!.AbsoluteUri);
         Assert.Equal(HttpMethod.Get, handler.Requests.Single().Method);
-        Assert.Equal(new SalesforceObjectSummary("Account", "Account"), objects[0]);
+        Assert.Equal(new SalesforceObjectSummary { Name = "Account", Label = "Account" }, objects[0]);
         Assert.True(objects[1] is { Custom: true, CustomSetting: true, Queryable: true });
         Assert.True(objects[2] is { Queryable: false, DeprecatedAndHidden: true });
+    }
+
+    [Fact]
+    public async Task Describes_keep_the_defaults_of_what_Salesforce_leaves_out()
+    {
+        // The source-generated metadata sets every init property of a new object, those the JSON doesn't have too.
+        var (client, _) = CreateClient(
+            _ => Json(HttpStatusCode.OK, """{"name":"Account","fields":[{"name":"Name","type":"string","label":"Account Name"}],"recordTypeInfos":[{"developerName":"Direct","recordTypeId":"012A"}]}"""),
+            _ => Json(HttpStatusCode.OK, """{"sobjects":[{"name":"Account"}]}"""),
+            _ => Json(HttpStatusCode.OK, """{"name":"Empty"}"""));
+
+        var account = await client.DescribeAsync("Account");
+        Assert.Equal(new SalesforceFieldDescription { Name = "Name", Type = "string", Label = "Account Name" }, Assert.Single(account.Fields));
+        Assert.Equal(new SalesforceRecordTypeInfo { DeveloperName = "Direct", RecordTypeId = "012A" }, Assert.Single(account.RecordTypeInfos!));
+        Assert.True(account.Fields[0] is { Nillable: true, Createable: true, Updateable: true, Groupable: true, Filterable: true, Sortable: true });
+        Assert.Equal(new SalesforceObjectSummary { Name = "Account" }, Assert.Single(await client.DescribeGlobalAsync()));
+        Assert.Empty((await client.DescribeAsync("Empty")).Fields);
     }
 
     private sealed record OrderResult(string OrderId, string Status);

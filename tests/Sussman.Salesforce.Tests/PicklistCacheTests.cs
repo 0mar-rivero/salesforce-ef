@@ -198,13 +198,13 @@ public class PicklistCacheTests
         };
 
         // Their own token (by its identity URL, or else the token), by username (case-insensitively), and the configured user.
-        user.Token = new SalesforceToken("a", Id: "https://login.salesforce.com/id/00D/005A");
+        user.Token = new SalesforceToken { AccessToken = "a", Id = "https://login.salesforce.com/id/00D/005A" };
         await client.GetPicklistValuesAsync("Account", null, TenMinutes);
-        user.Token = new SalesforceToken("b", Id: "https://login.salesforce.com/id/00D/005B");
+        user.Token = new SalesforceToken { AccessToken = "b", Id = "https://login.salesforce.com/id/00D/005B" };
         await client.GetPicklistValuesAsync("Account", null, TenMinutes);
-        user.Token = new SalesforceToken("c");
+        user.Token = new SalesforceToken { AccessToken = "c" };
         await client.GetPicklistValuesAsync("Account", null, TenMinutes);
-        user.Token = new SalesforceToken("a2", Id: "https://login.salesforce.com/id/00D/005A");
+        user.Token = new SalesforceToken { AccessToken = "a2", Id = "https://login.salesforce.com/id/00D/005A" };
         await client.GetPicklistValuesAsync("Account", null, TenMinutes);
         Assert.Equal(3, _requests.Count);
 
@@ -307,7 +307,7 @@ public class PicklistCacheTests
     {
         // The user's own token; the request's scope ends during the read (the user context then has no user), and the
         // read is retried.
-        var user = new SwitchableUser { Token = new SalesforceToken("user-token", Id: "https://login.salesforce.com/id/00D/005A") };
+        var user = new SwitchableUser { Token = new SalesforceToken { AccessToken = "user-token", Id = "https://login.salesforce.com/id/00D/005A" } };
         var authorizations = new List<string?>();
         var services = new ServiceCollection();
         services.AddSingleton<ISalesforceUserContext>(user);

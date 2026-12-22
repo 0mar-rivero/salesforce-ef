@@ -75,9 +75,20 @@ public sealed record SalesforceReportCell(string? Label, JsonElement Value)
 public sealed record SalesforceReportRow(IReadOnlyList<SalesforceReportCell> Cells);
 
 /// <summary>A group of a summary or matrix report (e.g. one industry), with its subgroups.</summary>
-public sealed record SalesforceReportGrouping(
-    string Key, string? Label, JsonElement Value, IReadOnlyList<SalesforceReportCell> Aggregates, IReadOnlyList<SalesforceReportRow> Rows,
-    IReadOnlyList<SalesforceReportGrouping> Groupings);
+public sealed record SalesforceReportGrouping
+{
+    public required string Key { get; init; }
+
+    public string? Label { get; init; }
+
+    public JsonElement Value { get; init; }
+
+    public IReadOnlyList<SalesforceReportCell> Aggregates { get; init; } = [];
+
+    public IReadOnlyList<SalesforceReportRow> Rows { get; init; } = [];
+
+    public IReadOnlyList<SalesforceReportGrouping> Groupings { get; init; } = [];
+}
 
 /// <summary>A matrix report's cell: its aggregates (by <see cref="SalesforceReportResult.AggregateNames"/>) and detail rows.</summary>
 public sealed record SalesforceReportMatrixCell(IReadOnlyList<SalesforceReportCell> Aggregates, IReadOnlyList<SalesforceReportRow> Rows);
@@ -388,10 +399,15 @@ public sealed class SalesforceReportResult
             ? groupings.EnumerateArray().Select(g =>
             {
                 var key = Text(g, "key") ?? "";
-                return new SalesforceReportGrouping(
-                    key, Text(g, "label"), Get(g, "value", out var value) ? value.Clone() : default,
-                    Cells(factMap, factKey(key), "aggregates"), ReadRows(factMap, factKey(key)),
-                    Get(g, "groupings", out var sub) ? Groups(sub, factMap, factKey) : []);
+                return new SalesforceReportGrouping
+                {
+                    Key = key,
+                    Label = Text(g, "label"),
+                    Value = Get(g, "value", out var value) ? value.Clone() : default,
+                    Aggregates = Cells(factMap, factKey(key), "aggregates"),
+                    Rows = ReadRows(factMap, factKey(key)),
+                    Groupings = Get(g, "groupings", out var sub) ? Groups(sub, factMap, factKey) : []
+                };
             }).ToList()
             : [];
 

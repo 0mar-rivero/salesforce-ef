@@ -594,7 +594,15 @@ public class ReportsTests
 
         // A crossing the results leave out, and a group of another report.
         Assert.Contains("no cell '1!1'", Assert.Throws<KeyNotFoundException>(() => result.Cell(result.Groupings[1], result.GroupingsAcross[1])).Message);
-        Assert.Throws<ArgumentException>(() => result.Cell(new SalesforceReportGrouping("0", "Energy", default, [], [], []), null));
+        Assert.Throws<ArgumentException>(() => result.Cell(new SalesforceReportGrouping
+        {
+            Key = "0",
+            Label = "Energy",
+            Value = default,
+            Aggregates = [],
+            Rows = [],
+            Groupings = []
+        }, null));
     }
 
     [Fact]

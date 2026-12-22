@@ -31,13 +31,31 @@ public sealed record SalesforceDashboardRefreshOptions
 public sealed record SalesforceDashboardComponentStatus(string? DataStatus, string? RefreshStatus, DateTimeOffset? RefreshDate, string? ErrorMessage);
 
 /// <summary>A dashboard component: a chart, table or metric over a report.</summary>
-/// <param name="Type">What the component shows data from, e.g. <c>Report</c>.</param>
-/// <param name="VisualizationType">How it shows it, e.g. <c>Bar</c>, <c>Donut</c>, <c>Metric</c>, <c>FlexTable</c> (when given).</param>
-/// <param name="Position">Where it sits, for a dashboard laid out on a grid.</param>
-public sealed record SalesforceDashboardComponent(
-    string Id, string? Header, string? Title, string? Footer, string? Type, string? ReportId,
-    SalesforceReportResult? Result, SalesforceDashboardComponentStatus Status, string? VisualizationType = null,
-    SalesforceDashboardPosition? Position = null);
+public sealed record SalesforceDashboardComponent
+{
+    public required string Id { get; init; }
+
+    public string? Header { get; init; }
+
+    public string? Title { get; init; }
+
+    public string? Footer { get; init; }
+
+    /// <summary>What the component shows data from, e.g. <c>Report</c>.</summary>
+    public string? Type { get; init; }
+
+    public string? ReportId { get; init; }
+
+    public SalesforceReportResult? Result { get; init; }
+
+    public required SalesforceDashboardComponentStatus Status { get; init; }
+
+    /// <summary>How it shows it, e.g. <c>Bar</c>, <c>Donut</c>, <c>Metric</c>, <c>FlexTable</c> (when given).</summary>
+    public string? VisualizationType { get; init; }
+
+    /// <summary>Where it sits, for a dashboard laid out on a grid.</summary>
+    public SalesforceDashboardPosition? Position { get; init; }
+}
 
 /// <summary>How a dashboard component shows its report's data.</summary>
 public enum SalesforceDashboardVisualization
@@ -301,11 +319,19 @@ public sealed class SalesforceDashboardResult
                 var status = entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.Object
                     ? new SalesforceDashboardComponentStatus(Text(s, "componentDataStatus"), Text(s, "refreshStatus"), Date(s, "refreshDate"), Text(s, "errorMessage"))
                     : new SalesforceDashboardComponentStatus(null, null, null, null);
-                return new SalesforceDashboardComponent(
-                    id, Text(component, "header"), Text(component, "title"), Text(component, "footer"), Text(component, "type"), Text(component, "reportId"),
-                    result, status,
-                    component.TryGetProperty("properties", out var properties) ? Text(properties, "visualizationType") : null,
-                    position < positions.Count ? positions[position] : null);
+                return new SalesforceDashboardComponent
+                {
+                    Id = id,
+                    Header = Text(component, "header"),
+                    Title = Text(component, "title"),
+                    Footer = Text(component, "footer"),
+                    Type = Text(component, "type"),
+                    ReportId = Text(component, "reportId"),
+                    Result = result,
+                    Status = status,
+                    VisualizationType = component.TryGetProperty("properties", out var properties) ? Text(properties, "visualizationType") : null,
+                    Position = position < positions.Count ? positions[position] : null
+                };
             })
             .ToList();
     }

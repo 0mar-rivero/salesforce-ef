@@ -71,16 +71,24 @@ public class SalesforcePicklistOrderTests
     public async Task Listed_values_other_than_the_org_s_active_ones_in_its_order_are_warnings()
     {
         var client = Substitute.For<ISalesforceClient>();
-        client.DescribeAsync("Lead", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription("Lead",
-        [
-            new SalesforceFieldDescription("Id", "id", Nillable: false, Createable: false, Updateable: false),
-            new SalesforceFieldDescription("Rating", "picklist", PicklistValues: [new("Hot"), new("Warm"), new("Old", Active: false), new("Cold")]),
-            new SalesforceFieldDescription("LeadSource", "picklist", PicklistValues: [new("Web"), new("Phone"), new("Other")]),
-            new SalesforceFieldDescription("Status", "picklist", PicklistValues: [new("Open"), new("Closed")]),
-            new SalesforceFieldDescription("Industry", "string"),
-            new SalesforceFieldDescription("Company", "string"),
-            new SalesforceFieldDescription("MailingCountryCode", "picklist", PicklistValues: [new("CA"), new("US")])
-        ]));
+        client.DescribeAsync("Lead", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription
+        {
+            Name = "Lead",
+            Fields = [
+                new SalesforceFieldDescription { Name = "Id", Type = "id", Nillable = false, Createable = false, Updateable = false },
+                new SalesforceFieldDescription
+                {
+                    Name = "Rating",
+                    Type = "picklist",
+                    PicklistValues = [new("Hot"), new("Warm"), new("Old", Active: false), new("Cold")]
+                },
+                new SalesforceFieldDescription { Name = "LeadSource", Type = "picklist", PicklistValues = [new("Web"), new("Phone"), new("Other")] },
+                new SalesforceFieldDescription { Name = "Status", Type = "picklist", PicklistValues = [new("Open"), new("Closed")] },
+                new SalesforceFieldDescription { Name = "Industry", Type = "string" },
+                new SalesforceFieldDescription { Name = "Company", Type = "string" },
+                new SalesforceFieldDescription { Name = "MailingCountryCode", Type = "picklist", PicklistValues = [new("CA"), new("US")] }
+            ]
+        });
         await using var context = new OrderContext(new DbContextOptionsBuilder<OrderContext>().UseSalesforce(client).Options);
 
         var issues = (await context.Database.ValidateSalesforceModelAsync()).Issues.Select(i => i.ToString()).ToList();
@@ -97,16 +105,19 @@ public class SalesforcePicklistOrderTests
     public async Task Listed_values_the_org_doesn_t_have_are_warnings()
     {
         var client = Substitute.For<ISalesforceClient>();
-        client.DescribeAsync("Lead", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription("Lead",
-        [
-            new SalesforceFieldDescription("Id", "id", Nillable: false, Createable: false, Updateable: false),
-            new SalesforceFieldDescription("Rating", "picklist", PicklistValues: [new("Hot"), new("Cold", Active: false)]),
-            new SalesforceFieldDescription("LeadSource", "picklist", PicklistValues: [new("Web"), new("Other")]),
-            new SalesforceFieldDescription("Status", "picklist"),
-            new SalesforceFieldDescription("Industry", "string"),
-            new SalesforceFieldDescription("Company", "string"),
-            new SalesforceFieldDescription("MailingCountryCode", "picklist", PicklistValues: [new("US"), new("CA")])
-        ]));
+        client.DescribeAsync("Lead", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription
+        {
+            Name = "Lead",
+            Fields = [
+                new SalesforceFieldDescription { Name = "Id", Type = "id", Nillable = false, Createable = false, Updateable = false },
+                new SalesforceFieldDescription { Name = "Rating", Type = "picklist", PicklistValues = [new("Hot"), new("Cold", Active: false)] },
+                new SalesforceFieldDescription { Name = "LeadSource", Type = "picklist", PicklistValues = [new("Web"), new("Other")] },
+                new SalesforceFieldDescription { Name = "Status", Type = "picklist" },
+                new SalesforceFieldDescription { Name = "Industry", Type = "string" },
+                new SalesforceFieldDescription { Name = "Company", Type = "string" },
+                new SalesforceFieldDescription { Name = "MailingCountryCode", Type = "picklist", PicklistValues = [new("US"), new("CA")] }
+            ]
+        });
         await using var context = new OrderContext(new DbContextOptionsBuilder<OrderContext>().UseSalesforce(client).Options);
 
         var issue = Assert.Single((await context.Database.ValidateSalesforceModelAsync()).Issues).ToString();

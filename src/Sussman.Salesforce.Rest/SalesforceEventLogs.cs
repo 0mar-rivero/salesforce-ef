@@ -10,19 +10,26 @@ namespace Sussman.Salesforce.Rest;
 /// An Event Monitoring log file (an <c>EventLogFile</c> record): one event type's events of a day, or of an hour, as
 /// <see cref="SalesforceEventLogExtensions.GetEventLogFilesAsync"/> lists them.
 /// </summary>
-/// <param name="Id">The log file's Id (<c>0AT...</c>), whose rows <see cref="SalesforceEventLogExtensions.ReadEventLogFileAsync(ISalesforceClient, string, CancellationToken)"/> reads.</param>
-/// <param name="EventType">Its events' type, e.g. <c>Login</c>, <c>ApiTotalUsage</c>, <c>Report</c>.</param>
-/// <param name="LogDate">The start of the period it covers (midnight UTC for a daily log).</param>
-/// <param name="Interval"><c>Daily</c> or <c>Hourly</c>.</param>
-/// <param name="LogFileLength">The CSV file's size, in bytes.</param>
-/// <param name="Sequence">For hourly logs, the file's place among the hour's files (a late event is in a later one); 1 for daily logs.</param>
-public sealed record SalesforceEventLogFile(
-    string Id,
-    string EventType,
-    DateTimeOffset LogDate,
-    string Interval,
-    long LogFileLength,
-    int Sequence);
+public sealed record SalesforceEventLogFile
+{
+    /// <summary>The log file's Id (<c>0AT...</c>), whose rows <see cref="SalesforceEventLogExtensions.ReadEventLogFileAsync(ISalesforceClient, string, CancellationToken)"/> reads.</summary>
+    public required string Id { get; init; }
+
+    /// <summary>Its events' type, e.g. <c>Login</c>, <c>ApiTotalUsage</c>, <c>Report</c>.</summary>
+    public required string EventType { get; init; }
+
+    /// <summary>The start of the period it covers (midnight UTC for a daily log).</summary>
+    public DateTimeOffset LogDate { get; init; }
+
+    /// <summary><c>Daily</c> or <c>Hourly</c>.</summary>
+    public required string Interval { get; init; }
+
+    /// <summary>The CSV file's size, in bytes.</summary>
+    public long LogFileLength { get; init; }
+
+    /// <summary>For hourly logs, the file's place among the hour's files (a late event is in a later one); 1 for daily logs.</summary>
+    public int Sequence { get; init; }
+}
 
 /// <summary>
 /// An event of an Event Monitoring log file: its values by column, as the file's header names them (e.g.
@@ -148,9 +155,15 @@ public static class SalesforceEventLogExtensions
             {
                 if (String(record, "Id") is { } id && Date(record, "LogDate") is { } logDate)
                 {
-                    files.Add(new SalesforceEventLogFile(
-                        id, String(record, "EventType") ?? "", logDate, String(record, "Interval") ?? "",
-                        Number(record, "LogFileLength"), (int)Number(record, "Sequence", 1)));
+                    files.Add(new SalesforceEventLogFile
+                    {
+                        Id = id,
+                        EventType = String(record, "EventType") ?? "",
+                        LogDate = logDate,
+                        Interval = String(record, "Interval") ?? "",
+                        LogFileLength = Number(record, "LogFileLength"),
+                        Sequence = (int)Number(record, "Sequence", 1)
+                    });
                 }
             }
 

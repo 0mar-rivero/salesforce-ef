@@ -558,9 +558,14 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
         var producer = consumed.Event;
         var schema = await SchemaAsync(producer.SchemaId, headers, cancellationToken).ConfigureAwait(false);
         var fields = SalesforceAvro.Decode(schema, producer.Payload.ToByteArray());
-        return new SalesforceEvent(
-            topicName, producer.Id, consumed.ReplayId.ToBase64(), producer.SchemaId, fields, ChangeEventHeader(schema, fields))
+        return new SalesforceEvent
         {
+            Topic = topicName,
+            EventId = producer.Id,
+            ReplayId = consumed.ReplayId.ToBase64(),
+            SchemaId = producer.SchemaId,
+            Fields = fields,
+            ChangeEventHeader = ChangeEventHeader(schema, fields),
             EventName = schema.Name
         };
     }
@@ -574,18 +579,20 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
 
         static IReadOnlyList<string> Strings(object? value) => value is IEnumerable<object?> list ? list.OfType<string>().ToList() : [];
 
-        return new SalesforceChangeEventHeader(
-            header.GetValueOrDefault("entityName") as string ?? "",
-            header.GetValueOrDefault("changeType") as string ?? "",
-            Strings(header.GetValueOrDefault("recordIds")),
-            SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("changedFields")),
-            SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("nulledFields")),
-            SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("diffFields")),
-            header.GetValueOrDefault("commitTimestamp") is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : default,
-            header.GetValueOrDefault("commitUser") as string,
-            header.GetValueOrDefault("transactionKey") as string,
-            header.GetValueOrDefault("sequenceNumber") is int sequence ? sequence : 0,
-            header.GetValueOrDefault("changeOrigin") as string);
+        return new SalesforceChangeEventHeader
+        {
+            EntityName = header.GetValueOrDefault("entityName") as string ?? "",
+            ChangeType = header.GetValueOrDefault("changeType") as string ?? "",
+            RecordIds = Strings(header.GetValueOrDefault("recordIds")),
+            ChangedFields = SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("changedFields")),
+            NulledFields = SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("nulledFields")),
+            DiffFields = SalesforceAvro.FieldNames(schema, header.GetValueOrDefault("diffFields")),
+            CommitTimestamp = header.GetValueOrDefault("commitTimestamp") is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : default,
+            CommitUser = header.GetValueOrDefault("commitUser") as string,
+            TransactionKey = header.GetValueOrDefault("transactionKey") as string,
+            SequenceNumber = header.GetValueOrDefault("sequenceNumber") is int sequence ? sequence : 0,
+            ChangeOrigin = header.GetValueOrDefault("changeOrigin") as string
+        };
     }
 
     private async Task<RecordSchema> SchemaAsync(string schemaId, Metadata headers, CancellationToken cancellationToken)

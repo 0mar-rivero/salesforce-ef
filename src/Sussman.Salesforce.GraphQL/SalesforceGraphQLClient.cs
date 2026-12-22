@@ -80,8 +80,11 @@ public sealed class SalesforceGraphQLResponse(JsonElement data)
     }
 }
 
+/// <summary>Where in the query's text an error is (from 1).</summary>
+public sealed record SalesforceGraphQLLocation(int Line, int Column);
+
 /// <summary>An error of a GraphQL query (<c>errors</c>), e.g. a field the object doesn't have.</summary>
-public sealed record SalesforceGraphQLError(string Message, string? ErrorType, IReadOnlyList<(int Line, int Column)> Locations)
+public sealed record SalesforceGraphQLError(string Message, string? ErrorType, IReadOnlyList<SalesforceGraphQLLocation> Locations)
 {
     public override string ToString()
         => $"{ErrorType ?? "Error"}: {Message}" + (Locations.Count > 0 ? $" (line {Locations[0].Line}, column {Locations[0].Column})" : "");
@@ -172,7 +175,7 @@ public sealed partial class SalesforceGraphQLClient(HttpClient httpClient) : ISa
                     WebUtility.HtmlDecode(e.Message ?? "Unknown error"),
                     e.Extensions is { ValueKind: JsonValueKind.Object } extensions && extensions.TryGetProperty("ErrorType", out var type)
                                                                                   && type.ValueKind == JsonValueKind.String ? type.GetString() : null,
-                    (e.Locations ?? []).Select(l => (l.Line, l.Column)).ToList())).ToList(),
+                    (e.Locations ?? []).Select(l => new SalesforceGraphQLLocation(l.Line, l.Column)).ToList())).ToList(),
                 result.Data);
         }
 

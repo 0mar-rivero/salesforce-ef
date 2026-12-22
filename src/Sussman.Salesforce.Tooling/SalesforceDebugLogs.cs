@@ -23,16 +23,32 @@ public sealed record SalesforceDebugLevels
 public sealed record SalesforceTraceFlag(string Id, string UserId, DateTimeOffset ExpirationDate);
 
 /// <summary>A debug log (an <c>ApexLog</c>): what one request or transaction recorded.</summary>
-/// <param name="Id">The log's Id, to read it (<see cref="SalesforceDebugLogExtensions.ReadDebugLogAsync"/>).</param>
-/// <param name="UserId">Whose request it logged.</param>
-/// <param name="Operation">What ran, e.g. <c>/services/data/v67.0/sobjects/Account</c> or <c>Api</c>.</param>
-/// <param name="Request">The kind of request, e.g. <c>Api</c> or <c>Application</c>.</param>
-/// <param name="Status">How it ended, e.g. <c>Success</c> or an error.</param>
-/// <param name="StartTime">When it started.</param>
-/// <param name="Duration">How long it ran.</param>
-/// <param name="Length">The log's size, in bytes.</param>
-public sealed record SalesforceDebugLog(
-    string Id, string? UserId, string? Operation, string? Request, string? Status, DateTimeOffset StartTime, TimeSpan Duration, long Length);
+public sealed record SalesforceDebugLog
+{
+    /// <summary>The log's Id, to read it (<see cref="SalesforceDebugLogExtensions.ReadDebugLogAsync"/>).</summary>
+    public required string Id { get; init; }
+
+    /// <summary>Whose request it logged.</summary>
+    public string? UserId { get; init; }
+
+    /// <summary>What ran, e.g. <c>/services/data/v67.0/sobjects/Account</c> or <c>Api</c>.</summary>
+    public string? Operation { get; init; }
+
+    /// <summary>The kind of request, e.g. <c>Api</c> or <c>Application</c>.</summary>
+    public string? Request { get; init; }
+
+    /// <summary>How it ended, e.g. <c>Success</c> or an error.</summary>
+    public string? Status { get; init; }
+
+    /// <summary>When it started.</summary>
+    public DateTimeOffset StartTime { get; init; }
+
+    /// <summary>How long it ran.</summary>
+    public TimeSpan Duration { get; init; }
+
+    /// <summary>The log's size, in bytes.</summary>
+    public long Length { get; init; }
+}
 
 /// <summary>
 /// Apex debug logs: turned on for a user for a while (a trace flag), then listed, read and deleted, e.g. to see why a trigger
@@ -204,15 +220,17 @@ public static class SalesforceDebugLogExtensions
                    + $" ORDER BY StartTime DESC LIMIT {limit.ToString(CultureInfo.InvariantCulture)}";
         return (await tooling.QueryAsync(soql, cancellationToken).ConfigureAwait(false))
             .Where(r => Text(r, "Id") != null)
-            .Select(r => new SalesforceDebugLog(
-                Text(r, "Id")!,
-                Text(r, "LogUserId"),
-                Text(r, "Operation"),
-                Text(r, "Request"),
-                Text(r, "Status"),
-                Text(r, "StartTime") is { } started ? Parse(started) : default,
-                TimeSpan.FromMilliseconds(Number(r, "DurationMilliseconds")),
-                (long)Number(r, "LogLength")))
+            .Select(r => new SalesforceDebugLog
+            {
+                Id = Text(r, "Id")!,
+                UserId = Text(r, "LogUserId"),
+                Operation = Text(r, "Operation"),
+                Request = Text(r, "Request"),
+                Status = Text(r, "Status"),
+                StartTime = Text(r, "StartTime") is { } started ? Parse(started) : default,
+                Duration = TimeSpan.FromMilliseconds(Number(r, "DurationMilliseconds")),
+                Length = (long)Number(r, "LogLength")
+            })
             .ToList();
     }
 

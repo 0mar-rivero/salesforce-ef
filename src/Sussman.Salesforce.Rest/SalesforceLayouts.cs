@@ -39,36 +39,51 @@ public sealed record SalesforceLayoutItem(string? Label, IReadOnlyList<string> F
 public sealed record SalesforceQuickAction(string Name, string Label, string Type);
 
 /// <summary>A quick action's definition (see <see cref="ISalesforceClient.DescribeQuickActionAsync"/>).</summary>
-/// <param name="Name">Its name.</param>
-/// <param name="Label">Its label.</param>
-/// <param name="Type">What it does (see <see cref="SalesforceQuickAction.Type"/>).</param>
-/// <param name="TargetObjectName">The object of the record it creates or updates, e.g. <c>Task</c>; <c>null</c> for actions that don't save one.</param>
-/// <param name="ContextObjectName">The object it's defined on, for an object-specific action; <c>null</c> for a global one.</param>
-/// <param name="TargetParentField">The field of the target record that it sets to the context record, e.g. <c>AccountId</c>, where it has one.</param>
-/// <param name="Fields">The fields of its form, row by row.</param>
-public sealed record SalesforceQuickActionDescription(
-    string Name,
-    string Label,
-    string Type,
-    string? TargetObjectName,
-    string? ContextObjectName,
-    string? TargetParentField,
-    IReadOnlyList<SalesforceLayoutItem> Fields);
+public sealed record SalesforceQuickActionDescription
+{
+    /// <summary>Its name.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Its label.</summary>
+    public required string Label { get; init; }
+
+    /// <summary>What it does (see <see cref="SalesforceQuickAction.Type"/>).</summary>
+    public required string Type { get; init; }
+
+    /// <summary>The object of the record it creates or updates, e.g. <c>Task</c>; <c>null</c> for actions that don't save one.</summary>
+    public string? TargetObjectName { get; init; }
+
+    /// <summary>The object it's defined on, for an object-specific action; <c>null</c> for a global one.</summary>
+    public string? ContextObjectName { get; init; }
+
+    /// <summary>The field of the target record that it sets to the context record, e.g. <c>AccountId</c>, where it has one.</summary>
+    public string? TargetParentField { get; init; }
+
+    /// <summary>The fields of its form, row by row.</summary>
+    public IReadOnlyList<SalesforceLayoutItem> Fields { get; init; } = [];
+}
 
 /// <summary>The result of running a quick action (see <see cref="ISalesforceClient.InvokeQuickActionAsync"/>).</summary>
-/// <param name="Id">The Id of the record it created or updated.</param>
-/// <param name="IsSuccess">Whether it succeeded (a refused action fails the call with Salesforce's error instead).</param>
-/// <param name="Created">Whether it created the record (<c>false</c> when it updated one).</param>
-/// <param name="SuccessMessage">Salesforce's message, e.g. "Task created.".</param>
-/// <param name="FeedItemIds">The Chatter feed items it posted, e.g. for a logged call.</param>
-/// <param name="Errors">Its errors, if any.</param>
-public sealed record SalesforceQuickActionResult(
-    string? Id,
-    bool IsSuccess,
-    bool Created,
-    string? SuccessMessage,
-    IReadOnlyList<string> FeedItemIds,
-    IReadOnlyList<SalesforceError> Errors);
+public sealed record SalesforceQuickActionResult
+{
+    /// <summary>The Id of the record it created or updated.</summary>
+    public string? Id { get; init; }
+
+    /// <summary>Whether it succeeded (a refused action fails the call with Salesforce's error instead).</summary>
+    public bool IsSuccess { get; init; }
+
+    /// <summary>Whether it created the record (<c>false</c> when it updated one).</summary>
+    public bool Created { get; init; }
+
+    /// <summary>Salesforce's message, e.g. "Task created.".</summary>
+    public string? SuccessMessage { get; init; }
+
+    /// <summary>The Chatter feed items it posted, e.g. for a logged call.</summary>
+    public IReadOnlyList<string> FeedItemIds { get; init; } = [];
+
+    /// <summary>Its errors, if any.</summary>
+    public IReadOnlyList<SalesforceError> Errors { get; init; } = [];
+}
 
 public partial class SalesforceClient
 {
@@ -118,14 +133,16 @@ public partial class SalesforceClient
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         var action = await ReadJsonAsync<QuickActionDescriptionDto>(response, sync: false, cancellationToken).ConfigureAwait(false)
                      ?? throw new InvalidOperationException($"Received an empty description of quick action '{actionName}' from Salesforce.");
-        return new SalesforceQuickActionDescription(
-            action.Name ?? actionName,
-            action.Label ?? actionName,
-            action.Type ?? "",
-            action.TargetSobjectType,
-            action.ContextSobjectType,
-            action.TargetParentField,
-            action.Layout is { } layout ? ToSection(layout).Items : []);
+        return new SalesforceQuickActionDescription
+        {
+            Name = action.Name ?? actionName,
+            Label = action.Label ?? actionName,
+            Type = action.Type ?? "",
+            TargetObjectName = action.TargetSobjectType,
+            ContextObjectName = action.ContextSobjectType,
+            TargetParentField = action.TargetParentField,
+            Fields = action.Layout is { } layout ? ToSection(layout).Items : []
+        };
     }
 
     public async Task<IReadOnlyDictionary<string, JsonElement>> GetQuickActionDefaultsAsync(
@@ -170,8 +187,15 @@ public partial class SalesforceClient
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         var result = await ReadJsonAsync<QuickActionResultDto>(response, sync: false, cancellationToken).ConfigureAwait(false)
                      ?? throw new InvalidOperationException($"Received an empty result of quick action '{actionName}' from Salesforce.");
-        return new SalesforceQuickActionResult(
-            result.Id, result.Success, result.Created ?? false, result.SuccessMessage, result.FeedItemIds ?? [], Errors(result.Errors));
+        return new SalesforceQuickActionResult
+        {
+            Id = result.Id,
+            IsSuccess = result.Success,
+            Created = result.Created ?? false,
+            SuccessMessage = result.SuccessMessage,
+            FeedItemIds = result.FeedItemIds ?? [],
+            Errors = Errors(result.Errors)
+        };
     }
 
     // contextId isn't sent for a global action run without a record (the record's own null fields still are).

@@ -97,16 +97,23 @@ public sealed class SalesforceSoapClient(HttpClient httpClient, ISalesforceToken
             Optional("ownerId", lead.OwnerId),
             new XElement(Partner + "sendNotificationEmail", XmlConvert.ToString(lead.SendNotificationEmail)))));
         var results = Results(await CallAsync(body, cancellationToken).ConfigureAwait(false), sent.Count);
-        var converted = results.Select((r, i) => new SalesforceLeadConvertResult(
-            Text(r, "leadId") ?? sent[i].LeadId, IsSuccess(r), Text(r, "accountId"), Text(r, "contactId"), Text(r, "opportunityId"), Errors(r))).ToList();
+        var converted = results.Select((r, i) => new SalesforceLeadConvertResult
+        {
+            LeadId = Text(r, "leadId") ?? sent[i].LeadId,
+            IsSuccess = IsSuccess(r),
+            AccountId = Text(r, "accountId"),
+            ContactId = Text(r, "contactId"),
+            OpportunityId = Text(r, "opportunityId"),
+            Errors = Errors(r)
+        }).ToList();
 
         // In the leads' order, with those that couldn't be sent.
         using var next = converted.GetEnumerator();
         return leads.Select(lead => unconvertible.Contains(lead) ? NoStatus(lead) : next.MoveNext() ? next.Current : throw new InvalidOperationException()).ToList();
 
         static SalesforceLeadConvertResult NoStatus(SalesforceLeadConvert lead)
-            => new(lead.LeadId, false, null, null, null,
-                [new SalesforceError("INVALID_STATUS", "The org has no converted lead status (Setup > Lead Status): name one with ConvertedStatus.")]);
+            => new() { LeadId = lead.LeadId, IsSuccess = false,
+                Errors = [new SalesforceError("INVALID_STATUS", "The org has no converted lead status (Setup > Lead Status): name one with ConvertedStatus.")] };
     }
 
     // LeadStatus.ApiName exists from API version 36.0 (checked against an org: 35.0 answers INVALID_FIELD).

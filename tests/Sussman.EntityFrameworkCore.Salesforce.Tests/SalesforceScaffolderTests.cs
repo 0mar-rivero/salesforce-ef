@@ -13,89 +13,110 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
 
 public class SalesforceScaffolderTests
 {
-    private static readonly SalesforceFieldDescription IdField = new("Id", "id", Nillable: false, Createable: false, Updateable: false, Label: "Record ID");
+    private static readonly SalesforceFieldDescription IdField = new()
+    {
+        Name = "Id",
+        Type = "id",
+        Nillable = false,
+        Createable = false,
+        Updateable = false,
+        Label = "Record ID"
+    };
 
     private static readonly SalesforceFieldDescription[] SystemFields =
     [
-        new("CreatedDate", "datetime", Nillable: false, Createable: false, Updateable: false, Groupable: false),
-        new("LastModifiedDate", "datetime", Nillable: false, Createable: false, Updateable: false, Groupable: false),
-        new("IsDeleted", "boolean", Nillable: false, Createable: false, Updateable: false)
+        new() { Name = "CreatedDate", Type = "datetime", Nillable = false, Createable = false, Updateable = false, Groupable = false },
+        new() { Name = "LastModifiedDate", Type = "datetime", Nillable = false, Createable = false, Updateable = false, Groupable = false },
+        new() { Name = "IsDeleted", Type = "boolean", Nillable = false, Createable = false, Updateable = false }
     ];
 
-    private static readonly SalesforceObjectDescription Account = new("Account",
-    [
-        IdField, .. SystemFields,
-        new("Name", "string", Nillable: false, Label: "Account Name"),
-        new("Type", "picklist", PicklistValues: [new("Customer - Direct"), new("Partner"), new("Old", Active: false)]),
-        new("AnnualRevenue", "currency", Groupable: false),
-        new("Description", "textarea", Groupable: false, Filterable: false, Sortable: false),
-        new("JigsawCompanyId", "string", Createable: false, Updateable: false),
-        new("Regions__c", "multipicklist", PicklistValues: [new("EMEA"), new("North America"), new("Old", Active: false)]),
-        new("NumberOfEmployees", "int"),
-        new("BillingAddress", "address", Createable: false, Updateable: false),
-        new("BillingCity", "string", CompoundFieldName: "BillingAddress"),
-        new("Logo__c", "base64"),
-        new("Anything__c", "anyType"),
-        new("External_Key__c", "string", ExternalId: true, Custom: true),
-        new("Score__c", "double", Createable: false, Updateable: false, Calculated: true, Custom: true, Groupable: false),
-        new("Parent__c", "reference", RelationshipName: "Parent__r", ReferenceTo: ["Account"], Custom: true),
-        new("Manager__c", "reference", RelationshipName: "Manager__r", ReferenceTo: ["User"], Custom: true),
-        new("OwnerId", "reference", Nillable: false, RelationshipName: "Owner", ReferenceTo: ["User"]),
-        new("RecordTypeId", "reference", RelationshipName: "RecordType", ReferenceTo: ["RecordType"])
-    ],
-    [
-        new("Contacts", "Contact", "AccountId", CascadeDelete: true),
-        new("Tasks", "Task", "WhatId", CascadeDelete: true),
-        new("Children__r", "Account", "Parent__c"),
-        new(null, "AccountHistory", "AccountId")
-    ], Label: "Account", RecordTypeInfos:
-    [
-        new("Enterprise", "012E", "Enterprise Account"),
-        new("Small_Business", "012S"),
-        new("Retired", "012R", Active: false),
-        new("Master", "012000000000000AAA", Master: true)
-    ]);
+    private static readonly SalesforceObjectDescription Account = new()
+    {
+        Name = "Account",
+        Fields = [
+            IdField, .. SystemFields,
+            new() { Name = "Name", Type = "string", Nillable = false, Label = "Account Name" },
+            new() { Name = "Type", Type = "picklist", PicklistValues = [new("Customer - Direct"), new("Partner"), new("Old", Active: false)] },
+            new() { Name = "AnnualRevenue", Type = "currency", Groupable = false },
+            new() { Name = "Description", Type = "textarea", Groupable = false, Filterable = false, Sortable = false },
+            new() { Name = "JigsawCompanyId", Type = "string", Createable = false, Updateable = false },
+            new() { Name = "Regions__c", Type = "multipicklist", PicklistValues = [new("EMEA"), new("North America"), new("Old", Active: false)] },
+            new() { Name = "NumberOfEmployees", Type = "int" },
+            new() { Name = "BillingAddress", Type = "address", Createable = false, Updateable = false },
+            new() { Name = "BillingCity", Type = "string", CompoundFieldName = "BillingAddress" },
+            new() { Name = "Logo__c", Type = "base64" },
+            new() { Name = "Anything__c", Type = "anyType" },
+            new() { Name = "External_Key__c", Type = "string", ExternalId = true, Custom = true },
+            new() { Name = "Score__c", Type = "double", Createable = false, Updateable = false, Calculated = true, Custom = true, Groupable = false },
+            new() { Name = "Parent__c", Type = "reference", RelationshipName = "Parent__r", ReferenceTo = ["Account"], Custom = true },
+            new() { Name = "Manager__c", Type = "reference", RelationshipName = "Manager__r", ReferenceTo = ["User"], Custom = true },
+            new() { Name = "OwnerId", Type = "reference", Nillable = false, RelationshipName = "Owner", ReferenceTo = ["User"] },
+            new() { Name = "RecordTypeId", Type = "reference", RelationshipName = "RecordType", ReferenceTo = ["RecordType"] }
+        ],
+        ChildRelationships = [
+            new("Contacts", "Contact", "AccountId", CascadeDelete: true),
+            new("Tasks", "Task", "WhatId", CascadeDelete: true),
+            new("Children__r", "Account", "Parent__c"),
+            new(null, "AccountHistory", "AccountId")
+        ],
+        Label = "Account",
+        RecordTypeInfos = [
+            new() { DeveloperName = "Enterprise", RecordTypeId = "012E", Name = "Enterprise Account" },
+            new() { DeveloperName = "Small_Business", RecordTypeId = "012S" },
+            new() { DeveloperName = "Retired", RecordTypeId = "012R", Active = false },
+            new() { DeveloperName = "Master", RecordTypeId = "012000000000000AAA", Master = true }
+        ]
+    };
 
-    private static readonly SalesforceObjectDescription Contact = new("Contact",
-    [
-        IdField, .. SystemFields,
-        new("LastName", "string", Nillable: false),
-        new("Birthdate", "date"),
-        new("DoNotCall", "boolean", Nillable: false),
-        new("AccountId", "reference", RelationshipName: "Account", ReferenceTo: ["Account"]),
-        new("Legacy_Code__c", "string", Createable: true, Updateable: false, Custom: true),
-        new("MailingAddress", "address", Createable: false, Updateable: false, Label: "Mailing Address"),
-        new("MailingStreet", "textarea", CompoundFieldName: "MailingAddress"),
-        new("MailingCity", "string", CompoundFieldName: "MailingAddress"),
-        new("MailingLatitude", "double", CompoundFieldName: "MailingAddress", Groupable: false),
-        new("MailingGeocodeAccuracy", "picklist", Createable: false, Updateable: false, CompoundFieldName: "MailingAddress"),
-        new("Home_Address__c", "address", Createable: false, Updateable: false, Custom: true),
-        new("Home_Address__Street__s", "textarea", CompoundFieldName: "Home_Address__c", Custom: true),
-        new("Home_Address__City__s", "string", CompoundFieldName: "Home_Address__c", Custom: true)
-    ],
-    [new("Tasks", "Task", "WhoId")]);
+    private static readonly SalesforceObjectDescription Contact = new()
+    {
+        Name = "Contact",
+        Fields = [
+            IdField, .. SystemFields,
+            new() { Name = "LastName", Type = "string", Nillable = false },
+            new() { Name = "Birthdate", Type = "date" },
+            new() { Name = "DoNotCall", Type = "boolean", Nillable = false },
+            new() { Name = "AccountId", Type = "reference", RelationshipName = "Account", ReferenceTo = ["Account"] },
+            new() { Name = "Legacy_Code__c", Type = "string", Createable = true, Updateable = false, Custom = true },
+            new() { Name = "MailingAddress", Type = "address", Createable = false, Updateable = false, Label = "Mailing Address" },
+            new() { Name = "MailingStreet", Type = "textarea", CompoundFieldName = "MailingAddress" },
+            new() { Name = "MailingCity", Type = "string", CompoundFieldName = "MailingAddress" },
+            new() { Name = "MailingLatitude", Type = "double", CompoundFieldName = "MailingAddress", Groupable = false },
+            new() { Name = "MailingGeocodeAccuracy", Type = "picklist", Createable = false, Updateable = false, CompoundFieldName = "MailingAddress" },
+            new() { Name = "Home_Address__c", Type = "address", Createable = false, Updateable = false, Custom = true },
+            new() { Name = "Home_Address__Street__s", Type = "textarea", CompoundFieldName = "Home_Address__c", Custom = true },
+            new() { Name = "Home_Address__City__s", Type = "string", CompoundFieldName = "Home_Address__c", Custom = true }
+        ],
+        ChildRelationships = [new("Tasks", "Task", "WhoId")]
+    };
 
-    private static readonly SalesforceObjectDescription Opportunity = new("Opportunity",
-    [
-        IdField, .. SystemFields,
-        new("Name", "string", Nillable: false),
-        new("Amount", "currency", Groupable: false),
-        new("CloseDate", "date", Nillable: false),
-        new("HasOpenActivity", "boolean", Nillable: false, Createable: false, Updateable: false, Filterable: false, Sortable: false),
-        new("Notes__c", "textarea", Custom: true, Groupable: false, Filterable: false),
-        new("AccountId", "reference", RelationshipName: "Account", ReferenceTo: ["Account"])
-    ],
-    [new("Tasks", "Task", "WhatId")]);
+    private static readonly SalesforceObjectDescription Opportunity = new()
+    {
+        Name = "Opportunity",
+        Fields = [
+            IdField, .. SystemFields,
+            new() { Name = "Name", Type = "string", Nillable = false },
+            new() { Name = "Amount", Type = "currency", Groupable = false },
+            new() { Name = "CloseDate", Type = "date", Nillable = false },
+            new() { Name = "HasOpenActivity", Type = "boolean", Nillable = false, Createable = false, Updateable = false, Filterable = false, Sortable = false },
+            new() { Name = "Notes__c", Type = "textarea", Custom = true, Groupable = false, Filterable = false },
+            new() { Name = "AccountId", Type = "reference", RelationshipName = "Account", ReferenceTo = ["Account"] }
+        ],
+        ChildRelationships = [new("Tasks", "Task", "WhatId")]
+    };
 
-    private static readonly SalesforceObjectDescription Task = new("Task",
-    [
-        IdField, .. SystemFields,
-        new("Subject", "combobox"),
-        new("ActivityDate", "date"),
-        new("Status", "picklist", Nillable: false, PicklistValues: [new("Not Started"), new("In Progress"), new("Completed")]),
-        new("WhatId", "reference", RelationshipName: "What", ReferenceTo: ["Account", "Opportunity"]),
-        new("WhoId", "reference", RelationshipName: "Who", ReferenceTo: ["Contact", "Lead"])
-    ]);
+    private static readonly SalesforceObjectDescription Task = new()
+    {
+        Name = "Task",
+        Fields = [
+            IdField, .. SystemFields,
+            new() { Name = "Subject", Type = "combobox" },
+            new() { Name = "ActivityDate", Type = "date" },
+            new() { Name = "Status", Type = "picklist", Nillable = false, PicklistValues = [new("Not Started"), new("In Progress"), new("Completed")] },
+            new() { Name = "WhatId", Type = "reference", RelationshipName = "What", ReferenceTo = ["Account", "Opportunity"] },
+            new() { Name = "WhoId", Type = "reference", RelationshipName = "Who", ReferenceTo = ["Contact", "Lead"] }
+        ]
+    };
 
     private readonly ISalesforceClient _client = Substitute.For<ISalesforceClient>();
 
@@ -126,11 +147,17 @@ public class SalesforceScaffolderTests
     public async Task A_child_that_needs_its_parent_and_is_deleted_with_it_is_required()
     {
         // CaseComment.ParentId isn't nillable or updateable: removing a comment from its case deletes it.
-        _client.DescribeAsync("Case", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription("Case",
-            [IdField, new("ParentId", "reference", RelationshipName: "Parent", ReferenceTo: ["Case"])],
-            [new("CaseComments", "CaseComment", "ParentId", CascadeDelete: true), new("Cases", "Case", "ParentId")]));
-        _client.DescribeAsync("CaseComment", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription("CaseComment",
-            [IdField, new("ParentId", "reference", Nillable: false, Createable: true, Updateable: false, RelationshipName: "Parent", ReferenceTo: ["Case"])]));
+        _client.DescribeAsync("Case", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription
+        {
+            Name = "Case",
+            Fields = [IdField, new() { Name = "ParentId", Type = "reference", RelationshipName = "Parent", ReferenceTo = ["Case"] }],
+            ChildRelationships = [new("CaseComments", "CaseComment", "ParentId", CascadeDelete: true), new("Cases", "Case", "ParentId")]
+        });
+        _client.DescribeAsync("CaseComment", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription
+        {
+            Name = "CaseComment",
+            Fields = [IdField, new() { Name = "ParentId", Type = "reference", Nillable = false, Createable = true, Updateable = false, RelationshipName = "Parent", ReferenceTo = ["Case"] }]
+        });
 
         var files = await new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions
         {
@@ -260,15 +287,20 @@ public class SalesforceScaffolderTests
     public void Sets_never_take_DbContext_member_names_and_API_names_pluralize_before_their_suffix()
     {
         var singular = SalesforceScaffolder.Generate(
-            [new SalesforceObjectDescription("Model__c", [IdField]), new SalesforceObjectDescription("Set__c", [IdField])],
+            [new SalesforceObjectDescription { Name = "Model__c", Fields = [IdField] }, new SalesforceObjectDescription { Name = "Set__c", Fields = [IdField] }],
             new SalesforceScaffoldingOptions { Objects = [], PluralizeSets = false });
         var context = singular.Single(f => f.FileName == "SalesforceContext.cs").Content;
         Assert.Contains("public DbSet<Model> Model2 => Set<Model>();", context);
         Assert.Contains("public DbSet<Set> Set2 => Set<Set>();", context);
         Compile(singular);
 
-        var apiNamed = SalesforceScaffolder.Generate([new SalesforceObjectDescription("Invoice__c", [IdField,
-                new("Status__c", "picklist", PicklistValues: [new("Open")])], RecordTypeInfos: [new("Enterprise", "012E")])],
+        var apiNamed = SalesforceScaffolder.Generate([new SalesforceObjectDescription
+        {
+            Name = "Invoice__c",
+            Fields = [IdField,
+                    new() { Name = "Status__c", Type = "picklist", PicklistValues = [new("Open")] }],
+            RecordTypeInfos = [new() { DeveloperName = "Enterprise", RecordTypeId = "012E" }]
+        }],
             new SalesforceScaffoldingOptions { Objects = [], UseApiNames = true, PicklistsAsEnums = true, RecordTypes = true });
         Assert.Contains("public DbSet<Invoice__c> Invoices__c => Set<Invoice__c>();", apiNamed.Single(f => f.FileName == "SalesforceContext.cs").Content);
         var invoice = apiNamed.Single(f => f.FileName == "Invoice__c.cs").Content;
@@ -358,10 +390,10 @@ public class SalesforceScaffolderTests
     {
         IReadOnlyList<SalesforceObjectSummary> org =
         [
-            new("Account"), new("AccountShare"), new("AccountHistory"), new("Contact"),
-            new("Invoice__c", Custom: true), new("Invoice_Line__c", Custom: true), new("Invoice__Share", Custom: true),
-            new("Settings__c", Custom: true, CustomSetting: true), new("Hidden__c", Custom: true, Queryable: false),
-            new("Old__c", Custom: true, DeprecatedAndHidden: true), new("Config__mdt", Custom: true)
+            new() { Name = "Account" }, new() { Name = "AccountShare" }, new() { Name = "AccountHistory" }, new() { Name = "Contact" },
+            new() { Name = "Invoice__c", Custom = true }, new() { Name = "Invoice_Line__c", Custom = true }, new() { Name = "Invoice__Share", Custom = true },
+            new() { Name = "Settings__c", Custom = true, CustomSetting = true }, new() { Name = "Hidden__c", Custom = true, Queryable = false },
+            new() { Name = "Old__c", Custom = true, DeprecatedAndHidden = true }, new() { Name = "Config__mdt", Custom = true }
         ];
 
         Assert.Equal(["Account", "AccountHistory", "AccountShare"], SalesforceScaffolder.SelectObjects(org, ["account*"], false));
@@ -375,7 +407,10 @@ public class SalesforceScaffolderTests
     [Fact]
     public async Task Patterns_are_expanded_from_the_org()
     {
-        _client.DescribeGlobalAsync(Arg.Any<CancellationToken>()).Returns([new SalesforceObjectSummary("Account"), new SalesforceObjectSummary("Contact")]);
+        _client.DescribeGlobalAsync(Arg.Any<CancellationToken>()).Returns([new SalesforceObjectSummary
+        {
+            Name = "Account"
+        }, new SalesforceObjectSummary { Name = "Contact" }]);
 
         var files = await new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions { Objects = ["Acc*"] });
 
@@ -440,25 +475,35 @@ public class SalesforceScaffolderTests
         }
     }
 
-    private static SalesforceObjectDescription Invoice(bool changed) => new("Invoice__c",
-    [
-        IdField, .. SystemFields,
-        new("Name", "string", Nillable: false, Label: "Invoice Number"),
-        new("Amount__c", "currency", Custom: true),
-        new("Status__c", "picklist", Custom: true, PicklistValues: changed ? [new("Open"), new("Paid"), new("Overdue")] : [new("Open"), new("Paid")]),
-        .. changed
-            ? new SalesforceFieldDescription[]
-            {
-                new("Due_Date__c", "date", Custom: true),
-                new("Customer__c", "reference", RelationshipName: "Customer__r", ReferenceTo: ["Customer__c"], Custom: true)
-            }
-            : [new("Notes__c", "textarea", Custom: true)]
-    ]);
+    private static SalesforceObjectDescription Invoice(bool changed) => new()
+    {
+        Name = "Invoice__c",
+        Fields = [
+            IdField, .. SystemFields,
+            new() { Name = "Name", Type = "string", Nillable = false, Label = "Invoice Number" },
+            new() { Name = "Amount__c", Type = "currency", Custom = true },
+            new() { Name = "Status__c", Type = "picklist", Custom = true, PicklistValues = changed ? [new("Open"), new("Paid"), new("Overdue")] : [new("Open"), new("Paid")] },
+            .. changed
+                ? new SalesforceFieldDescription[]
+                {
+                    new() { Name = "Due_Date__c", Type = "date", Custom = true },
+                    new() { Name = "Customer__c", Type = "reference", RelationshipName = "Customer__r", ReferenceTo = ["Customer__c"], Custom = true }
+                }
+                : [new() { Name = "Notes__c", Type = "textarea", Custom = true }]
+        ]
+    };
 
-    private static readonly SalesforceObjectDescription Customer = new("Customer__c", [IdField, .. SystemFields, new("Name", "string", Nillable: false)]);
+    private static readonly SalesforceObjectDescription Customer = new()
+    {
+        Name = "Customer__c",
+        Fields = [IdField, .. SystemFields, new() { Name = "Name", Type = "string", Nillable = false }]
+    };
 
-    private static readonly SalesforceObjectDescription Payment = new("Payment__c",
-        [IdField, .. SystemFields, new("Name", "string", Nillable: false), new("Paid_On__c", "date", Custom: true)]);
+    private static readonly SalesforceObjectDescription Payment = new()
+    {
+        Name = "Payment__c",
+        Fields = [IdField, .. SystemFields, new() { Name = "Name", Type = "string", Nillable = false }, new() { Name = "Paid_On__c", Type = "date", Custom = true }]
+    };
 
     private static IReadOnlyList<SalesforceScaffoldedFile> Billing(bool changed)
         => SalesforceScaffolder.Generate(changed ? [Invoice(true), Customer, Payment] : [Invoice(false), Customer],
@@ -533,7 +578,11 @@ public class SalesforceScaffolderTests
     public async Task Merged_flags_values_get_bits_of_their_own()
     {
         IReadOnlyList<SalesforceScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
-            [new SalesforceObjectDescription("Lead", [IdField, new("Regions__c", "multipicklist", Custom: true, PicklistValues: values.Select(v => new SalesforcePicklistValue(v)).ToList())])],
+            [new SalesforceObjectDescription
+            {
+                Name = "Lead",
+                Fields = [IdField, new() { Name = "Regions__c", Type = "multipicklist", Custom = true, PicklistValues = values.Select(v => new SalesforcePicklistValue(v)).ToList() }]
+            }],
             new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true, ContextName = "LeadsContext" });
         var directory = Path.Combine(Path.GetTempPath(), "efcore-scaffold-" + Guid.NewGuid().ToString("N"));
         try
@@ -563,7 +612,11 @@ public class SalesforceScaffolderTests
         // alphabetically, and the in-memory org and client-side orderings sort an enum picklist in the enum's order.
         // Merging (--merge) appends new values, keeping the existing members' values.
         IReadOnlyList<SalesforceScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
-            [new SalesforceObjectDescription("Opportunity", [IdField, new("StageName", "picklist", PicklistValues: values.Select(v => new SalesforcePicklistValue(v)).ToList())])],
+            [new SalesforceObjectDescription
+            {
+                Name = "Opportunity",
+                Fields = [IdField, new() { Name = "StageName", Type = "picklist", PicklistValues = values.Select(v => new SalesforcePicklistValue(v)).ToList() }]
+            }],
             new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true, ContextName = "SalesContext" });
         static int[] Positions(string code, params string[] members) => members.Select(m => code.IndexOf($"    {m},", StringComparison.Ordinal)).ToArray();
 
@@ -605,13 +658,16 @@ public class SalesforceScaffolderTests
         // Salesforce sorts a picklist in its values' order (the describe's), which the in-memory org and client-side
         // orderings follow when the model lists them. Merging (--merge) writes the marker's values in the field's order.
         IReadOnlyList<SalesforceScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
-            [new SalesforceObjectDescription("Opportunity",
-            [
-                IdField,
-                new("StageName", "picklist", PicklistValues: [.. values.Select(v => new SalesforcePicklistValue(v)), new("Retired", Active: false)]),
-                // Values that repeat (as StateCode's across countries): no list orders it.
-                new("Region__c", "picklist", Custom: true, PicklistValues: [new("AL"), new("AK"), new("AL")])
-            ])],
+            [new SalesforceObjectDescription
+            {
+                Name = "Opportunity",
+                Fields = [
+                    IdField,
+                    new() { Name = "StageName", Type = "picklist", PicklistValues = [.. values.Select(v => new SalesforcePicklistValue(v)), new("Retired", Active: false)] },
+                    // Values that repeat (as StateCode's across countries): no list orders it.
+                    new() { Name = "Region__c", Type = "picklist", Custom = true, PicklistValues = [new("AL"), new("AK"), new("AL")] }
+                ]
+            }],
             new SalesforceScaffoldingOptions { Objects = [], ContextName = "SalesContext", Namespace = "Sales", UseDataAnnotations = dataAnnotations });
         string Code(IReadOnlyList<SalesforceScaffoldedFile> files) => files.Single(f => f.FileName == (dataAnnotations ? "Opportunity.cs" : "SalesContext.cs")).Content;
 
@@ -814,12 +870,15 @@ public class SalesforceScaffolderTests
         // Only a deprecated address: no Address type.
         var deprecated = SalesforceScaffolder.Generate(
         [
-            new SalesforceObjectDescription("Site__c",
-            [
-                IdField,
-                new("Old_Address__c", "address", DeprecatedAndHidden: true),
-                new("Old_Address__City__s", "string", CompoundFieldName: "Old_Address__c", DeprecatedAndHidden: true)
-            ])
+            new SalesforceObjectDescription
+            {
+                Name = "Site__c",
+                Fields = [
+                    IdField,
+                    new() { Name = "Old_Address__c", Type = "address", DeprecatedAndHidden = true },
+                    new() { Name = "Old_Address__City__s", Type = "string", CompoundFieldName = "Old_Address__c", DeprecatedAndHidden = true }
+                ]
+            }
         ], new SalesforceScaffoldingOptions { Objects = [] });
         Assert.DoesNotContain(deprecated, f => f.FileName == "Address.cs");
     }
@@ -830,7 +889,7 @@ public class SalesforceScaffolderTests
     [InlineData(new[] { "Nope*" }, false, "nothing in the org matches Nope*")]
     public void Empty_selections_say_why(string[] entries, bool allCustom, string message)
     {
-        IReadOnlyList<SalesforceObjectSummary> org = [new("Account")];
+        IReadOnlyList<SalesforceObjectSummary> org = [new() { Name = "Account" }];
         var selected = entries.Contains("!Account") ? new[] { "Account", "!Account" } : entries;
 
         var exception = Assert.Throws<InvalidOperationException>(() => SalesforceScaffolder.SelectObjects(org, selected, allCustom));
@@ -926,14 +985,17 @@ public class SalesforceScaffolderTests
         // Regarding__c points to Account or Opportunity, neither of which lists it as a child relationship.
         var files = SalesforceScaffolder.Generate(
         [
-            new SalesforceObjectDescription("Account", [IdField, new("Name", "string")]),
-            new SalesforceObjectDescription("Opportunity", [IdField, new("Name", "string")]),
-            new SalesforceObjectDescription("Note__c",
-            [
-                IdField,
-                new("Regarding__c", "reference", RelationshipName: "Regarding__r", ReferenceTo: ["Account", "Opportunity"], Custom: true),
-                new("Single__c", "reference", RelationshipName: "Single__r", ReferenceTo: ["Account"], Custom: true)
-            ])
+            new SalesforceObjectDescription { Name = "Account", Fields = [IdField, new() { Name = "Name", Type = "string" }] },
+            new SalesforceObjectDescription { Name = "Opportunity", Fields = [IdField, new() { Name = "Name", Type = "string" }] },
+            new SalesforceObjectDescription
+            {
+                Name = "Note__c",
+                Fields = [
+                    IdField,
+                    new() { Name = "Regarding__c", Type = "reference", RelationshipName = "Regarding__r", ReferenceTo = ["Account", "Opportunity"], Custom = true },
+                    new() { Name = "Single__c", Type = "reference", RelationshipName = "Single__r", ReferenceTo = ["Account"], Custom = true }
+                ]
+            }
         ], new SalesforceScaffoldingOptions { Objects = [], Namespace = "Notes", ContextName = "NotesContext" });
 
         await using var context = CreateContext(Compile(files), "Notes.NotesContext");
@@ -1050,8 +1112,12 @@ public class SalesforceScaffolderTests
     {
         var files = SalesforceScaffolder.Generate(
         [
-            new SalesforceObjectDescription("Contact", [IdField, new("Status", "picklist", PicklistValues: [new("1"), new("2")])]),
-            new SalesforceObjectDescription("Contact_Status__c", [IdField])
+            new SalesforceObjectDescription
+            {
+                Name = "Contact",
+                Fields = [IdField, new() { Name = "Status", Type = "picklist", PicklistValues = [new("1"), new("2")] }]
+            },
+            new SalesforceObjectDescription { Name = "Contact_Status__c", Fields = [IdField] }
         ], new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true });
 
         var contact = files.Single(f => f.FileName == "Contact.cs").Content;
@@ -1080,13 +1146,16 @@ public class SalesforceScaffolderTests
         // A plain field already takes the name "What"; a custom lookup (Regarding__c) has no "Id" name to pair with.
         var files = SalesforceScaffolder.Generate(
         [
-            new SalesforceObjectDescription("Note__c",
-            [
-                IdField,
-                new("What__c", "string"),
-                new("WhatId", "reference", RelationshipName: "What", ReferenceTo: ["Account", "Contact"]),
-                new("Regarding__c", "reference", RelationshipName: "Regarding__r", ReferenceTo: ["Account", "Contact"])
-            ]),
+            new SalesforceObjectDescription
+            {
+                Name = "Note__c",
+                Fields = [
+                    IdField,
+                    new() { Name = "What__c", Type = "string" },
+                    new() { Name = "WhatId", Type = "reference", RelationshipName = "What", ReferenceTo = ["Account", "Contact"] },
+                    new() { Name = "Regarding__c", Type = "reference", RelationshipName = "Regarding__r", ReferenceTo = ["Account", "Contact"] }
+                ]
+            },
             Account, Contact
         ], new SalesforceScaffoldingOptions { Objects = [], ContextName = "NotesContext" });
 
@@ -1111,12 +1180,15 @@ public class SalesforceScaffolderTests
         // Regarding__c and its relationship Regarding__r: no "Id" name to pair the lookup with.
         var files = SalesforceScaffolder.Generate(
         [
-            new SalesforceObjectDescription("Note__c",
-            [
-                IdField,
-                new("Regarding__c", "reference", RelationshipName: "Regarding__r", ReferenceTo: ["Account", "Contact"]),
-                new("Linked__c", "reference", RelationshipName: "Linked_Record__r", ReferenceTo: ["Account", "Contact"])
-            ]),
+            new SalesforceObjectDescription
+            {
+                Name = "Note__c",
+                Fields = [
+                    IdField,
+                    new() { Name = "Regarding__c", Type = "reference", RelationshipName = "Regarding__r", ReferenceTo = ["Account", "Contact"] },
+                    new() { Name = "Linked__c", Type = "reference", RelationshipName = "Linked_Record__r", ReferenceTo = ["Account", "Contact"] }
+                ]
+            },
             Account, Contact
         ], new SalesforceScaffoldingOptions { Objects = [], UseApiNames = true, ContextName = "ApiNotesContext" });
 
@@ -1142,8 +1214,12 @@ public class SalesforceScaffolderTests
     {
         var files = SalesforceScaffolder.Generate(
         [
-            new SalesforceObjectDescription("Event", [IdField, new("class__c", "string"), new("2nd_Phone__c", "phone"), new("Event", "string")]),
-            new SalesforceObjectDescription("Ns__Thing__c", [IdField])
+            new SalesforceObjectDescription
+            {
+                Name = "Event",
+                Fields = [IdField, new() { Name = "class__c", Type = "string" }, new() { Name = "2nd_Phone__c", Type = "phone" }, new() { Name = "Event", Type = "string" }]
+            },
+            new SalesforceObjectDescription { Name = "Ns__Thing__c", Fields = [IdField] }
         ], new SalesforceScaffoldingOptions { Objects = [] });
 
         var compiled = Compile(files);
@@ -1161,13 +1237,13 @@ public class SalesforceScaffolderTests
     {
         var files = SalesforceScaffolder.Generate(
         [
-            new SalesforceObjectDescription("Store__c", [IdField,
-                new("Location__c", "location", Label: "Location"),
-                new("Location__Latitude__s", "double", CompoundFieldName: "Location__c"),
-                new("Location__Longitude__s", "double", CompoundFieldName: "Location__c"),
-                new("ns__Depot__c", "location", Label: "Depot"),
-                new("ns__Depot__Latitude__s", "double", Createable: false, Updateable: false, CompoundFieldName: "ns__Depot__c"),
-                new("ns__Depot__Longitude__s", "double", Updateable: false, CompoundFieldName: "ns__Depot__c")])
+            new SalesforceObjectDescription { Name = "Store__c", Fields = [IdField,
+                new() { Name = "Location__c", Type = "location", Label = "Location" },
+                new() { Name = "Location__Latitude__s", Type = "double", CompoundFieldName = "Location__c" },
+                new() { Name = "Location__Longitude__s", Type = "double", CompoundFieldName = "Location__c" },
+                new() { Name = "ns__Depot__c", Type = "location", Label = "Depot" },
+                new() { Name = "ns__Depot__Latitude__s", Type = "double", Createable = false, Updateable = false, CompoundFieldName = "ns__Depot__c" },
+                new() { Name = "ns__Depot__Longitude__s", Type = "double", Updateable = false, CompoundFieldName = "ns__Depot__c" }] }
         ], new SalesforceScaffoldingOptions { Objects = [], UseDataAnnotations = dataAnnotations });
 
         var store = files.Single(f => f.FileName == "Store.cs").Content;

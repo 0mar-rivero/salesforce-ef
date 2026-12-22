@@ -100,6 +100,11 @@ public class ToolingTests
         Assert.False(result.Compiled);
         Assert.Equal("Illegal assignment from String to Integer", result.CompileProblem);
         Assert.Equal("/services/data/v67.0/tooling/executeAnonymous/?anonymousBody=Integer%20i%20%3D%20%27x%27%3B", _requests.Single().Url);
+        Assert.Equal((1, 13), (result.Line, result.Column));
+
+        // What the JSON leaves out keeps its default.
+        _respond = _ => Json("""{"compiled":true,"success":true}""");
+        Assert.Equal(new SalesforceAnonymousApexResult { Compiled = true, IsSuccess = true, Line = -1, Column = -1 }, await CreateClient().ExecuteAnonymousAsync("Integer i = 1;"));
     }
 
     [Fact]
@@ -192,7 +197,7 @@ public class ToolingTests
     {
         var tokens = Substitute.For<Sussman.Salesforce.Authentication.ISalesforceTokenProvider>();
         tokens.GetTokenAsync(default, default, default).ReturnsForAnyArgs(
-            new Sussman.Salesforce.Authentication.SalesforceToken("t", Id: "https://login.salesforce.com/id/00DORG0000000001/005USER000000001"));
+            new Sussman.Salesforce.Authentication.SalesforceToken { AccessToken = "t", Id = "https://login.salesforce.com/id/00DORG0000000001/005USER000000001" });
         var tooling = new SalesforceToolingClient(new HttpClient(new StubHandler(_ => throw new InvalidOperationException("no request expected")))
             { BaseAddress = new Uri(BaseAddress) }) { Tokens = tokens };
 

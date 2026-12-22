@@ -46,7 +46,7 @@ public class SecretRedactionTests
     [Fact]
     public void Token_redacts_the_access_token_and_its_signature()
     {
-        var token = new SalesforceToken("00Dxx!token", "https://acme.my.salesforce.com", "https://login.salesforce.com/id/00D/005", "Bearer", "1700000000000", "sig/value=");
+        var token = new SalesforceToken { AccessToken = "00Dxx!token", InstanceUrl = "https://acme.my.salesforce.com", Id = "https://login.salesforce.com/id/00D/005", TokenType = "Bearer", IssuedAt = "1700000000000", Signature = "sig/value=" };
 
         Assert.Equal(
             "SalesforceToken { AccessToken = ***, InstanceUrl = https://acme.my.salesforce.com, Id = https://login.salesforce.com/id/00D/005, "
@@ -61,7 +61,7 @@ public class SecretRedactionTests
     public void Every_property_is_printed(Type type)
     {
         // PrintMembers is written by hand: a new property must be added to it.
-        object instance = type == typeof(SalesforceToken) ? new SalesforceToken("token") : Authentication();
+        object instance = type == typeof(SalesforceToken) ? new SalesforceToken { AccessToken = "token" } : Authentication();
         var text = instance.ToString()!;
 
         Assert.All(type.GetProperties(BindingFlags.Public | BindingFlags.Instance), p => Assert.Contains($"{p.Name} = ", text));
@@ -75,6 +75,6 @@ public class SecretRedactionTests
         Assert.Equal(config, config with { Authentication = Authentication() });
         Assert.NotEqual(config, config with { Authentication = Authentication() with { ClientSecret = "other" } });
         Assert.Equal("s3cret-value", (config.Authentication with { ClientId = "x" }).ClientSecret);
-        Assert.NotEqual(new SalesforceToken("a"), new SalesforceToken("b"));
+        Assert.NotEqual(new SalesforceToken { AccessToken = "a" }, new SalesforceToken { AccessToken = "b" });
     }
 }

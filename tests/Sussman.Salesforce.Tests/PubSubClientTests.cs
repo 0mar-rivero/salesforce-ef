@@ -23,7 +23,7 @@ public class PubSubClientTests
     public PubSubClientTests()
     {
         _tokens.GetTokenAsync(Arg.Any<ISalesforceUserContext?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(new SalesforceToken("token", "https://acme.my.salesforce.com", "https://login.salesforce.com/id/00DORG/005USER"));
+            .Returns(new SalesforceToken { AccessToken = "token", InstanceUrl = "https://acme.my.salesforce.com", Id = "https://login.salesforce.com/id/00DORG/005USER" });
         _grpc.GetSchemaAsync(Arg.Any<SchemaRequest>(), Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
             .Returns(Unary(new SchemaInfo { SchemaJson = SchemaJson, SchemaId = "s1" }));
     }

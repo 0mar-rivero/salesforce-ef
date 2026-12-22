@@ -256,6 +256,25 @@ public class AuthenticationTests
         Assert.Equal(1, handler.Requests.Count(r => r.RequestUri!.AbsolutePath == "/services/oauth2/token"));
     }
 
+    [Fact]
+    public async Task A_token_response_without_a_token_says_so()
+    {
+        await using var services = new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://example.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" };
+            }).Services
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new StubHandler(
+                _ => Task.FromResult(Json(HttpStatusCode.OK, """{"token_type":"Bearer"}""")))))
+            .BuildServiceProvider();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => services.GetRequiredService<ISalesforceClient>().ExecuteSoqlAsync("SELECT Id FROM Account"));
+
+        Assert.Contains("without an access token", exception.Message);
+    }
+
     private sealed class RecordingDistributedCache : IDistributedCache
     {
         public List<string> Reads { get; } = [];
