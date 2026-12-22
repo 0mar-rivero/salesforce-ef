@@ -7,8 +7,8 @@ using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 
 namespace Sussman.EntityFrameworkCore.Salesforce;
 
-/// <summary>The results of several queries run together: one list per query, in order.</summary>
-public class SalesforceQueryResults
+/// <summary>The results of several queries run together (<c>context.QueryBatchAsync(...)</c>, <c>context.SearchAsync(...)</c>): one list per query, in order.</summary>
+public sealed class SalesforceQueryResults
 {
     private readonly IReadOnlyList<IReadOnlyList<object>> _results;
     private readonly IReadOnlyList<Type> _elementTypes;

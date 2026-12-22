@@ -13,12 +13,13 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 - `context.Accounts.RecentlyViewedAsync(...)` -> `GetRecentlyViewedAsync(...)`.
 - `context.Accounts.SuggestAsync(...)` returns `IReadOnlyList<TEntity>`, not `List<TEntity>`.
 - `context.QueryBatchAsync(cancellationToken, a, b)` -> `QueryBatchAsync([a, b], cancellationToken)`; `context.SearchAsync(cancellationToken, a, b)` -> `SearchAsync([a, b], cancellationToken)`.
+- `SalesforceSearchResults` -> `SalesforceQueryResults`, which `context.SearchAsync(...)` returns, as `QueryBatchAsync` does.
 - `SalesforceEventMessage<T>`: `Event` -> `Entity`, `Raw` -> `RawEvent`. `SalesforceEntityChange<T>`: `Event` -> `RawEvent`.
 - `SubscribeManagedAsync`/`SubscribeManagedChangesAsync` of a `DbSet`: the parameter `managedSubscription` -> `subscription`, as on the client (only for named arguments).
 - `new InMemorySalesforceOrg(DateTime?)` and its `Now` -> `DateTimeOffset?` and `DateTimeOffset` (UTC). A `DateTime` argument still converts.
 - `ScaffoldedFile` (Design) -> `SalesforceScaffoldedFile`.
 - Moved to `.Internal` namespaces, which may change in any release: `Sussman.EntityFrameworkCore.Salesforce.Query.Expressions` -> `...Query.Expressions.Internal`; `...Salesforce.ValueGeneration` -> `...ValueGeneration.Internal`; `SalesforceAnnotationNames` -> `...Salesforce.Metadata.Internal`; `SalesforceDotnetEfDesignTimeServices` and `SalesforceReverseEngineerScaffolder` -> `...Salesforce.Design.Internal` (`dotnet ef dbcontext scaffold` works as before).
-- No longer public, without a replacement: `SalesforceScaffoldedFiles`, `ScaffoldedFileOutcome` and `SalesforceScaffolder.SelectObjects` (Design; write the files `ScaffoldAsync` returns, or use the `salesforce-ef` tool); `IsValidCurrencyCode` and `IsValidDateLiteral`; the query tags `IncludeDeletedTag`, `BulkApiTag` and `UserModeTag` (use `IncludeDeleted()`, `WithBulkApi()` and `WithUserMode()`); `ChangeTopic` and `EventTopic`; and the constructors of `SalesforceSaveResult`, `SalesforceSaveFailure`, `SalesforceModelValidationResult`, `SalesforceSchemaResult`, `SalesforceQueryResults` and `SalesforceSearchResults`.
+- No longer public, without a replacement: `SalesforceScaffoldedFiles`, `ScaffoldedFileOutcome` and `SalesforceScaffolder.SelectObjects` (Design; write the files `ScaffoldAsync` returns, or use the `salesforce-ef` tool); `IsValidCurrencyCode` and `IsValidDateLiteral`; the query tags `IncludeDeletedTag`, `BulkApiTag` and `UserModeTag` (use `IncludeDeleted()`, `WithBulkApi()` and `WithUserMode()`); `ChangeTopic` and `EventTopic`; and the constructors of `SalesforceSaveResult`, `SalesforceSaveFailure`, `SalesforceModelValidationResult`, `SalesforceSchemaResult` and `SalesforceQueryResults` (now sealed).
 
 Other changes:
 
