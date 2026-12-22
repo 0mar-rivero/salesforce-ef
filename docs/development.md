@@ -80,7 +80,7 @@ CI checks the links between the Markdown files, their anchors included, and that
 
 The **Release** workflow publishes the packages:
 
-1. Add the version's section to `CHANGELOG.md` (`## 0.1.0-preview.2`), and set `<Version>` in `Directory.Build.props` to it, on `master`.
+1. Add the version's section to `CHANGELOG.md` (`## 0.1.0-preview.2`), and set `<Version>` in `Directory.Build.props` and `<SalesforceVersion>` in `docs/getting-started.md` to it, on `master`.
 2. Push a tag with the version, e.g. `git tag v0.1.0-preview.2 && git push origin v0.1.0-preview.2`. The tag's version (without the `v`) is the packages' version; a version with a suffix (`-preview.2`) is a prerelease.
 3. The workflow builds, runs the unit and specification tests, packs the packages with that version, and pushes them to NuGet.org. Then it creates a GitHub release with the packages and the changelog's section as its notes (or generated notes, without one). Only tags on commits that are on `master` are published.
 

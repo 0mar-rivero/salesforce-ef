@@ -16,7 +16,7 @@ The packages are released together and only work with each other's exact version
 
 ```xml
 <PropertyGroup>
-  <SalesforceVersion>0.1.0-preview.12</SalesforceVersion>   <!-- the latest on NuGet.org -->
+  <SalesforceVersion>0.1.0-preview.13</SalesforceVersion>   <!-- the latest on NuGet.org -->
 </PropertyGroup>
 <ItemGroup>
   <PackageReference Include="Sussman.EntityFrameworkCore.Salesforce" Version="$(SalesforceVersion)" />
