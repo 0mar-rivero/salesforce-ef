@@ -195,6 +195,38 @@ public class ReportsTests
     }
 
     [Fact]
+    public async Task Filters_are_sent_after_many_runs()
+    {
+        // See SalesforceClientTests.An_app_s_own_types_are_serialized_after_many_requests: here, the package's own types.
+        _respond = request => request.Method == HttpMethod.Get
+            ? Json("""{"reportMetadata":{"id":"00O1","reportFilters":[{"column":"TYPE","operator":"equals","value":"Customer"}]}}""")
+            : Json(TabularRun);
+        var reports = CreateClient();
+
+        for (var i = 0; i < 40; i++)
+        {
+            await reports.RunReportAsync("00O1", new SalesforceReportRunOptions { Filters = [new("ACCOUNT.NAME", "equals", "A" + i)] });
+        }
+
+        Assert.Equal("A39", JsonDocument.Parse(_requests[^1].Body!).RootElement.GetProperty("reportMetadata").GetProperty("reportFilters")[1].GetProperty("value").GetString());
+    }
+
+    [ReflectionFact]
+    public async Task An_app_s_own_types_in_a_report_s_metadata_are_serialized_after_many_requests()
+    {
+        _respond = _ => Json("""{"reportMetadata":{"id":"00O1"}}""");
+        var reports = CreateClient();
+
+        for (var i = 0; i < 40; i++)
+        {
+            await reports.CreateReportAsync(new Dictionary<string, object?> { ["name"] = "R" + i, ["reportType"] = new { type = "AccountList" }, ["buckets"] = new List<Dictionary<string, object?>> { new() { ["value"] = new { n = i } } } });
+        }
+
+        Assert.Contains("{\"type\":\"AccountList\"}", _requests[^1].Body);
+        Assert.Contains("[{\"value\":{\"n\":39}}]", _requests[^1].Body);
+    }
+
+    [Fact]
     public async Task Filters_are_added_to_the_report_s_own_and_posted()
     {
         _respond = request => request.Method == HttpMethod.Get

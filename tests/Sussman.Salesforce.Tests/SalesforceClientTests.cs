@@ -1182,7 +1182,7 @@ public class SalesforceClientTests
     public async Task An_app_s_own_types_are_serialized_after_many_requests()
     {
         // After about ten small bodies, System.Text.Json writes the next ones with the source-generated code, if there's any,
-        // which knows only the context's types.
+        // which knows only the context's types (see SalesforceJson.Options, which turns it off for every client).
         var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK, """{"compositeResponse":[]}"""));
 
         for (var i = 0; i < 40; i++)
@@ -1191,6 +1191,19 @@ public class SalesforceClientTests
         }
 
         Assert.Contains("\"body\":{\"Name\":\"Acme 39\"}", handler.Bodies[39]);
+    }
+
+    [ReflectionFact]
+    public async Task An_app_s_own_types_are_read_after_many_requests()
+    {
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK, """{"id":"42","amount":12.5}"""));
+
+        for (var i = 0; i < 40; i++)
+        {
+            Assert.Equal(new Order("42", 12.5m), await client.CallApexAsync<Order>(HttpMethod.Post, "orders", new Dictionary<string, object?> { ["order"] = new { number = i } }));
+        }
+
+        Assert.Equal("""{"order":{"number":39}}""", handler.Bodies[39]);
     }
 
     [Fact]

@@ -1419,9 +1419,6 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
     [JsonSerializable(typeof(TimeOnly))]
     [JsonSerializable(typeof(Guid))]
     [JsonSerializable(typeof(byte[]))]
-    // Metadata only: the generated serialization code, which System.Text.Json switches to after several small
-    // bodies, would write values with this context alone, failing for an app's own types.
-    [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
     private sealed partial class RestJsonContext : JsonSerializerContext;
 
     private static string EscapeSegment(string segment) => SalesforceHttp.EscapeSegment(segment);

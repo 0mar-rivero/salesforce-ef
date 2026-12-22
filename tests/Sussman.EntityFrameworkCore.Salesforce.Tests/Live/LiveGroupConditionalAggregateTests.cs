@@ -82,6 +82,15 @@ public class LiveGroupConditionalAggregateTests(ITestOutputHelper output)
             });
             Assert.Equal(expected.OrderBy(x => x.Key), actual.OrderBy(x => x.Key));
 
+            // Grouped by the Id, whose COUNT(Id) Salesforce rejects: counted by another field.
+            var byId = await Assert.ThrowsAsync<SalesforceApiException>(() =>
+                client.ExecuteSoqlAsync($"SELECT Id, COUNT(Id) FROM Opportunity WHERE Name = '{run}' GROUP BY Id"));
+            Assert.Contains("should not be aggregated", byId.Message);
+            var each = await context.Opportunities.Where(o => o.Name == run).GroupBy(o => o.Id).Where(g => g.Count() == 1)
+                .Select(g => new { g.Key, Count = g.Count(), Won = g.Count(o => o.IsWon) }).OrderByDescending(x => x.Count).ThenBy(x => x.Key).ToListAsync();
+            Assert.Equal(ids.Order(StringComparer.Ordinal), each.Select(x => x.Key));
+            Assert.All(each, x => Assert.Equal((1, Rows[ids.IndexOf(x.Key)].Stage == "Closed Won" ? 1 : 0), (x.Count, x.Won)));
+
             // Filtered, ordered and paged on the client by them.
             var top = await context.Opportunities.Where(o => o.Name == run).GroupBy(o => o.CloseDate)
                 .Select(g => new { g.Key, Won = g.Count(o => o.IsWon), WonAmount = g.Sum(o => o.IsWon ? o.Amount : 0) })
@@ -120,8 +129,8 @@ public class LiveGroupConditionalAggregateTests(ITestOutputHelper output)
         var largest = parents.MaxBy(p => p.Count)!;
         output.WriteLine($"{parents.Sum(p => p.Count)} field permissions, {largest.Count} of one parent");
 
-        // A page of its permissions: each condition's query is restricted to them by several lists of Ids. (Aggregates of
-        // another field, as a query grouped by Id can't COUNT(Id).) As each condition's query reads them alone.
+        // A page of its permissions: each condition's query is restricted to them by several lists of Ids. As each
+        // condition's query reads them alone.
         var ofParent = context.Permissions.Where(p => p.ParentId == largest.Key).GroupBy(p => p.Id);
         var edit = await ofParent.Select(g => new { g.Key, Last = g.Where(p => p.PermissionsEdit).Max(p => p.SystemModstamp) })
             .OrderBy(x => x.Key).ToListAsync();

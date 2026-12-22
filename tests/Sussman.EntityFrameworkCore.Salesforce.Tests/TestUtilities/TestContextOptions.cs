@@ -22,9 +22,16 @@ internal static class TestContextOptions
     private static TBuilder Tolerant<TBuilder>(TBuilder builder)
         where TBuilder : DbContextOptionsBuilder
     {
-        builder.ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
+        IgnoreManyServiceProviders(builder);
         return builder;
     }
+
+    /// <summary>
+    /// The same for a context that isn't configured with these methods: another provider's, or one registered by the Aspire
+    /// integration (<c>configureDbContextOptions</c>), whose sharing of one provider SalesforceKeyedConnectionTests tests.
+    /// </summary>
+    public static void IgnoreManyServiceProviders(DbContextOptionsBuilder builder)
+        => builder.ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
 
     public static DbContextOptionsBuilder UseSalesforce(
         this DbContextOptionsBuilder optionsBuilder, Action<SalesforceDbContextOptionsBuilder>? salesforceOptionsAction = null)

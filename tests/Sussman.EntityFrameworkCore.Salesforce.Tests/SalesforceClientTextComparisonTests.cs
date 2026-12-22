@@ -316,13 +316,20 @@ public class SalesforceClientTextComparisonTests
     [Fact]
     public void A_compiled_query_fails_on_a_context_with_the_other_setting()
     {
+        // One model for the contexts: EF Core's cache of models has a size limit, which the whole suite's models exceed, and
+        // a context whose model was evicted has a new one, on which a compiled query fails before it's run.
+        using var first = CreateContext();
+        var model = first.Model;
+        CrmContext Context(bool textOnClient)
+            => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org, o => o.CompareTextOnClient(textOnClient)).UseModel(model).Options);
+
         var count = EF.CompileQuery((CrmContext context) => context.Accounts.Select(a => a.Industry).Distinct().Take(5).Count(i => i == "tech"));
-        using (var on = CreateContext())
+        using (var on = Context(textOnClient: true))
         {
             Assert.Equal(1, count(on));
         }
 
-        using (var off = CreateContext(textOnClient: false))
+        using (var off = Context(textOnClient: false))
         {
             Assert.Contains("compiled for a context with CompareTextOnClient(), and runs on one without it",
                 Assert.Throws<InvalidOperationException>(() => count(off)).Message);
@@ -330,12 +337,12 @@ public class SalesforceClientTextComparisonTests
 
         // Also a query that doesn't compare text, and the other way around.
         var named = EF.CompileQuery((CrmContext context) => context.Accounts.Count(a => a.Name == "Smith"));
-        using (var off = CreateContext(textOnClient: false))
+        using (var off = Context(textOnClient: false))
         {
             Assert.Equal(1, named(off));
         }
 
-        using var again = CreateContext();
+        using var again = Context(textOnClient: true);
         Assert.Contains("compiled for a context without CompareTextOnClient(), and runs on one with it",
             Assert.Throws<InvalidOperationException>(() => named(again)).Message);
         Assert.Equal(1, count(again));

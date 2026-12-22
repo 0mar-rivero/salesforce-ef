@@ -2378,8 +2378,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                         return node;
                     }
 
-                    var key = soql.EntityType.FindPrimaryKey()?.Properties[0];
-                    return AddAggregate(new SoqlField(key?.GetSalesforceFieldName() ?? "Id", Unwrap(node.Type), null), "COUNT", node.Type, countCondition);
+                    return AddAggregate(new SoqlField(CountedField(), Unwrap(node.Type), null), "COUNT", node.Type, countCondition);
                 }
 
                 case nameof(Enumerable.Sum) or nameof(Enumerable.Min) or nameof(Enumerable.Max) or nameof(Enumerable.Average)
@@ -2404,8 +2403,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
                             if (SoqlTranslator.StripConvert(summed) is ConstantExpression { Value: { } one } && IsOne(one))
                             {
-                                var key = soql.EntityType.FindPrimaryKey()?.Properties[0];
-                                return AddAggregate(new SoqlField(key?.GetSalesforceFieldName() ?? "Id", Unwrap(node.Type), null), "COUNT", node.Type, sumCondition);
+                                return AddAggregate(new SoqlField(CountedField(), Unwrap(node.Type), null), "COUNT", node.Type, sumCondition);
                             }
 
                             element = summed;
@@ -2565,6 +2563,17 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             }
 
             return expression;
+        }
+
+        /// <summary>
+        /// The field whose <c>COUNT</c> is a group's rows: the Id, or in a query grouped by it, where Salesforce rejects
+        /// <c>COUNT(Id)</c> ("Grouped field should not be aggregated", and <c>COUNT()</c> too, checked in an org), the
+        /// <c>SystemModstamp</c>, which is never null.
+        /// </summary>
+        private string CountedField()
+        {
+            var id = soql.EntityType.FindPrimaryKey()?.Properties[0].GetSalesforceFieldName() ?? "Id";
+            return soql.GroupBy.Any(f => string.Equals(f.Expression, id, StringComparison.OrdinalIgnoreCase)) ? "SystemModstamp" : id;
         }
 
         private Expression AddAggregate(SoqlField field, string function, Type type, SoqlNode? condition = null)
