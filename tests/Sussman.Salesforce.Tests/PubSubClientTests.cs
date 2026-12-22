@@ -105,6 +105,7 @@ public class PubSubClientTests
             writer, reader, Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => [], () => { });
     }
 
+#pragma warning disable SFEXP001 // Managed subscriptions are experimental.
     [Fact]
     public async Task Managed_subscriptions_commit_each_batch_once_it_was_delivered()
     {
@@ -225,6 +226,7 @@ public class PubSubClientTests
         await call.RequestStream.Received(1).CompleteAsync();
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), "Stopping without a commit to acknowledge doesn't wait.");
     }
+#pragma warning restore SFEXP001
 
     [Fact]
     public async Task A_failed_request_for_the_next_batch_resumes_after_the_last_event()

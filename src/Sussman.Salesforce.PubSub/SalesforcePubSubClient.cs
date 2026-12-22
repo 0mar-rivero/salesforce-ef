@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Avro;
 using Eventbus.V1;
@@ -35,6 +36,7 @@ public interface ISalesforcePubSubClient
     /// subscription has one subscriber at a time: while another is active (or one that just stopped hasn't expired), the
     /// connection is retried with backoff, up to <see cref="SalesforceManagedSubscribeOptions.MaxReconnectAttempts"/>.
     /// </summary>
+    [Experimental(SalesforceExperimental.ManagedSubscriptions, UrlFormat = SalesforceExperimental.UrlFormat)]
     IAsyncEnumerable<SalesforceEvent> SubscribeManagedAsync(
         string subscription, SalesforceManagedSubscribeOptions? options = null, CancellationToken cancellationToken = default);
 
@@ -122,6 +124,7 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
             cancellationToken);
     }
 
+    [Experimental(SalesforceExperimental.ManagedSubscriptions, UrlFormat = SalesforceExperimental.UrlFormat)]
     public IAsyncEnumerable<SalesforceEvent> SubscribeManagedAsync(
         string subscription, SalesforceManagedSubscribeOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -236,6 +239,7 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
         }
     }
 
+    [Experimental(SalesforceExperimental.ManagedSubscriptions, UrlFormat = SalesforceExperimental.UrlFormat)]
     private async Task<IEventStream> ManagedSubscribeOnceAsync(
         string subscription, SalesforceManagedSubscribeOptions options, bool refreshToken, CancellationToken cancellationToken)
     {

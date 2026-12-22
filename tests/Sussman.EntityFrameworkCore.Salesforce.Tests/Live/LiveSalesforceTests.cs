@@ -805,6 +805,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
     /// <summary>A managed subscription per framework: the frameworks' test runs go in parallel, and it has one subscriber at a time.</summary>
     private static readonly string ManagedSubscription = "EfLive_Managed_" + Environment.Version.Major;
 
+#pragma warning disable SFEXP001 // Managed subscriptions are experimental.
     [LiveOrgSetupFact]
     public async Task Managed_subscriptions_resume_where_they_left_off()
     {
@@ -881,6 +882,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         output.WriteLine($"Resumed with: {string.Join(", ", resumed)}");
         Assert.Contains(second, resumed);
     }
+#pragma warning restore SFEXP001
 
     private class EventContext(DbContextOptions options) : DbContext(options)
     {

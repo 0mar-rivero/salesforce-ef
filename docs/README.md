@@ -29,6 +29,7 @@ The [README](../README.md) has the quick start and the list of packages. These p
 - [Logging, tracing and health checks](observability.md)
 - [.NET Aspire](aspire.md)
 - [Trimming and Native AOT](trimming.md)
+- [Experimental APIs](experimental.md): what may change in any release, and how to opt in.
 
 ## The repository
 

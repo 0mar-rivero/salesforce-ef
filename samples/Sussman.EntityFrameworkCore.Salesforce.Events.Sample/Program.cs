@@ -62,6 +62,7 @@ internal sealed class AccountChangesWorker(IServiceScopeFactory scopes, SampleOp
         var context = scope.ServiceProvider.GetRequiredService<EventsContext>();
         try
         {
+#pragma warning disable SFEXP001 // Managed subscriptions, a beta feature of Salesforce: their API may change (docs/experimental.md).
             if (options.Managed && await tooling.FindManagedEventSubscriptionAsync(ManagedSubscription, stoppingToken) == null)
             {
                 // Salesforce remembers how far this subscription got: no replay ids to store.
@@ -77,6 +78,7 @@ internal sealed class AccountChangesWorker(IServiceScopeFactory scopes, SampleOp
                     await foreach (var change in options.Managed
                                        ? context.Accounts.SubscribeManagedChangesAsync(ManagedSubscription, cancellationToken: stoppingToken)
                                        : context.Accounts.SubscribeChangesAsync(cancellationToken: stoppingToken))
+#pragma warning restore SFEXP001
                     {
                         Print(change);
                     }

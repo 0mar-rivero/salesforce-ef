@@ -292,6 +292,7 @@ public class ToolingTests
         Assert.Contains("0Af3", exception.Message);
     }
 
+#pragma warning disable SFEXP001 // Managed subscriptions are experimental.
     [Fact]
     public async Task Managed_event_subscriptions_are_found_and_created()
     {
@@ -305,6 +306,7 @@ public class ToolingTests
         Assert.Equal("/services/data/v67.0/tooling/sobjects/ManagedEventSubscription/", _requests[1].Url);
         Assert.Equal("""{"FullName":"Order_Sync","Metadata":{"label":"Order Sync","topicName":"/event/Order_Shipped__e","defaultReplay":"EARLIEST","errorRecoveryReplay":"EARLIEST","state":"RUN"}}""", _requests[1].Body);
     }
+#pragma warning restore SFEXP001
 
     [Fact]
     public async Task Data_requests_stay_under_the_data_API()

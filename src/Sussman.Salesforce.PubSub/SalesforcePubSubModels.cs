@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace Sussman.Salesforce.PubSub;
 
 /// <summary>Where a subscription starts.</summary>
@@ -33,6 +35,7 @@ public sealed record SalesforceSubscribeOptions
 }
 
 /// <summary>Options of a managed subscription (<c>SubscribeManagedAsync</c>).</summary>
+[Experimental(SalesforceExperimental.ManagedSubscriptions, UrlFormat = SalesforceExperimental.UrlFormat)]
 public sealed record SalesforceManagedSubscribeOptions
 {
     /// <summary>How many events to ask Salesforce for at a time (at most 100).</summary>

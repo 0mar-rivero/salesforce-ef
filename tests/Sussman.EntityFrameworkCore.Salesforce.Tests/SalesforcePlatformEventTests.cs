@@ -77,6 +77,7 @@ public class SalesforcePlatformEventTests
         Assert.False(fields.ContainsKey("Id"));
     }
 
+#pragma warning disable SFEXP001 // Managed subscriptions are experimental.
     [Fact]
     public async Task Managed_subscriptions_deliver_typed_events()
     {
@@ -104,6 +105,7 @@ public class SalesforcePlatformEventTests
 
         Assert.Contains("delivers AccountChangeEvent events, not the Order_Shipped__e events", exception.Message);
     }
+#pragma warning restore SFEXP001
 
     [Fact]
     public async Task Mistakes_fail_when_called()

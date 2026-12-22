@@ -100,6 +100,7 @@ public class SalesforceChangeDataCaptureTests
         _ = scope.ServiceProvider.GetRequiredService<ISalesforcePubSubClient>().DidNotReceiveWithAnyArgs().SubscribeAsync(default!);
     }
 
+#pragma warning disable SFEXP001 // Managed subscriptions are experimental.
     [Fact]
     public async Task Changes_can_come_through_a_managed_subscription()
     {
@@ -118,6 +119,7 @@ public class SalesforceChangeDataCaptureTests
         Assert.Equal(SalesforceChangeType.Delete, change.ChangeType);
         Assert.Equal("001A", change.Entity.Id);
     }
+#pragma warning restore SFEXP001
 
     [Fact]
     public async Task Pooled_contexts_resolve_the_client_in_a_scope()
