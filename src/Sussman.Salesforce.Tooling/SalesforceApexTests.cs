@@ -76,7 +76,7 @@ public static class SalesforceApexTestExtensions
     /// message and stack trace), and the code coverage they reached, e.g.
     /// <c>var run = await tooling.RunTestsAsync(["OrderServiceTest"]); Assert.True(run.IsSuccess, ...)</c>.
     /// </summary>
-    /// <remarks>Failing tests don't throw: check <see cref="SalesforceTestRunResult.IsSuccess"/>. A run past the timeout throws a <see cref="TimeoutException"/>.</remarks>
+    /// <remarks>Failing tests don't throw: check <see cref="SalesforceTestRunResult.IsSuccess"/>. A run past the timeout throws a <see cref="SalesforceOperationTimeoutException"/> with its job's Id.</remarks>
     public static Task<SalesforceTestRunResult> RunTestsAsync(
         this ISalesforceToolingClient tooling, IReadOnlyList<string> testClasses, SalesforceTestRunOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -111,7 +111,7 @@ public static class SalesforceApexTestExtensions
         var started = await tooling.SendDataAsync(HttpMethod.Post, "tooling/runTestsAsynchronous", request, cancellationToken).ConfigureAwait(false);
         var jobId = started is { ValueKind: JsonValueKind.String } id && id.GetString() is { Length: 15 or 18 } value && value.All(char.IsAsciiLetterOrDigit)
             ? value
-            : throw new InvalidOperationException($"Salesforce didn't return the test run's job: {started?.GetRawText()}");
+            : throw new SalesforceException($"Salesforce didn't return the test run's job: {started?.GetRawText()}");
 
         // Done when every queued class is: completed, failed (didn't compile) or aborted.
         var deadline = DateTimeOffset.UtcNow + options.Timeout;
@@ -121,7 +121,8 @@ public static class SalesforceApexTestExtensions
         {
             while (true)
             {
-                queue = await tooling.QueryAsync($"SELECT ApexClass.Name, Status, ExtendedStatus FROM ApexTestQueueItem WHERE ParentJobId = '{jobId}'", cancellationToken).ConfigureAwait(false);
+                queue = await SalesforceOperationTimeoutException.CheckAsync($"Apex test run {jobId}", jobId, () => tooling.QueryAsync(
+                    $"SELECT ApexClass.Name, Status, ExtendedStatus FROM ApexTestQueueItem WHERE ParentJobId = '{jobId}'", cancellationToken)).ConfigureAwait(false);
                 if (queue.Count > 0 && queue.All(q => Text(q, "Status") is "Completed" or "Failed" or "Aborted"))
                 {
                     break;
@@ -131,7 +132,8 @@ public static class SalesforceApexTestExtensions
                 var left = deadline - DateTimeOffset.UtcNow;
                 if (left <= TimeSpan.Zero)
                 {
-                    throw new TimeoutException($"Apex test run {jobId} didn't finish in {options.Timeout} (it keeps running: see Setup > Apex Test Execution).");
+                    throw new SalesforceOperationTimeoutException(
+                        $"Apex test run {jobId} didn't finish in {options.Timeout} (it keeps running: see Setup > Apex Test Execution).", jobId);
                 }
 
                 await Task.Delay(wait < left ? wait : left, cancellationToken).ConfigureAwait(false);

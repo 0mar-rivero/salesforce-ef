@@ -65,7 +65,7 @@ public static class SalesforceFileExtensions
             .ConfigureAwait(false)).FirstOrDefault();
         if (version.ValueKind != JsonValueKind.Object || String(version, "ContentDocumentId") is not { } documentId)
         {
-            throw new InvalidOperationException($"The file was uploaded (ContentVersion '{versionId}'), but Salesforce didn't return its document.");
+            throw new SalesforceException($"The file was uploaded (ContentVersion '{versionId}'), but Salesforce didn't return its document.");
         }
 
         return new SalesforceFile

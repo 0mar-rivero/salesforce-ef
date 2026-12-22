@@ -36,6 +36,19 @@ internal sealed class SalesforceTokenProvider(IOptions<SalesforceConfig> options
     public async ValueTask<SalesforceToken> GetTokenAsync(
         ISalesforceUserContext? user = null, bool forceRefresh = false, CancellationToken cancellationToken = default)
     {
+        try
+        {
+            return await GetTokenCoreAsync(user, forceRefresh, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (SalesforceTimeouts.Is(e, cancellationToken))
+        {
+            // Not translated within the HTTP pipeline, whose retries look for the originals.
+            throw SalesforceTimeouts.SignIn(e);
+        }
+    }
+
+    private async ValueTask<SalesforceToken> GetTokenCoreAsync(ISalesforceUserContext? user, bool forceRefresh, CancellationToken cancellationToken)
+    {
         var source = await GetTokenSourceAsync(user, cancellationToken).ConfigureAwait(false);
         if (source.Token != null)
         {

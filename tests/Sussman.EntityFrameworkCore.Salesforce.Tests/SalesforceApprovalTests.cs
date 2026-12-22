@@ -115,7 +115,7 @@ public class SalesforceApprovalTests
         _succeeds = false;
 
         var exception = await Assert.ThrowsAsync<Sussman.Salesforce.SalesforceApiException>(() => context.RejectAsync(opportunity, workitemId: "04i000000000001AAA"));
-        Assert.Equal("INVALID_OPERATION", exception.ErrorCode);
+        Assert.Equal(("INVALID_OPERATION", null), (exception.ErrorCode, exception.StatusCode));
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

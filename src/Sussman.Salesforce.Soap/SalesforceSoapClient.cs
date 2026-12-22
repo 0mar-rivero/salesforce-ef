@@ -190,7 +190,7 @@ public sealed class SalesforceSoapClient : ISalesforceSoapClient
         var results = response.Elements(Partner + "result").ToList();
         return results.Count == expected
             ? results
-            : throw new InvalidOperationException($"Salesforce returned {results.Count} results for {expected} inputs.");
+            : throw new SalesforceException($"Salesforce returned {results.Count} results for {expected} inputs.");
     }
 
     private static List<SalesforceDuplicateResult> Duplicates(List<XElement> results)

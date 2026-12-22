@@ -13,12 +13,16 @@ public sealed record SalesforceError(
     [property: JsonPropertyName("fields")] IReadOnlyList<string>? Fields = null);
 
 /// <summary>
-/// Thrown when the Salesforce REST API returns a non-success status code.
+/// Salesforce refused a request: an unsuccessful response, or a failure reported inside a successful one.
 /// </summary>
-public class SalesforceApiException : Exception
+public class SalesforceApiException : SalesforceException
 {
-    public SalesforceApiException(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody)
-        : base(BuildMessage(statusCode, errors, rawBody))
+    /// <param name="statusCode">The unsuccessful response's status; null when the failure wasn't one (see <see cref="StatusCode"/>).</param>
+    /// <param name="errors">Salesforce's errors; may be empty.</param>
+    /// <param name="rawBody">The response's body, if there is one.</param>
+    /// <param name="innerException">The cause, if another exception.</param>
+    public SalesforceApiException(HttpStatusCode? statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody = null, Exception? innerException = null)
+        : base(BuildMessage(statusCode, errors, rawBody), innerException)
     {
         StatusCode = statusCode;
         Errors = errors;
@@ -26,7 +30,7 @@ public class SalesforceApiException : Exception
     }
 
     /// <summary>The same failure, with <paramref name="hint"/> (what to check) at the end of the message.</summary>
-    internal SalesforceApiException(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody, string hint, Exception? innerException)
+    internal SalesforceApiException(HttpStatusCode? statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody, string hint, Exception? innerException)
         : base(BuildMessage(statusCode, errors, rawBody) + " " + hint, innerException)
     {
         StatusCode = statusCode;
@@ -34,9 +38,32 @@ public class SalesforceApiException : Exception
         RawBody = rawBody;
     }
 
-    public HttpStatusCode StatusCode { get; }
+    /// <summary>
+    /// The unsuccessful response's status (of one operation, for a Composite request's). Null when the request didn't fail with
+    /// one: a record or an approval refused inside a successful response, or a request that wasn't sent
+    /// (<see cref="SalesforceErrorCodes.ApiBudgetExceeded"/>).
+    /// </summary>
+    public HttpStatusCode? StatusCode { get; }
 
     public IReadOnlyList<SalesforceError> Errors { get; }
+
+    /// <summary>
+    /// Whether the same request can succeed within seconds: a 5xx, 408 or 429 response (except a SOAP fault, which Salesforce
+    /// sends as a 500 whatever its cause), a locked record (<c>UNABLE_TO_LOCK_ROW</c>), <c>SERVER_UNAVAILABLE</c>, or too many
+    /// long-running requests at once. Not the 24 hours' request allocation, nor the app's own API budget.
+    /// </summary>
+    public override bool IsTransient
+        => Errors.Any(IsTransientError)
+           || !Errors.Any(e => e.ErrorCode is "REQUEST_LIMIT_EXCEEDED")
+           && (int?)StatusCode is 408 or 429 or >= 500
+           && SalesforceSoap.Fault(RawBody) == null;
+
+    private static bool IsTransientError(SalesforceError error)
+        => error.ErrorCode is "UNABLE_TO_LOCK_ROW" or "SERVER_UNAVAILABLE" || IsConcurrentLimit(error);
+
+    // REQUEST_LIMIT_EXCEEDED is also the requests running 20 seconds or longer at once, which clears as they finish.
+    private static bool IsConcurrentLimit(SalesforceError error)
+        => error.ErrorCode == "REQUEST_LIMIT_EXCEEDED" && error.Message?.Contains("Concurrent", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>The first error code returned, e.g. <c>INVALID_FIELD</c> or <c>MALFORMED_QUERY</c>.</summary>
     public string? ErrorCode => Errors.Count > 0 ? Errors[0].ErrorCode : null;
@@ -186,7 +213,7 @@ public class SalesforceApiException : Exception
     // seconds or longer at once (ConcurrentPerOrgLongTxn), which clears as they finish.
     private static string? Hint(SalesforceError error)
         => error.ErrorCode == "REQUEST_LIMIT_EXCEEDED"
-            ? error.Message?.Contains("Concurrent", StringComparison.OrdinalIgnoreCase) == true
+            ? IsConcurrentLimit(error)
                 ? "Too many long-running requests (20 seconds or more) run in the org at once; retry shortly."
                 : "The org's API request allocation for the last 24 hours is used up; requests work again as it frees up "
                   + "(GetLimitsAsync shows the usage)."
@@ -194,8 +221,10 @@ public class SalesforceApiException : Exception
                 ? "Salesforce doesn't list this object's changes: query the records by SystemModstamp instead (with deleted ones, if the object keeps them)."
             : error.ErrorCode is { } code ? Hints.GetValueOrDefault(code) : null;
 
-    private static string BuildMessage(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody)
+    private static string BuildMessage(HttpStatusCode? statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody)
     {
+        ArgumentNullException.ThrowIfNull(errors);
+        var failure = "Salesforce API request failed" + (statusCode is { } status ? $" with status {(int)status} ({status})." : ".");
         if (errors.Count > 0)
         {
             var details = string.Join("; ", errors.Select(e =>
@@ -204,13 +233,13 @@ public class SalesforceApiException : Exception
                     : $"{e.ErrorCode}: {e.Message}"));
 
             var hints = errors.Select(Hint).OfType<string>().Distinct().ToList();
-            return $"Salesforce API request failed with status {(int)statusCode} ({statusCode}). {details}"
+            return $"{failure} {details}"
                    + string.Concat(hints.Select(h => " " + h));
         }
 
         return string.IsNullOrWhiteSpace(rawBody)
-            ? $"Salesforce API request failed with status {(int)statusCode} ({statusCode})."
-            : $"Salesforce API request failed with status {(int)statusCode} ({statusCode}). Response: {Truncate(rawBody, 500)}";
+            ? failure
+            : $"{failure} Response: {Truncate(rawBody, 500)}";
     }
 
     private static string Truncate(string value, int length)

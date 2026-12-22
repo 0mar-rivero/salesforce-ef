@@ -408,7 +408,8 @@ public sealed partial class SalesforceReportsClient
             var sawRunning = false;
             while (true)
             {
-                var statuses = Statuses(await StatusAsync(id, cancellationToken).ConfigureAwait(false));
+                var statuses = Statuses(await SalesforceOperationTimeoutException.CheckAsync($"the refresh of dashboard {dashboardId}", dashboardId,
+                    () => StatusAsync(id, cancellationToken)).ConfigureAwait(false));
                 var running = statuses.Values.Any(s => s.Running);
                 sawRunning |= running;
 
@@ -421,7 +422,8 @@ public sealed partial class SalesforceReportsClient
                 var remaining = deadline - DateTimeOffset.UtcNow;
                 if (remaining <= TimeSpan.Zero)
                 {
-                    throw new TimeoutException($"The refresh of dashboard {dashboardId} didn't finish within {options.Timeout}.");
+                    throw new SalesforceOperationTimeoutException(
+                        $"The refresh of dashboard {dashboardId} didn't finish within {options.Timeout}. It goes on in Salesforce.", dashboardId);
                 }
 
                 await Task.Delay(delay < remaining ? delay : remaining, cancellationToken).ConfigureAwait(false);
@@ -454,7 +456,7 @@ public sealed partial class SalesforceReportsClient
             .ConfigureAwait(false);
         return SalesforceDashboardResult.Text(created, "id")
                ?? (created.TryGetProperty("attributes", out var attributes) ? SalesforceDashboardResult.Text(attributes, "dashboardId") : null)
-               ?? throw new InvalidOperationException("Salesforce didn't return the new dashboard's Id.");
+               ?? throw new SalesforceException("Salesforce didn't return the new dashboard's Id.");
     }
 
     public async Task<SalesforceDashboardResult> UpdateDashboardAsync(

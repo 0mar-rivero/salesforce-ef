@@ -19,7 +19,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Grpc.Core;
 using Sussman.Salesforce;
 using Sussman.EntityFrameworkCore.Salesforce;
 using Sussman.EntityFrameworkCore.Salesforce.Events.Sample;
@@ -85,7 +84,7 @@ internal sealed class AccountChangesWorker(IServiceScopeFactory scopes, SampleOp
 
                     return;
                 }
-                catch (RpcException e) when (options.Managed && e.StatusCode == StatusCode.NotFound && attempt < 12)
+                catch (SalesforcePubSubException e) when (options.Managed && e.StatusCode == "NotFound" && attempt < 12)
                 {
                     // A new managed subscription takes about a minute to reach the Pub/Sub API.
                     Console.WriteLine($"{ManagedSubscription} isn't available yet; retrying in 10 seconds.");

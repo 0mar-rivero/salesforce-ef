@@ -582,7 +582,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
         return method == HttpMethod.Delete || method == HttpMethod.Get && path is "analytics/reports" or "analytics/dashboards"
                                            || result.ValueKind == JsonValueKind.Object
             ? result
-            : throw new InvalidOperationException(
+            : throw new SalesforceException(
                 $"Salesforce's response to {method} {path} was {(result.ValueKind == JsonValueKind.Undefined ? "empty" : "not a JSON object")}.");
     }
 
@@ -606,8 +606,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
             return default;
         }
 
-        using var document = JsonDocument.Parse(text);
-        return document.RootElement.Clone();
+        return SalesforceHttp.ParseJson(response, text);
     }
 
     public async Task<IReadOnlyList<SalesforceReportSummary>> GetReportsAsync(CancellationToken cancellationToken = default)
@@ -632,8 +631,10 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
         if (options.Filters.Count > 0 || options.BooleanFilter != null)
         {
             var describe = await DescribeReportAsync(reportId, cancellationToken).ConfigureAwait(false);
-            var metadata = JsonSerializer.Deserialize(describe.GetProperty("reportMetadata").GetRawText(), AsWritten.Info<Dictionary<string, object?>>())!;
-            var filters = describe.GetProperty("reportMetadata").TryGetProperty("reportFilters", out var existing) && existing.ValueKind == JsonValueKind.Array
+            var described = Metadata(describe)
+                            ?? throw new SalesforceException($"Salesforce's description of report {reportId} has no reportMetadata.");
+            var metadata = JsonSerializer.Deserialize(described.GetRawText(), AsWritten.Info<Dictionary<string, object?>>())!;
+            var filters = described.TryGetProperty("reportFilters", out var existing) && existing.ValueKind == JsonValueKind.Array
                 ? existing.EnumerateArray().Select(f => (object)f.Clone()).ToList()
                 : [];
             var own = filters.Count;
@@ -643,7 +644,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
             {
                 metadata["reportBooleanFilter"] = options.BooleanFilter;
             }
-            else if (describe.GetProperty("reportMetadata").TryGetProperty("reportBooleanFilter", out var logic)
+            else if (described.TryGetProperty("reportBooleanFilter", out var logic)
                      && logic.ValueKind == JsonValueKind.String && logic.GetString() is { Length: > 0 } existingLogic && options.Filters.Count > 0)
             {
                 // The report's own logic, and this run's filters too.
@@ -664,12 +665,15 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
 
         var instance = await SendAsync(HttpMethod.Post, $"analytics/reports/{id}/instances?includeDetails={details}", body, cancellationToken, noRetry: true)
             .ConfigureAwait(false);
-        var instanceId = instance.GetProperty("id").GetString()!;
+        var instanceId = instance.TryGetProperty("id", out var created) && created.ValueKind == JsonValueKind.String && created.GetString() is { Length: > 0 } newId
+            ? newId
+            : throw new SalesforceException($"Salesforce didn't return the Id of the asynchronous run of report {reportId}.");
         var deadline = DateTimeOffset.UtcNow + options.Timeout;
         var delay = options.PollInterval;
         while (true)
         {
-            var status = await SendAsync(HttpMethod.Get, $"analytics/reports/{id}/instances/{SalesforceHttp.EscapeSegment(instanceId)}", null, cancellationToken)
+            var status = await SalesforceOperationTimeoutException.CheckAsync($"the asynchronous run {instanceId} of report {reportId}", instanceId,
+                    () => SendAsync(HttpMethod.Get, $"analytics/reports/{id}/instances/{SalesforceHttp.EscapeSegment(instanceId)}", null, cancellationToken))
                 .ConfigureAwait(false);
             var state = status.TryGetProperty("attributes", out var attributes) && attributes.TryGetProperty("status", out var s) ? s.GetString() : null;
             if (state == "Success")
@@ -679,7 +683,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
 
             if (state == "Error")
             {
-                throw new InvalidOperationException(
+                throw new SalesforceException(
                     $"The asynchronous run {instanceId} of report {reportId} failed"
                     + (attributes.TryGetProperty("errorMessage", out var error) && error.GetString() is { } message ? $": {message}" : "."));
             }
@@ -688,7 +692,8 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
             var remaining = deadline - DateTimeOffset.UtcNow;
             if (remaining <= TimeSpan.Zero)
             {
-                throw new TimeoutException($"The asynchronous run {instanceId} of report {reportId} didn't finish within {options.Timeout}.");
+                throw new SalesforceOperationTimeoutException(
+                    $"The asynchronous run {instanceId} of report {reportId} didn't finish within {options.Timeout}. It goes on in Salesforce.", instanceId);
             }
 
             await Task.Delay(delay < remaining ? delay : remaining, cancellationToken).ConfigureAwait(false);
@@ -717,9 +722,13 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
     {
         var created = await SendAsync(HttpMethod.Post, "analytics/reports", new Dictionary<string, object> { ["reportMetadata"] = reportMetadata }, cancellationToken)
             .ConfigureAwait(false);
-        return created.GetProperty("reportMetadata").GetProperty("id").GetString()
-               ?? throw new InvalidOperationException("Salesforce didn't return the new report's Id.");
+        return Metadata(created) is { } metadata && metadata.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+            ? id.GetString()!
+            : throw new SalesforceException("Salesforce didn't return the new report's Id.");
     }
+
+    private static JsonElement? Metadata(JsonElement report)
+        => report.TryGetProperty("reportMetadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object ? metadata : null;
 
     public async Task DeleteReportAsync(string reportId, CancellationToken cancellationToken = default)
         => await SendAsync(HttpMethod.Delete, $"analytics/reports/{SalesforceHttp.EscapeSegment(reportId)}", null, cancellationToken).ConfigureAwait(false);

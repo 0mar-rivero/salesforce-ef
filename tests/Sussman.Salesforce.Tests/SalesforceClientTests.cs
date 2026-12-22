@@ -994,7 +994,7 @@ public class SalesforceClientTests
         // Past 90%: refused, without a request; logged once.
         var refused = await Assert.ThrowsAsync<SalesforceApiException>(() => client.ExecuteSoqlAsync("SELECT Id FROM Account"));
         await Assert.ThrowsAsync<SalesforceApiException>(() => client.ExecuteSoqlAsync("SELECT Id FROM Account"));
-        Assert.Equal(("API_BUDGET_EXCEEDED", HttpStatusCode.TooManyRequests, 1), (refused.ErrorCode, refused.StatusCode, sent.Count));
+        Assert.Equal((SalesforceErrorCodes.ApiBudgetExceeded, null, false, 1), (refused.ErrorCode, refused.StatusCode, refused.IsTransient, sent.Count));
         Assert.Contains("950 of 1000 requests", refused.Message);
         Assert.Contains("Resilience:ApiUsageLimit", refused.Message);
         Assert.Single(logs.Messages, m => m.Contains("aren't sent"));

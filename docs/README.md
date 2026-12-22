@@ -26,6 +26,7 @@ The [README](../README.md) has the quick start and the list of packages. These p
 ## Running in an app
 
 - [Connections, retries and API limits](connections.md): several orgs, per-tenant connections, the HTTP pipeline's retries and timeouts, API limits and budgets.
+- [Errors](errors.md): what each layer throws, telling transient from permanent failures, and saves that time out.
 - [Logging, tracing and health checks](observability.md)
 - [.NET Aspire](aspire.md)
 - [Trimming and Native AOT](trimming.md)

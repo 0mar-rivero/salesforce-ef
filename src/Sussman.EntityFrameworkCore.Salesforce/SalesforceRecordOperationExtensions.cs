@@ -223,7 +223,6 @@ public static class SalesforceRecordOperationExtensions
     }
 
     private static SalesforceApiException Refused(IReadOnlyList<SalesforceError> errors, string action)
-        => new(System.Net.HttpStatusCode.BadRequest,
-            errors.Count > 0 ? errors : [new SalesforceError("REFUSED", $"Salesforce didn't {action}, and gave no reason.")],
-            null);
+        => new(null,
+            errors.Count > 0 ? errors : [new SalesforceError("REFUSED", $"Salesforce didn't {action}, and gave no reason.")]);
 }

@@ -97,7 +97,7 @@ public sealed partial class SalesforceClient
                 $"sobjects/{EscapeSegment(objectName)}/describe/layouts/{EscapeSegment(recordTypeId)}");
             using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
             var layout = await ReadJsonAsync<LayoutDto>(response, sync: false, cancellationToken).ConfigureAwait(false)
-                         ?? throw new InvalidOperationException($"Received an empty layout of '{objectName}' from Salesforce.");
+                         ?? throw new SalesforceException($"Received an empty layout of '{objectName}' from Salesforce.");
             return ToLayout(layout);
         }
 
@@ -109,7 +109,7 @@ public sealed partial class SalesforceClient
             var all = layouts?.Layouts ?? [];
             var defaultId = layouts?.RecordTypeMappings?.FirstOrDefault(m => m.DefaultRecordTypeMapping)?.LayoutId;
             var layout = all.FirstOrDefault(l => defaultId != null && l.Id == defaultId) ?? all.FirstOrDefault()
-                         ?? throw new InvalidOperationException($"'{objectName}' has no page layout the API user can see.");
+                         ?? throw new SalesforceException($"'{objectName}' has no page layout the API user can see.");
             return ToLayout(layout);
         }
     }
@@ -132,7 +132,7 @@ public sealed partial class SalesforceClient
         using var request = new HttpRequestMessage(HttpMethod.Get, QuickActionPath(actionName) + "/describe");
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         var action = await ReadJsonAsync<QuickActionDescriptionDto>(response, sync: false, cancellationToken).ConfigureAwait(false)
-                     ?? throw new InvalidOperationException($"Received an empty description of quick action '{actionName}' from Salesforce.");
+                     ?? throw new SalesforceException($"Received an empty description of quick action '{actionName}' from Salesforce.");
         return new SalesforceQuickActionDescription
         {
             Name = action.Name ?? actionName,
@@ -186,7 +186,7 @@ public sealed partial class SalesforceClient
         };
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         var result = await ReadJsonAsync<QuickActionResultDto>(response, sync: false, cancellationToken).ConfigureAwait(false)
-                     ?? throw new InvalidOperationException($"Received an empty result of quick action '{actionName}' from Salesforce.");
+                     ?? throw new SalesforceException($"Received an empty result of quick action '{actionName}' from Salesforce.");
         return new SalesforceQuickActionResult
         {
             Id = result.Id,

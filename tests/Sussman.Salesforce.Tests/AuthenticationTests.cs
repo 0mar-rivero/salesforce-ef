@@ -269,7 +269,7 @@ public class AuthenticationTests
                 _ => Task.FromResult(Json(HttpStatusCode.OK, """{"token_type":"Bearer"}""")))))
             .BuildServiceProvider();
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        var exception = await Assert.ThrowsAsync<SalesforceException>(
             () => services.GetRequiredService<ISalesforceClient>().ExecuteSoqlAsync("SELECT Id FROM Account"));
 
         Assert.Contains("without an access token", exception.Message);

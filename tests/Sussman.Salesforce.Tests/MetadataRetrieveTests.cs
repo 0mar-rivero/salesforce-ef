@@ -119,7 +119,7 @@ public class MetadataRetrieveTests
         var fast = new SalesforceRetrieveOptions { PollInterval = TimeSpan.FromMilliseconds(1) };
 
         var result = await tooling.RetrieveMetadataAsync([new("ApexClass", "A")], fast);
-        var canceled = await Assert.ThrowsAsync<InvalidOperationException>(() => tooling.RetrieveMetadataAsync([new("ApexClass", "A")], fast));
+        var canceled = await Assert.ThrowsAsync<SalesforceException>(() => tooling.RetrieveMetadataAsync([new("ApexClass", "A")], fast));
 
         // A message without a problem isn't one.
         Assert.Equal((1, 0), (result.Files.Count, result.Problems.Count));
@@ -135,7 +135,7 @@ public class MetadataRetrieveTests
         await using var services = BuildServices();
         var tooling = Client(services);
 
-        var failed = await Assert.ThrowsAsync<InvalidOperationException>(() => tooling.RetrieveMetadataAsync([new("ApexClass", "*")]));
+        var failed = await Assert.ThrowsAsync<SalesforceException>(() => tooling.RetrieveMetadataAsync([new("ApexClass", "*")]));
 
         Assert.Contains("no such package", failed.Message);
         await Assert.ThrowsAsync<ArgumentException>(() => tooling.RetrieveMetadataAsync([]));

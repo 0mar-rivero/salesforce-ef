@@ -42,11 +42,21 @@ internal static class SalesforceSoap
             try
             {
                 using var response = await SalesforceHttp.SendAsync(httpClient, request, userContext, sync: false, cancellationToken).ConfigureAwait(false);
-                var document = XDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+                var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                XDocument document;
+                try
+                {
+                    document = XDocument.Parse(text);
+                }
+                catch (XmlException e)
+                {
+                    throw SalesforceHttp.Malformed(response, e);
+                }
+
                 return document.Root?.Element(Envelope + "Body")?.Elements().FirstOrDefault()
-                       ?? throw new InvalidOperationException("Salesforce returned a SOAP response without a body.");
+                       ?? throw new SalesforceException("Salesforce returned a SOAP response without a body.");
             }
-            catch (SalesforceApiException e) when (Fault(e) is { } fault)
+            catch (SalesforceApiException e) when (Fault(e.RawBody) is { } fault)
             {
                 if (fault.ErrorCode == "INVALID_SESSION_ID" && attempt == 0)
                 {
@@ -59,9 +69,9 @@ internal static class SalesforceSoap
     }
 
     /// <summary>A SOAP fault's code and message (<c>exceptionCode</c>, or the fault code without its prefix), or null.</summary>
-    internal static SalesforceError? Fault(SalesforceApiException exception)
+    internal static SalesforceError? Fault(string? body)
     {
-        if (exception.RawBody is not { } body || !body.Contains("Fault", StringComparison.Ordinal))
+        if (body?.Contains("Fault", StringComparison.Ordinal) != true)
         {
             return null;
         }

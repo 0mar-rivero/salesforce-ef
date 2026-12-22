@@ -15,12 +15,6 @@ public sealed class SalesforceSaveResult
         Failures = failures;
     }
 
-    /// <summary>
-    /// The key, in the <see cref="Exception.Data"/> of an exception a partial save throws (a failed request), of the
-    /// records refused before it (an <c>IReadOnlyList&lt;SalesforceSaveFailure&gt;</c>).
-    /// </summary>
-    public const string FailuresDataKey = "Sussman.Salesforce.SaveFailures";
-
     /// <summary>The records saved (accepted: Unchanged, or detached for deletes).</summary>
     public int Saved { get; }
 
@@ -37,8 +31,11 @@ public sealed class SalesforceSaveResult
 /// <summary>A record a partial save didn't save, and why (Salesforce's errors, e.g. a validation rule's message).</summary>
 public sealed class SalesforceSaveFailure
 {
-    internal SalesforceSaveFailure(EntityEntry entry, IReadOnlyList<SalesforceError> errors, bool isConcurrencyConflict)
+    /// <summary>A failure, e.g. for a <see cref="SalesforcePartialSaveException"/> in a test.</summary>
+    public SalesforceSaveFailure(EntityEntry entry, IReadOnlyList<SalesforceError> errors, bool isConcurrencyConflict = false)
     {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(errors);
         Entry = entry;
         Errors = errors;
         IsConcurrencyConflict = isConcurrencyConflict;

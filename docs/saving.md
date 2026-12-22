@@ -52,7 +52,7 @@ foreach (var failure in result.Failures)
   - the records a refused delete would have deleted with it
 - **Concurrency conflicts** are reported per record (`IsConcurrencyConflict`): reload the record before saving it again.
 - **How it's sent:** requests go out with `allOrNone: false` (Composite and sObject Collections, not Composite Graphs or Bulk API jobs). Only this context's save is partial; other contexts saved meanwhile save as usual.
-- **Request failures:** a failure of a whole request (signing in, the org's limits, the network) still throws. The refusals recorded before it are in `exception.Data[SalesforceSaveResult.FailuresDataKey]`.
+- **Request failures:** a failure of a whole request (signing in, the org's limits, the network) still throws a `DbUpdateException`. If records were refused before it, it's a `SalesforcePartialSaveException` with them in `Failures`, and the cause inside as usual.
 
 ## Upsert by external Id
 
@@ -67,7 +67,7 @@ await context.SaveChangesAsync();   // PATCH sobjects/Product2/Sku__c/ABC-1
 
 The record with that external Id is updated, or created if there's none; the entity gets its Salesforce Id either way. Null properties aren't sent, so on update they leave existing values unchanged. Upserts aren't concurrency-checked, and are part of the same all-or-nothing composite request as other changes (children can reference an upserted parent). `ISalesforceClient.UpsertAsync` does the same outside EF Core.
 
-Salesforce errors surface as `DbUpdateException` whose inner exception is a `SalesforceApiException` carrying the error code (e.g. `REQUIRED_FIELD_MISSING`). Transactions (`BeginTransaction`) are not supported, since the REST API has none that span requests: make changes that belong together in one `SaveChanges`.
+Salesforce errors surface as `DbUpdateException` whose inner exception is a `SalesforceApiException` carrying the error code (e.g. `REQUIRED_FIELD_MISSING`). After a timeout it's a `TimeoutException`, and whether the changes were saved isn't known: see [Errors](errors.md#when-a-save-times-out). Transactions (`BeginTransaction`) are not supported, since the REST API has none that span requests: make changes that belong together in one `SaveChanges`.
 
 ## Optimistic concurrency
 

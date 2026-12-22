@@ -101,18 +101,18 @@ public static class SalesforceMetadataDeployExtensions
         var started = await tooling.SendDataAsync(HttpMethod.Post, "metadata/deployRequest", content, cancellationToken).ConfigureAwait(false);
         var id = started is { ValueKind: JsonValueKind.Object } body && body.TryGetProperty("id", out var idElement) && idElement.GetString() is { } startedId
             ? startedId
-            : throw new InvalidOperationException("Salesforce didn't return the deployment's Id.");
+            : throw new SalesforceException("Salesforce didn't return the deployment's Id.");
 
         var deadline = DateTimeOffset.UtcNow + options.Timeout;
         var delay = options.PollInterval;
         while (true)
         {
-            var status = await tooling.SendDataAsync(HttpMethod.Get, $"metadata/deployRequest/{Uri.EscapeDataString(id)}?includeDetails=true", cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
+            var status = await SalesforceOperationTimeoutException.CheckAsync($"deployment {id}", id, () => tooling.SendDataAsync(
+                HttpMethod.Get, $"metadata/deployRequest/{Uri.EscapeDataString(id)}?includeDetails=true", cancellationToken: cancellationToken)).ConfigureAwait(false);
             if (status is not { ValueKind: JsonValueKind.Object } statusBody || !statusBody.TryGetProperty("deployResult", out var result)
                 || !result.TryGetProperty("status", out var stateElement))
             {
-                throw new InvalidOperationException($"Received a status for deployment {id} without deployResult.status.");
+                throw new SalesforceException($"Received a status for deployment {id} without deployResult.status.");
             }
 
             var state = stateElement.GetString() ?? "";
@@ -150,7 +150,8 @@ public static class SalesforceMetadataDeployExtensions
             var left = deadline - DateTimeOffset.UtcNow;
             if (left <= TimeSpan.Zero)
             {
-                throw new TimeoutException($"Deployment {id} didn't finish within {options.Timeout}. It keeps running; check it in Setup > Deployment Status.");
+                throw new SalesforceOperationTimeoutException(
+                    $"Deployment {id} didn't finish within {options.Timeout}. It keeps running; check it in Setup > Deployment Status.", id);
             }
 
             await Task.Delay(delay < left ? delay : left, cancellationToken).ConfigureAwait(false);

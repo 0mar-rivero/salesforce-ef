@@ -93,7 +93,7 @@ public sealed record SalesforceGraphQLError(string Message, string? ErrorType, I
 
 /// <summary>A GraphQL query that Salesforce answered with errors; <see cref="ResponseData"/> holds what it returned anyway.</summary>
 public sealed class SalesforceGraphQLException(IReadOnlyList<SalesforceGraphQLError> errors, JsonElement data)
-    : Exception("The Salesforce GraphQL query failed: " + string.Join("; ", errors))
+    : SalesforceException("The Salesforce GraphQL query failed: " + string.Join("; ", errors))
 {
     public IReadOnlyList<SalesforceGraphQLError> Errors { get; } = errors;
 
@@ -167,7 +167,7 @@ public sealed partial class SalesforceGraphQLClient(HttpClient httpClient) : ISa
         using var request = new HttpRequestMessage(HttpMethod.Post, "graphql") { Content = JsonContent.Create(body, AsWritten.Info<Dictionary<string, object?>>()) };
         using var response = await SalesforceHttp.SendAsync(httpClient, request, UserContext, sync: false, cancellationToken).ConfigureAwait(false);
         var result = await SalesforceHttp.ReadJsonAsync<GraphQLResult>(response, sync: false, Read, cancellationToken).ConfigureAwait(false)
-                     ?? throw new InvalidOperationException("Received an empty GraphQL response from Salesforce.");
+                     ?? throw new SalesforceException("Received an empty GraphQL response from Salesforce.");
 
         if (result.Errors is { Count: > 0 } errors)
         {

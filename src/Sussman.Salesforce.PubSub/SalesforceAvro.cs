@@ -22,7 +22,15 @@ internal static class SalesforceAvro
     {
         var record = ToRecord(schema, fields);
         using var stream = new MemoryStream();
-        new GenericDatumWriter<GenericRecord>(schema).Write(record, new BinaryEncoder(stream));
+        try
+        {
+            new GenericDatumWriter<GenericRecord>(schema).Write(record, new BinaryEncoder(stream));
+        }
+        catch (AvroException e)
+        {
+            throw new ArgumentException($"The event's fields don't fit its schema '{schema.Name}': {e.Message}", nameof(fields), e);
+        }
+
         return stream.ToArray();
     }
 

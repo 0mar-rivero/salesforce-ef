@@ -74,12 +74,19 @@ internal static class SalesforceBulkFormat
 
 /// <summary>
 /// A bulk ingest that failed after (possibly) some of its jobs completed: <see cref="PartialResult"/> holds the
-/// records of the jobs that finished, which Salesforce has applied.
+/// records of the jobs that finished, which Salesforce has applied. The inner exception is the cause: when the job didn't
+/// finish in time and goes on, a <see cref="SalesforceOperationTimeoutException"/> with its Id.
 /// </summary>
 public sealed class SalesforceBulkException(string message, SalesforceBulkResult partialResult, Exception innerException)
-    : Exception(message, innerException)
+    : SalesforceException(message, innerException, IsTransientCause(innerException))
 {
     public SalesforceBulkResult PartialResult { get; } = partialResult;
+
+    /// <summary>
+    /// Whether records without a result may have been processed, or still will be: the failure came after the job started. Null
+    /// when not known (an exception made elsewhere, e.g. by a test's mock).
+    /// </summary>
+    internal bool? OutcomeUnknown { get; init; }
 }
 
 /// <summary>A record processed by a bulk job.</summary>
@@ -247,10 +254,11 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
             }
             catch (Exception e) when (e is not OperationCanceledException && jobIds.Count > 0)
             {
-                throw Partial(e);
+                throw Partial(e, outcomeUnknown: false);
             }
 
             jobIds.Add(jobId);
+            var started = false;
             try
             {
                 using (var upload = new HttpRequestMessage(HttpMethod.Put, $"jobs/ingest/{EscapeSegment(jobId)}/batches")
@@ -261,15 +269,16 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
                     using var _ = await SendAsync(upload, sync: false, cancellationToken).ConfigureAwait(false);
                 }
 
+                started = true;
                 await SetJobStateAsync(jobId, "UploadComplete", CancellationToken.None).ConfigureAwait(false);
                 var info = await WaitForJobAsync(jobId, options, cancellationToken).ConfigureAwait(false);
                 if (info.State is "Failed" or "Aborted" && info.NumberRecordsProcessed == 0)
                 {
-                    throw new InvalidOperationException(
+                    throw new SalesforceException(
                         $"The Bulk API job {jobId} ({job.Operation} {job.ObjectName}) {info.State.ToLowerInvariant()}: {info.ErrorMessage}");
                 }
             }
-            catch (Exception e) when (e is not TimeoutException)
+            catch (Exception e) when (e is not SalesforceOperationTimeoutException)
             {
                 // Best effort: stop the job rather than leave it open (a job that already failed can't be aborted).
                 try
@@ -285,12 +294,13 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
                     throw;
                 }
 
-                throw Partial(e);
+                // A request that timed out: the job may have run, or been stopped midway.
+                throw Partial(e, outcomeUnknown: started && e is TimeoutException);
             }
-            catch (TimeoutException e)
+            catch (SalesforceOperationTimeoutException e)
             {
                 // The job keeps running: it isn't aborted.
-                throw Partial(e);
+                throw Partial(e, outcomeUnknown: true);
             }
 
             try
@@ -301,21 +311,24 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                throw Partial(e);
+                throw Partial(e, outcomeUnknown: e is TimeoutException);
             }
         }
 
         return new SalesforceBulkResult(jobIds, successful, failed, unprocessed);
 
         // The jobs that finished before the failure were applied: report them with it.
-        SalesforceBulkException Partial(Exception e)
+        SalesforceBulkException Partial(Exception e, bool outcomeUnknown)
             => new($"The bulk {job.Operation.ToString().ToLowerInvariant()} of {job.ObjectName} records failed: {e.Message} "
                    + (successful.Count + failed.Count > 0
                        ? $"Earlier jobs ({string.Join(", ", jobIds.Take(jobIds.Count - 1))}) processed {successful.Count + failed.Count} records "
                          + $"({successful.Count} successfully), which weren't undone."
                        : "No records were changed by earlier jobs."),
                 new SalesforceBulkResult(jobIds.ToList(), successful.ToList(), failed.ToList(), unprocessed),
-                e);
+                e)
+            {
+                OutcomeUnknown = outcomeUnknown
+            };
     }
 
     public async IAsyncEnumerable<IReadOnlyDictionary<string, string?>> QueryAsync(
@@ -343,14 +356,15 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
             // Not canceled midway: a job created without its Id read back couldn't be aborted.
             using var response = await SendAsync(create, sync: false, CancellationToken.None).ConfigureAwait(false);
             jobId = (await ReadJsonAsync<BulkJobInfo>(response, sync: false, CancellationToken.None).ConfigureAwait(false))?.Id
-                    ?? throw new InvalidOperationException("Salesforce didn't return the new Bulk API query job's Id.");
+                    ?? throw new SalesforceException("Salesforce didn't return the new Bulk API query job's Id.");
         }
 
         BulkJobInfo info;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            info = await WaitForJobAsync(jobId, "query", options.PollInterval, options.Timeout, cancellationToken).ConfigureAwait(false);
+            info = await SalesforceOperationTimeoutException.CheckAsync($"the Bulk API query job {jobId}", jobId,
+                () => WaitForJobAsync(jobId, "query", options.PollInterval, options.Timeout, cancellationToken)).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -360,7 +374,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
 
         if (info.State != "JobComplete")
         {
-            throw new InvalidOperationException(
+            throw new SalesforceException(
                 $"The Bulk API query job {jobId} {info.State?.ToLowerInvariant()}: {info.ErrorMessage ?? "no reason given"}.");
         }
 
@@ -437,10 +451,10 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
 
                 if (attempt >= PageReadAttempts)
                 {
-                    throw new InvalidOperationException(
+                    throw new SalesforceException(
                         $"Reading the results of Bulk API query job {jobId} broke off after {yielded} record{(yielded == 1 ? "" : "s")} of a page, {attempt} times: "
                         + $"{broken.Message} Records already read were returned; the job's results stay available for a while.",
-                        broken);
+                        broken, isTransient: true);
                 }
             }
         }
@@ -502,7 +516,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         return await ReadJsonAsync<ResultPages>(response, sync: false, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException($"Salesforce returned an empty list of result pages for Bulk API query job {jobId}.");
+               ?? throw new SalesforceException($"Salesforce returned an empty list of result pages for Bulk API query job {jobId}.");
     }
 
     /// <summary>A URL Salesforce returns (<c>/services/data/v67.0/jobs/...</c>), relative to the client's API base.</summary>
@@ -544,7 +558,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
             next = group.Done || string.IsNullOrEmpty(group.NextRecordsUrl) ? null : group.NextRecordsUrl;
             if (next != null && !seen.Add(next))
             {
-                throw new InvalidOperationException(
+                throw new SalesforceException(
                     $"Salesforce returned the same group of result pages twice for Bulk API query job {jobId} ({next}).");
             }
         }
@@ -658,7 +672,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
         using var request = new HttpRequestMessage(HttpMethod.Post, "jobs/ingest/") { Content = JsonContent.Create(body, Json.Info<Dictionary<string, object?>>()) };
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         var info = await ReadJsonAsync<BulkJobInfo>(response, sync: false, cancellationToken).ConfigureAwait(false);
-        return info?.Id ?? throw new InvalidOperationException("Salesforce didn't return the new Bulk API job's Id.");
+        return info?.Id ?? throw new SalesforceException("Salesforce didn't return the new Bulk API job's Id.");
     }
 
     private async Task SetJobStateAsync(string jobId, string state, CancellationToken cancellationToken)
@@ -684,7 +698,7 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
             {
                 using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
                 var info = await ReadJsonAsync<BulkJobInfo>(response, sync: false, cancellationToken).ConfigureAwait(false)
-                           ?? throw new InvalidOperationException($"Received an empty state for Bulk API job {jobId}.");
+                           ?? throw new SalesforceException($"Received an empty state for Bulk API job {jobId}.");
                 if (info.State is "JobComplete" or "Failed" or "Aborted")
                 {
                     return info;
@@ -693,8 +707,9 @@ public sealed partial class SalesforceBulkClient(HttpClient httpClient) : ISales
 
             if (DateTimeOffset.UtcNow + delay > deadline)
             {
-                throw new TimeoutException(
-                    $"The Bulk API job {jobId} didn't finish within {timeout}. It keeps running in Salesforce; check it in Setup > Bulk Data Load Jobs.");
+                throw new SalesforceOperationTimeoutException(
+                    $"The Bulk API job {jobId} didn't finish within {timeout}. It keeps running in Salesforce; check it in Setup > Bulk Data Load Jobs.",
+                    jobId);
             }
 
             await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
