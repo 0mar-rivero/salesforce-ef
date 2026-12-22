@@ -56,6 +56,47 @@ public class SalesforcePicklistTests
     }
 
     [Fact]
+    public async Task Plain_values_set_a_picklist_of_the_master_record_type()
+    {
+        await using var context = CreateContext();
+
+        _org.SetPicklist("Account", "Industry", "Energy", "Banking");
+
+        var industry = await context.Accounts.GetPicklistAsync(a => a.Industry);
+        Assert.Equal([("Energy", "Energy"), ("Banking", "Banking")], industry.Values.Select(v => (v.Value, v.Label)));
+        Assert.Null(industry.DefaultValue);
+        Assert.False(industry.IsDependent);
+        // The record type's own values stay; those it doesn't have are the master's.
+        Assert.Equal(["Retail"], (await context.Partners.GetPicklistAsync(p => p.Industry)).Values.Select(v => v.Value));
+
+        _org.SetPicklist("Account", "Rating", ["Warm", "Cold"]);
+        Assert.Equal(["Warm", "Cold"], (await context.Partners.GetPicklistsAsync())["Rating"].Values.Select(v => v.Value));
+
+        _org.SetPicklist("Account", "Rating");
+        Assert.Empty((await context.Partners.GetPicklistsAsync())["Rating"].Values);
+    }
+
+    /// <summary>That these compile is most of the test: the overloads aren't ambiguous.</summary>
+    [Fact]
+    public async Task The_overloads_of_SetPicklist_are_told_apart()
+    {
+        _org.SetPicklist("Account", new("Industry", [new("Energy", "Energy", [])], null, new Dictionary<string, int>()));
+        _org.SetPicklist("Account", new("Industry", [new("Mining", "Mining", [])], null, new Dictionary<string, int>()), _partnerType);
+        _org.SetPicklist("Account", new("Rating", [new("Hot", "Hot", [])], null, new Dictionary<string, int>()), null);
+
+        await using var context = CreateContext();
+        Assert.Equal("Energy", (await context.Accounts.GetPicklistAsync(a => a.Industry)).Values.Single().Value);
+        Assert.Equal("Mining", (await context.Partners.GetPicklistAsync(p => p.Industry)).Values.Single().Value);
+
+        Assert.Equal("picklist", Assert.Throws<ArgumentNullException>(() => _org.SetPicklist("Account", null!)).ParamName);
+        Assert.Equal("picklist", Assert.Throws<ArgumentNullException>(() => _org.SetPicklist("Account", null!, _partnerType)).ParamName);
+        Assert.Equal("values", Assert.Throws<ArgumentNullException>(() => _org.SetPicklist("Account", "Industry", null!)).ParamName);
+        Assert.Equal("values", Assert.Throws<ArgumentException>(() => _org.SetPicklist("Account", "Industry", "Energy", null!)).ParamName);
+        Assert.Throws<ArgumentException>(() => _org.SetPicklist("Account", " ", "Energy"));
+        Assert.Throws<ArgumentException>(() => _org.SetPicklist(" ", "Industry", "Energy"));
+    }
+
+    [Fact]
     public async Task Fields_that_aren_t_picklists_fail_clearly()
     {
         await using var context = CreateContext();
@@ -75,7 +116,7 @@ public class SalesforcePicklistTests
         Assert.Equal("Retail (partners)", (await context.Partners.GetPicklistAsync(p => p.Industry)).Values.Single().Label);
 
         // The in-memory org doesn't cache: a change shows at once.
-        _org.SetPicklist("Account", new SalesforcePicklistField("Industry", [new("Energy", "Energy", [])], null, new Dictionary<string, int>()));
+        _org.SetPicklist("Account", "Industry", "Energy");
         Assert.Equal(["Energy"], (await context.Accounts.GetPicklistAsync(a => a.Industry)).Values.Select(v => v.Value));
         Assert.Throws<ArgumentOutOfRangeException>(() => new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org, s => s.CachePicklists(TimeSpan.Zero)));
     }

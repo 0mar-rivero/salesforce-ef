@@ -4,6 +4,14 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 
 ## Unreleased
 
+**Breaking changes** (old -> new):
+
+- `SalesforceApprovalRequest` has `init` properties instead of a constructor with six parameters, so it can grow: `new SalesforceApprovalRequest(SalesforceApprovalAction.Submit, id, "Please")` -> `new SalesforceApprovalRequest { Action = SalesforceApprovalAction.Submit, ContextId = id, Comments = "Please" }`. `Action` and `ContextId` are required. `NextApproverIds` is empty rather than null when there are none, and an empty list is no longer sent. It can't be deconstructed. `SubmitForApprovalAsync`, `ApproveAsync` and `RejectAsync` are unchanged.
+- `SalesforceEntityChange<TEntity>` too: `new SalesforceEntityChange<Account>(type, ids, entity, changed, rawEvent, stale)` -> `new SalesforceEntityChange<Account> { ChangeType = type, RecordIds = ids, Entity = entity, ChangedProperties = changed, StaleProperties = stale, RawEvent = rawEvent }` (the lists are empty when left out), and `var (type, ids, ...) = change` -> `change.ChangeType`, `change.RecordIds`, ... Only code that creates one (such as a test of a handler) or deconstructs it changes.
+
+**Also:**
+
+- `InMemorySalesforceOrg.SetPicklist("Account", "Industry", "Banking", "Energy")` sets a plain picklist's values. The overload that takes a `SalesforcePicklistField` remains, for labels, default values, dependent picklists and record types.
 - The packages include their documentation comments, so IDEs show them for each type, method and parameter (IntelliSense). Before, none did.
 - Clearer errors: the messages of failed saves, `ExecuteUpdate`/`ExecuteDelete` and bulk operations, and Salesforce's errors with a hint, end the cause's sentence before what follows it (`REQUIRED_FIELD_MISSING: Required fields are missing: [Name] (fields: Name). No changes were saved by this request.`).
 - The error of a save whose later request failed says that the earlier changes were saved "by an earlier request", not "by a previous composite request": a Bulk API job or an sObject Collections request may have saved them.

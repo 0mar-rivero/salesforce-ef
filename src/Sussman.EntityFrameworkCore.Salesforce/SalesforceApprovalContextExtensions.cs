@@ -33,8 +33,15 @@ public static class SalesforceApprovalContextExtensions
         }
 
         var recordId = SalesforceEntityIds.RecordId(context, entity, "it can't be submitted for approval");
-        var request = new SalesforceApprovalRequest(
-            SalesforceApprovalAction.Submit, recordId, comments, nextApproverIds, process, skipEntryCriteria ? true : null);
+        var request = new SalesforceApprovalRequest
+        {
+            Action = SalesforceApprovalAction.Submit,
+            ContextId = recordId,
+            Comments = comments,
+            NextApproverIds = nextApproverIds ?? [],
+            ProcessDefinitionNameOrId = process,
+            SkipEntryCriteria = skipEntryCriteria ? true : null
+        };
         return await ProcessAsync(context, request, cancellationToken).ConfigureAwait(false);
     }
 
@@ -53,8 +60,14 @@ public static class SalesforceApprovalContextExtensions
         CancellationToken cancellationToken = default)
     {
         workitemId ??= await PendingWorkitemAsync(context, entity, "approved", cancellationToken).ConfigureAwait(false);
-        return await ProcessAsync(context, new SalesforceApprovalRequest(SalesforceApprovalAction.Approve, workitemId, comments, nextApproverIds), cancellationToken)
-            .ConfigureAwait(false);
+        var request = new SalesforceApprovalRequest
+        {
+            Action = SalesforceApprovalAction.Approve,
+            ContextId = workitemId,
+            Comments = comments,
+            NextApproverIds = nextApproverIds ?? []
+        };
+        return await ProcessAsync(context, request, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Rejects <paramref name="entity"/>'s pending approval step, as the API user (see <see cref="ApproveAsync"/>).</summary>
@@ -62,8 +75,8 @@ public static class SalesforceApprovalContextExtensions
         this DbContext context, object entity, string? comments = null, string? workitemId = null, CancellationToken cancellationToken = default)
     {
         workitemId ??= await PendingWorkitemAsync(context, entity, "rejected", cancellationToken).ConfigureAwait(false);
-        return await ProcessAsync(context, new SalesforceApprovalRequest(SalesforceApprovalAction.Reject, workitemId, comments), cancellationToken)
-            .ConfigureAwait(false);
+        var request = new SalesforceApprovalRequest { Action = SalesforceApprovalAction.Reject, ContextId = workitemId, Comments = comments };
+        return await ProcessAsync(context, request, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

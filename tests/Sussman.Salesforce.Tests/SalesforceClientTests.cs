@@ -893,10 +893,13 @@ public class SalesforceClientTests
         var client = services.GetRequiredService<ISalesforceClient>();
 
         var processes = await client.GetApprovalProcessesAsync();
-        var result = Assert.Single(await client.ProcessApprovalsAsync([new SalesforceApprovalRequest(SalesforceApprovalAction.Submit, "006000000000001AAA", "Please")]));
+        var result = Assert.Single(await client.ProcessApprovalsAsync([new SalesforceApprovalRequest { Action = SalesforceApprovalAction.Submit, ContextId = "006000000000001AAA", Comments = "Please" }]));
 
         Assert.Equal(("Discounts", 1), (processes["opportunity"][0].Name, processes["Opportunity"][0].SortOrder));
         Assert.Equal("""{"requests":[{"actionType":"Submit","contextId":"006000000000001AAA","comments":"Please"}]}""", body);
+
+        await client.ProcessApprovalsAsync([new SalesforceApprovalRequest { Action = SalesforceApprovalAction.Submit, ContextId = "006000000000001AAA", NextApproverIds = ["005000000000001AAA"] }]);
+        Assert.Contains("""["005000000000001AAA"]""", body);
         Assert.Equal((true, "Pending", "04i000000000001AAA"), (result.IsSuccess, result.InstanceStatus, result.NewWorkitemIds.Single()));
         Assert.Empty(result.Errors);
     }
@@ -911,7 +914,7 @@ public class SalesforceClientTests
         await using var services = BuildServices(handler);
         var client = services.GetRequiredService<ISalesforceClient>();
 
-        var result = Assert.Single(await client.ProcessApprovalsAsync([new SalesforceApprovalRequest(SalesforceApprovalAction.Approve, "04i000000000001AAA")]));
+        var result = Assert.Single(await client.ProcessApprovalsAsync([new SalesforceApprovalRequest { Action = SalesforceApprovalAction.Approve, ContextId = "04i000000000001AAA" }]));
 
         Assert.False(result.IsSuccess);
         Assert.Equal(("INVALID_OPERATION", "Not yours"), (result.Errors[0].ErrorCode, result.Errors[0].Message));

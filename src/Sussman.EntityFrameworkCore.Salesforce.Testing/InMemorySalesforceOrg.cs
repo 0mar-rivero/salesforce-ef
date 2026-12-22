@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Sussman.Salesforce.Rest;
@@ -108,6 +109,33 @@ public sealed class InMemorySalesforceOrg
 
             fields[picklist.FieldName] = picklist;
         }
+    }
+
+    /// <summary>
+    /// Sets a picklist field's values, in order, each its own label, for the master record type, which record types without
+    /// their own fall back to: <c>org.SetPicklist("Account", "Industry", "Banking", "Energy")</c>.
+    /// </summary>
+    /// <remarks>
+    /// For other labels, a default value, a dependent picklist or one record type's values, pass a
+    /// <see cref="SalesforcePicklistField"/> to <see cref="SetPicklist(string, SalesforcePicklistField, string?)"/>.
+    /// </remarks>
+    /// <param name="objectName">The object's API name.</param>
+    /// <param name="fieldName">The field's API name.</param>
+    /// <param name="values">The values; none for a picklist without values.</param>
+    // The other overload wins where both apply (a null or a target-typed new(...) as the second argument): without this,
+    // those calls would be ambiguous.
+    [OverloadResolutionPriority(-1)]
+    public void SetPicklist(string objectName, string fieldName, params string[] values)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fieldName);
+        ArgumentNullException.ThrowIfNull(values);
+        if (values.Contains(null))
+        {
+            throw new ArgumentException($"A value of the picklist '{objectName}.{fieldName}' is null.", nameof(values));
+        }
+
+        SetPicklist(objectName, new SalesforcePicklistField(
+            fieldName, [.. values.Select(v => new SalesforcePicklistEntry(v, v, []))], null, new Dictionary<string, int>()));
     }
 
     // A record type's Id, 15 or 18 characters, as the 15 that identify it.

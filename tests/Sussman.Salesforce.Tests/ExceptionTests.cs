@@ -15,6 +15,7 @@ using Sussman.Salesforce.Tooling;
 namespace Sussman.Salesforce.Tests;
 
 /// <summary>What the clients throw (docs/errors.md), through the real HTTP pipeline.</summary>
+[Collection(BulkJobCollection.Name)]
 public class ExceptionTests
 {
     private const string Query = "SELECT Id FROM Account WHERE Name = 'Confidential'";

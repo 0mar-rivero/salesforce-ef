@@ -102,13 +102,12 @@ Sussman.Salesforce.Rest.SalesforceApprovalRequest.Comments.get -> string?
 Sussman.Salesforce.Rest.SalesforceApprovalRequest.Comments.init -> void
 Sussman.Salesforce.Rest.SalesforceApprovalRequest.ContextId.get -> string!
 Sussman.Salesforce.Rest.SalesforceApprovalRequest.ContextId.init -> void
-Sussman.Salesforce.Rest.SalesforceApprovalRequest.Deconstruct(out Sussman.Salesforce.Rest.SalesforceApprovalAction Action, out string! ContextId, out string? Comments, out System.Collections.Generic.IReadOnlyList<string!>? NextApproverIds, out string? ProcessDefinitionNameOrId, out bool? SkipEntryCriteria) -> void
 Sussman.Salesforce.Rest.SalesforceApprovalRequest.Equals(Sussman.Salesforce.Rest.SalesforceApprovalRequest? other) -> bool
-Sussman.Salesforce.Rest.SalesforceApprovalRequest.NextApproverIds.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.NextApproverIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
 Sussman.Salesforce.Rest.SalesforceApprovalRequest.NextApproverIds.init -> void
 Sussman.Salesforce.Rest.SalesforceApprovalRequest.ProcessDefinitionNameOrId.get -> string?
 Sussman.Salesforce.Rest.SalesforceApprovalRequest.ProcessDefinitionNameOrId.init -> void
-Sussman.Salesforce.Rest.SalesforceApprovalRequest.SalesforceApprovalRequest(Sussman.Salesforce.Rest.SalesforceApprovalAction Action, string! ContextId, string? Comments = null, System.Collections.Generic.IReadOnlyList<string!>? NextApproverIds = null, string? ProcessDefinitionNameOrId = null, bool? SkipEntryCriteria = null) -> void
+Sussman.Salesforce.Rest.SalesforceApprovalRequest.SalesforceApprovalRequest() -> void
 Sussman.Salesforce.Rest.SalesforceApprovalRequest.SkipEntryCriteria.get -> bool?
 Sussman.Salesforce.Rest.SalesforceApprovalRequest.SkipEntryCriteria.init -> void
 Sussman.Salesforce.Rest.SalesforceApprovalResult

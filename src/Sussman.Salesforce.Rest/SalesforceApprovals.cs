@@ -15,20 +15,30 @@ public enum SalesforceApprovalAction
     Reject
 }
 
-/// <summary>An approval request: submit a record, or approve or reject a work item.</summary>
-/// <param name="Action">Submit, Approve or Reject.</param>
-/// <param name="ContextId">The record's Id to submit; the work item's (<c>ProcessInstanceWorkitem</c>) to approve or reject.</param>
-/// <param name="Comments">The comments, as approvers see them.</param>
-/// <param name="NextApproverIds">The next approver, where the process lets the submitter or approver choose.</param>
-/// <param name="ProcessDefinitionNameOrId">The approval process to submit to (its developer name or Id), rather than the first whose criteria the record meets.</param>
-/// <param name="SkipEntryCriteria">With <paramref name="ProcessDefinitionNameOrId"/>, submits even if the record doesn't meet the process's criteria.</param>
-public sealed record SalesforceApprovalRequest(
-    SalesforceApprovalAction Action,
-    string ContextId,
-    string? Comments = null,
-    IReadOnlyList<string>? NextApproverIds = null,
-    string? ProcessDefinitionNameOrId = null,
-    bool? SkipEntryCriteria = null);
+/// <summary>
+/// An approval request: submit a record, or approve or reject a work item, e.g.
+/// <c>new SalesforceApprovalRequest { Action = SalesforceApprovalAction.Submit, ContextId = opportunityId }</c>.
+/// </summary>
+public sealed record SalesforceApprovalRequest
+{
+    /// <summary>Submit, Approve or Reject.</summary>
+    public required SalesforceApprovalAction Action { get; init; }
+
+    /// <summary>The record's Id to submit; the work item's (<c>ProcessInstanceWorkitem</c>) to approve or reject.</summary>
+    public required string ContextId { get; init; }
+
+    /// <summary>The comments, as approvers see them.</summary>
+    public string? Comments { get; init; }
+
+    /// <summary>The next approver, where the process lets the submitter or approver choose; empty (not sent) otherwise.</summary>
+    public IReadOnlyList<string> NextApproverIds { get; init; } = [];
+
+    /// <summary>The approval process to submit to (its developer name or Id), rather than the first whose criteria the record meets.</summary>
+    public string? ProcessDefinitionNameOrId { get; init; }
+
+    /// <summary>With <see cref="ProcessDefinitionNameOrId"/>, submits even if the record doesn't meet the process's criteria.</summary>
+    public bool? SkipEntryCriteria { get; init; }
+}
 
 /// <summary>The outcome of an approval request.</summary>
 public sealed record SalesforceApprovalResult
