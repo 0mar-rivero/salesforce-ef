@@ -12,8 +12,8 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests.Live;
 
 /// <summary>
 /// Filters and orderings by counts of the children (<c>Where(a =&gt; a.Contacts.Count &gt; 2)</c>), over accounts the
-/// test creates (one with 210 contacts) and deletes: that SOQL can't do it in a semi-join (no GROUP BY there), and that the
-/// provider's client evaluation counts every child.
+/// test creates (one with 210 contacts) and deletes: that SOQL can't do it in a semi-join (no GROUP BY there), that the
+/// provider's client evaluation counts every child, and that pages, counts and single rows after it are taken on the client.
 /// </summary>
 [Trait("Category", "Live")]
 public class LiveChildCountTests(ITestOutputHelper output)
@@ -69,6 +69,24 @@ public class LiveChildCountTests(ITestOutputHelper output)
 
             var ordered = await ours.OrderByDescending(a => a.Contacts.Count).ThenBy(a => a.Name).Select(a => new { a.Name, Count = a.Contacts.Count }).ToListAsync();
             Assert.Equal([("many", Many), ("three", 3), ("one", 1), ("zero", 0)], ordered.Select(r => (Short(r.Name), r.Count)));
+
+            // Pages, counts and single rows after them, taken on the client (SOQL reads every candidate row, no LIMIT).
+            var byCount = ours.OrderByDescending(a => a.Contacts.Count).ThenBy(a => a.Name);
+            Assert.Equal(["three", "one"], (await byCount.Skip(1).Take(2).Select(a => a.Name).ToListAsync()).Select(Short));
+            Assert.Equal(["zero"], (await byCount.Skip(3).Select(a => a.Name).ToListAsync()).Select(Short));
+            Assert.Equal("one", Short(await byCount.Select(a => a.Name).ElementAtAsync(2)));
+            Assert.Equal("zero", Short((await byCount.LastAsync()).Name));
+            Assert.Equal("many", Short((await ours.Where(a => a.Contacts.Count > 2).OrderBy(a => a.Name).FirstAsync()).Name));
+            Assert.Equal("three", Short((await ours.Where(a => a.Contacts.Count > 2).OrderBy(a => a.Name).LastAsync()).Name));
+            Assert.Equal("many", Short((await ours.SingleAsync(a => a.Contacts.Count() > Many - 1)).Name));
+            Assert.Equal(2, await ours.CountAsync(a => a.Contacts.Count > 2));
+            Assert.True(await ours.AnyAsync(a => a.Contacts.Count() > Many - 1));
+            Assert.False(await ours.AnyAsync(a => a.Contacts.Count() > Many));
+            Assert.True(await ours.AllAsync(a => a.Contacts.Count() <= Many));
+            // A condition after the client's page: counted by Salesforce over the page's Ids.
+            Assert.True(await byCount.Take(2).AnyAsync(a => a.Name == prefix + "three"));
+            Assert.Equal(1, await byCount.Take(2).CountAsync(a => a.Name.EndsWith("-many")));
+            Assert.False(await byCount.Skip(2).Select(a => a.Name).ContainsAsync(prefix + "many"));
         }
         finally
         {

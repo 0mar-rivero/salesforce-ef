@@ -770,6 +770,12 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             return PageConditionalGroups(source, conditionalGroups, count, skip: false);
         }
 
+        // Of rows filtered or ordered by their children's aggregates: on the client, after them.
+        if (ChildAggregatesOf(source) is { } aggregates)
+        {
+            return PageChildAggregates(source, aggregates, nameof(Queryable.Take), count);
+        }
+
         if (source.QueryExpression is SoqlExpression paged && PagesClientOrdering(paged) is { } pagesClient)
         {
             AddTranslationErrorDetails(pagesClient);
@@ -798,6 +804,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (ConditionalGroupsOf(source) is { } conditionalGroups)
         {
             return PageConditionalGroups(source, conditionalGroups, count, skip: true);
+        }
+
+        if (ChildAggregatesOf(source) is { } aggregates)
+        {
+            return PageChildAggregates(source, aggregates, nameof(Queryable.Skip), count);
         }
 
         if (source.QueryExpression is SoqlExpression paged && PagesClientOrdering(paged) is { } pagesClient)
@@ -2663,6 +2674,20 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     /// </summary>
     private ShapedQueryExpression? TranslateRowsAggregate(ShapedQueryExpression source, LambdaExpression? selector, Type resultType, string function)
     {
+        // Of rows filtered or ordered by their children's aggregates (and paged) on the client: there too, not sorted when
+        // nothing pages them (unless SOQL's ORDER BY defines a page read before the filter).
+        if (!_isSubquery && ChildAggregatesOf(source) is { RowsResult: null, PageCount: null } aggregates)
+        {
+            if (!IsPagedOnClient(aggregates))
+            {
+                var unsorted = (SoqlExpression)source.QueryExpression;
+                source = source.UpdateQueryExpression(
+                    (unsorted.HasLimitOrOffset ? unsorted : unsorted.WithOrderings([])).WithClientOperation(aggregates with { RowOrderings = [] }));
+            }
+
+            return TranslateClientAggregate(source, selector, resultType, function);
+        }
+
         if (source.QueryExpression is SoqlExpression { ClientOperation: { Kind: SoqlClientOperationKind.DefaultIfEmpty } defaultIfEmpty } withDefault)
         {
             if (_isSubquery || defaultIfEmpty.RowsResult != null)
@@ -2707,13 +2732,14 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         var name = EnumerableAggregate(function);
         if (source is not
             {
-                QueryExpression: SoqlExpression { ClientOperation: null or { Kind: SoqlClientOperationKind.DefaultIfEmpty, RowsResult: null } } soql,
+                QueryExpression: SoqlExpression { ClientOperation: null or { Kind: SoqlClientOperationKind.DefaultIfEmpty or SoqlClientOperationKind.ChildAggregates, RowsResult: null } } soql,
                 ShaperExpression: var values
             }
             || values is StructuralTypeShaperExpression or SoqlGroupingExpression)
         {
             AddTranslationErrorDetails(
-                $"{name} of a page, of a GROUP BY's values or after DefaultIfEmpty() is computed on the client, of a value of each row: pass a selector ({name}(o => o.Amount)).");
+                $"{name} of a page, of a GROUP BY's values, after DefaultIfEmpty() or after a filter or ordering by the children's aggregates is computed on the client, "
+                + $"of a value of each row: pass a selector ({name}(o => o.Amount)).");
             return null;
         }
 
@@ -2721,7 +2747,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (SalesforceClientGroups.Aggregate(name, rows, null, resultType) is not { } result)
         {
             AddTranslationErrorDetails(
-                $"{name} of a page, of a GROUP BY's values or after DefaultIfEmpty() is computed on the client, which can't compute it of "
+                $"{name} of a page, of a GROUP BY's values, after DefaultIfEmpty() or after a filter or ordering by the children's aggregates is computed on the client, which can't compute it of "
                 + $"{SalesforceClientGroups.DisplayName(values.Type)}: aggregate a number, date or text.");
             return null;
         }
@@ -3153,7 +3179,8 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 return null;
             }
 
-            source = TranslateOperatorPredicate(source, predicate, limit == 1 ? "First or Last" : "Single")!;
+            // A condition on the children's aggregates filters the rows on the client, where the row is then taken too.
+            source = TranslateWhere(source, predicate)!;
             if (source == null)
             {
                 return null;
@@ -3170,6 +3197,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
             return (page.ShaperExpression.Type == returnType ? page : page.UpdateShaperExpression(Expression.Convert(page.ShaperExpression, returnType)))
                 .UpdateResultCardinality(returnDefaultOnEmpty ? ResultCardinality.SingleOrDefault : ResultCardinality.Single);
+        }
+
+        if (ChildAggregatesOf(source) is { } aggregates)
+        {
+            return SingleOfChildAggregates(source, aggregates, returnType, returnDefaultOnEmpty, limit);
         }
 
         if (TryGetComposable(source, out var soql) ? soql.Limit != null : !TryGetComposableRaw(source, "First/Single", (c, raw) => c.Limit == null && raw.Limit == null, out soql))
@@ -3214,6 +3246,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
     private ShapedQueryExpression? TranslateAnyOnServer(ShapedQueryExpression source, LambdaExpression? predicate)
     {
+        if (TryCountChildAggregates(source, predicate, nameof(Queryable.Any), out var any))
+        {
+            return any;
+        }
+
         if (IsPage(source))
         {
             return TranslatePageCount(source, predicate, SoqlClientOperationKind.Any);
@@ -3335,6 +3372,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
 
     private ShapedQueryExpression? TranslateCountCore(ShapedQueryExpression source, LambdaExpression? predicate, Type resultType)
     {
+        if (TryCountChildAggregates(source, predicate, resultType == typeof(long) ? nameof(Queryable.LongCount) : nameof(Queryable.Count), out var counted))
+        {
+            return counted;
+        }
+
         if (IsPage(source))
         {
             return TranslatePageCount(source, predicate, resultType == typeof(long) ? SoqlClientOperationKind.LongCount : SoqlClientOperationKind.Count);
@@ -3434,6 +3476,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
     private ShapedQueryExpression? TranslateAllOnServer(ShapedQueryExpression source, LambdaExpression predicate)
     {
         var negated = Expression.Lambda(Expression.Not(predicate.Body), predicate.Parameters);
+        if (TryCountChildAggregates(source, negated, nameof(Queryable.All), out var all))
+        {
+            return all;
+        }
+
         if (IsPage(source))
         {
             return TranslatePageCount(source, negated, SoqlClientOperationKind.All);
@@ -3524,6 +3571,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 returnDefaultOnEmpty ? ResultCardinality.SingleOrDefault : ResultCardinality.Single);
         }
 
+        if (ChildAggregatesOf(source) is { } aggregates)
+        {
+            return ElementAtOfChildAggregates(source, aggregates, index, returnDefaultOnEmpty);
+        }
+
         if (TryGetComposable(source, out var soql))
         {
             if (soql.Orderings.Count == 0)
@@ -3558,6 +3610,11 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         if (ClientGroups(source, convert: true) is { } groups)
         {
             return ComposeLastOnGroups(groups, predicate, returnDefaultOnEmpty);
+        }
+
+        if (ChildAggregatesOf(source) != null)
+        {
+            return LastOfChildAggregates(source, predicate, returnType, returnDefaultOnEmpty);
         }
 
         if (!TryGetComposable(source, out var soql))

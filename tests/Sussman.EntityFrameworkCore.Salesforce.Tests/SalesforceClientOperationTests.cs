@@ -143,7 +143,7 @@ public class SalesforceClientOperationTests
         var page = new SoqlExpression(account).WithLimit(Expression.Constant(2));
         var count = new SoqlExpression(account).WithPredicate(new SoqlBinary("=", name, new SoqlValue(Expression.Constant("Beta"), null))).AsCount();
         var rows = new SalesforceQueryingEnumerable<string>(null!, page.WithProjection([id], []), (_, _) => "", false, false);
-        var any = new SalesforcePageCountEnumerable<string, bool>(
+        var any = new SalesforcePageCountEnumerable<SalesforceQueryingEnumerable<string>, string, bool>(
             null!, rows, new SoqlClientOperation(SoqlClientOperationKind.Any) { CountQuery = count, IdField = id }, false);
 
         Assert.Equal(

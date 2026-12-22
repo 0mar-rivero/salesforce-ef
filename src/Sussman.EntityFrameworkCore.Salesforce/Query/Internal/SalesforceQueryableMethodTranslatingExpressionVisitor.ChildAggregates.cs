@@ -13,8 +13,11 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 /// "missing value at 'GROUP'"). A count compared with 0 or 1 that tests whether there are any children
 /// (<c>Count &gt; 0</c>, <c>Count == 0</c>) is <c>Any</c>, a semi-join. Other aggregates are read with the rows, as a
 /// projection reads them (the children's subquery, all its pages), and the rows filtered and sorted by them on the client
-/// (see <see cref="SoqlClientOperationKind.ChildAggregates"/>), which is exact only when nothing pages the rows after it:
-/// only <c>Where</c>, <c>OrderBy</c>/<c>ThenBy</c> and <c>Select</c> can follow.
+/// (see <see cref="SoqlClientOperationKind.ChildAggregates"/>). What pages, counts or aggregates the rows after it
+/// (<c>Skip</c>, <c>Take</c>, <c>First</c>, <c>Single</c>, <c>Last</c>, <c>ElementAt</c>, <c>Count</c>, <c>Any</c>,
+/// <c>All</c>, <c>Sum</c>, ...) is done on the client too, after the filter and the sort, so SOQL reads every candidate
+/// row (no <c>LIMIT</c> or <c>OFFSET</c>); without an ordering by an aggregate the rows stream, and reading stops once
+/// the page is taken.
 /// </summary>
 public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
 {
@@ -32,14 +35,263 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     private static SoqlClientOperation? ChildAggregatesOf(ShapedQueryExpression source)
         => source.QueryExpression is SoqlExpression { ClientOperation: { Kind: SoqlClientOperationKind.ChildAggregates } operation } ? operation : null;
 
-    /// <summary>Why nothing but Where, OrderBy/ThenBy and Select can follow a filter or ordering by children's aggregates.</summary>
+    /// <summary>Why an operator can't follow a filter or ordering by children's aggregates.</summary>
     private void ReportAfterChildAggregates()
         => AddTranslationErrorDetails(
             "After a filter or an ordering by an aggregate of the children (Where(a => a.Contacts.Count() > 2), OrderBy(a => a.Contacts.Count())), "
-            + "which SOQL can't express, the rows are read with their children's subquery and filtered and sorted on the client, so only Where, "
-            + "OrderBy/ThenBy and Select can follow: a page (Skip, Take, First, Single, Last, ElementAt), a count (Count, Any, All, Contains), "
-            + "Distinct, GroupBy or an aggregate would need every row read first. Page before the filter, " + ChildAggregateInstead
-            + " (Take, Count(), ... of the client sequence).");
+            + "which SOQL can't express, the rows are read with their children's subquery and filtered, sorted, paged and counted on the client, "
+            + "which can't apply Distinct, GroupBy, DefaultIfEmpty, OfType, SelectMany, a join or a set operation after them: apply it before the filter, "
+            + ChildAggregateInstead + " (Distinct(), GroupBy(...), ... of the client sequence).");
+
+    /// <summary>Whether the rows have been paged on the client after their filter or ordering (only paging, counts and Select follow).</summary>
+    private static bool IsPagedOnClient(SoqlClientOperation operation) => operation.RowsPaging.Count > 0 || operation.RowsLast;
+
+    /// <summary>Why a Where or an ordering can't follow a page taken on the client.</summary>
+    private void ReportAfterClientPage(string what)
+        => AddTranslationErrorDetails(
+            $"After a filter or an ordering by an aggregate of the children, a page (Skip, Take) is taken on the client, after them, and a {what} "
+            + $"after the page would have to be evaluated there too: {what} before Skip/Take (Where(...).OrderBy(...).Skip(10).Take(10)), or after "
+            + "AsEnumerable().");
+
+    /// <summary>
+    /// <c>Skip</c>, <c>Take</c> (and <c>ElementAt</c>'s index) of rows filtered or ordered by their children's aggregates:
+    /// taken on the client after them (<see cref="SoqlClientOperation.RowsPaging"/>), of a constant or variable count.
+    /// </summary>
+    private ShapedQueryExpression? PageChildAggregates(ShapedQueryExpression source, SoqlClientOperation operation, string method, Expression count)
+    {
+        if (!IsValue(count))
+        {
+            AddTranslationErrorDetails(
+                $"After a filter or an ordering by an aggregate of the children, {method} is applied on the client, with a count that's a constant "
+                + "or a variable, not computed in the query.");
+            return null;
+        }
+
+        if (method == nameof(Queryable.ElementAt) && count is ConstantExpression { Value: int and < 0 })
+        {
+            AddTranslationErrorDetails("ElementAt's index can't be negative.");
+            return null;
+        }
+
+        var soql = (SoqlExpression)source.QueryExpression;
+        return source.UpdateQueryExpression(soql.WithClientOperation(operation with { RowsPaging = [..operation.RowsPaging, (method, count)] }));
+    }
+
+    /// <summary>Whether the rows are in an order (by aggregates sorted on the client, or by SOQL's <c>ORDER BY</c>).</summary>
+    private static bool IsOrdered(SoqlExpression soql, SoqlClientOperation operation)
+        => operation.RowOrderings.Count > 0 || soql.Orderings.Count > 0;
+
+    /// <summary>
+    /// <c>First</c> (<paramref name="limit"/> 1) or <c>Single</c> (2, so that EF Core detects a second row) of rows filtered
+    /// or ordered by their children's aggregates: the first rows read that match (all of them sorted, with an ordering by an
+    /// aggregate; <c>Single</c> doesn't sort).
+    /// </summary>
+    private ShapedQueryExpression SingleOfChildAggregates(
+        ShapedQueryExpression source, SoqlClientOperation operation, Type returnType, bool returnDefaultOnEmpty, int limit)
+    {
+        var soql = (SoqlExpression)source.QueryExpression;
+        if (limit == 2 && operation.RowsPaging.Count == 0 && !operation.RowsLast)
+        {
+            operation = operation with { RowOrderings = [] };
+        }
+
+        source = source.UpdateQueryExpression(soql.WithClientOperation(operation with
+        {
+            RowsPaging = [..operation.RowsPaging, (nameof(Queryable.Take), Expression.Constant(limit))]
+        }));
+        if (source.ShaperExpression.Type != returnType)
+        {
+            source = source.UpdateShaperExpression(Expression.Convert(source.ShaperExpression, returnType));
+        }
+
+        return source.UpdateResultCardinality(returnDefaultOnEmpty ? ResultCardinality.SingleOrDefault : ResultCardinality.Single);
+    }
+
+    /// <summary>
+    /// <c>ElementAt(n)</c> of rows filtered or ordered by their children's aggregates: the n-th that matches, in their order,
+    /// on the client (a negative variable is no row: <c>ElementAtOrDefault</c>'s default).
+    /// </summary>
+    private ShapedQueryExpression? ElementAtOfChildAggregates(
+        ShapedQueryExpression source, SoqlClientOperation operation, Expression index, bool returnDefaultOnEmpty)
+    {
+        if (!IsOrdered((SoqlExpression)source.QueryExpression, operation))
+        {
+            AddTranslationErrorDetails("ElementAt needs an order: SOQL returns rows in no particular order otherwise. Add OrderBy(...).");
+            return null;
+        }
+
+        return PageChildAggregates(source, operation, nameof(Queryable.ElementAt), index) is { } paged
+            ? SingleOfChildAggregates(paged, ChildAggregatesOf(paged)!, source.ShaperExpression.Type, returnDefaultOnEmpty, limit: 1)
+            : null;
+    }
+
+    /// <summary>
+    /// <c>Last</c> of rows filtered or ordered by their children's aggregates: with SOQL's ordering only (and no page on the
+    /// client), the first that matches in the reversed ordering, as <c>Last</c> is elsewhere; otherwise the last of them
+    /// all, sorted (and paged) on the client.
+    /// </summary>
+    private ShapedQueryExpression? LastOfChildAggregates(ShapedQueryExpression source, LambdaExpression? predicate, Type returnType, bool returnDefaultOnEmpty)
+    {
+        if (predicate != null && (source = TranslateWhere(source, predicate)!) == null)
+        {
+            return null;
+        }
+
+        var operation = ChildAggregatesOf(source)!;
+        var soql = (SoqlExpression)source.QueryExpression;
+        if (!IsOrdered(soql, operation))
+        {
+            AddTranslationErrorDetails("Last needs an order: SOQL has no last row otherwise. Add OrderBy(...), or use First with the order reversed.");
+            return null;
+        }
+
+        if (operation.RowOrderings.Count == 0 && !IsPagedOnClient(operation) && !soql.HasLimitOrOffset)
+        {
+            var reversed = soql.WithOrderings(soql.Orderings.Select(o => o with { IsAscending = !o.IsAscending }).ToList());
+            return SingleOfChildAggregates(source.UpdateQueryExpression(reversed), operation, returnType, returnDefaultOnEmpty, limit: 1);
+        }
+
+        source = source.UpdateQueryExpression(soql.WithClientOperation(operation with { RowsLast = true }));
+        if (source.ShaperExpression.Type != returnType)
+        {
+            source = source.UpdateShaperExpression(Expression.Convert(source.ShaperExpression, returnType));
+        }
+
+        return source.UpdateResultCardinality(returnDefaultOnEmpty ? ResultCardinality.SingleOrDefault : ResultCardinality.Single);
+    }
+
+    /// <summary>
+    /// <c>Count</c>, <c>LongCount</c>, <c>Any</c> or <c>All</c> (its condition negated) with a condition, of a page taken on
+    /// the client (<c>OrderBy(a =&gt; a.Contacts.Count()).Take(10).Any(a =&gt; a.Industry == "Tech")</c>, <c>Contains</c>):
+    /// the page's Ids are read, and the rows among them that match counted by Salesforce
+    /// (<c>SELECT COUNT() ... WHERE condition AND Id IN (...)</c>), so that the condition has SOQL's semantics, as after a
+    /// page SOQL takes (<see cref="SoqlClientOperation.PageCount"/>). A condition on the children's aggregates is refused.
+    /// </summary>
+    private ShapedQueryExpression? CountClientPage(ShapedQueryExpression source, LambdaExpression predicate, string method)
+    {
+        var operation = ChildAggregatesOf(source)!;
+        var soql = (SoqlExpression)source.QueryExpression;
+        var name = method == nameof(Queryable.All) ? "All" : method;
+        if (ChildAggregates(predicate.Body, predicate.Parameters[0]).Count > 0)
+        {
+            AddTranslationErrorDetails(
+                $"After a filter or an ordering by an aggregate of the children, a page (Skip, Take) is taken on the client, and the condition of {name} "
+                + "after it is counted by Salesforce over the page's Ids, where it can't be an aggregate of the children (which SOQL can't filter by): "
+                + $"filter before Skip/Take (Where(a => a.Contacts.Count() > 2).OrderBy(...).Take(10).Count()), or apply {name} after AsEnumerable().");
+            return null;
+        }
+
+        var idIndex = soql.Projection.ToList().FindIndex(f => f is { IsPlainField: true, Alias: null, PolymorphicType: null }
+                                                              && string.Equals(f.Name, "Id", StringComparison.OrdinalIgnoreCase));
+        if (idIndex < 0)
+        {
+            AddTranslationErrorDetails(
+                $"{name} with a condition after Skip or Take needs the page's records' Ids, which this query doesn't read: "
+                + "filter before paging, or test the page on the client (AsEnumerable()).");
+            return null;
+        }
+
+        var unpaged = source.UpdateQueryExpression(soql.WithClientOperation(null).WithLimit(null).WithOffset(null).WithOrderings([]));
+        if (TranslateOperatorPredicate(unpaged, predicate, $"{name} after Skip or Take") is not { QueryExpression: SoqlExpression filtered })
+        {
+            return null;
+        }
+
+        var kind = method switch
+        {
+            nameof(Queryable.Count) => SoqlClientOperationKind.Count,
+            nameof(Queryable.LongCount) => SoqlClientOperationKind.LongCount,
+            nameof(Queryable.Any) => SoqlClientOperationKind.Any,
+            _ => SoqlClientOperationKind.All
+        };
+        var idField = soql.Projection[idIndex];
+        // COUNT() runs over REST: Bulk API query jobs don't count (the page itself is read through one, as asked).
+        var pageCount = new SoqlClientOperation(kind) { CountQuery = filtered.AsCount().WithoutBulkApi(), IdField = idField };
+        return new ShapedQueryExpression(soql.WithClientOperation(operation with { PageCount = pageCount }), CreateRead(soql, idField, idIndex, typeof(string)))
+            .UpdateResultCardinality(ResultCardinality.Single);
+    }
+
+    /// <summary>
+    /// <c>Count</c>, <c>LongCount</c>, <c>Any</c> or <c>All</c> (with its condition negated) of rows filtered or ordered by
+    /// their children's aggregates, or whose condition is one (<c>Count(a =&gt; a.Contacts.Count() &gt; 2)</c>): the rows
+    /// that match counted on the client (<c>Any</c> stops at the first), without sorting them when they aren't paged.
+    /// False when it's neither.
+    /// </summary>
+    private bool TryCountChildAggregates(ShapedQueryExpression source, LambdaExpression? predicate, string method, out ShapedQueryExpression? result)
+    {
+        result = null;
+        if (_isSubquery || source.ShaperExpression is SoqlGroupingExpression or SoqlClientGroupsExpression)
+        {
+            return false;
+        }
+
+        if (ChildAggregatesOf(source) == null)
+        {
+            // Only when the condition is evaluated on the client; otherwise counted as without it (COUNT(), a page's count).
+            if (predicate == null || source.QueryExpression is not SoqlExpression { IsRaw: false, IsCount: false, ClientOperation: null })
+            {
+                return false;
+            }
+
+            ShapedQueryExpression? candidate;
+            _quiet++;
+            try
+            {
+                candidate = TranslateWhere(source, predicate);
+            }
+            finally
+            {
+                _quiet--;
+            }
+
+            if (candidate == null || ChildAggregatesOf(candidate) == null)
+            {
+                return false;
+            }
+
+            source = candidate;
+        }
+        else if (predicate != null && IsPagedOnClient(ChildAggregatesOf(source)!))
+        {
+            result = CountClientPage(source, predicate, method);
+            return true;
+        }
+        else if (predicate != null && (source = TranslateWhere(source, predicate)!) == null)
+        {
+            return true;
+        }
+
+        var operation = ChildAggregatesOf(source)!;
+        var soql = (SoqlExpression)source.QueryExpression;
+        if (!IsPagedOnClient(operation))
+        {
+            // The order doesn't change a count, unless it defines a page read before (Take(10).Where(...)).
+            operation = operation with { RowOrderings = [] };
+            if (!soql.HasLimitOrOffset)
+            {
+                soql = soql.WithOrderings([]);
+            }
+        }
+
+        if (method is nameof(Queryable.Any) or nameof(Queryable.All))
+        {
+            operation = operation with { RowsPaging = [..operation.RowsPaging, (nameof(Queryable.Take), Expression.Constant(1))] };
+        }
+
+        var rows = Expression.Parameter(typeof(IEnumerable<bool>), "rows");
+        Expression count = method switch
+        {
+            nameof(Queryable.Count) => Expression.Call(typeof(Enumerable), nameof(Enumerable.Count), [typeof(bool)], rows),
+            nameof(Queryable.LongCount) => Expression.Call(typeof(Enumerable), nameof(Enumerable.LongCount), [typeof(bool)], rows),
+            nameof(Queryable.Any) => Expression.Call(typeof(Enumerable), nameof(Enumerable.Any), [typeof(bool)], rows),
+            _ => Expression.Not(Expression.Call(typeof(Enumerable), nameof(Enumerable.Any), [typeof(bool)], rows))
+        };
+        result = new ShapedQueryExpression(
+                soql.WithClientOperation(operation with { RowsResult = Expression.Lambda(Expression.NewArrayInit(count.Type, count), rows) }),
+                Expression.Constant(true))
+            .UpdateResultCardinality(ResultCardinality.Single);
+        return true;
+    }
 
     /// <summary>
     /// Rows filtered or ordered by the children's aggregates, unless they're also ordered by a <c>??</c> of a field whose
@@ -63,9 +315,10 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
     }
 
     /// <summary>
-    /// The condition of an operator (<c>Count(a =&gt; a.Contacts.Count() &gt; 2)</c>, <c>First(...)</c>, a <c>Where</c> after
-    /// <c>DefaultIfEmpty()</c>) as a filter of the rows, refused when it would be evaluated on the client by the children's
-    /// aggregates: the operator needs the rows filtered in SOQL.
+    /// The condition of an operator that needs the rows filtered in SOQL (a <c>Where</c> after <c>DefaultIfEmpty()</c>, the
+    /// condition of a count after a page, counted over the page's Ids) as a filter of the rows, refused when it would be
+    /// evaluated on the client by the children's aggregates. (<c>First</c>'s, <c>Count</c>'s, ... conditions on them filter
+    /// the rows on the client, where the operator is applied too: see <see cref="TryCountChildAggregates"/>.)
     /// </summary>
     private ShapedQueryExpression? TranslateOperatorPredicate(ShapedQueryExpression source, LambdaExpression predicate, string operation)
     {
@@ -74,10 +327,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
         {
             AddTranslationErrorDetails(
                 $"SOQL can't filter rows by an aggregate of their children (other than a count compared with 0 or 1, which is Any), so the provider "
-                + "evaluates such a condition on the client, over every row read with its children's subquery, in a Where followed only by Where, "
-                + $"OrderBy/ThenBy and Select: not as the condition of {operation}, which needs the rows filtered in SOQL. Add a roll-up summary field "
-                + "(of a master-detail relationship) and filter by it, or filter with Where and apply the operator on the client "
-                + "(.Where(a => a.Contacts.Count() > 2).AsEnumerable().Count()).");
+                + "evaluates such a condition on the client, over every row read with its children's subquery: not as the condition of "
+                + $"{operation}, which needs the rows filtered in SOQL. Add a roll-up summary field (of a master-detail relationship) and filter by it, "
+                + "or filter with Where and apply the operator on the client (.Where(a => a.Contacts.Count() > 2).AsEnumerable()...).");
             return null;
         }
 
@@ -305,6 +557,12 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
             return false;
         }
 
+        if (operation != null && IsPagedOnClient(operation))
+        {
+            ReportAfterClientPage("filter");
+            return true;
+        }
+
         if (client.Count > 0 && ChildAggregatesProblem(source, predicate, client, "filter") is { } problem)
         {
             AddTranslationErrorDetails(problem);
@@ -360,6 +618,12 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor
         if (!aggregate && operation == null)
         {
             return false;
+        }
+
+        if (operation != null && IsPagedOnClient(operation))
+        {
+            ReportAfterClientPage("ordering");
+            return true;
         }
 
         var soql = (SoqlExpression)source.QueryExpression;
