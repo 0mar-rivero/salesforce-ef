@@ -154,7 +154,7 @@ public static class SalesforceAspireExtensions
         if (!settings.DisableHealthChecks)
         {
             var name = $"salesforce-{connectionName}";
-            builder.Services.AddHealthChecks().AddSalesforce(connectionName, name);
+            builder.Services.AddHealthChecks().AddKeyedSalesforce(connectionName, name);
             RemoveDuplicateHealthChecks(builder.Services, name);
         }
 

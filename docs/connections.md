@@ -10,7 +10,7 @@ builder.Services.AddKeyedSalesforce("eu", "Salesforce:Eu").AddRestClient().AddBu
 
 builder.Services.AddDbContext<CrmContext>(o => o.UseSalesforce());                               // the default org
 builder.Services.AddDbContext<EuCrmContext>(o => o.UseSalesforce(s => s.UseConnection("eu")));   // the EU org
-builder.Services.AddHealthChecks().AddSalesforce().AddSalesforce("eu", "salesforce-eu");
+builder.Services.AddHealthChecks().AddSalesforce().AddKeyedSalesforce("eu");
 
 app.MapGet("/eu/limits", ([FromKeyedServices("eu")] ISalesforceClient eu) => eu.GetLimitsAsync());
 ```
