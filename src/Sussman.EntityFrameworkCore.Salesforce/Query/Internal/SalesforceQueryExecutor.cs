@@ -104,7 +104,7 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
             for (var i = 0; i < chunk.Count; i++)
             {
                 var response = responses.FirstOrDefault(r => r.ReferenceId == "q" + i)
-                               ?? throw new InvalidOperationException($"The Composite response has no result for query {start + i + 1}.");
+                               ?? throw new SalesforceException($"The Composite response has no result for query {start + i + 1}.");
 
                 // A transient failure of one query, which the pipeline can't see in the response: sent on its own, with
                 // the retries and timeouts of any query.
@@ -158,7 +158,7 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
                 (sync, ct) => sync.ExecuteComposite(subrequests, allOrNone: false, ct),
                 cancellationToken).ConfigureAwait(false);
             var response = responses.FirstOrDefault(r => r.ReferenceId == "q0")
-                           ?? throw new InvalidOperationException("The Composite response has no result for the query.");
+                           ?? throw new SalesforceException("The Composite response has no result for the query.");
             if (retry || !IsTransient(response))
             {
                 return ReadResult(response, batch);
@@ -171,14 +171,21 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
     {
         if (!search)
         {
-            return System.Text.Json.JsonSerializer.Deserialize<SalesforceQueryResult>(body)
-                   ?? throw new InvalidOperationException("Received an empty query result in the Composite response.");
+            try
+            {
+                return System.Text.Json.JsonSerializer.Deserialize<SalesforceQueryResult>(body)
+                       ?? throw new SalesforceException("Received an empty query result in the Composite response.");
+            }
+            catch (System.Text.Json.JsonException e)
+            {
+                throw new SalesforceException($"A query result in the Composite response couldn't be read: {e.Message}", e);
+            }
         }
 
         if (body.ValueKind != System.Text.Json.JsonValueKind.Object || !body.TryGetProperty("searchRecords", out var found)
             || found.ValueKind != System.Text.Json.JsonValueKind.Array)
         {
-            throw new InvalidOperationException("Received a search result without searchRecords in the Composite response.");
+            throw new SalesforceException("Received a search result without searchRecords in the Composite response.");
         }
 
         var records = found.EnumerateArray().Select(r => r.Clone()).ToList();

@@ -20,9 +20,9 @@ public static class SalesforcePartialSaveExtensions
     /// API jobs), so each record succeeds or fails on its own. Records that depend on a refused one aren't saved either,
     /// and are reported too: a new record whose new parent was refused, a parent whose delete would delete a refused
     /// record, the records a refused delete would have deleted. Deletes checked for concurrency are checked in a request
-    /// of their own first. A failure of the request itself (signing in, the org's limits, the network) still throws,
-    /// after what earlier requests saved: the refusals recorded until then are in the exception's
-    /// <c>Data[<see cref="SalesforceSaveResult.FailuresDataKey"/>]</c>.
+    /// of their own first. A failure of the request itself (signing in, the org's limits, the network) still throws a
+    /// <see cref="DbUpdateException"/>, after what earlier requests saved: a <see cref="SalesforcePartialSaveException"/>, with
+    /// the refusals recorded until then, if there are any.
     /// </remarks>
     public static async Task<SalesforceSaveResult> SaveChangesPartialAsync(this DbContext context, CancellationToken cancellationToken = default)
     {
@@ -36,9 +36,9 @@ public static class SalesforcePartialSaveExtensions
                 var saved = await context.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken).ConfigureAwait(false);
                 return Result(saved, failures);
             }
-            catch (Exception e) when (Attach(e, failures))
+            catch (DbUpdateException e) when (failures.Count > 0)
             {
-                throw;
+                throw SalesforcePartialSaveException.From(e, Failures(failures));
             }
         }
     }
@@ -55,9 +55,9 @@ public static class SalesforcePartialSaveExtensions
                 var saved = context.SaveChanges(acceptAllChangesOnSuccess: false);
                 return Result(saved, failures);
             }
-            catch (Exception e) when (Attach(e, failures))
+            catch (DbUpdateException e) when (failures.Count > 0)
             {
-                throw;
+                throw SalesforcePartialSaveException.From(e, Failures(failures));
             }
         }
     }
@@ -71,17 +71,6 @@ public static class SalesforcePartialSaveExtensions
                 $"SaveChangesPartialAsync saves through the Salesforce provider, but '{context.GetType().Name}' uses another one. "
                 + "Use SaveChangesAsync, or configure the context with UseSalesforce(...).");
         }
-    }
-
-    // Never catches: records the refusals so far on the exception.
-    private static bool Attach(Exception exception, List<(IUpdateEntry Entry, IReadOnlyList<SalesforceError> Errors, bool Conflict)> failures)
-    {
-        if (failures.Count > 0)
-        {
-            exception.Data[SalesforceSaveResult.FailuresDataKey] = Failures(failures);
-        }
-
-        return false;
     }
 
     private static SalesforceSaveResult Result(int saved, List<(IUpdateEntry Entry, IReadOnlyList<SalesforceError> Errors, bool Conflict)> failures)

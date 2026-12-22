@@ -81,10 +81,11 @@ public class ApexTestRunTests
     {
         _tooling.QueryAsync(Arg.Is<string>(q => q.Contains("FROM ApexTestQueueItem")), Arg.Any<CancellationToken>()).Returns(Rows("""[{"Status":"Queued"}]"""));
 
-        var timeout = await Assert.ThrowsAsync<TimeoutException>(() => _tooling.RunLocalTestsAsync(
+        var timeout = await Assert.ThrowsAsync<SalesforceOperationTimeoutException>(() => _tooling.RunLocalTestsAsync(
             new SalesforceTestRunOptions { PollInterval = TimeSpan.FromMilliseconds(5), Timeout = TimeSpan.FromMilliseconds(30) }));
 
         Assert.Contains("707g80000155W8q", timeout.Message);
+        Assert.Equal("707g80000155W8q", timeout.OperationId);
         await _tooling.Received().SendDataAsync(HttpMethod.Post, "tooling/runTestsAsynchronous",
             Arg.Is<object?>(b => Sends(b, "testLevel", "RunLocalTests")), Arg.Any<CancellationToken>());
         await Assert.ThrowsAsync<ArgumentException>(() => _tooling.RunTestsAsync(["Order'Test"]));

@@ -130,9 +130,18 @@ public class SalesforceDatabase(
         foreach (var entityType in ordered.Where(e => e.EntityState == EntityState.Added && FindRecordTypeId(e) == null)
                      .Select(e => e.EntityType).Distinct())
         {
-            if (await recordTypes.FindIdAsync(entityType, async, cancellationToken).ConfigureAwait(false) is { } recordTypeId)
+            try
             {
-                recordTypeIds[entityType] = recordTypeId;
+                if (await recordTypes.FindIdAsync(entityType, async, cancellationToken).ConfigureAwait(false) is { } recordTypeId)
+                {
+                    recordTypeIds[entityType] = recordTypeId;
+                }
+            }
+            catch (Exception e) when (SalesforceRequestFailure.Is(e))
+            {
+                throw new DbUpdateException(
+                    $"Nothing was saved: reading the record type of '{entityType.DisplayName()}' failed: {e.Message}", e,
+                    ordered.Where(o => o.EntityType == entityType).ToList());
             }
         }
 
@@ -479,8 +488,9 @@ public class SalesforceDatabase(
                         ct => salesforceClient.ExecuteCompositeAsync(subrequests, allOrNone: partial == null, ct),
                         (c, ct) => c.ExecuteComposite(subrequests, allOrNone: partial == null, ct)).ConfigureAwait(false);
                 }
-                catch (SalesforceApiException e)
+                catch (Exception e) when (SalesforceRequestFailure.Is(e))
                 {
+                    // The checks change nothing: no doubt about their outcome.
                     throw new DbUpdateException($"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}", e, chunk.Select(g => g.Entry).ToList());
                 }
 
@@ -637,9 +647,9 @@ public class SalesforceDatabase(
                 RecordFailure(entry, e.Errors, conflict: false);
                 return;
             }
-            catch (SalesforceApiException e)
+            catch (Exception e) when (SalesforceRequestFailure.Is(e))
             {
-                throw new DbUpdateException($"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{EarlierChangesNote(saved)}", e, [entry]);
+                throw new DbUpdateException($"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{SalesforceRequestFailure.OutcomeNote(e)}{EarlierChangesNote(saved)}", e, [entry]);
             }
 
             commandLogger.ExecutedSave(batch.Select(o => o.Describe(commandLogger.ShouldLogSensitiveData())).ToList(), stopwatch.Elapsed);
@@ -674,10 +684,10 @@ public class SalesforceDatabase(
                     _ => await DeleteRecords(batch.Select(o => o.Id!).ToList()).ConfigureAwait(false)
                 };
             }
-            catch (SalesforceApiException e)
+            catch (Exception e) when (SalesforceRequestFailure.Is(e))
             {
                 throw new DbUpdateException(
-                    $"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{EarlierChangesNote(saved)}",
+                    $"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{SalesforceRequestFailure.OutcomeNote(e)}{EarlierChangesNote(saved)}",
                     e,
                     batch.Select(o => o.Entry).ToList());
             }
@@ -699,7 +709,8 @@ public class SalesforceDatabase(
             }
             else
             {
-                ThrowIfFailed(batch, resultsById, saved);
+                // The records' errors come inside a successful response.
+                ThrowIfFailed(batch, resultsById, saved, hasStatuses: false);
             }
 
             await RefreshAsync(batch, resultsById).ConfigureAwait(false);
@@ -734,7 +745,7 @@ public class SalesforceDatabase(
             var options = contextOptions.FindExtension<Infrastructure.Internal.SalesforceOptionsExtension>()?.BulkOptions;
             var stopwatch = Stopwatch.StartNew();
             SalesforceBulkResult result;
-            Exception? jobFailure = null;
+            SalesforceBulkException? jobFailure = null;
             try
             {
                 var job = new SalesforceBulkJob(objectName, operation);
@@ -757,7 +768,7 @@ public class SalesforceDatabase(
                     + "still apply them: these entries aren't sent again by SaveChanges; reload them (or detach them) after checking "
                     + "Setup > Bulk Data Load Jobs." + EarlierChangesNote(savedBefore), e, batch.Select(o => o.Entry).ToList());
             }
-            catch (Exception e) when (e is SalesforceApiException or InvalidOperationException or HttpRequestException)
+            catch (Exception e) when (SalesforceRequestFailure.Is(e) || e is InvalidOperationException)
             {
                 throw new DbUpdateException(
                     $"Saving {batch.Count} {objectName} records through the Bulk API failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}" + EarlierChangesNote(savedBefore),
@@ -822,7 +833,7 @@ public class SalesforceDatabase(
             // Records without a result: after a timeout (the job keeps running), or when a success couldn't be matched,
             // their outcome is unknown, and they must not be sent again. Otherwise (the job failed first) they weren't saved.
             var unknown = batch.Where(o => !outcomes.ContainsKey(o)).ToList();
-            var outcomeUnknown = unknown.Count > 0 && (unmatchedSuccesses > 0 || jobFailure?.InnerException is TimeoutException);
+            var outcomeUnknown = unknown.Count > 0 && (unmatchedSuccesses > 0 || JobOutcomeUnknown(jobFailure));
             if (outcomeUnknown)
             {
                 MarkUnknown(unknown.Select(o => o.Entry), string.Join(", ", result.JobIds.DefaultIfEmpty("(unknown)")));
@@ -903,8 +914,8 @@ public class SalesforceDatabase(
                     results = graph.Responses;
                     if (!graph.IsSuccess && results.All(r => r.IsSuccess))
                     {
-                        throw new SalesforceApiException(System.Net.HttpStatusCode.BadRequest,
-                            [new SalesforceError("GRAPH_FAILED", "The composite graph wasn't applied, and no operation reported why.")], null);
+                        throw new SalesforceApiException(null,
+                            [new SalesforceError("GRAPH_FAILED", "The composite graph wasn't applied, and no operation reported why.")]);
                     }
                 }
                 else
@@ -914,10 +925,10 @@ public class SalesforceDatabase(
                         (c, ct) => c.ExecuteComposite(subrequests, allOrNone: partial == null, ct)).ConfigureAwait(false);
                 }
             }
-            catch (SalesforceApiException e)
+            catch (Exception e) when (SalesforceRequestFailure.Is(e))
             {
                 throw new DbUpdateException(
-                    $"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{EarlierChangesNote(saved)}",
+                    $"Saving changes to Salesforce failed: {Diagnostics.Internal.SalesforceModelMismatch.WithHint(e).Message}{SalesforceRequestFailure.OutcomeNote(e)}{EarlierChangesNote(saved)}",
                     e,
                     batch.Select(o => o.Entry).ToList());
             }
@@ -1687,7 +1698,8 @@ public class SalesforceDatabase(
     private static void ThrowIfFailed(
         List<SaveOperation> batch,
         Dictionary<string, SalesforceCompositeSubresponse> results,
-        int savedBefore)
+        int savedBefore,
+        bool hasStatuses = true)
     {
         var failures = batch
             .SelectMany(o => o.Subrequests.Select(r => (Operation: o, Result: results.GetValueOrDefault(r.ReferenceId))))
@@ -1718,7 +1730,7 @@ public class SalesforceDatabase(
                 [entry]);
         }
 
-        var apiException = new SalesforceApiException((HttpStatusCode)result.HttpStatusCode, errors, null);
+        var apiException = new SalesforceApiException(hasStatuses ? (HttpStatusCode)result.HttpStatusCode : null, errors);
         throw new DbUpdateException(
             $"Saving {operation.State.ToString().ToLowerInvariant()} '{entry.EntityType.DisplayName()}' to Salesforce object "
             + $"'{entry.EntityType.GetSalesforceObjectName()}' failed: {apiException.Message} "
@@ -1733,7 +1745,7 @@ public class SalesforceDatabase(
     /// the org's limits or the network, which fail a partial save as they fail any.
     /// </summary>
     private static bool IsRecordRefusal(SalesforceApiException exception)
-        => (int)exception.StatusCode is >= 400 and < 500
+        => (int?)exception.StatusCode is >= 400 and < 500
            && exception.StatusCode is not (HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout)
            && !exception.Errors.Any(e => e.ErrorCode is "REQUEST_LIMIT_EXCEEDED" or "INVALID_SESSION_ID" or "API_DISABLED_FOR_ORG" or "API_CURRENTLY_DISABLED");
 
@@ -1776,6 +1788,10 @@ public class SalesforceDatabase(
     private static bool IsConcurrencyFailure(SalesforceCompositeSubresponse result)
         => result.HttpStatusCode is (int)HttpStatusCode.PreconditionFailed or (int)HttpStatusCode.NotFound
            || result.Errors.Any(e => e.ErrorCode is "ENTITY_IS_DELETED");
+
+    // Whether the records without a result may have been (or still be) applied by the job.
+    private static bool JobOutcomeUnknown(SalesforceBulkException? failure)
+        => failure != null && (failure.OutcomeUnknown ?? failure.InnerException is TimeoutException);
 
     private static string EarlierChangesNote(int savedBefore)
         => savedBefore > 0

@@ -25,7 +25,7 @@ builder.Services.AddOpenTelemetry()
 
 The activity source and the meter are both named `Sussman.Salesforce`, for collectors and dashboards that filter by name.
 
-- **Traces:** an activity per call, named after its operation and object (`query`, `search`, `describe Account`, `sobjects Account`, `composite`, `composite.sobjects`), with `db.system.name` (`salesforce`), `db.operation.name`, `db.collection.name`, `server.address`, `http.request.method`, `http.response.status_code` and, on failure, `error.type`. Retries and token requests happen inside it. The SOQL/SOSL text (`db.query.text`) is only recorded with `Telemetry.RecordQueryText = true`, since it contains the filtered values.
+- **Traces:** an activity per call, named after its operation and object (`query`, `search`, `describe Account`, `sobjects Account`, `composite`, `composite.sobjects`), with `db.system.name` (`salesforce`), `db.operation.name`, `db.collection.name`, `server.address`, `http.request.method`, `http.response.status_code` and, on failure, `error.type` (`System.TimeoutException` for a timeout). Retries and token requests happen inside it. The SOQL/SOSL text (`db.query.text`) is only recorded with `Telemetry.RecordQueryText = true`, since it contains the filtered values.
 - **Metrics:** `salesforce.client.request.duration` (seconds, by operation and status), and the org's daily API usage as last reported by Salesforce: `salesforce.client.api.usage` and `salesforce.client.api.limit`.
 
 ## Health checks

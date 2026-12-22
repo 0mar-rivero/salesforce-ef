@@ -349,7 +349,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
 
         var result = await ReadJsonAsync<SearchResponseDto>(response, sync, cancellationToken).ConfigureAwait(false)
-                     ?? throw new InvalidOperationException("Received an empty search response from Salesforce.");
+                     ?? throw new SalesforceException("Received an empty search response from Salesforce.");
         var records = result.SearchRecords ?? [];
         return new SalesforceQueryResult(records.Count, true, null, records);
     }
@@ -368,7 +368,19 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
         // As the body was written (web defaults): camelCase JSON binds to the same DTO.
-        return string.IsNullOrWhiteSpace(text) ? default : JsonSerializer.Deserialize(text, resultType);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return default;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize(text, resultType);
+        }
+        catch (JsonException e)
+        {
+            throw new SalesforceException($"The Apex REST response couldn't be read as {typeof(TResult).Name}: {e.Message}", e);
+        }
     }
 
     public async Task CallApexAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
@@ -432,7 +444,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         {
             using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
             var results = await ReadJsonAsync<List<ActionResultDto>>(response, sync: false, cancellationToken).ConfigureAwait(false)
-                          ?? throw new InvalidOperationException("Received an empty invocable action response from Salesforce.");
+                          ?? throw new SalesforceException("Received an empty invocable action response from Salesforce.");
             return results.Select(ActionResult).ToList();
         }
         catch (SalesforceApiException e) when (e.StatusCode == System.Net.HttpStatusCode.BadRequest && ActionResults(e.RawBody) is { } failed)
@@ -492,7 +504,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
             $"sobjects/{Uri.EscapeDataString(objectName)}/{resource}/?start={Format(start)}&end={Format(end)}");
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         return await ReadJsonAsync<T>(response, sync: false, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException($"Received an empty {resource} records response from Salesforce.");
+               ?? throw new SalesforceException($"Received an empty {resource} records response from Salesforce.");
     }
 
     /// <summary>The Id of an object's master record type (every object has one, even without record types).</summary>
@@ -629,7 +641,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         return await ReadJsonAsync<SalesforceSuggestions>(response, sync: false, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException("Received an empty suggestions response from Salesforce.");
+               ?? throw new SalesforceException("Received an empty suggestions response from Salesforce.");
     }
 
     public async Task<SalesforceQueryExplanation> ExplainSoqlAsync(string soql, CancellationToken cancellationToken = default)
@@ -638,7 +650,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var request = new HttpRequestMessage(HttpMethod.Get, $"query?explain={Uri.EscapeDataString(soql)}");
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         return await ReadJsonAsync<SalesforceQueryExplanation>(response, sync: false, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException("Received an empty query plan from Salesforce.");
+               ?? throw new SalesforceException("Received an empty query plan from Salesforce.");
     }
 
     public async Task<IReadOnlyDictionary<string, SalesforceOrgLimit>> GetLimitsAsync(CancellationToken cancellationToken = default)
@@ -646,7 +658,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var request = new HttpRequestMessage(HttpMethod.Get, "limits");
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         return await ReadJsonAsync<Dictionary<string, SalesforceOrgLimit>>(response, sync: false, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException("Received an empty limits response from Salesforce.");
+               ?? throw new SalesforceException("Received an empty limits response from Salesforce.");
     }
 
     public async Task<IReadOnlyList<SalesforceListView>> GetListViewsAsync(string objectName, CancellationToken cancellationToken = default)
@@ -680,7 +692,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var request = new HttpRequestMessage(HttpMethod.Get, $"sobjects/{EscapeSegment(objectName)}/listviews/{EscapeSegment(listViewId)}/describe");
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         return await ReadJsonAsync<SalesforceListViewDescription>(response, sync: false, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException($"Received an empty description of list view '{listViewId}' from Salesforce.");
+               ?? throw new SalesforceException($"Received an empty description of list view '{listViewId}' from Salesforce.");
     }
 
     public async Task<IReadOnlyDictionary<string, IReadOnlyList<SalesforceApprovalProcess>>> GetApprovalProcessesAsync(CancellationToken cancellationToken = default)
@@ -723,7 +735,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         var results = await ReadJsonAsync<List<ApprovalResultDto>>(response, sync: false, cancellationToken).ConfigureAwait(false) ?? [];
         if (results.Count != requests.Count)
         {
-            throw new InvalidOperationException($"Salesforce returned {results.Count} approval results for {requests.Count} requests.");
+            throw new SalesforceException($"Salesforce returned {results.Count} approval results for {requests.Count} requests.");
         }
 
         return results.Select(r => new SalesforceApprovalResult
@@ -876,11 +888,11 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
 
         var result = await ReadJsonAsync<SalesforceSaveResult>(response, sync: false, cancellationToken).ConfigureAwait(false)
-                     ?? throw new InvalidOperationException("Received an empty response from Salesforce when creating a record.");
+                     ?? throw new SalesforceException("Received an empty response from Salesforce when creating a record.");
 
         return result is { Success: true, Id: { Length: > 0 } id }
             ? id
-            : throw new SalesforceApiException(response.StatusCode, result.Errors ?? [], null);
+            : throw new SalesforceApiException(null, result.Errors ?? []);
     }
 
     public async Task UpdateWithBlobAsync(
@@ -999,11 +1011,11 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
 
         var result = await ReadJsonAsync<SalesforceSaveResult>(response, sync, cancellationToken).ConfigureAwait(false)
-                     ?? throw new InvalidOperationException("Received an empty response from Salesforce when creating a record.");
+                     ?? throw new SalesforceException("Received an empty response from Salesforce when creating a record.");
 
         if (!result.Success || string.IsNullOrEmpty(result.Id))
         {
-            throw new SalesforceApiException(response.StatusCode, result.Errors ?? [], null);
+            throw new SalesforceApiException(null, result.Errors ?? []);
         }
 
         return result.Id;
@@ -1049,7 +1061,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         var result = await ReadJsonAsync<SalesforceSaveResult>(response, sync, cancellationToken).ConfigureAwait(false);
         if (result is not { Success: true, Id.Length: > 0 })
         {
-            throw new SalesforceApiException(response.StatusCode, result?.Errors ?? [], null);
+            throw new SalesforceApiException(null, result?.Errors ?? []);
         }
 
         return new SalesforceUpsertResult(result.Id, result.Created ?? response.StatusCode == System.Net.HttpStatusCode.Created);
@@ -1071,7 +1083,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
 
         return await ReadJsonAsync<SalesforceObjectDescription>(response, sync, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException($"Received an empty description of '{objectName}' from Salesforce.");
+               ?? throw new SalesforceException($"Received an empty description of '{objectName}' from Salesforce.");
     }
 
     public async Task<IReadOnlyList<SalesforceObjectSummary>> DescribeGlobalAsync(CancellationToken cancellationToken = default)
@@ -1079,7 +1091,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var request = new HttpRequestMessage(HttpMethod.Get, "sobjects");
         using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
         return (await ReadJsonAsync<GlobalDescribe>(response, sync: false, cancellationToken).ConfigureAwait(false))?.SObjects
-               ?? throw new InvalidOperationException("Received an empty global describe from Salesforce.");
+               ?? throw new SalesforceException("Received an empty global describe from Salesforce.");
     }
 
     private sealed record GlobalDescribe([property: JsonPropertyName("sobjects")] IReadOnlyList<SalesforceObjectSummary> SObjects);
@@ -1110,7 +1122,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
 
         var result = await ReadJsonAsync<GraphResponseDto>(response, sync, cancellationToken).ConfigureAwait(false);
         var graph = result?.Graphs?.FirstOrDefault()
-                    ?? throw new InvalidOperationException("Received an empty composite graph response from Salesforce.");
+                    ?? throw new SalesforceException("Received an empty composite graph response from Salesforce.");
 
         return new SalesforceGraphResult(graph.IsSuccessful, graph.GraphResponse?.CompositeResponse ?? []);
     }
@@ -1190,7 +1202,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
 
         var records = await ReadJsonAsync<List<JsonElement>>(response, sync, cancellationToken).ConfigureAwait(false)
-                      ?? throw new InvalidOperationException("Received an empty sObject Collections response from Salesforce.");
+                      ?? throw new SalesforceException("Received an empty sObject Collections response from Salesforce.");
         return records;
     }
 
@@ -1263,7 +1275,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
 
         var results = await ReadJsonAsync<List<CollectionResultDto>>(response, sync, cancellationToken).ConfigureAwait(false)
-                      ?? throw new InvalidOperationException("Received an empty sObject Collections response from Salesforce.");
+                      ?? throw new SalesforceException("Received an empty sObject Collections response from Salesforce.");
 
         // sObject Collections report errors with "statusCode" where other resources use "errorCode".
         return results
@@ -1316,9 +1328,9 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
 
         var result = await ReadJsonAsync<CompositeResponseDto>(response, sync, cancellationToken).ConfigureAwait(false)
-                     ?? throw new InvalidOperationException("Received an empty composite response from Salesforce.");
+                     ?? throw new SalesforceException("Received an empty composite response from Salesforce.");
 
-        return result.CompositeResponse;
+        return result.CompositeResponse ?? throw new SalesforceException("Received a composite response without results from Salesforce.");
     }
 
     private static bool IsQuery(SalesforceCompositeSubrequest subrequest)
@@ -1368,7 +1380,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
 
         return await ReadJsonAsync<SalesforceQueryResult>(response, sync, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException("Received an empty query response from Salesforce.");
+               ?? throw new SalesforceException("Received an empty query response from Salesforce.");
     }
 
     /// <summary>

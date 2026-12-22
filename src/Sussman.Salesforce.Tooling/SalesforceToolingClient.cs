@@ -114,8 +114,8 @@ public sealed partial class SalesforceToolingClient : ISalesforceToolingClient
             using var request = new HttpRequestMessage(HttpMethod.Get, next);
             using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
             var page = await SalesforceHttp.ReadJsonAsync<QueryPage>(response, sync: false, Read, cancellationToken).ConfigureAwait(false)
-                       ?? throw new InvalidOperationException("Received an empty tooling query result from Salesforce.");
-            records.AddRange(page.Records ?? throw new InvalidOperationException("A tooling query result had no records."));
+                       ?? throw new SalesforceException("Received an empty tooling query result from Salesforce.");
+            records.AddRange(page.Records ?? throw new SalesforceException("A tooling query result had no records."));
             next = page is { Done: false, NextRecordsUrl: { Length: > 0 } url } ? url : null;
         }
 
@@ -131,7 +131,7 @@ public sealed partial class SalesforceToolingClient : ISalesforceToolingClient
         };
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
         var created = await SalesforceHttp.ReadJsonAsync<CreateResult>(response, sync: false, Read, cancellationToken).ConfigureAwait(false);
-        return created?.Id ?? throw new InvalidOperationException($"Salesforce didn't return the new {type}'s Id.");
+        return created?.Id ?? throw new SalesforceException($"Salesforce didn't return the new {type}'s Id.");
     }
 
     public async Task UpdateAsync(string type, string id, IReadOnlyDictionary<string, object?> fields, CancellationToken cancellationToken = default)
@@ -159,7 +159,7 @@ public sealed partial class SalesforceToolingClient : ISalesforceToolingClient
         request.Options.Set(SalesforceRequestOptions.NoRetry, true);
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
         return await SalesforceHttp.ReadJsonAsync<SalesforceAnonymousApexResult>(response, sync: false, Read, cancellationToken).ConfigureAwait(false)
-               ?? throw new InvalidOperationException("Received an empty anonymous Apex result from Salesforce.");
+               ?? throw new SalesforceException("Received an empty anonymous Apex result from Salesforce.");
     }
 
     public async Task<string> GetUserIdAsync(CancellationToken cancellationToken = default)
@@ -176,10 +176,10 @@ public sealed partial class SalesforceToolingClient : ISalesforceToolingClient
         // Otherwise the OpenID Connect user info (needs the openid scope).
         using var request = new HttpRequestMessage(HttpMethod.Get, "/services/oauth2/userinfo");
         using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
-        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
-        return document.RootElement.TryGetProperty("user_id", out var id) && id.GetString() is { Length: > 0 } userId
+        var user = SalesforceHttp.ParseJson(response, await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+        return user.ValueKind == JsonValueKind.Object && user.TryGetProperty("user_id", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 } userId
             ? userId
-            : throw new InvalidOperationException("The user info didn't include the user's Id.");
+            : throw new SalesforceException("The user info didn't include the user's Id.");
     }
 
     public async Task<JsonElement?> SendDataAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
@@ -219,10 +219,9 @@ public sealed partial class SalesforceToolingClient : ISalesforceToolingClient
 
         try
         {
-            using var document = JsonDocument.Parse(text);
-            return document.RootElement.Clone();
+            return SalesforceHttp.ParseJson(response, text);
         }
-        catch (JsonException) when (response.Content.Headers.ContentType == null)
+        catch (SalesforceException) when (response.Content.Headers.ContentType == null)
         {
             return JsonSerializer.SerializeToElement(text, AsWritten.Info<string>());
         }

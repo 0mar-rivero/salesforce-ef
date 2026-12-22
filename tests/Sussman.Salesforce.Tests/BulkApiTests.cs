@@ -291,7 +291,7 @@ public class BulkApiTests
         await using var services = BuildServices();
         var bulk = services.GetRequiredService<ISalesforceBulkClient>();
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        var exception = await Assert.ThrowsAsync<SalesforceException>(async () =>
         {
             await foreach (var _ in bulk.QueryAsync("SELECT Id FROM Contact", new SalesforceBulkQueryOptions { PollInterval = TimeSpan.FromMilliseconds(1), MaxParallelDownloads = 2 }))
             {
@@ -415,7 +415,7 @@ public class BulkApiTests
         // Breaks before the last line ends: two records were complete.
         _override = ResultsJob(_ => new StreamContent(new BreakingStream(bytes, bytes.Length - 1)));
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => ReadIdsAsync());
+        var exception = await Assert.ThrowsAsync<SalesforceException>(() => ReadIdsAsync());
 
         Assert.Contains("broke off after 2 records of a page, 3 times", exception.Message);
         Assert.IsType<IOException>(exception.InnerException);
@@ -442,7 +442,7 @@ public class BulkApiTests
         _override = QueryJob("Failed");
         await using var services = BuildServices();
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        var exception = await Assert.ThrowsAsync<SalesforceException>(async () =>
         {
             await foreach (var _ in services.GetRequiredService<ISalesforceBulkClient>().QueryAsync(
                                "SELECT Nope FROM Contact", new SalesforceBulkQueryOptions { PollInterval = TimeSpan.FromMilliseconds(1) }))

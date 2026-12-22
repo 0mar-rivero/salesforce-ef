@@ -54,7 +54,7 @@ foreach (var problem in retrieved.Problems)           // e.g. a component that d
 
 - **Components:** each one is a Metadata API type and a name; `*` retrieves every component of the type.
 - **Results:** the files' paths are as in a project's source (`singlePackage`). Components that weren't retrieved are in `Problems`, not thrown. A retrieve that fails as a whole throws with Salesforce's reason.
-- **How it runs:** only the Metadata API's SOAP endpoint can retrieve, and the client calls it with the connection's sign-in. It waits for the retrieve, up to `Timeout` (10 minutes by default); a failed status check (a network error, a timeout) is checked again. Past the timeout, or when cancelled, it throws naming the retrieve, which keeps running in Salesforce.
+- **How it runs:** only the Metadata API's SOAP endpoint can retrieve, and the client calls it with the connection's sign-in. It waits for the retrieve, up to `Timeout` (10 minutes by default); a failed status check (a network error, a timeout) is checked again. Past the timeout, or when cancelled, it throws naming the retrieve, which keeps running in Salesforce (after a timeout, a `SalesforceOperationTimeoutException` with its `OperationId`).
 
 ## Running Apex tests
 
@@ -69,7 +69,7 @@ foreach (var coverage in run.Coverage)
 ```
 
 - **Failing tests don't throw:** check `run.IsSuccess`. It's false if a test failed, a class couldn't run (it didn't compile, or the run was aborted: `run.Errors`), or no test ran.
-- **Timeout and cancellation:** a run past `Timeout` (10 minutes by default) throws a `TimeoutException` naming its job. A cancelled call throws an `OperationCanceledException` naming it too. Either way the run keeps going in Salesforce (see Setup > Apex Test Execution).
+- **Timeout and cancellation:** a run past `Timeout` (10 minutes by default) throws a `SalesforceOperationTimeoutException` (a `TimeoutException`) whose `OperationId` is its job's Id. A cancelled call throws an `OperationCanceledException` naming it too. Either way the run keeps going in Salesforce (see Setup > Apex Test Execution).
 - **Coverage** is the test classes' latest coverage, merged per class: a line any of their tests covered counts as covered. Salesforce keeps only the latest per test method, so a run of the same classes finishing right after this one would show its own. Set `IncludeCoverage = false` to skip reading it.
 
 ## Debug logs

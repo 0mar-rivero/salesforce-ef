@@ -143,14 +143,14 @@ internal sealed partial class SalesforceLimitInfoHandler(
         }
 
         throw new SalesforceApiException(
-            System.Net.HttpStatusCode.TooManyRequests,
+            // Not an HTTP failure: nothing was sent.
+            statusCode: null,
             [
-                new SalesforceError("API_BUDGET_EXCEEDED",
+                new SalesforceError(SalesforceErrorCodes.ApiBudgetExceeded,
                     $"The org's daily API usage ({limits.Used} of {limits.Max} requests, {ratio:P0}) is at the limit this app allows itself "
                     + $"(Resilience:ApiUsageLimit = {limit:P0}), so the request wasn't sent. Usage is read again every "
                     + $"{resilience.ApiUsageRecheckInterval.TotalMinutes:0.#} minutes, and requests go on once it's below the limit; raise or remove the limit to go on now.")
-            ],
-            null);
+            ]);
     }
 
     private void Resumed(double limit)

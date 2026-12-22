@@ -99,9 +99,8 @@ public static class SalesforceApprovalContextExtensions
         var result = (await context.Database.GetSalesforceClient().ProcessApprovalsAsync([request], cancellationToken).ConfigureAwait(false)).Single();
         return result.IsSuccess
             ? result
-            : throw new Sussman.Salesforce.SalesforceApiException(System.Net.HttpStatusCode.BadRequest,
-                result.Errors.Count > 0 ? result.Errors : [new Sussman.Salesforce.SalesforceError("APPROVAL_FAILED", "Salesforce didn't apply the approval request, and gave no reason.")],
-                null);
+            : throw new Sussman.Salesforce.SalesforceApiException(null,
+                result.Errors.Count > 0 ? result.Errors : [new Sussman.Salesforce.SalesforceError("APPROVAL_FAILED", "Salesforce didn't apply the approval request, and gave no reason.")]);
     }
 
     private static async Task<string> PendingWorkitemAsync(DbContext context, object entity, string action, CancellationToken cancellationToken)

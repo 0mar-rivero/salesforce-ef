@@ -51,6 +51,7 @@ After 0.1.0 the public API only grows, so its shape has to allow growing:
 
 - A record that mirrors a Salesforce payload (a describe, an event, a report's component) and has six or more members, or is likely to get more, has `init` properties, not a positional parameter list. Small closed types (a name and a value) stay positional.
 - A positional list never changes after 0.1.0: adding, removing or reordering a parameter breaks the constructor and `Deconstruct`. Add an `init` property in the record's body instead.
+- Failures of the service or its answers are `SalesforceException`s, timeouts `TimeoutException`s, and other libraries' exceptions only inner ones; writes through EF Core throw `DbUpdateException`. Misuse is `ArgumentException`/`InvalidOperationException` (see `docs/errors.md`).
 - A property added after 0.1.0 is never `required`. In a type read from JSON, only what every response has is `required`: the deserializer throws without it.
 - Source-generated JSON ignores an `init` property's initializer (`= true`) when the JSON leaves the property out. Give such a type an internal `[JsonConstructor]` with those defaults, as `SalesforceFieldDescription` does (its parameters are named as the properties).
 - Client interfaces (`ISalesforceClient`, ...) may get members in a minor version, with a default body that throws `NotSupportedException` (see `docs/compatibility.md`).

@@ -176,22 +176,23 @@ public class PubSubClientTests
         _grpc.ManagedSubscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(call);
 
         // Reconnected rather than ended: with no reconnection allowed, the transient error surfaces.
-        var exception = await Assert.ThrowsAsync<RpcException>(async () =>
+        var exception = await Assert.ThrowsAsync<SalesforcePubSubException>(async () =>
         {
             await foreach (var _ in CreateClient().SubscribeManagedAsync("18xg80000017nEjAAI", new SalesforceManagedSubscribeOptions { MaxReconnectAttempts = 0 }))
             {
             }
         });
 
-        Assert.Equal(StatusCode.Aborted, exception.StatusCode);
-        Assert.Contains("commit rejected", exception.Status.Detail);
+        Assert.Equal(("Aborted", true), (exception.StatusCode, exception.IsTransient));
+        Assert.Contains("commit rejected", exception.Message);
+        Assert.IsType<RpcException>(exception.InnerException);
         Assert.Equal("18xg80000017nEjAAI", _managedRequests[0].SubscriptionId);
 
         // A name that merely starts like an Id is a developer name.
         _managedRequests.Clear();
         var other = ManagedCall(_ => null);
         _grpc.ManagedSubscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(other);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        await Assert.ThrowsAsync<SalesforcePubSubException>(async () =>
         {
             await foreach (var _ in CreateClient().SubscribeManagedAsync("18xOrders_Sync1", new SalesforceManagedSubscribeOptions { MaxReconnectAttempts = 0 }))
             {
@@ -260,15 +261,100 @@ public class PubSubClientTests
         var closing = Call(_ => null);
         _grpc.Subscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(closing);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        var exception = await Assert.ThrowsAsync<SalesforcePubSubException>(async () =>
         {
             await foreach (var _ in CreateClient().SubscribeAsync("/event/E__e", new SalesforceSubscribeOptions { MaxReconnectAttempts = 0 }))
             {
             }
         });
 
+        Assert.Equal((null, true), (exception.StatusCode, exception.IsTransient));
         Assert.Contains("closed the subscription", exception.Message);
         _grpc.Received(1).Subscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());
+    }
+
+    private static AsyncUnaryCall<T> FailedCall<T>(Exception exception)
+        => new(Task.FromException<T>(exception), Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => [], () => { });
+
+    private async Task<Exception> SubscriptionFailureAsync(SalesforceSubscribeOptions? options = null, CancellationToken cancellationToken = default)
+        => (await Record.ExceptionAsync(async () =>
+        {
+            await foreach (var _ in CreateClient().SubscribeAsync("/event/E__e", options, cancellationToken))
+            {
+            }
+        }))!;
+
+    [Fact]
+    public async Task A_gRPC_failure_is_a_SalesforcePubSubException()
+    {
+        var notFound = new RpcException(new Status(StatusCode.NotFound, "no such topic"));
+        _grpc.GetTopicAsync(Arg.Any<TopicRequest>(), Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(_ => FailedCall<TopicInfo>(notFound));
+        var failed = Call(_ => throw notFound);
+        _grpc.Subscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(failed);
+
+        foreach (var exception in new[]
+                 {
+                     await Record.ExceptionAsync(() => CreateClient().GetTopicAsync("/event/E__e")),
+                     await Record.ExceptionAsync(() => CreateClient().PublishAsync("/event/E__e", [new Dictionary<string, object?> { ["Name"] = "a" }])),
+                     await SubscriptionFailureAsync()
+                 })
+        {
+            var failure = Assert.IsType<SalesforcePubSubException>(exception);
+            Assert.Equal(("NotFound", false), (failure.StatusCode, failure.IsTransient));
+            Assert.Contains("/event/E__e", failure.Message);
+            Assert.Contains("no such topic", failure.Message);
+            Assert.DoesNotContain("token", failure.ToString());
+            Assert.Same(notFound, failure.InnerException);
+        }
+
+        // Not transient: not reconnected.
+        _grpc.Received(1).Subscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_transient_gRPC_failure_is_reconnected_before_it_surfaces()
+    {
+        var down = Call(_ => throw new RpcException(new Status(StatusCode.Unauthenticated, "expired")));
+        _grpc.Subscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(down);
+
+        var failure = Assert.IsType<SalesforcePubSubException>(await SubscriptionFailureAsync(new SalesforceSubscribeOptions { MaxReconnectAttempts = 2 }));
+
+        Assert.Equal("Unauthenticated", failure.StatusCode);
+        _grpc.Received(3).Subscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_canceled_subscription_is_an_OperationCanceledException_with_the_caller_s_token()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var canceled = Call(_ =>
+        {
+            cancellation.Cancel();
+            throw new RpcException(new Status(StatusCode.Cancelled, "Call canceled by the client."));
+        });
+        _grpc.Subscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(canceled);
+
+        var exception = Assert.IsAssignableFrom<OperationCanceledException>(await SubscriptionFailureAsync(cancellationToken: cancellation.Token));
+
+        Assert.Equal(cancellation.Token, exception.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Events_and_schemas_that_can_t_be_read_are_SalesforceExceptions()
+    {
+        var truncated = Event("a", 1);
+        truncated.Event.Payload = ByteString.CopyFrom(2, 200);
+        var call = Call(_ => new FetchResponse { Events = { truncated } });
+        _grpc.Subscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(call);
+        Assert.Contains("couldn't be decoded", Assert.IsType<SalesforceException>(await SubscriptionFailureAsync()).Message);
+
+        _grpc.GetSchemaAsync(Arg.Any<SchemaRequest>(), Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
+            .Returns(Unary(new SchemaInfo { SchemaJson = "{}", SchemaId = "bad-schema" }));
+        var unknown = Event("a", 1);
+        unknown.Event.SchemaId = "bad-schema";
+        var other = Call(_ => new FetchResponse { Events = { unknown } });
+        _grpc.Subscribe(Arg.Any<Metadata>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>()).Returns(other);
+        Assert.Contains("bad-schema", Assert.IsType<SalesforceException>(await SubscriptionFailureAsync()).Message);
     }
 
     [Fact]

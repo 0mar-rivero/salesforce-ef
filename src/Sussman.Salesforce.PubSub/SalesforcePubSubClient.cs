@@ -183,7 +183,7 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
                     {
                         if (++failures > maxReconnectAttempts)
                         {
-                            throw;
+                            throw SalesforcePubSubException.From($"Reading {description}", e);
                         }
 
                         refreshToken = e.StatusCode == StatusCode.Unauthenticated;
@@ -194,13 +194,17 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
 
                         break;
                     }
+                    catch (RpcException e)
+                    {
+                        throw SalesforcePubSubException.From($"Reading {description}", e);
+                    }
 
                     if (batch == null)
                     {
                         // The server closed the stream: resubscribe, but not in a tight loop if it keeps doing so.
                         if (++failures > maxReconnectAttempts)
                         {
-                            throw new InvalidOperationException($"The Pub/Sub API closed {description} {failures} times in a row.");
+                            throw new SalesforcePubSubException($"The Pub/Sub API closed {description} {failures} times in a row.", statusCode: null);
                         }
 
                         await Task.Delay(Backoff(failures), cancellationToken).ConfigureAwait(false);
@@ -467,8 +471,11 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
         }
     }
 
-    /// <summary>A gRPC call canceled by the caller's token: an <see cref="OperationCanceledException"/>, like other APIs.</summary>
-    private static async Task<T> CancellableAsync<T>(Func<Task<T>> call, CancellationToken cancellationToken)
+    /// <summary>
+    /// A gRPC call's failure as a <see cref="SalesforcePubSubException"/>; canceled by the caller's token, as an
+    /// <see cref="OperationCanceledException"/>, like other APIs.
+    /// </summary>
+    private static async Task<T> TranslatedAsync<T>(string action, Func<Task<T>> call, CancellationToken cancellationToken)
     {
         try
         {
@@ -478,10 +485,14 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
         {
             throw new OperationCanceledException("The call was canceled.", e, cancellationToken);
         }
+        catch (RpcException e)
+        {
+            throw SalesforcePubSubException.From(action, e);
+        }
     }
 
     public Task<SalesforceTopicInfo> GetTopicAsync(string topicName, CancellationToken cancellationToken = default)
-        => CancellableAsync(() => GetTopicCoreAsync(topicName, cancellationToken), cancellationToken);
+        => TranslatedAsync($"Reading the topic '{topicName}'", () => GetTopicCoreAsync(topicName, cancellationToken), cancellationToken);
 
     private async Task<SalesforceTopicInfo> GetTopicCoreAsync(string topicName, CancellationToken cancellationToken)
     {
@@ -494,7 +505,7 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
 
     public Task<IReadOnlyList<SalesforcePublishResult>> PublishAsync(
         string topicName, IReadOnlyList<IReadOnlyDictionary<string, object?>> events, CancellationToken cancellationToken = default)
-        => CancellableAsync(() => PublishCoreAsync(topicName, events, cancellationToken), cancellationToken);
+        => TranslatedAsync($"Publishing to '{topicName}'", () => PublishCoreAsync(topicName, events, cancellationToken), cancellationToken);
 
     private async Task<IReadOnlyList<SalesforcePublishResult>> PublishCoreAsync(
         string topicName, IReadOnlyList<IReadOnlyDictionary<string, object?>> events, CancellationToken cancellationToken)
@@ -558,7 +569,16 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
     {
         var producer = consumed.Event;
         var schema = await SchemaAsync(producer.SchemaId, headers, cancellationToken).ConfigureAwait(false);
-        var fields = SalesforceAvro.Decode(schema, producer.Payload.ToByteArray());
+        IReadOnlyDictionary<string, object?> fields;
+        try
+        {
+            fields = SalesforceAvro.Decode(schema, producer.Payload.ToByteArray());
+        }
+        catch (Exception e) when (e is AvroException or IOException or OverflowException)
+        {
+            throw new SalesforceException($"An event of '{topicName}' (replay id {consumed.ReplayId.ToBase64()}) couldn't be decoded: {e.Message}", e);
+        }
+
         return new SalesforceEvent
         {
             Topic = topicName,
@@ -605,7 +625,14 @@ public sealed class SalesforcePubSubClient : ISalesforcePubSubClient
 
         var info = await Grpc.GetSchemaAsync(new SchemaRequest { SchemaId = schemaId }, headers, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
-        return Schemas.GetOrAdd(schemaId, (RecordSchema)Schema.Parse(info.SchemaJson));
+        try
+        {
+            return Schemas.GetOrAdd(schemaId, (RecordSchema)Schema.Parse(info.SchemaJson));
+        }
+        catch (Exception e) when (e is AvroException or InvalidCastException)
+        {
+            throw new SalesforceException($"The event schema {schemaId} Salesforce returned couldn't be read: {e.Message}", e);
+        }
     }
 
     /// <summary>The call metadata: the access token, the instance and the org (tenant).</summary>

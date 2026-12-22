@@ -92,9 +92,10 @@ catch (OptionsValidationException e)
 
     return 1;
 }
-catch (SalesforceApiException e)
+catch (Exception e) when (e is SalesforceException or DbUpdateException or TimeoutException or HttpRequestException)
 {
-    Console.Error.WriteLine($"Salesforce rejected a request: {e.Message}");
+    // A query's failure as it is, a save's inside a DbUpdateException.
+    Console.Error.WriteLine($"A request to Salesforce failed: {e.Message}");
     return 1;
 }
 

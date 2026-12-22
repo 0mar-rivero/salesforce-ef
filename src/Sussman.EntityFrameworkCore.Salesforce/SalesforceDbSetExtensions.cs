@@ -448,6 +448,11 @@ public static class SalesforceDbSetExtensions
                 $"Bulk {verb}ing {objectName} records failed: {e.Message} The {e.PartialResult.Successful.Count} records already {verb}ed have their Ids"
                 + Unmatched(unmatchedEarlier) + ".", e);
         }
+        catch (Exception e) when (Sussman.EntityFrameworkCore.Salesforce.Storage.Internal.SalesforceRequestFailure.Is(e))
+        {
+            // The first job couldn't be created.
+            throw new DbUpdateException($"Bulk {verb}ing {objectName} records failed: {e.Message} No records were {verb}ed.", e);
+        }
 
         set.GetService<Microsoft.EntityFrameworkCore.Diagnostics.IDiagnosticsLogger<DbLoggerCategory.Database.Command>>()
             .ExecutedSave([$"{verb.ToUpperInvariant()} {objectName} ({records.Count} records, Bulk API job {string.Join(", ", result.JobIds)})"], stopwatch.Elapsed);

@@ -89,7 +89,7 @@ public sealed partial class SalesforceToolingClient
                 package)),
             cancellationToken, namespaces: [new XAttribute(XNamespace.Xmlns + "met", Metadata.NamespaceName)]).ConfigureAwait(false);
         var id = started.Element(Metadata + "result")?.Element(Metadata + "id")?.Value
-                 ?? throw new InvalidOperationException("Salesforce didn't return the retrieve's Id.");
+                 ?? throw new SalesforceException("Salesforce didn't return the retrieve's Id.");
 
         var deadline = DateTimeOffset.UtcNow + options.Timeout;
         var wait = options.PollInterval;
@@ -101,10 +101,10 @@ public sealed partial class SalesforceToolingClient
                 XElement? status = null;
                 try
                 {
-                    status = (await SalesforceSoap.CallAsync(_httpClient, tokens, UserContext, path, Metadata,
+                    status = (await SalesforceOperationTimeoutException.CheckAsync($"retrieve {id}", id, () => SalesforceSoap.CallAsync(_httpClient, tokens, UserContext, path, Metadata,
                             new XElement(Metadata + "checkRetrieveStatus", new XElement(Metadata + "asyncProcessId", id), new XElement(Metadata + "includeZip", "true")),
-                            cancellationToken, namespaces: [new XAttribute(XNamespace.Xmlns + "met", Metadata.NamespaceName)]).ConfigureAwait(false))
-                        .Element(Metadata + "result") ?? throw new InvalidOperationException($"Salesforce returned no status for retrieve {id}.");
+                            cancellationToken, namespaces: [new XAttribute(XNamespace.Xmlns + "met", Metadata.NamespaceName)])).ConfigureAwait(false))
+                        .Element(Metadata + "result") ?? throw new SalesforceException($"Salesforce returned no status for retrieve {id}.");
                     failedChecks = 0;
                 }
                 catch (Exception e) when (IsTransient(e, cancellationToken) && ++failedChecks < 3)
@@ -117,13 +117,20 @@ public sealed partial class SalesforceToolingClient
                     var state = status.Element(Metadata + "status")?.Value;
                     if (state == "Succeeded")
                     {
-                        return Retrieved(id, status);
+                        try
+                        {
+                            return Retrieved(id, status);
+                        }
+                        catch (Exception e) when (e is FormatException or InvalidDataException)
+                        {
+                            throw new SalesforceException($"The files of retrieve {id} couldn't be read: {e.Message}", e);
+                        }
                     }
 
                     // Failed, or done in any other state (canceled): not a retrieve of nothing.
                     if (state == "Failed" || status.Element(Metadata + "done")?.Value == "true")
                     {
-                        throw new InvalidOperationException(
+                        throw new SalesforceException(
                             $"Retrieve {id} {(state == "Failed" ? "failed" : $"ended as {state ?? "unknown"}")}: {status.Element(Metadata + "errorMessage")?.Value ?? "Salesforce gave no reason"}.");
                     }
                 }
@@ -132,7 +139,8 @@ public sealed partial class SalesforceToolingClient
                 var left = deadline - DateTimeOffset.UtcNow;
                 if (left <= TimeSpan.Zero)
                 {
-                    throw new TimeoutException($"Retrieve {id} didn't finish in {options.Timeout} (it keeps running in Salesforce).");
+                    throw new SalesforceOperationTimeoutException(
+                        $"Retrieve {id} didn't finish in {options.Timeout} (it keeps running in Salesforce).", id);
                 }
 
                 await Task.Delay(wait < left ? wait : left, cancellationToken).ConfigureAwait(false);
@@ -148,8 +156,8 @@ public sealed partial class SalesforceToolingClient
     // A failure of the request, not an answer: a network error, an attempt timing out, a server error that isn't a SOAP fault.
     private static bool IsTransient(Exception exception, CancellationToken cancellationToken) => exception switch
     {
-        SalesforceApiException api => (int)api.StatusCode >= 500 && SalesforceSoap.Fault(api) == null,
-        HttpRequestException or TimeoutException or Polly.Timeout.TimeoutRejectedException => true,
+        SalesforceApiException api => (int?)api.StatusCode >= 500 && SalesforceSoap.Fault(api.RawBody) == null,
+        HttpRequestException or TimeoutException => true,
         OperationCanceledException => !cancellationToken.IsCancellationRequested,
         _ => false
     };

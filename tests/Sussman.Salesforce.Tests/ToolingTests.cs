@@ -293,7 +293,7 @@ public class ToolingTests
         Assert.Empty(_requests);
 
         _respond = request => request.Method == HttpMethod.Post ? Json("""{"id":"0Af3"}""", HttpStatusCode.Created) : Json("""{"id":"0Af3","deployResult":{}}""");
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient().DeployMetadataAsync(files));
+        var exception = await Assert.ThrowsAsync<SalesforceException>(() => CreateClient().DeployMetadataAsync(files));
         Assert.Contains("0Af3", exception.Message);
     }
 

@@ -1,5 +1,3 @@
-using System.Net.Http.Json;
-
 namespace Sussman.Salesforce.Authentication;
 
 /// <summary>Shared plumbing for authenticators that call <c>/services/oauth2/token</c>.</summary>
@@ -29,6 +27,11 @@ internal static class SalesforceTokenEndpoint
                 e,
                 e.StatusCode);
         }
+        catch (OperationCanceledException e) when (e.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested)
+        {
+            // HttpClient.Timeout: nobody canceled.
+            throw SalesforceTimeouts.SignIn(e);
+        }
 
         using var _ = response;
 
@@ -38,10 +41,10 @@ internal static class SalesforceTokenEndpoint
             throw await SalesforceApiException.FromResponseAsync(response, cancellationToken).ConfigureAwait(false);
         }
 
-        var token = await response.Content.ReadFromJsonAsync(SalesforceJson.Read.Info<SalesforceToken>(), cancellationToken).ConfigureAwait(false);
+        var token = await SalesforceHttp.ReadJsonAsync<SalesforceToken>(response, sync: false, SalesforceJson.Read, cancellationToken).ConfigureAwait(false);
 
         return token is { AccessToken.Length: > 0 }
             ? token
-            : throw new InvalidOperationException("Salesforce returned a token response without an access token.");
+            : throw new SalesforceException("Salesforce returned a token response without an access token.");
     }
 }

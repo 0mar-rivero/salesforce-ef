@@ -81,7 +81,7 @@ public sealed class SalesforceBuilder
 
         Services.AddSingleton<ApiClientRegistration<TClient>>();
 
-        // Handler order (outermost first): tracing -> limit tracking -> retries/timeouts -> authentication.
+        // Handler order (outermost first): limit tracking -> tracing -> timeout translation -> retries/timeouts -> authentication.
         // Retries therefore go through authentication again, and limits are read from the final response.
         // Every handler below supports synchronous Send, so synchronous calls can use synchronous I/O.
         var client = Services.AddHttpClient(HttpClientName<TClient>(), (sp, c) =>
@@ -102,6 +102,9 @@ public sealed class SalesforceBuilder
         // The API budget first: a request it refuses isn't sent, so isn't traced as a Salesforce call.
         client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceLimitInfoHandler>(sp));
         client.AddHttpMessageHandler(sp => ActivatorUtilities.CreateInstance<SalesforceTelemetryHandler>(sp));
+
+        // Right outside the pipeline, whose retries look for Polly's own timeout exception.
+        client.AddHttpMessageHandler(() => new SalesforceTimeoutHandler());
 
         client.AddResilienceHandler("salesforce", static (pipeline, context) =>
         {

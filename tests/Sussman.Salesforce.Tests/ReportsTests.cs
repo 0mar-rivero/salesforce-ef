@@ -189,7 +189,7 @@ public class ReportsTests
         var reports = CreateClient();
 
         Assert.Empty(await reports.GetReportsAsync());
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CreateReportAsync(Element("""{"name":"x"}""")));
+        var exception = await Assert.ThrowsAsync<SalesforceException>(() => reports.CreateReportAsync(Element("""{"name":"x"}""")));
         Assert.Contains("was empty", exception.Message);
         await Assert.ThrowsAsync<ArgumentNullException>(() => reports.RunReportAsync("00O1", new SalesforceReportRunOptions { Filters = null! }));
         await Assert.ThrowsAsync<ArgumentException>(() => reports.CreateReportAsync(default(JsonElement)));
@@ -261,7 +261,7 @@ public class ReportsTests
             ? Json("""{"id":"0LG1"}""")
             : Json("""{"attributes":{"id":"0LG1","status":"Error","errorMessage":"Too many rows"}}""");
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var exception = await Assert.ThrowsAsync<SalesforceException>(() =>
             CreateClient().RunReportAsync("00O1", new SalesforceReportRunOptions { Asynchronous = true, PollInterval = TimeSpan.FromMilliseconds(1) }));
 
         Assert.Contains("Too many rows", exception.Message);

@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using Polly.Timeout;
 using Sussman.Salesforce.Authentication;
 
 namespace Sussman.Salesforce;
@@ -28,9 +29,18 @@ internal static class SalesforceHttp
             request.Options.Set(SalesforceRequestOptions.UserContext, user);
         }
 
-        var response = sync
-            ? httpClient.Send(request, completionOption, cancellationToken)
-            : await httpClient.SendAsync(request, completionOption, cancellationToken).ConfigureAwait(false);
+        HttpResponseMessage response;
+        try
+        {
+            response = sync
+                ? httpClient.Send(request, completionOption, cancellationToken)
+                : await httpClient.SendAsync(request, completionOption, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutRejectedException e)
+        {
+            // Of a resilience handler the app added around the client's own (for every HttpClient, as Aspire's service defaults do).
+            throw SalesforceTimeouts.Translate(request, e);
+        }
 
         if (!response.IsSuccessStatusCode)
         {
@@ -50,13 +60,43 @@ internal static class SalesforceHttp
     {
         ArgumentNullException.ThrowIfNull(response);
         var info = options.Info<T>();
-        if (!sync)
+        try
         {
-            return await response.Content.ReadFromJsonAsync(info, cancellationToken).ConfigureAwait(false);
-        }
+            if (!sync)
+            {
+                return await response.Content.ReadFromJsonAsync(info, cancellationToken).ConfigureAwait(false);
+            }
 
-        using var stream = response.Content.ReadAsStream(cancellationToken);
-        return JsonSerializer.Deserialize(stream, info);
+            using var stream = response.Content.ReadAsStream(cancellationToken);
+            return JsonSerializer.Deserialize(stream, info);
+        }
+        catch (JsonException e)
+        {
+            throw Malformed(response, e);
+        }
+    }
+
+    /// <summary>A JSON response body as it is.</summary>
+    public static JsonElement ParseJson(HttpResponseMessage response, string text)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException e)
+        {
+            throw Malformed(response, e);
+        }
+    }
+
+    /// <summary>A successful response whose body isn't what the resource returns (e.g. a proxy's page).</summary>
+    public static SalesforceException Malformed(HttpResponseMessage response, Exception cause)
+    {
+        var (operation, objectName) = SalesforceTelemetry.Describe(response.RequestMessage?.RequestUri is { IsAbsoluteUri: true } uri ? uri : null);
+        return new SalesforceException(
+            $"Salesforce's response ({operation}{(objectName == null ? "" : " " + objectName)}, status {(int)response.StatusCode}, "
+            + $"{response.Content.Headers.ContentType?.MediaType ?? "no content type"}) couldn't be read: {cause.Message}", cause);
     }
 
     /// <summary>Escapes one URL path segment (an object name, a record Id), which must not be blank.</summary>

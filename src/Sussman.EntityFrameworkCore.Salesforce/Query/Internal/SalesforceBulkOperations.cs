@@ -86,7 +86,7 @@ public static class SalesforceBulkOperations
                         ct => client.UpdateRecordsAsync(records, allOrNone: true, ct),
                         (sync, ct) => sync.UpdateRecords(records, allOrNone: true, ct), cancellationToken).ConfigureAwait(false);
             }
-            catch (SalesforceApiException e)
+            catch (Exception e) when (SalesforceRequestFailure.Is(e))
             {
                 throw Failure(operation, objectName, done, e);
             }
@@ -101,7 +101,7 @@ public static class SalesforceBulkOperations
             // With allOrNone, the other records report ALL_OR_NONE_OPERATION_ROLLED_BACK; the cause is the one that didn't.
             if ((results.FirstOrDefault(r => !r.IsSuccess && !r.WasRolledBack) ?? results.FirstOrDefault(r => !r.IsSuccess)) is { } failed)
             {
-                throw Failure(operation, objectName, done, new SalesforceApiException(System.Net.HttpStatusCode.BadRequest, failed.Errors, null));
+                throw Failure(operation, objectName, done, new SalesforceApiException(null, failed.Errors));
             }
 
             done += chunk.Length;
@@ -140,7 +140,7 @@ public static class SalesforceBulkOperations
             result = await SalesforceCalls.RunAsync<SalesforceBulkResult>(queryContext.SalesforceClient, async,
                 ct => bulk.RunBulkJobAsync(job, records, options, ct), null, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is SalesforceBulkException or SalesforceApiException or TimeoutException or InvalidOperationException)
+        catch (Exception e) when (SalesforceRequestFailure.Is(e) || e is InvalidOperationException)
         {
             var partial = (e as SalesforceBulkException)?.PartialResult;
             throw new DbUpdateException(
@@ -169,13 +169,17 @@ public static class SalesforceBulkOperations
         return result.Successful.Count;
     }
 
-    private static DbUpdateException Failure(SoqlBulkOperationExpression operation, string objectName, int done, SalesforceApiException e)
+    private static DbUpdateException Failure(SoqlBulkOperationExpression operation, string objectName, int done, Exception e)
         => new(
             $"{(operation.Kind == SoqlBulkOperationKind.Delete ? "Deleting" : "Updating")} {objectName} records failed: {e.Message}"
             + (done > 0
                 ? $" {done} record(s) were already {(operation.Kind == SoqlBulkOperationKind.Delete ? "deleted" : "updated")} by earlier "
                   + $"requests ({SalesforceClient.MaxCollectionRecords} records each) and were not rolled back."
-                : " No records were changed."),
+                : SalesforceRequestFailure.MayHaveBeenApplied(e) ? "" : " No records were changed.")
+            + (SalesforceRequestFailure.MayHaveBeenApplied(e)
+                ? $" This request's records (up to {SalesforceClient.MaxCollectionRecords}) may or may not have been "
+                  + $"{(operation.Kind == SoqlBulkOperationKind.Delete ? "deleted" : "updated")}."
+                : ""),
             e);
 
     /// <summary>A record's fields to set: the shared values, and those computed from it.</summary>

@@ -276,7 +276,9 @@ public static class SalesforceToolingExtensions
 
         var created = await tooling.SendDataAsync(HttpMethod.Post, "sobjects/PermissionSet",
             new Dictionary<string, object> { ["Name"] = name, ["Label"] = name.Replace('_', ' ') }, cancellationToken).ConfigureAwait(false);
-        return created?.GetProperty("id").GetString() ?? throw new InvalidOperationException($"Salesforce didn't return the new permission set '{name}''s Id.");
+        return created is { ValueKind: JsonValueKind.Object } body && body.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+            ? id.GetString()!
+            : throw new SalesforceException($"Salesforce didn't return the new permission set '{name}''s Id.");
     }
 
     private static async Task<IReadOnlyList<JsonElement>> DataQueryAsync(ISalesforceToolingClient tooling, string soql, CancellationToken cancellationToken)
