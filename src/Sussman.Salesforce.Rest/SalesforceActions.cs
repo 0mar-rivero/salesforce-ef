@@ -1,14 +1,17 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace Sussman.Salesforce.Rest;
 
 /// <summary>The result of an invocable action (a Flow, an <c>@InvocableMethod</c>, a standard action) for one input.</summary>
+/// <param name="ActionName">The action's name.</param>
+/// <param name="IsSuccess">Whether it ran without errors.</param>
+/// <param name="Errors">Why it failed for this input; empty if it didn't.</param>
+/// <param name="OutputValues">What it returned, by name, if anything.</param>
 public sealed record SalesforceActionResult(
-    [property: JsonPropertyName("actionName")] string? ActionName,
-    [property: JsonPropertyName("isSuccess")] bool IsSuccess,
-    [property: JsonPropertyName("errors")] IReadOnlyList<SalesforceActionError>? Errors,
-    [property: JsonPropertyName("outputValues")] IReadOnlyDictionary<string, JsonElement>? OutputValues)
+    string? ActionName,
+    bool IsSuccess,
+    IReadOnlyList<SalesforceError> Errors,
+    IReadOnlyDictionary<string, JsonElement>? OutputValues)
 {
     /// <summary>An output value (a Flow's output variable, an action's result field) read as <typeparamref name="T"/>; default if absent.</summary>
     public T? GetOutput<T>(string name)
@@ -17,12 +20,6 @@ public sealed record SalesforceActionResult(
             ? value.Deserialize(SalesforceClient.WebJson.Info<T>())
             : default;
 }
-
-/// <summary>Why an invocable action failed for one input.</summary>
-public sealed record SalesforceActionError(
-    [property: JsonPropertyName("statusCode")] string? StatusCode,
-    [property: JsonPropertyName("message")] string? Message,
-    [property: JsonPropertyName("fields")] IReadOnlyList<string>? Fields = null);
 
 /// <summary>Running Flows and Apex invocable methods.</summary>
 public static class SalesforceActionExtensions

@@ -100,7 +100,7 @@ public sealed record SalesforceTopicInfo(string TopicName, string SchemaId, bool
 /// <param name="Error">Why it failed, or null.</param>
 public sealed record SalesforcePublishResult(string? ReplayId, string? Error)
 {
-    public bool Success => Error == null;
+    public bool IsSuccess => Error == null;
 }
 
 /// <summary>Pub/Sub API settings.</summary>

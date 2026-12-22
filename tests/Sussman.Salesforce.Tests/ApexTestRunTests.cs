@@ -38,7 +38,7 @@ public class ApexTestRunTests
         var run = await _tooling.RunTestsAsync(["OrderTest"], new SalesforceTestRunOptions { PollInterval = TimeSpan.FromMilliseconds(1) });
 
         Assert.Equal("707g80000155W8q", run.JobId);
-        Assert.False(run.Succeeded);
+        Assert.False(run.IsSuccess);
         var failure = Assert.Single(run.Failures);
         Assert.Equal(("OrderTest", "fails", "System.AssertException: Assertion Failed"), (failure.ClassName, failure.MethodName, failure.Message));
         Assert.Equal(TimeSpan.FromMilliseconds(8), run.Results.Single(r => r.Outcome == SalesforceTestOutcome.Pass).RunTime);
@@ -59,7 +59,7 @@ public class ApexTestRunTests
 
         var run = await _tooling.RunTestsAsync(["OrderTest"], new SalesforceTestRunOptions { PollInterval = TimeSpan.FromMilliseconds(1) });
 
-        Assert.False(run.Succeeded);
+        Assert.False(run.IsSuccess);
         Assert.Equal(["OrderTest: Aborted (Aborted by a user)"], run.Errors);
     }
 

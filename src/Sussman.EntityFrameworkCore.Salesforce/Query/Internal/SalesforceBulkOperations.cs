@@ -99,7 +99,7 @@ public static class SalesforceBulkOperations
                 stopwatch.Elapsed);
 
             // With allOrNone, the other records report ALL_OR_NONE_OPERATION_ROLLED_BACK; the cause is the one that didn't.
-            if ((results.FirstOrDefault(r => !r.Success && !r.WasRolledBack) ?? results.FirstOrDefault(r => !r.Success)) is { } failed)
+            if ((results.FirstOrDefault(r => !r.IsSuccess && !r.WasRolledBack) ?? results.FirstOrDefault(r => !r.IsSuccess)) is { } failed)
             {
                 throw Failure(operation, objectName, done, new SalesforceApiException(System.Net.HttpStatusCode.BadRequest, failed.Errors, null));
             }

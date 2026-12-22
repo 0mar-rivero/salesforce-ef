@@ -52,7 +52,7 @@ public interface ISalesforceToolingClient
 /// <summary>The outcome of anonymous Apex.</summary>
 public sealed record SalesforceAnonymousApexResult(
     [property: JsonPropertyName("compiled")] bool Compiled,
-    [property: JsonPropertyName("success")] bool Success,
+    [property: JsonPropertyName("success")] bool IsSuccess,
     [property: JsonPropertyName("compileProblem")] string? CompileProblem = null,
     [property: JsonPropertyName("exceptionMessage")] string? ExceptionMessage = null,
     [property: JsonPropertyName("exceptionStackTrace")] string? ExceptionStackTrace = null,

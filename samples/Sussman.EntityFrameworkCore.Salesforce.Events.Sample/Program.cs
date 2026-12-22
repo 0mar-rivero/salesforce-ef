@@ -158,7 +158,7 @@ internal sealed class MessagesWorker(IServiceScopeFactory scopes, SampleOptions 
                 try
                 {
                     var results = await context.Messages.PublishAsync([new SampleMessage { Text = $"Hello at {DateTime.Now:T}", Count = count }], stoppingToken);
-                    Console.WriteLine(results[0].Success ? $"Published message #{count}." : $"Publishing #{count} failed: {results[0].Error}");
+                    Console.WriteLine(results[0].IsSuccess ? $"Published message #{count}." : $"Publishing #{count} failed: {results[0].Error}");
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -211,7 +211,7 @@ internal static class OrgSetup
                 </CustomObject>
                 """
         });
-        if (!deployment.Success)
+        if (!deployment.IsSuccess)
         {
             throw new InvalidOperationException("Deploying the Platform Event failed: "
                                                 + string.Join("; ", deployment.Failures.Select(f => $"{f.FullName}: {f.Problem}")));

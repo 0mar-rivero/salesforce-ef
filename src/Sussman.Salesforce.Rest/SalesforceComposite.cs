@@ -54,7 +54,7 @@ public sealed record SalesforceRecord(string ObjectName, string Id, IReadOnlyDic
 public sealed record SalesforceNewRecord(string ObjectName, IReadOnlyDictionary<string, object?> Fields);
 
 /// <summary>The result for one record of an sObject Collections call.</summary>
-public sealed record SalesforceRecordResult(string? Id, bool Success, IReadOnlyList<SalesforceError> Errors)
+public sealed record SalesforceRecordResult(string? Id, bool IsSuccess, IReadOnlyList<SalesforceError> Errors)
 {
     /// <summary>
     /// With <c>allOrNone</c>, records that didn't fail themselves but were rolled back because another one failed
@@ -64,4 +64,4 @@ public sealed record SalesforceRecordResult(string? Id, bool Success, IReadOnlyL
 }
 
 /// <summary>The result of a composite graph: whether it was applied, and one result per operation.</summary>
-public sealed record SalesforceGraphResult(bool IsSuccessful, IReadOnlyList<SalesforceCompositeSubresponse> Responses);
+public sealed record SalesforceGraphResult(bool IsSuccess, IReadOnlyList<SalesforceCompositeSubresponse> Responses);

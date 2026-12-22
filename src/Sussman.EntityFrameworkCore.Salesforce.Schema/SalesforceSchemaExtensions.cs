@@ -97,7 +97,7 @@ public static partial class SalesforceSchemaExtensions
         var files = plan.ToFiles(ApiVersion(database));
         var deployment = await tooling.DeployMetadataAsync(files,
             new SalesforceDeployOptions { CheckOnly = options.CheckOnly, Timeout = options.Timeout }, cancellationToken).ConfigureAwait(false);
-        if (!deployment.Success)
+        if (!deployment.IsSuccess)
         {
             throw new InvalidOperationException(
                 $"Salesforce refused the schema deployment {deployment.Id} ({deployment.Status}); nothing was created:" + Environment.NewLine

@@ -67,7 +67,7 @@ public class SalesforcePlatformEventTests
             Carrier = Carrier.FastFreight
         }]);
 
-        Assert.True(results.Single().Success);
+        Assert.True(results.Single().IsSuccess);
         var fields = Assert.Single(published!);
         Assert.Equal("42", fields["Order_Number__c"]);
         Assert.Equal(12.5m, fields["Amount__c"]);

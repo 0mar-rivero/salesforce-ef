@@ -430,13 +430,14 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
         try
         {
             using var response = await SendAsync(request, sync: false, cancellationToken).ConfigureAwait(false);
-            return await ReadJsonAsync<List<SalesforceActionResult>>(response, sync: false, cancellationToken).ConfigureAwait(false)
-                   ?? throw new InvalidOperationException("Received an empty invocable action response from Salesforce.");
+            var results = await ReadJsonAsync<List<ActionResultDto>>(response, sync: false, cancellationToken).ConfigureAwait(false)
+                          ?? throw new InvalidOperationException("Received an empty invocable action response from Salesforce.");
+            return results.Select(ActionResult).ToList();
         }
-        catch (SalesforceApiException e) when (e.StatusCode == System.Net.HttpStatusCode.BadRequest && ActionResults(e.RawBody) is { } results)
+        catch (SalesforceApiException e) when (e.StatusCode == System.Net.HttpStatusCode.BadRequest && ActionResults(e.RawBody) is { } failed)
         {
             // Inputs that failed come back as a 400 with each input's result: report them as results, like partial failures.
-            return results;
+            return failed;
         }
     }
 
@@ -453,7 +454,7 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
             using var document = JsonDocument.Parse(body);
             return document.RootElement.ValueKind == JsonValueKind.Array && document.RootElement.GetArrayLength() > 0
                    && document.RootElement.EnumerateArray().All(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("isSuccess", out _))
-                ? document.RootElement.Deserialize(WebJson.Info<List<SalesforceActionResult>>())
+                ? document.RootElement.Deserialize(WebJson.Info<List<ActionResultDto>>())?.Select(ActionResult).ToList()
                 : null;
         }
         catch (JsonException)
@@ -461,6 +462,15 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
             return null;
         }
     }
+
+    private static SalesforceActionResult ActionResult(ActionResultDto result)
+        => new(result.ActionName, result.IsSuccess, Errors(result.Errors), result.OutputValues);
+
+    private sealed record ActionResultDto(
+        [property: JsonPropertyName("actionName")] string? ActionName,
+        [property: JsonPropertyName("isSuccess")] bool IsSuccess,
+        [property: JsonPropertyName("errors")] IReadOnlyList<ResultErrorDto>? Errors,
+        [property: JsonPropertyName("outputValues")] IReadOnlyDictionary<string, JsonElement>? OutputValues);
 
     public Task<SalesforceUpdatedRecords> GetUpdatedAsync(string objectName, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default)
         => GetReplicationAsync<SalesforceUpdatedRecords>(objectName, "updated", start, end, cancellationToken);
@@ -716,9 +726,7 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
         }
 
         return results.Select(r => new SalesforceApprovalResult(
-            r.Success, r.EntityId, r.InstanceId, r.InstanceStatus, r.NewWorkitemIds ?? [], r.ActorIds ?? [],
-            // As in save results, a result's errors name their code statusCode.
-            r.Errors?.Select(e => new SalesforceError(e.ErrorCode ?? e.StatusCode, e.Message, e.Fields)).ToList() ?? [])).ToList();
+            r.Success, r.EntityId, r.InstanceId, r.InstanceStatus, r.NewWorkitemIds ?? [], r.ActorIds ?? [], Errors(r.Errors))).ToList();
     }
 
     private static readonly JsonSerializerOptions ApprovalSerializerOptions = SalesforceJson.Options(
@@ -741,9 +749,16 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
         [property: JsonPropertyName("instanceStatus")] string? InstanceStatus,
         [property: JsonPropertyName("newWorkitemIds")] IReadOnlyList<string>? NewWorkitemIds,
         [property: JsonPropertyName("actorIds")] IReadOnlyList<string>? ActorIds,
-        [property: JsonPropertyName("errors")] IReadOnlyList<ApprovalErrorDto>? Errors);
+        [property: JsonPropertyName("errors")] IReadOnlyList<ResultErrorDto>? Errors);
 
-    private sealed record ApprovalErrorDto(
+    /// <summary>
+    /// The errors of a result (an action's, an approval's, ...), which name their code <c>statusCode</c> where a failed
+    /// request's name it <c>errorCode</c>; none if there's no list.
+    /// </summary>
+    private static List<SalesforceError> Errors(IReadOnlyList<ResultErrorDto>? errors)
+        => errors?.Select(e => new SalesforceError(e.ErrorCode ?? e.StatusCode, e.Message, e.Fields)).ToList() ?? [];
+
+    private sealed record ResultErrorDto(
         [property: JsonPropertyName("statusCode")] string? StatusCode,
         [property: JsonPropertyName("errorCode")] string? ErrorCode,
         [property: JsonPropertyName("message")] string? Message,
@@ -1387,7 +1402,7 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
     [JsonSerializable(typeof(SalesforceQueryExplanation))]
     [JsonSerializable(typeof(Dictionary<string, SalesforceOrgLimit>))]
     [JsonSerializable(typeof(SalesforceListViewDescription))]
-    [JsonSerializable(typeof(List<SalesforceActionResult>))]
+    [JsonSerializable(typeof(List<ActionResultDto>))]
     [JsonSerializable(typeof(SalesforceUpdatedRecords))]
     [JsonSerializable(typeof(SalesforceDeletedRecords))]
     [JsonSerializable(typeof(List<JsonElement>))]

@@ -31,7 +31,7 @@ public sealed record SalesforceDeployOptions
 /// <summary>The outcome of a Metadata API deployment.</summary>
 public sealed record SalesforceDeployResult(string Id, string Status, IReadOnlyList<SalesforceDeployFailure> Failures)
 {
-    public bool Success => Status == "Succeeded";
+    public bool IsSuccess => Status == "Succeeded";
 }
 
 /// <summary>A component that failed to deploy.</summary>

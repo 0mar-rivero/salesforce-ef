@@ -253,7 +253,7 @@ public class ToolingTests
         }, new SalesforceDeployOptions { PollInterval = TimeSpan.FromMilliseconds(1), CheckOnly = true });
         multipart = _requests[0].Body;
 
-        Assert.False(result.Success);
+        Assert.False(result.IsSuccess);
         Assert.Equal(("CustomObject", "Order_Shipped__e", "Invalid eventType"), (result.Failures.Single().ComponentType, result.Failures.Single().FullName, result.Failures.Single().Problem));
         Assert.Equal("/services/data/v67.0/metadata/deployRequest", _requests[0].Url);
         Assert.Contains("\"checkOnly\":true", multipart);

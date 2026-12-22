@@ -222,7 +222,7 @@ public class SalesforcePartialSaveTests
         context.Accounts.Add(replacement);
         var result = await context.SaveChangesPartialAsync();
 
-        Assert.True(result.Succeeded);
+        Assert.True(result.IsSuccess);
         Assert.Equal(EntityState.Unchanged, context.Entry(replacement).State);
         Assert.Equal(EntityState.Detached, context.Entry(original).State);
         Assert.False(context.ChangeTracker.HasChanges());

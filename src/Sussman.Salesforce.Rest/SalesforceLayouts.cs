@@ -171,9 +171,7 @@ public partial class SalesforceClient
         var result = await ReadJsonAsync<QuickActionResultDto>(response, sync: false, cancellationToken).ConfigureAwait(false)
                      ?? throw new InvalidOperationException($"Received an empty result of quick action '{actionName}' from Salesforce.");
         return new SalesforceQuickActionResult(
-            result.Id, result.Success, result.Created ?? false, result.SuccessMessage, result.FeedItemIds ?? [],
-            // As in approval results, an error may name its code statusCode.
-            result.Errors?.Select(e => new SalesforceError(e.ErrorCode ?? e.StatusCode, e.Message, e.Fields)).ToList() ?? []);
+            result.Id, result.Success, result.Created ?? false, result.SuccessMessage, result.FeedItemIds ?? [], Errors(result.Errors));
     }
 
     // contextId isn't sent for a global action run without a record (the record's own null fields still are).
@@ -295,5 +293,5 @@ public partial class SalesforceClient
         [property: JsonPropertyName("created")] bool? Created,
         [property: JsonPropertyName("successMessage")] string? SuccessMessage,
         [property: JsonPropertyName("feedItemIds")] IReadOnlyList<string>? FeedItemIds,
-        [property: JsonPropertyName("errors")] IReadOnlyList<ApprovalErrorDto>? Errors);
+        [property: JsonPropertyName("errors")] IReadOnlyList<ResultErrorDto>? Errors);
 }

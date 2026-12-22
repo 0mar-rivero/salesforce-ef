@@ -38,7 +38,7 @@ public class LiveTextOrderingTests(ITestOutputHelper output)
             foreach (var chunk in records.Chunk(200))
             {
                 var results = await client.CreateRecordsAsync(chunk);
-                Assert.All(results, r => Assert.True(r.Success, string.Join("; ", r.Errors)));
+                Assert.All(results, r => Assert.True(r.IsSuccess, string.Join("; ", r.Errors)));
             }
 
             static string Literal(string text) => text.Replace("\\", "\\\\").Replace("'", "\\'");
@@ -108,7 +108,7 @@ public class LiveTextOrderingTests(ITestOutputHelper output)
             foreach (var chunk in records.Chunk(200))
             {
                 var results = await client.CreateRecordsAsync(chunk);
-                Assert.All(results, r => Assert.True(r.Success, string.Join("; ", r.Errors)));
+                Assert.All(results, r => Assert.True(r.IsSuccess, string.Join("; ", r.Errors)));
             }
 
             var titles = records.ToDictionary(r => (string)r.Fields["FirstName"]!, r => (string?)r.Fields["Title"]);

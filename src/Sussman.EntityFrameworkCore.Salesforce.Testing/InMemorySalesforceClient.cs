@@ -507,10 +507,10 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
                 }
             }
 
-            if (allOrNone && results.Any(r => !r.Success))
+            if (allOrNone && results.Any(r => !r.IsSuccess))
             {
                 Org.Restore(snapshot);
-                results = results.Select(r => r.Success ? new SalesforceRecordResult(null, false, [new SalesforceError("ALL_OR_NONE_OPERATION_ROLLED_BACK", "Record rolled back because not all records were valid and the request was using AllOrNone header")]) : r).ToList();
+                results = results.Select(r => r.IsSuccess ? new SalesforceRecordResult(null, false, [new SalesforceError("ALL_OR_NONE_OPERATION_ROLLED_BACK", "Record rolled back because not all records were valid and the request was using AllOrNone header")]) : r).ToList();
             }
 
             return Task.FromResult<IReadOnlyList<SalesforceRecordResult>>(results);

@@ -41,7 +41,7 @@ public class LiveDifferentialTests(ITestOutputHelper output)
             await DifferentialData.SeedAsync(marker, async (objectName, rows) =>
             {
                 var results = await client.CreateRecordsAsync(rows.Select(r => new SalesforceNewRecord(objectName, r)).ToList());
-                return results.All(r => r.Success)
+                return results.All(r => r.IsSuccess)
                     ? results.Select(r => r.Id!).ToList()
                     : throw new InvalidOperationException($"Seeding {objectName} failed: {string.Join("; ", results.SelectMany(r => r.Errors))}");
             });
@@ -119,7 +119,7 @@ public static class DifferentialHarness
             {
                 var results = await client.DeleteRecordsAsync(chunk, allOrNone: false);
                 errors.AddRange(results.Select((r, i) => (Result: r, Id: chunk[i]))
-                    .Where(r => !r.Result.Success && r.Result.Errors.All(e => e.ErrorCode != "ENTITY_IS_DELETED"))
+                    .Where(r => !r.Result.IsSuccess && r.Result.Errors.All(e => e.ErrorCode != "ENTITY_IS_DELETED"))
                     .Select(r => $"{objectName} {r.Id}: {string.Join(", ", r.Result.Errors.Select(e => $"{e.ErrorCode} {e.Message}"))}"));
             }
 

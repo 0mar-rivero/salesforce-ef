@@ -324,7 +324,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         var failed = Assert.Single(await client.InvokeFlowAsync("SvcCopilotTmpl__GetCaseByCaseNumber",
             [new Dictionary<string, object?> { ["noSuchInput"] = "x" }]));
         Assert.False(failed.IsSuccess);
-        Assert.Equal("INVALID_INPUT", failed.Errors!.Single().StatusCode);
+        Assert.Equal("INVALID_INPUT", failed.Errors.Single().ErrorCode);
 
         // Apex REST: an unmapped URL is Salesforce's NOT_FOUND, not a 404 page of another path.
         var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => client.CallApexAsync(HttpMethod.Get, "efcore-live/" + _runName));
@@ -728,7 +728,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
                         </CustomObject>
                         """
                 });
-                Assert.True(deployment.Success, string.Join("; ", deployment.Failures.Select(f => $"{f.FullName}: {f.Problem}")));
+                Assert.True(deployment.IsSuccess, string.Join("; ", deployment.Failures.Select(f => $"{f.FullName}: {f.Problem}")));
             }
         }
     }
@@ -773,7 +773,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         // Through the Pub/Sub API, and through SaveChanges (the REST API), from a context of its own.
         var at = new DateTime(2026, 12, 11, 10, 30, 0, DateTimeKind.Utc);
         var results = await context.Events.PublishAsync([new LiveEvent { Message = _runName + "-pubsub", Amount = 12.5m, Due = new DateOnly(2026, 12, 24), At = at }]);
-        Assert.True(results.Single().Success, results.Single().Error);
+        Assert.True(results.Single().IsSuccess, results.Single().Error);
         await using (var writes = new EventContext(new DbContextOptionsBuilder<EventContext>().UseSalesforce(LiveSettings.CreateConfig()).Options))
         {
             writes.Events.Add(new LiveEvent { Message = _runName + "-rest", Amount = 3m });
@@ -864,7 +864,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         {
             await using var scope = services.CreateAsyncScope();
             var results = await scope.ServiceProvider.GetRequiredService<EventContext>().Events.PublishAsync([new LiveEvent { Message = message }]);
-            Assert.True(results.Single().Success, results.Single().Error);
+            Assert.True(results.Single().IsSuccess, results.Single().Error);
         }
 
         // Catch up first, so earlier runs' events don't matter; then receive one event live.
@@ -914,7 +914,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         var client = services.GetRequiredService<ISalesforceClient>();
 
         // Anonymous Apex reports compile problems instead of throwing.
-        Assert.True((await tooling.ExecuteAnonymousAsync("Integer i = 1 + 1;")).Success);
+        Assert.True((await tooling.ExecuteAnonymousAsync("Integer i = 1 + 1;")).IsSuccess);
         Assert.Contains("Illegal assignment", (await tooling.ExecuteAnonymousAsync("Integer i = 'x';")).CompileProblem);
 
         // Change Data Capture, turned on and back off (Contact, left as it was found).
@@ -2496,7 +2496,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
                 </ApprovalProcess>
                 """
         });
-        Assert.True(deployment.Success, string.Join("; ", deployment.Failures.Select(f => $"{f.FullName}: {f.Problem}")));
+        Assert.True(deployment.IsSuccess, string.Join("; ", deployment.Failures.Select(f => $"{f.FullName}: {f.Problem}")));
     }
 
     [LiveOrgSetupFact]
@@ -2672,7 +2672,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             // A failed run's value: removed from the org first, so the set restored at the end is the org's own.
             leftovers.ForEach(v => v.Remove());
             var cleaned = await DeployAsync(original);
-            Assert.True(cleaned.Success, $"Removing a previous run's {ApiName}: {string.Join("; ", cleaned.Failures.Select(f => f.Problem))}");
+            Assert.True(cleaned.IsSuccess, $"Removing a previous run's {ApiName}: {string.Join("; ", cleaned.Failures.Select(f => f.Problem))}");
         }
 
         var added = new XDocument(original);
@@ -2681,7 +2681,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
                 new XElement(md + "fullName", ApiName), new XElement(md + "default", "false"),
                 new XElement(md + "label", Label), new XElement(md + "converted", "true")));
         var deployed = await DeployAsync(added);
-        Assert.True(deployed.Success, string.Join("; ", deployed.Failures.Select(f => f.Problem)));
+        Assert.True(deployed.IsSuccess, string.Join("; ", deployed.Failures.Select(f => f.Problem)));
 
         await using var context = CreateContext();
         var client = context.Database.GetSalesforceClient();
@@ -2746,7 +2746,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         }
 
         Assert.Null(restoreError);
-        Assert.True(restored!.Success, string.Join("; ", restored.Failures.Select(f => f.Problem)));
+        Assert.True(restored!.IsSuccess, string.Join("; ", restored.Failures.Select(f => f.Problem)));
         var statuses = (await client.ExecuteSoqlAsync("SELECT ApiName FROM LeadStatus")).Records.Select(r => r.GetProperty("ApiName").GetString()).ToList();
         Assert.DoesNotContain(ApiName, statuses);
     }
@@ -2785,13 +2785,13 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             ["classes/SussmanLiveTest.cls"] = "@IsTest\nprivate class SussmanLiveTest {\n    @IsTest static void passes() { System.assertEquals(4, SussmanLiveCode.twice(2)); }\n    @IsTest static void fails() { System.assertEquals(5, SussmanLiveCode.twice(2), 'two twice is four'); }\n}",
             ["classes/SussmanLiveTest.cls-meta.xml"] = Meta
         }, new Sussman.Salesforce.Tooling.SalesforceDeployOptions { TestLevel = "NoTestRun" });
-        Assert.True(deployed.Success, string.Join("; ", deployed.Failures.Select(f => f.Problem)));
+        Assert.True(deployed.IsSuccess, string.Join("; ", deployed.Failures.Select(f => f.Problem)));
         try
         {
             var run = await tooling.RunTestsAsync(["SussmanLiveTest"]);
 
             output.WriteLine($"{run.JobId}: {string.Join(", ", run.Results.Select(r => $"{r.MethodName}={r.Outcome}"))}; {string.Join(", ", run.Coverage.Select(c => $"{c.Name} {c.Percent:0}%"))}");
-            Assert.False(run.Succeeded);
+            Assert.False(run.IsSuccess);
             Assert.Contains("two twice is four", Assert.Single(run.Failures).Message);
             Assert.Contains(run.Results, r => r is { MethodName: "passes", Outcome: Sussman.Salesforce.Tooling.SalesforceTestOutcome.Pass });
             var coverage = Assert.Single(run.Coverage, c => c.Name == "SussmanLiveCode");
@@ -2823,7 +2823,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             var started = DateTimeOffset.UtcNow.AddMinutes(-1);
             var marker = $"{_runName}-marker";
             var executed = await tooling.ExecuteAnonymousAsync($"System.debug('{marker}');");
-            Assert.True(executed.Success, executed.CompileProblem ?? executed.ExceptionMessage);
+            Assert.True(executed.IsSuccess, executed.CompileProblem ?? executed.ExceptionMessage);
 
             // Until the anonymous Apex's log is there (the API user's other requests are logged too).
             IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceDebugLog> logs = [];

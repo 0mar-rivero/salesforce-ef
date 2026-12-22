@@ -149,7 +149,7 @@ public class SalesforceClientTests
             """{"allOrNone":true,"records":[{"attributes":{"type":"Account"},"id":"001A","Name":"A"},{"attributes":{"type":"Account"},"id":"001B","Name":null}]}""",
             handler.Bodies.Single());
 
-        Assert.True(results[0].Success);
+        Assert.True(results[0].IsSuccess);
         // sObject Collections report "statusCode"; it's exposed as the error code like elsewhere.
         Assert.Equal("FIELD_INTEGRITY_EXCEPTION", results[1].Errors.Single().ErrorCode);
         Assert.Equal(["Name"], results[1].Errors.Single().Fields);
@@ -251,7 +251,7 @@ public class SalesforceClientTests
         Assert.Equal(
             """{"graphs":[{"graphId":"graph0","compositeRequest":[{"method":"POST","url":"/services/data/v67.0/sobjects/Account","referenceId":"op0","body":{"Name":"A"}},{"method":"POST","url":"/services/data/v67.0/sobjects/Contact","referenceId":"op1","body":{"AccountId":"@{op0.id}"}}]}]}""",
             handler.Bodies.Single());
-        Assert.False(result.IsSuccessful);
+        Assert.False(result.IsSuccess);
         Assert.True(result.Responses[0].WasRolledBack);
         Assert.Equal("REQUIRED_FIELD_MISSING", result.Responses[1].Errors.Single().ErrorCode);
     }
@@ -1146,19 +1146,31 @@ public class SalesforceClientTests
 
         var result = Assert.Single(await client.InvokeFlowAsync("F", [new Dictionary<string, object?> { ["x"] = 1 }]));
         Assert.False(result.IsSuccess);
-        Assert.Equal("INVALID_INPUT", result.Errors!.Single().StatusCode);
+        Assert.Equal("INVALID_INPUT", result.Errors.Single().ErrorCode);
 
         // Other errors still throw.
         var exception = await Assert.ThrowsAsync<SalesforceApiException>(() => client.InvokeFlowAsync("F", [new Dictionary<string, object?>()]));
         Assert.Equal("NOT_FOUND", exception.ErrorCode);
     }
 
+    [Fact]
+    public async Task An_action_that_ran_has_an_empty_error_list()
+    {
+        // Salesforce sends errors: null for an input that succeeded.
+        var (client, _) = CreateClient(_ => Json(HttpStatusCode.OK, """[{"actionName":"F","errors":null,"isSuccess":true,"outputValues":{"total":3}}]"""));
+
+        var result = Assert.Single(await client.InvokeFlowAsync("F", [new Dictionary<string, object?>()]));
+
+        Assert.True(result.IsSuccess);
+        Assert.Empty(result.Errors);
+        Assert.Equal(("F", 3), (result.ActionName, result.GetOutput<int>("total")));
+    }
+
     [ReflectionFact]
     public void Outputs_bind_to_DTOs_whatever_their_case()
     {
-        var result = JsonSerializer.Deserialize<SalesforceActionResult>("""
-            {"isSuccess":true,"outputValues":{"result":{"orderId":"801A","status":"Approved"}}}
-            """)!;
+        var outputs = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>("""{"result":{"orderId":"801A","status":"Approved"}}""");
+        var result = new SalesforceActionResult("F", true, [], outputs);
 
         Assert.Equal(new OrderResult("801A", "Approved"), result.GetOutput<OrderResult>("result"));
     }

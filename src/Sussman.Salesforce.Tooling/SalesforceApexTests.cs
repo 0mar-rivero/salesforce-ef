@@ -50,7 +50,7 @@ public sealed record SalesforceTestRunResult(
     string JobId, IReadOnlyList<SalesforceTestResult> Results, IReadOnlyList<SalesforceCodeCoverage> Coverage, IReadOnlyList<string> Errors)
 {
     /// <summary>Whether tests ran, and every one passed (or was skipped), with no class that couldn't run.</summary>
-    public bool Succeeded => Results.Count > 0 && Errors.Count == 0 && Results.All(r => r.Outcome is SalesforceTestOutcome.Pass or SalesforceTestOutcome.Skip);
+    public bool IsSuccess => Results.Count > 0 && Errors.Count == 0 && Results.All(r => r.Outcome is SalesforceTestOutcome.Pass or SalesforceTestOutcome.Skip);
 
     /// <summary>The tests that failed or didn't compile.</summary>
     public IReadOnlyList<SalesforceTestResult> Failures => Results.Where(r => r.Outcome is SalesforceTestOutcome.Fail or SalesforceTestOutcome.CompileFail).ToList();
@@ -62,9 +62,9 @@ public static class SalesforceApexTestExtensions
     /// <summary>
     /// Runs the test methods of <paramref name="testClasses"/> and waits for them: each method's outcome (with the failure's
     /// message and stack trace), and the code coverage they reached, e.g.
-    /// <c>var run = await tooling.RunTestsAsync(["OrderServiceTest"]); Assert.True(run.Succeeded, ...)</c>.
+    /// <c>var run = await tooling.RunTestsAsync(["OrderServiceTest"]); Assert.True(run.IsSuccess, ...)</c>.
     /// </summary>
-    /// <remarks>Failing tests don't throw: check <see cref="SalesforceTestRunResult.Succeeded"/>. A run past the timeout throws a <see cref="TimeoutException"/>.</remarks>
+    /// <remarks>Failing tests don't throw: check <see cref="SalesforceTestRunResult.IsSuccess"/>. A run past the timeout throws a <see cref="TimeoutException"/>.</remarks>
     public static Task<SalesforceTestRunResult> RunTestsAsync(
         this ISalesforceToolingClient tooling, IReadOnlyList<string> testClasses, SalesforceTestRunOptions? options = null, CancellationToken cancellationToken = default)
     {
