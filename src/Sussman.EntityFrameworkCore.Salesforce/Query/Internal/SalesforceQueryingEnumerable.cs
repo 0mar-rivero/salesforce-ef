@@ -32,6 +32,12 @@ public class SalesforceQueryingEnumerable<T>(
     private readonly bool _standAloneStateManager = standAloneStateManager;
     private readonly bool _threadSafetyChecksEnabled = threadSafetyChecksEnabled;
 
+    /// <summary>
+    /// For a count that only tests whether a row matches (<c>Any</c>, and <c>All</c> as a count of the rows that don't): of the
+    /// queries a long <c>IN</c> list is split into, those after the first with a match aren't sent.
+    /// </summary>
+    internal bool StopsAtFirstMatch { get; init; }
+
     public IEnumerator<T> GetEnumerator() => new Enumerator(this, CancellationToken.None);
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
@@ -127,6 +133,10 @@ public class SalesforceQueryingEnumerable<T>(
                     foreach (var batch in batches)
                     {
                         total += (await ExecuteAsync(batch, async).ConfigureAwait(false)).TotalSize;
+                        if (total > 0 && enumerable.StopsAtFirstMatch)
+                        {
+                            break;
+                        }
                     }
 
                     _rows = Enumerable.Repeat(new ValueBuffer([total]), 1).GetEnumerator();

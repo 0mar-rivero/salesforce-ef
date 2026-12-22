@@ -90,7 +90,11 @@ public sealed class SalesforcePageCountEnumerable<TRows, TRow, TResult>(
             var counted = operation.CountQuery!.WithPredicate(
                 new SoqlIn(idField, ids.Select(id => new SoqlValue(Expression.Constant(id), idField.Property)).ToList()));
             var counts = new SalesforceQueryingEnumerable<int>(
-                queryContext, counted, static (_, valueBuffer) => Convert.ToInt32(valueBuffer[0]), false, threadSafetyChecksEnabled);
+                queryContext, counted, static (_, valueBuffer) => Convert.ToInt32(valueBuffer[0]), false, threadSafetyChecksEnabled)
+            {
+                // All counts the rows that don't match: one decides it, as one that matches decides Any.
+                StopsAtFirstMatch = operation.Kind is SoqlClientOperationKind.Any or SoqlClientOperationKind.All
+            };
             if (async)
             {
                 await using var countEnumerator = counts.GetAsyncEnumerator(cancellationToken);

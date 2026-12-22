@@ -451,6 +451,18 @@ public class SalesforceChildAggregateFilterTests
         Assert.False(page.All(a => a.Industry == "Tech"));
         Assert.True(page.All(a => a.Industry != null || a.Name == "Delta"));
         Assert.True(page.Select(a => a.Name).Contains("Acme"));
+
+        // Any and All send no query after the one that decides them; all of them when none does.
+        async Task AssertCounts(int expected, Func<Task<bool>> run, bool result)
+        {
+            _log.Clear();
+            Assert.Equal(result, await run());
+            Assert.Equal(expected, Queries().Count(q => q.StartsWith("SELECT COUNT() FROM Account WHERE", StringComparison.Ordinal)));
+        }
+
+        await AssertCounts(1, () => page.AnyAsync(a => a.Name == "Bulk0001"), true);
+        await AssertCounts(counts.Count, () => page.AnyAsync(a => a.Name == "Bulk0000"), false);
+        await AssertCounts(1, () => Task.FromResult(page.All(a => a.Name != "Bulk0001")), false);
     }
 
     private const int SalesforceQuerySqlGeneratorMaxLength = 16_000;
