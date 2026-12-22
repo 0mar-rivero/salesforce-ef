@@ -29,7 +29,7 @@ public class SalesforceQuerySqlGenerator
 
     /// <summary>Whether a query doesn't fit in a request's URL, and is sent in the body of a Composite request instead.</summary>
     internal static bool ExceedsUrl(string soql)
-        => soql.Length > MaxEncodedQueryLength / 3 && EncodedLength(soql) > MaxEncodedQueryLength; // Encoded, a character is at least 1, and an ASCII one at most 3.
+        => soql.Length > MaxEncodedQueryLength / 9 && EncodedLength(soql) > MaxEncodedQueryLength; // Encoded, a character is at most 9 (3 bytes of UTF-8).
 
     public string Generate(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues = null)
     {

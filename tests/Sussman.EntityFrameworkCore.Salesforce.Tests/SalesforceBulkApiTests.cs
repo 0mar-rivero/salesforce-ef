@@ -118,6 +118,28 @@ public class SalesforceBulkApiTests
     }
 
     [Fact]
+    public async Task Only_inserted_entities_get_their_parent_s_foreign_key_so_a_retry_sends_a_changed_parent()
+    {
+        _respond = (_, records) => new SalesforceBulkResult(["750JOB"],
+            [new SalesforceBulkRecord("003A", true, null, records[0].ToDictionary(f => f.Key, f => SalesforceBulkFormat.Format(f.Value)))],
+            [new SalesforceBulkRecord(null, false, "INVALID_CROSS_REFERENCE_KEY", new Dictionary<string, string>())], 0);
+        await using var context = CreateContext();
+        var saved = new Contact { LastName = "Saved", Account = new Account { Id = "001A" } };
+        var failed = new Contact { LastName = "Failed", Account = new Account { Id = "001A" } };
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => context.Contacts.BulkInsertAsync([saved, failed]));
+        Assert.Equal(("001A", null), (saved.AccountId, failed.AccountId));
+
+        failed.Account = new Account { Id = "001B" };
+        _respond = (_, records) => new SalesforceBulkResult(["750JOB"],
+            records.Select(r => new SalesforceBulkRecord("003B", true, null, r.ToDictionary(f => f.Key, f => SalesforceBulkFormat.Format(f.Value)))).ToList(), [], 0);
+        await context.Contacts.BulkInsertAsync([failed]);
+
+        Assert.Equal("001B", _jobs[^1].Records.Single()["AccountId"]);
+        Assert.Equal("001B", failed.AccountId);
+    }
+
+    [Fact]
     public async Task Bulk_job_failures_are_DbUpdateExceptions()
     {
         ((ISalesforceBulkClient)_client).RunBulkJobAsync(Arg.Any<SalesforceBulkJob>(), Arg.Any<IReadOnlyList<IReadOnlyDictionary<string, object?>>>(),

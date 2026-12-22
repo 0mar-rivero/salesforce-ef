@@ -1028,10 +1028,9 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             }
 
             // What, or What.Value, left for the client: in a projection, the parent is never loaded (Include doesn't apply), so it'd be empty.
-            if (node is MemberExpression { Member: var lookup, Expression: { } owner }
-                && SoqlTranslator.StripConvert(owner) is StructuralTypeShaperExpression { StructuralType: IEntityType lookupOwner }
-                && Metadata.Internal.SalesforcePolymorphicProperty.For(lookupOwner).FirstOrDefault(p => p.Property.Name == lookup.Name) is { } union)
+            if (PolymorphicLookup(node) is var (lookupOwner, union))
             {
+                var lookup = union.Property;
                 var alternatives = union.Types.Select(t => $"(x.{lookup.Name}.Value as {t.Name}).Name").Take(2).ToList();
                 visitor.AddTranslationErrorDetails(
                     $"The polymorphic lookup '{lookupOwner.DisplayName()}.{lookup.Name}' can't be read or tested in a projection: its parent isn't loaded there. "
@@ -1157,6 +1156,39 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             }
 
             return PropagateNull(base.Visit(node)!);
+        }
+
+        /// <summary>
+        /// The polymorphic lookup an expression reads (<c>t.What</c>, <c>EF.Property(t, "What")</c>), whatever gives the entity
+        /// (<c>(c.Parent ?? c).Owner</c>): found by the entity's CLR type, not by the expression's kind.
+        /// </summary>
+        private (IEntityType Owner, Metadata.Internal.SalesforcePolymorphicProperty Union)? PolymorphicLookup(Expression node)
+        {
+            var (owner, name) = node switch
+            {
+                MemberExpression { Expression: { } instance, Member.Name: var member } => (instance, member),
+                MethodCallExpression call when call.TryGetEFPropertyArguments(out var instance, out var property) => (instance, property),
+                _ => (null, null)
+            };
+
+            if (owner == null || !Metadata.Internal.SalesforcePolymorphicProperty.IsUnionType(node.Type))
+            {
+                return null;
+            }
+
+            var entity = SoqlTranslator.StripConvert(owner);
+            var candidates = entity is StructuralTypeShaperExpression { StructuralType: IEntityType known }
+                ? [known]
+                : visitor.QueryCompilationContext.Model.GetEntityTypes().Where(e => entity.Type.IsAssignableFrom(e.ClrType));
+            foreach (var candidate in candidates)
+            {
+                if (Metadata.Internal.SalesforcePolymorphicProperty.For(candidate).FirstOrDefault(p => p.Property.Name == name) is { } union)
+                {
+                    return (candidate, union);
+                }
+            }
+
+            return null;
         }
 
         // Values read from the server (fields, and values computed from the children), and those computed from them on

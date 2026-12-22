@@ -490,10 +490,8 @@ public static class SalesforceDbSetExtensions
                 {
                     // Through EF Core's setter: fields, getter-only properties and value converters (e.g. a typed Id).
                     var converter = match.Key.GetTypeMapping().Converter;
-#pragma warning disable EF1001 // Internal EF Core API: EF Core's own setter for the property.
-                    ((Microsoft.EntityFrameworkCore.Metadata.Internal.IRuntimePropertyBase)match.Key).GetSetter().SetClrValueUsingContainingEntity(
-                        match.Entity, converter == null ? inserted.Id : converter.ConvertFromProvider(inserted.Id));
-#pragma warning restore EF1001
+                    SetValue(match.Key, match.Entity, converter == null ? inserted.Id : converter.ConvertFromProvider(inserted.Id));
+                    SetForeignKeys(context.Model.FindRuntimeEntityType(match.Entity.GetType()) ?? set.EntityType, match.Entity);
                 }
                 else
                 {
@@ -507,6 +505,30 @@ public static class SalesforceDbSetExtensions
 
     private static object? ToProvider(IProperty property, object? value)
         => value != null && property.GetTypeMapping().Converter is { } converter ? converter.ConvertToProvider(value) : value;
+
+    private static void SetValue(IProperty property, object entity, object? value)
+    {
+#pragma warning disable EF1001 // Internal EF Core API: EF Core's own setter for the property.
+        ((Microsoft.EntityFrameworkCore.Metadata.Internal.IRuntimePropertyBase)property).GetSetter().SetClrValueUsingContainingEntity(entity, value);
+#pragma warning restore EF1001
+    }
+
+    /// <summary>
+    /// The foreign keys of a saved entity's parents set through navigations: the entity isn't tracked, so EF Core doesn't set them.
+    /// Only once it's saved: a set foreign key goes before the navigation, so a failed record would be sent again with its old parent.
+    /// </summary>
+    private static void SetForeignKeys(IEntityType entityType, object entity)
+    {
+        foreach (var reference in entityType.GetNavigations().Where(n => n is { IsCollection: false, IsOnDependent: true }))
+        {
+            var foreignKey = reference.ForeignKey.Properties[0];
+            if (!foreignKey.IsShadowProperty() && foreignKey.GetGetter().GetClrValueUsingContainingEntity(entity) == null
+                && reference.GetGetter().GetClrValueUsingContainingEntity(entity) is { } parent)
+            {
+                SetValue(foreignKey, entity, reference.ForeignKey.PrincipalKey.Properties[0].GetGetter().GetClrValueUsingContainingEntity(parent));
+            }
+        }
+    }
 
     /// <summary>The fields an insert of an untracked entity sends: writable, set, with foreign keys from saved parents.</summary>
     internal static Dictionary<string, object?> InsertFields(IEntityType entityType, IProperty key, object entity)
@@ -538,12 +560,6 @@ public static class SalesforceDbSetExtensions
                            ?? throw new InvalidOperationException(
                                $"'{entityType.DisplayName()}.{reference.Name}' is a parent that isn't saved yet. Save parents before bulk inserting.");
             fields[fieldName] = parentId;
-
-            // The entity isn't tracked, so EF Core doesn't set its foreign key from the navigation.
-            if (foreignKey.PropertyInfo is { CanWrite: true } property)
-            {
-                property.SetValue(entity, parentId);
-            }
         }
 
         return fields;

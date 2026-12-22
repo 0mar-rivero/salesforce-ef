@@ -125,6 +125,19 @@ public class SalesforceSupportDeskTests
     }
 
     [Fact]
+    public void A_polymorphic_lookup_of_a_computed_entity_in_a_projection_fails_too()
+    {
+        const string message = "can't be read or tested in a projection";
+        Fails(db => db.Cases.Select(c => c.Tasks.OrderBy(t => t.Id).FirstOrDefault()!.Who.Value).ToList(), message);
+        Fails(db => db.Cases.Select(c => c.Tasks.Select(t => t.Who).ToList()).ToList(), message);
+        Fails(db => db.Cases.Select(c => c.Parent!.Owner.Value).ToList(), message);
+        Fails(db => db.Cases.Select(c => (c.Parent ?? c).Owner).ToList(), message);
+        Fails(db => db.Cases.Select(c => (c.Parent ?? c).Owner.Value).ToList(), message);
+        Fails(db => db.Tasks.Select(t => (t.Id == "x" ? t : t).Who.Value is Contact).ToList(), message);
+        Fails(db => db.Tasks.Select(t => EF.Property<TaskWho>(t, "Who")).ToList(), message);
+    }
+
+    [Fact]
     public void A_null_parent_test_in_a_projection_reads_its_key_only()
     {
         _records = ["""{"Contact":{"Id":"003A","LastName":"Ann"}}""", """{"Contact":null}"""];
@@ -268,6 +281,21 @@ public class SalesforceSupportDeskTests
         var parts = _executedSoql.Concat(_composites.SelectMany(c => c).Select(r => Uri.UnescapeDataString(r.Url))).ToList();
         Assert.True(parts.Count > 1);
         Assert.Single(parts, p => p.Contains("= null", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_short_query_that_is_long_once_encoded_is_sent_in_the_body()
+    {
+        // 9 characters encoded for each of the names' characters: under 5,000 characters of SOQL, over 15,000 in a URL.
+        var names = Enumerable.Range(0, 300).Select(i => "山田太郎様" + (char)('一' + i)).ToList();
+        await using var context = CreateContext();
+        var query = context.Cases.Where(c => names.Contains(c.Subject!)).OrderBy(c => c.Subject).Select(c => c.Subject);
+
+        await query.ToListAsync();
+
+        Assert.Empty(_executedSoql);
+        Assert.InRange(Uri.UnescapeDataString(Assert.Single(Assert.Single(_composites)).Url).Length, 1_700, 5_000);
+        Assert.Contains("too long to explain", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.Database.ExplainAsync(query))).Message);
     }
 
     [Fact]
