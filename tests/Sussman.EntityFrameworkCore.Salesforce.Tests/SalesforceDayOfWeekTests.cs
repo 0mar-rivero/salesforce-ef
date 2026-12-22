@@ -108,6 +108,79 @@ public class SalesforceDayOfWeekTests
     }
 
     [Fact]
+    public async Task A_null_in_a_list_is_compared_apart()
+    {
+        // DAY_ONLY(...) IN (2030-06-02, null) finds only the nulls in an org, and HOUR_IN_DAY(...) IN (10, null) fails.
+        var days = new DayOfWeek?[] { DayOfWeek.Monday, null };
+        var years = new List<int?> { null };
+        await AssertRows(c => days.Contains(c.Birthdate!.Value.DayOfWeek), "(DAY_IN_WEEK(Birthdate) IN (2) OR DAY_IN_WEEK(Birthdate) = null)\n",
+            c => days.Contains(c.Birthdate?.DayOfWeek));
+        await AssertRows(c => !days.Contains(c.Birthdate!.Value.DayOfWeek), "(NOT (DAY_IN_WEEK(Birthdate) IN (2) OR DAY_IN_WEEK(Birthdate) = null))\n",
+            c => !days.Contains(c.Birthdate?.DayOfWeek));
+        await AssertRows(c => new int?[] { 2030, null }.Contains(c.Birthdate!.Value.Year), "(CALENDAR_YEAR(Birthdate) IN (2030) OR CALENDAR_YEAR(Birthdate) = null)\n",
+            c => true);
+        await AssertRows(c => years.Contains(c.Birthdate!.Value.Year), "(CALENDAR_YEAR(Birthdate) = null)\n", c => c.Birthdate == null);
+        await AssertRows(c => c.LastName != "c1" && days.Contains(c.Birthdate!.Value.DayOfWeek),
+            "((LastName != 'c1') AND (DAY_IN_WEEK(Birthdate) IN (2) OR DAY_IN_WEEK(Birthdate) = null))\n",
+            c => c.LastName != "c1" && days.Contains(c.Birthdate?.DayOfWeek));
+    }
+
+    [Fact]
+    public async Task A_date_never_equals_a_value_with_a_time()
+    {
+        var midnight = new DateTime(2030, 6, 4);
+        var morning = new DateTime(2030, 6, 4, 10, 0, 0);
+        var mixed = new[] { morning, new DateTime(2030, 6, 6) };
+        var times = new List<DateTime> { morning };
+        await AssertRows(c => mixed.Contains(c.Visited.Date), "DAY_ONLY(Visited__c) IN (2030-06-06)\n");
+        await AssertRows(c => !mixed.Contains(c.Visited.Date), "(NOT DAY_ONLY(Visited__c) IN (2030-06-06))\n");
+        await AssertRows(c => times.Contains(c.Visited.Date), "(Id = null)\n");
+        await AssertRows(c => !times.Contains(c.Visited.Date), "(NOT (Id = null))\n");
+        await AssertRows(c => new[] { morning, midnight }.Contains(c.Visited.Date), "DAY_ONLY(Visited__c) IN (2030-06-04)\n");
+        await AssertRows(c => new[] { new DateTime(2030, 6, 4, 10, 0, 0), new DateTime(2030, 6, 5) }.Contains(c.Visited.Date), "DAY_ONLY(Visited__c) IN (2030-06-05)\n");
+
+        await AssertRows(c => c.Visited.Date == morning, "(Id = null)\n");
+        await AssertRows(c => c.Visited.Date != morning, "(Id != null)\n");
+        await AssertRows(c => !(c.Visited.Date == morning), "(NOT (Id = null))\n");
+        await AssertRows(c => c.Visited.Date == new DateTime(2030, 6, 4, 10, 0, 0), "(Id = null)\n");
+        await AssertRows(c => c.Visited.Date < morning, "(DAY_ONLY(Visited__c) <= 2030-06-04)\n");
+        await AssertRows(c => c.Visited.Date <= morning, "(DAY_ONLY(Visited__c) <= 2030-06-04)\n");
+        await AssertRows(c => c.Visited.Date > morning, "(DAY_ONLY(Visited__c) > 2030-06-04)\n");
+        await AssertRows(c => c.Visited.Date >= morning, "(DAY_ONLY(Visited__c) > 2030-06-04)\n");
+        await AssertRows(c => morning > c.Visited.Date, "(DAY_ONLY(Visited__c) <= 2030-06-04)\n");
+
+        // Without a time, as before.
+        await AssertRows(c => c.Visited.Date == midnight, "(DAY_ONLY(Visited__c) = 2030-06-04)\n");
+        await AssertRows(c => c.Visited.Date < midnight, "(DAY_ONLY(Visited__c) < 2030-06-04)\n");
+        await AssertRows(c => c.Visited.Date >= midnight, "(DAY_ONLY(Visited__c) >= 2030-06-04)\n");
+    }
+
+    [Fact]
+    public async Task A_null_group_key_isn_t_read_as_Sunday_or_midnight()
+    {
+        await using var context = CreateContext();
+
+        var days = context.Contacts.GroupBy(c => c.Birthdate!.Value.DayOfWeek).Select(g => new { g.Key, Count = g.Count() });
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => days.ToListAsync());
+        Assert.Contains("DAY_IN_WEEK(Birthdate) is null", error.Message);
+        Assert.Contains("GroupBy(c => (DayOfWeek?)c.Birthdate.Value.DayOfWeek)", error.Message);
+
+        // Without null dates it's read; and with them, as nullable.
+        Assert.Equal(7, (await context.Contacts.Where(c => c.Birthdate != null).GroupBy(c => c.Birthdate!.Value.DayOfWeek).Select(g => g.Key).ToListAsync()).Count);
+        Assert.Contains(null, await context.Contacts.GroupBy(c => (DayOfWeek?)c.Birthdate!.Value.DayOfWeek).Select(g => g.Key).ToListAsync());
+
+        // The subtotal rows of ROLLUP; the year, whose default isn't a year of the data, still reads as it.
+        error = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Contacts
+            .GroupBy(c => EF.Functions.Rollup(new { c.Visited.DayOfWeek })).Select(g => new { g.Key.DayOfWeek, Count = g.Count() }).ToListAsync());
+        Assert.Contains("subtotal of ROLLUP or CUBE", error.Message);
+        error = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Contacts
+            .GroupBy(c => EF.Functions.Rollup(new { c.Visited.Hour })).Select(g => new { g.Key.Hour, Count = g.Count() }).ToListAsync());
+        Assert.Contains("HOUR_IN_DAY(Visited__c) is null", error.Message);
+        Assert.Contains("(int?)", error.Message);
+        Assert.Contains(0, await context.Contacts.GroupBy(c => EF.Functions.Rollup(new { c.Visited.Year })).Select(g => g.Key.Year).ToListAsync());
+    }
+
+    [Fact]
     public async Task Null_dates_have_no_day()
     {
         // As a comparison of any null: out of = and the ranges, in != and the negations.

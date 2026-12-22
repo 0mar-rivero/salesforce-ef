@@ -98,6 +98,25 @@ public class LiveDayOfWeekTests(ITestOutputHelper output)
                 c => !(c.EmailBouncedDate is { } d && weekend.Contains(d.DayOfWeek)));
             await Check("years", c => years.Contains(c.Birthdate!.Value.Year), c => c.Birthdate is { } d && years.Contains(d.Year));
             await Check("dates", c => dates.Contains(c.EmailBouncedDate!.Value.Date), c => c.EmailBouncedDate is { } d && dates.Contains(d.Date));
+
+            // A null in the list, and values with a time (never the date of a date/time).
+            var orNull = new int?[] { 1990, null };
+            var daysOrNull = new DayOfWeek?[] { DayOfWeek.Monday, null };
+            var datesOrNull = new DateTime?[] { new DateTime(2030, 6, 3), null };
+            var hoursOrNull = new int?[] { 23, null };
+            var morning = new DateTime(2030, 6, 4, 10, 0, 0);
+            var mixed = new[] { morning, new DateTime(2030, 6, 6) };
+            await Check("year or null", c => orNull.Contains(c.Birthdate!.Value.Year), c => orNull.Contains(c.Birthdate?.Year));
+            await Check("day or null", c => daysOrNull.Contains(c.EmailBouncedDate!.Value.DayOfWeek), c => daysOrNull.Contains(c.EmailBouncedDate?.DayOfWeek));
+            await Check("!(day or null)", c => !daysOrNull.Contains(c.EmailBouncedDate!.Value.DayOfWeek), c => !daysOrNull.Contains(c.EmailBouncedDate?.DayOfWeek));
+            await Check("date or null", c => datesOrNull.Contains(c.EmailBouncedDate!.Value.Date), c => datesOrNull.Contains(c.EmailBouncedDate?.Date));
+            await Check("!(date or null)", c => !datesOrNull.Contains(c.EmailBouncedDate!.Value.Date), c => !datesOrNull.Contains(c.EmailBouncedDate?.Date));
+            await Check("hour or null", c => hoursOrNull.Contains(c.EmailBouncedDate!.Value.Hour), c => hoursOrNull.Contains(c.EmailBouncedDate?.Hour));
+            await Check("dates with a time", c => mixed.Contains(c.EmailBouncedDate!.Value.Date), c => c.EmailBouncedDate is { } d && mixed.Contains(d.Date));
+            await Check("== with a time", c => c.EmailBouncedDate!.Value.Date == morning, c => c.EmailBouncedDate?.Date == morning);
+            await Check("!= with a time", c => c.EmailBouncedDate!.Value.Date != morning, c => c.EmailBouncedDate?.Date != morning);
+            await Check("< with a time", c => c.EmailBouncedDate!.Value.Date < morning, c => c.EmailBouncedDate?.Date < morning);
+            await Check(">= with a time", c => c.EmailBouncedDate!.Value.Date >= morning, c => c.EmailBouncedDate?.Date >= morning);
             await Check("GetValueOrDefault() == Monday", c => c.Birthdate.GetValueOrDefault().DayOfWeek == DayOfWeek.Monday,
                 c => c.Birthdate.GetValueOrDefault().DayOfWeek == DayOfWeek.Monday);
             await Check("(?? cutoff) == friday", c => (c.Birthdate ?? cutoff).DayOfWeek == friday, c => (c.Birthdate ?? cutoff).DayOfWeek == friday);
@@ -108,6 +127,8 @@ public class LiveDayOfWeekTests(ITestOutputHelper output)
                 .Select(g => new { g.Key, Count = g.Count(), Born = g.Count(c => c.Birthdate != null) }).OrderBy(x => x.Key).ToListAsync();
             Assert.Equal(rows.GroupBy(c => c.EmailBouncedDate?.DayOfWeek)
                 .Select(g => new { g.Key, Count = g.Count(), Born = g.Count(c => c.Birthdate != null) }).OrderBy(x => x.Key), groups);
+            var unread = await Assert.ThrowsAsync<InvalidOperationException>(() => mine.GroupBy(c => c.EmailBouncedDate!.Value.DayOfWeek).Select(g => g.Key).ToListAsync());
+            Assert.Contains("DAY_IN_WEEK(EmailBouncedDate) is null", unread.Message);
             var kept = await mine.GroupBy(c => c.Birthdate!.Value.DayOfWeek).Where(g => g.Count() == 1 && weekend.Contains(g.Key))
                 .Select(g => g.Key).ToListAsync();
             Assert.Equal(rows.Where(c => c.Birthdate is { } d && weekend.Contains(d.DayOfWeek)).Select(c => c.Birthdate!.Value.DayOfWeek).Order(), kept.Order());

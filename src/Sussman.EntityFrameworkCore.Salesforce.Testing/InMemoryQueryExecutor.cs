@@ -244,6 +244,8 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 SoqlBinary { Operator: "AND" } and => And(Test(and.Left, soql, row, group), Test(and.Right, soql, row, group)),
                 SoqlBinary { Operator: "OR" } or => Or(Test(or.Left, soql, row, group), Test(or.Right, soql, row, group)),
                 SoqlNot not => !Test(not.Operand, soql, row, group),
+                SoqlBinary { Left: SoqlField, Right: SoqlValue } day when SalesforceQuerySqlGenerator.WithinDay(day, parameters) is { } comparison
+                    => Test(comparison, soql, row, group),
                 SoqlBinary { Left: SoqlField field, Right: SoqlDateLiteral literal } dated
                     => DateCompare(dated.Operator, Value(field, soql, row, group), Literal(literal)),
                 // Ids as Salesforce matches them: with their case, an 18-character Id also by its 15-character form (checked in an org).
@@ -255,7 +257,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
                 SoqlIn @in when IsId(@in.Field) => @in.Values.Any(v => SameId(Value(@in.Field, soql, row, group), Normalize(SalesforceQuerySqlGenerator.ResolveValue(v, parameters)))),
                 SoqlInParameter inParameter when IsId(inParameter.Field)
                     => SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Any(v => SameId(Value(inParameter.Field, soql, row, group), Normalize(v))),
-                SoqlIn @in => In(Value(@in.Field, soql, row, group), @in.Values.Select(v => Normalize(SalesforceQuerySqlGenerator.ResolveValue(v, parameters)))),
+                SoqlIn @in => In(Value(@in.Field, soql, row, group), SalesforceQuerySqlGenerator.ListValues(@in, parameters).Select(v => Normalize(SalesforceQuerySqlGenerator.ResolveValue(v, parameters)))),
                 SoqlInParameter inParameter => In(Value(inParameter.Field, soql, row, group),
                     SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters).Select(Normalize)),
                 SoqlInLiterals idLiterals when IsId(idLiterals.Field)

@@ -2601,6 +2601,15 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 index = Items.Count - 1;
             }
 
+            // Sunday and midnight's hour are defaults too: a null one can't read as them.
+            if (Items[index].Function is "DAY_IN_WEEK" or "HOUR_IN_DAY" && type.IsValueType && Nullable.GetUnderlyingType(type) == null)
+            {
+                return Expression.Call(
+                    SalesforceShaperMethods.ReadRequiredKeyMethod.MakeGenericMethod(type),
+                    CreateRead(soql, Items[index], index, typeof(Nullable<>).MakeGenericType(type)),
+                    Expression.Constant(Items[index].Expression));
+            }
+
             // In ROLLUP/CUBE's subtotal rows, the rolled-up key is null: a non-nullable key reads as its default there
             // (read it as nullable, e.g. (int?)a.CreatedDate.Year, to see the null).
             if (soql.GroupByModifier != null && type.IsValueType && Nullable.GetUnderlyingType(type) == null)

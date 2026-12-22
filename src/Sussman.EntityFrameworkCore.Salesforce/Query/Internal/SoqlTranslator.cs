@@ -213,6 +213,11 @@ public class SoqlTranslator(
                     ? FromShaper(efShaper, (efShaper.StructuralType as IEntityType)?.FindProperty(name))
                     : null;
 
+            // A group's key that fails when it's null (x.Key after a Select): the key.
+            case MethodCallExpression { Method.IsGenericMethod: true } key
+                when key.Method.GetGenericMethodDefinition() == SalesforceShaperMethods.ReadRequiredKeyMethod:
+                return Resolve(key.Arguments[0]);
+
             case MethodCallExpression { Method.IsGenericMethod: true } call
                 when call.Method.GetGenericMethodDefinition() == SalesforceShaperMethods.ReadValueMethod
                      && call.Arguments[0] is ProjectionBindingExpression { QueryExpression: SoqlExpression owner }

@@ -151,10 +151,12 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
                 SoqlBinary { Operator: "AND" } and => And(Test(and.Left, row, group), Test(and.Right, row, group)),
                 SoqlBinary { Operator: "OR" } or => Or(Test(or.Left, row, group), Test(or.Right, row, group)),
                 SoqlNot not => !Test(not.Operand, row, group),
+                SoqlBinary { Left: SoqlField, Right: SoqlValue } day when SalesforceQuerySqlGenerator.WithinDay(day, parameters) is { } dates
+                    => Test(dates, row, group),
                 SoqlBinary comparison => Compare(comparison.Operator, Value((SoqlField)comparison.Left, row, group), Operand(comparison.Right),
                     IsText((SoqlField)comparison.Left, comparison.Right)),
                 SoqlLike like => Like(like, Value(like.Field, row, group)),
-                SoqlIn @in => In(Value(@in.Field, row, group), @in.Values.Select(v => SalesforceQuerySqlGenerator.ResolveValue(v, parameters))),
+                SoqlIn @in => In(Value(@in.Field, row, group), SalesforceQuerySqlGenerator.ListValues(@in, parameters).Select(v => SalesforceQuerySqlGenerator.ResolveValue(v, parameters))),
                 SoqlInParameter inParameter => In(Value(inParameter.Field, row, group), SalesforceQuerySqlGenerator.ResolveCollection(inParameter, parameters)),
                 SoqlSemiJoin semiJoin => SemiJoin(semiJoin, row) != semiJoin.Negated,
                 SoqlSumComparison sum => SumComparison(sum, Value((SoqlField)sum.Comparison.Left, row, group)),
