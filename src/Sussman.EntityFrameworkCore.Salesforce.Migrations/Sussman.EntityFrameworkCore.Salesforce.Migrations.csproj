@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Sussman.EntityFrameworkCore.Salesforce.Migrations</PackageId>
+    <Description>PROTOTYPE: code-first migrations (dotnet ef migrations, database update) for the Sussman.EntityFrameworkCore.Salesforce provider, deployed through the Metadata API.</Description>
+    <!-- A prototype: not packed, its API not tracked. EF1001 (EF Core internals) stays an error, to show none is used. -->
+    <IsPackable>false</IsPackable>
+    <WarningsAsErrors>$(WarningsAsErrors);EF1001</WarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sussman.EntityFrameworkCore.Salesforce.Schema\Sussman.EntityFrameworkCore.Salesforce.Schema.csproj" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="$(EfCoreVersion)" />
+  </ItemGroup>
+
+</Project>

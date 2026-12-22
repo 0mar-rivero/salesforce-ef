@@ -1,0 +1,9 @@
+<Project>
+  <!-- dotnet ef loads design-time services that the startup or migrations project's assembly names, so the package adds the attribute. -->
+  <ItemGroup>
+    <AssemblyAttribute Include="Microsoft.EntityFrameworkCore.Design.DesignTimeServicesReferenceAttribute">
+      <_Parameter1>Sussman.EntityFrameworkCore.Salesforce.Migrations.Internal.SalesforceMigrationsDesignTimeServices, Sussman.EntityFrameworkCore.Salesforce.Migrations</_Parameter1>
+      <_Parameter2>Sussman.EntityFrameworkCore.Salesforce</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>

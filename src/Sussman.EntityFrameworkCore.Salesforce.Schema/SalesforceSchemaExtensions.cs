@@ -18,7 +18,7 @@ namespace Microsoft.EntityFrameworkCore;
 /// <summary>Creating what the model maps in a sandbox or developer org.</summary>
 public static partial class SalesforceSchemaExtensions
 {
-    private static readonly XNamespace Metadata = "http://soap.sforce.com/2006/04/metadata";
+    internal static readonly XNamespace Metadata = "http://soap.sforce.com/2006/04/metadata";
 
     /// <summary>Fields every custom object has: they come with it.</summary>
     private static readonly HashSet<string> CustomObjectStandardFields = new(StringComparer.OrdinalIgnoreCase)
@@ -146,7 +146,7 @@ public static partial class SalesforceSchemaExtensions
     }
 
     /// <summary>Only a sandbox or a developer (or scratch) org, and the same org as the context's.</summary>
-    private static async Task CheckDevelopmentOrgAsync(ISalesforceClient client, ISalesforceToolingClient tooling, CancellationToken cancellationToken)
+    internal static async Task CheckDevelopmentOrgAsync(ISalesforceClient client, ISalesforceToolingClient tooling, CancellationToken cancellationToken)
     {
         const string soql = "SELECT Id, IsSandbox, OrganizationType FROM Organization";
         var contextOrg = (await client.ExecuteSoqlAsync(soql, cancellationToken).ConfigureAwait(false)).Records.FirstOrDefault();
@@ -183,7 +183,7 @@ public static partial class SalesforceSchemaExtensions
             => record.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
-    private static string ApiVersion(DatabaseFacade database)
+    internal static string ApiVersion(DatabaseFacade database)
     {
         var options = database.GetService<IDbContextOptions>();
         var extension = options.FindExtension<Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal.SalesforceOptionsExtension>();
@@ -195,7 +195,7 @@ public static partial class SalesforceSchemaExtensions
     }
 
     /// <summary>What's missing, and the metadata creating it.</summary>
-    private sealed partial class SchemaPlan(
+    internal sealed partial class SchemaPlan(
         Dictionary<string, SalesforceObjectDescription?> descriptions, Dictionary<string, HashSet<string>?> existingFields)
     {
         /// <summary>Per parent object, the child relationship names taken (existing and planned).</summary>
@@ -230,14 +230,7 @@ public static partial class SalesforceSchemaExtensions
                     return;
                 }
 
-                var label = Humanize(root.ClrType.Name);
-                _objects[objectName] = new XElement(Metadata + "CustomObject",
-                    new XElement(Metadata + "deploymentStatus", "Deployed"),
-                    new XElement(Metadata + "label", Truncate(label, 40)),
-                    new XElement(Metadata + "pluralLabel", Truncate(Plural(label), 40)),
-                    new XElement(Metadata + "nameField", new XElement(Metadata + "label", Truncate($"{label} Name", 80)), new XElement(Metadata + "type", "Text")),
-                    new XElement(Metadata + "sharingModel", "ReadWrite"));
-                NewObjects.Add(objectName);
+                AddObject(objectName, Humanize(root.ClrType.Name));
             }
             else
             {
@@ -257,6 +250,30 @@ public static partial class SalesforceSchemaExtensions
                 }
             }
         }
+
+        /// <summary>The fields planned, per object (the migrations package maps them to columns).</summary>
+        internal IReadOnlyDictionary<string, List<XElement>> Fields => _fields;
+
+        internal void AddObject(string objectName, string label)
+        {
+            _objects[objectName] = new XElement(Metadata + "CustomObject",
+                new XElement(Metadata + "deploymentStatus", "Deployed"),
+                new XElement(Metadata + "label", Truncate(label, 40)),
+                new XElement(Metadata + "pluralLabel", Truncate(Plural(label), 40)),
+                new XElement(Metadata + "nameField", new XElement(Metadata + "label", Truncate($"{label} Name", 80)), new XElement(Metadata + "type", "Text")),
+                new XElement(Metadata + "sharingModel", "ReadWrite"));
+            NewObjects.Add(objectName);
+        }
+
+        /// <summary>A field of an object that isn't created by this deployment: listed in <c>package.xml</c> itself.</summary>
+        internal void AddFieldToExistingObject(string objectName, string fieldName, List<(string Name, object Value)> definition)
+        {
+            _existingObjects.Add(objectName);
+            AddCustomField(objectName, fieldName, Humanize(StripSuffix(fieldName)), definition);
+        }
+
+        internal void AddFieldToNewObject(string objectName, string fieldName, List<(string Name, object Value)> definition)
+            => AddCustomField(objectName, fieldName, Humanize(StripSuffix(fieldName)), definition);
 
         private void AddField(string objectName, IEntityType entityType, IProperty property, SalesforceObjectDescription? description)
         {
@@ -490,7 +507,7 @@ public static partial class SalesforceSchemaExtensions
                 => members.Count == 0 ? null : new XElement(Metadata + "types", members.Select(m => new XElement(Metadata + "members", m)), new XElement(Metadata + "name", name));
         }
 
-        private static string Xml(XElement element)
+        internal static string Xml(XElement element)
             => new XDeclaration("1.0", "UTF-8", null) + Environment.NewLine + Ordered(element);
 
         /// <summary>As Salesforce writes metadata: <c>fullName</c> first, then the elements alphabetically (lists keep their order).</summary>
@@ -505,10 +522,10 @@ public static partial class SalesforceSchemaExtensions
         private static SalesforceModelIssue Skip(IEntityType entityType, string? member, string message)
             => new(SalesforceModelIssueSeverity.Warning, entityType.DisplayName(), member, message);
 
-        private static string StripSuffix(string name)
+        internal static string StripSuffix(string name)
             => name.EndsWith("__c", StringComparison.OrdinalIgnoreCase) || name.EndsWith("__r", StringComparison.OrdinalIgnoreCase) ? name[..^3] : name;
 
-        private static string Humanize(string name)
+        internal static string Humanize(string name)
             => SplitWords().Replace(name.Replace('_', ' '), " $1").Trim();
 
         private static string Plural(string label)

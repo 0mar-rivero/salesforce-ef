@@ -46,6 +46,7 @@
     <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.PubSub\Sussman.EntityFrameworkCore.Salesforce.PubSub.csproj" />
     <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce\Sussman.EntityFrameworkCore.Salesforce.csproj" />
     <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.Schema\Sussman.EntityFrameworkCore.Salesforce.Schema.csproj" />
+    <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.Migrations\Sussman.EntityFrameworkCore.Salesforce.Migrations.csproj" />
     <ProjectReference Include="..\..\src\Sussman.EntityFrameworkCore.Salesforce.Testing\Sussman.EntityFrameworkCore.Salesforce.Testing.csproj" />
     <ProjectReference Include="..\..\src\Sussman.Aspire.EntityFrameworkCore.Salesforce\Sussman.Aspire.EntityFrameworkCore.Salesforce.csproj" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="$(MicrosoftExtensionsVersion)" />

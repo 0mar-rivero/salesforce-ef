@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Sussman.EntityFrameworkCore.Salesforce.Tests" />
+    <InternalsVisibleTo Include="Sussman.EntityFrameworkCore.Salesforce.Migrations" />
   </ItemGroup>
 
 </Project>
