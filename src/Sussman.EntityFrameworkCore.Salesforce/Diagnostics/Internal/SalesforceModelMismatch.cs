@@ -22,6 +22,17 @@ internal static class SalesforceModelMismatch
                                      + "ordered by Name then Id, filter by both, Where(a => a.Name.CompareTo(last.Name) > 0 || (a.Name == last.Name "
                                      + "&& a.Id.CompareTo(last.Id) > 0))), or narrow the query with a filter.";
 
+    /// <summary>
+    /// The user of some objects' <c>CreatedBy</c> (<c>CaseComment</c>, <c>CaseHistory</c>, checked in an org) is read as SOQL's
+    /// <c>Name</c> object, though the org describes it as a User: it has only the fields every owner has.
+    /// </summary>
+    public const string NameHint = "Salesforce reads this relationship as its Name object, which has only a few of the parent's fields (Name, and for "
+                                   + "users Email, Username, FirstName, LastName, Alias, IsActive, ProfileId): don't Include it. Project the fields needed "
+                                   + "(Select(c => new { c.CommentBody, Author = c.CreatedBy.Name })), or read the users with another query by their Ids.";
+
+    private static bool IsNameField(IEnumerable<SalesforceError> errors)
+        => errors.Any(e => e.ErrorCode == "INVALID_FIELD" && e.Message?.Contains("on entity 'Name'", StringComparison.Ordinal) == true);
+
     public static bool IsMismatch(IEnumerable<SalesforceError> errors)
         => errors.Any(e => e.ErrorCode is "INVALID_FIELD" or "INVALID_TYPE");
 
@@ -37,7 +48,7 @@ internal static class SalesforceModelMismatch
 
     /// <summary>The same failure (still a <see cref="SalesforceApiException"/>), with the hint at the end of its message.</summary>
     public static SalesforceApiException WithHint(SalesforceApiException exception)
-        => (IsMismatch(exception.Errors) ? Hint : IsOffsetLimit(exception.Errors) ? OffsetHint : null) is { } hint
+        => (IsNameField(exception.Errors) ? NameHint : IsMismatch(exception.Errors) ? Hint : IsOffsetLimit(exception.Errors) ? OffsetHint : null) is { } hint
            && !exception.Message.EndsWith(hint, StringComparison.Ordinal)
             ? new SalesforceApiException(exception.StatusCode, exception.Errors, exception.RawBody, hint, exception)
             : exception;

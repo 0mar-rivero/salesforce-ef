@@ -1086,7 +1086,11 @@ public sealed class SalesforceScaffolder(ISalesforceClient client)
         foreach (var reference in entity.References)
         {
             var withMany = reference.Inverse == null ? "WithMany()" : $"WithMany(p => p.{reference.Inverse.Name})";
-            var cascade = reference.CascadeDelete ? ".OnDelete(DeleteBehavior.Cascade)" : "";
+            // A child that can't be without its parent, deleted with it (a comment's case): required, so that removing it from the
+            // parent's collection deletes it, where clearing its lookup would be ignored (it can't be updated) or refused.
+            var cascade = reference.CascadeDelete
+                ? (reference.ForeignKey.Field.Nillable ? "" : ".IsRequired()") + ".OnDelete(DeleteBehavior.Cascade)"
+                : "";
             yield return $"b.HasOne(e => e.{reference.Name}).{withMany}.HasForeignKey(e => e.{reference.ForeignKey.Name}){cascade};";
 
             // The provider infers AccountId → Account and Parent__c → Parent__r; configure anything else.

@@ -93,10 +93,7 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
         for (var start = 0; start < batches.Count; start += MaxCompositeQueries)
         {
             var chunk = batches.Skip(start).Take(MaxCompositeQueries).Select(b => b.Batch).ToList();
-            var subrequests = chunk.Select((b, i) => new SalesforceCompositeSubrequest(
-                "GET",
-                (b.Query.IsSearch ? "search" : b.Query.IncludeDeleted ? "queryAll" : "query") + "?q=" + Uri.EscapeDataString(b.Text),
-                "q" + i)).ToList();
+            var subrequests = chunk.Select((b, i) => Subrequest(b, "q" + i)).ToList();
 
             var responses = await WithMismatchHint(() => Storage.Internal.SalesforceCalls.RunAsync(
                 client,
@@ -111,7 +108,7 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
 
                 // A transient failure of one query, which the pipeline can't see in the response: sent on its own, with
                 // the retries and timeouts of any query.
-                if (response.HttpStatusCode is 408 or 429 or >= 500)
+                if (IsTransient(response))
                 {
                     var (batch, parameters) = batches[start + i];
                     results.Add(async
@@ -120,17 +117,53 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
                     continue;
                 }
 
-                if (!response.IsSuccess)
-                {
-                    throw Diagnostics.Internal.SalesforceModelMismatch.WithHint(
-                        new SalesforceApiException((System.Net.HttpStatusCode)response.HttpStatusCode, response.Errors, response.Body.GetRawText()));
-                }
-
-                results.Add(ToQueryResult(response.Body, chunk[i].Query.IsSearch));
+                results.Add(ReadResult(response, chunk[i]));
             }
         }
 
         return results;
+    }
+
+    private static SalesforceCompositeSubrequest Subrequest(SoqlBatch batch, string referenceId)
+        => new(
+            "GET",
+            (batch.Query.IsSearch ? "search" : batch.Query.IncludeDeleted ? "queryAll" : "query") + "?q=" + Uri.EscapeDataString(batch.Text),
+            referenceId);
+
+    private static bool IsTransient(SalesforceCompositeSubresponse response) => response.HttpStatusCode is 408 or 429 or >= 500;
+
+    private static SalesforceQueryResult ReadResult(SalesforceCompositeSubresponse response, SoqlBatch batch)
+        => response.IsSuccess
+            ? ToQueryResult(response.Body, batch.Query.IsSearch)
+            : throw Diagnostics.Internal.SalesforceModelMismatch.WithHint(
+                new SalesforceApiException((System.Net.HttpStatusCode)response.HttpStatusCode, response.Errors, response.Body.GetRawText()));
+
+    /// <summary>
+    /// Whether a query is too long for a URL (a record with several included collections of wide objects, an ordered query
+    /// with a long Contains list): it's sent as the only operation of a Composite request, whose body holds it.
+    /// </summary>
+    private static bool NeedsBody(SoqlBatch batch) => !batch.Query.IsSearch && SalesforceQuerySqlGenerator.ExceedsUrl(batch.Text);
+
+    // The pipeline retries the request, which only queries; not a transient failure of the query inside the response, which
+    // it can't see: that's sent once more. Completes synchronously when async is false (see SalesforceCalls).
+    private async Task<SalesforceQueryResult> ExecuteInBodyAsync(SoqlBatch batch, bool async, CancellationToken cancellationToken)
+    {
+        SalesforceCompositeSubrequest[] subrequests = [Subrequest(batch, "q0")];
+        for (var retry = false;; retry = true)
+        {
+            var responses = await Storage.Internal.SalesforceCalls.RunAsync(
+                client,
+                async,
+                ct => client.ExecuteCompositeAsync(subrequests, allOrNone: false, ct),
+                (sync, ct) => sync.ExecuteComposite(subrequests, allOrNone: false, ct),
+                cancellationToken).ConfigureAwait(false);
+            var response = responses.FirstOrDefault(r => r.ReferenceId == "q0")
+                           ?? throw new InvalidOperationException("The Composite response has no result for the query.");
+            if (retry || !IsTransient(response))
+            {
+                return ReadResult(response, batch);
+            }
+        }
     }
 
     /// <summary>A query result, or a search result (<c>{"searchRecords": [...]}</c>) as one.</summary>
@@ -156,11 +189,14 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
         SoqlBatch batch,
         IReadOnlyDictionary<string, object?> parameterValues,
         CancellationToken cancellationToken)
-        => WithMismatchHint(() => batch.Query.IsSearch
+        => WithMismatchHint(() => NeedsBody(batch) ? ExecuteInBodyAsync(batch, async: true, cancellationToken) : SendAsync(batch, cancellationToken));
+
+    private Task<SalesforceQueryResult> SendAsync(SoqlBatch batch, CancellationToken cancellationToken)
+        => batch.Query.IsSearch
             ? client.SearchAsync(batch.Text, cancellationToken)
             : batch.Query.IncludeDeleted
                 ? client.ExecuteSoqlIncludingDeletedAsync(batch.Text, cancellationToken)
-                : client.ExecuteSoqlAsync(batch.Text, cancellationToken));
+                : client.ExecuteSoqlAsync(batch.Text, cancellationToken);
 
     public SalesforceQueryResult Execute(
         SoqlBatch batch,
@@ -174,6 +210,11 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
 
         try
         {
+            if (NeedsBody(batch))
+            {
+                return ExecuteInBodyAsync(batch, async: false, cancellationToken).GetAwaiter().GetResult();
+            }
+
             return batch.Query.IsSearch
                 ? sync.Search(batch.Text, cancellationToken)
                 : batch.Query.IncludeDeleted

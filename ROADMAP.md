@@ -18,6 +18,18 @@ What a scaffolded app's dashboards and lists wrote that still fails; each now fa
 - **Orderings by children's aggregates the client doesn't combine**: a `ThenBy` of an aggregate after a field's ordering (`OrderBy(a => a.Name).ThenBy(a => a.Contacts.Count)`: it'd need the field sorted as Salesforce sorts it), a condition comparing an aggregate with the row's fields, and an ordering by a `??` whose fallback sorts among the values with them (`OrderBy(a => a.Contacts.Count).ThenBy(a => a.AnnualRevenue ?? 5)`: two client sorts the provider doesn't combine) are refused. Pages, counts and aggregates after a filter or ordering by them are taken on the client (reading every candidate row); a `Where` or ordering after such a page, `Distinct` and `GroupBy` after the filter, are refused (they could be done on the client too, if users need them).
 - **A page after a top-level ordering by a `??` whose fallback sorts among the values** (`OrderBy(a => a.AnnualRevenue ?? 5).Take(10)`): refused (children are sorted and paged on the client). It can't be exact without reading every row.
 
+### Found writing a support desk against a scaffolded model (`LiveSupportDeskTests`)
+Checked in a developer org; each fails with an error saying what to write instead, unless noted:
+- **Grouping by a polymorphic parent's name** (a dashboard per owner): `GROUP BY Owner.Type, Owner.Name` works in SOQL, but the provider reads a polymorphic parent's fields only through `TYPEOF`, which can't be grouped. For now, group by `OwnerId` and read the names with another query.
+- **Type tests in projections** (`Select(c => c.Owner.Value is User)`): `Owner.Type` can be selected, but not with `TYPEOF Owner` in the same query (`MALFORMED_QUERY`). A `TYPEOF`'s result has the type in its `attributes`, which could answer it.
+- **Users read as `Name`**: `CaseComment.CreatedBy` and `CaseHistory.CreatedBy` are described as users, but SOQL reads them as its `Name` object, so an `Include` of a scaffolded `User` fails (`INVALID_FIELD`, with a hint). `TYPEOF CreatedBy WHEN User THEN ... END` works; the scaffolder would have to know which relationships need it (the describe's `namePointing` wasn't checked).
+- **`Any()` over children that can't be in a semi-join** (the same object, tasks) could be evaluated on the client, as `Count() > 0` of them is.
+- **Several aggregates of all rows in one query** (`GroupBy(c => 1).Select(g => new { ... })`): SOQL can compute them without a `GROUP BY`.
+- **Filters by a computed first child** (cases whose latest comment isn't the owner's, `c.CaseComments.OrderByDescending(m => m.CreatedDate).First().CreatedById != c.OwnerId`): EF Core's generic error.
+- **`CaseHistory.OldValue`/`NewValue`** (`anyType`) aren't scaffolded.
+- **Fields Salesforce fills on insert** (`defaultedOnCreate`: `OwnerId`, `Status`, `ContentVersion.ContentDocumentId`) aren't read back (documented). Marking them `ValueGeneratedOnAdd` would, for one more operation per insert.
+- **Changes to create-only fields** (moving a comment to another case) are ignored silently, EF Core's behavior (documented); the scaffolder could configure `PropertySaveBehavior.Throw`.
+
 ## Usability and project maturity
 
 ### Search, record type and multi-select follow-ups

@@ -46,5 +46,7 @@ foreach (var file in await context.GetFilesAsync(account))           // Title, F
 
 - **Uploading:** files go as multipart requests (up to 2 GB). The entity must be saved first, since it needs its Salesforce Id.
 - **Deleting:** `DeleteFileAsync(file)` deletes the file, with its versions and links.
+- **In queries:** a scaffolded model has the files as `ContentDocumentLink`, `ContentDocument` and `ContentVersion`. Salesforce only answers queries of `ContentDocumentLink` that filter by `LinkedEntityId` or `ContentDocumentId` (`==` or `Contains`): `context.ContentDocumentLinks.Where(l => l.LinkedEntityId == caseId).Select(l => l.ContentDocument.Title)`.
+- **Deleting the record** leaves its files: delete them too if they're no longer needed.
 - **Without EF:** the same calls exist on the client (`client.AddFileAsync(recordId, ...)`).
 - **Testing:** an in-memory org links uploaded files to their records as Salesforce does.

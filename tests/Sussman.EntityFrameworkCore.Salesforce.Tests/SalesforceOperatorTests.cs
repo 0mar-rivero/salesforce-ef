@@ -377,7 +377,7 @@ public class SalesforceOperatorTests
     [Fact]
     public void Long_lists_that_cannot_be_split_fail_clearly()
     {
-        var ids = Enumerable.Range(0, 1200).Select(i => $"006{i:D15}").ToList();
+        var ids = Enumerable.Range(0, 5000).Select(i => $"006{i:D15}").ToList();
         using var context = CreateContext();
 
         var exception = Assert.Throws<InvalidOperationException>(() =>

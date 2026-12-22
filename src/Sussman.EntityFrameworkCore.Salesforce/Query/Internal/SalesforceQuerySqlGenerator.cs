@@ -24,6 +24,13 @@ public class SalesforceQuerySqlGenerator
     /// </summary>
     public const int MaxEncodedQueryLength = 15_000;
 
+    /// <summary>The longest SOQL statement Salesforce takes, in characters.</summary>
+    internal const int MaxQueryLength = 100_000;
+
+    /// <summary>Whether a query doesn't fit in a request's URL, and is sent in the body of a Composite request instead.</summary>
+    internal static bool ExceedsUrl(string soql)
+        => soql.Length > MaxEncodedQueryLength / 3 && EncodedLength(soql) > MaxEncodedQueryLength; // Encoded, a character is at least 1, and an ASCII one at most 3.
+
     public string Generate(SoqlExpression soql, IReadOnlyDictionary<string, object?>? parameterValues = null)
     {
         // As it's sent; without the values (ToQueryString, a log without sensitive data), a constant's ordering as it's sent,
@@ -503,9 +510,19 @@ public class SalesforceQuerySqlGenerator
             return [new SoqlBatch(Generate(plan.First, parameterValues), plan.First)];
         }
 
+        // Too long for a URL, and not split: sent in the body of a Composite request (SalesforceQueryExecutor), which takes
+        // SOQL's own maximum length (checked in an org with 63,000 characters).
+        if (!soql.IsSearch && text.Length <= MaxQueryLength)
+        {
+            return [new SoqlBatch(text, soql)];
+        }
+
         throw new InvalidOperationException(
-            $"The SOQL query is {length:N0} characters long once URL-encoded, more than the {maxEncodedLength:N0} that fit in a "
-            + "Salesforce REST request. Long Contains() lists are split into several queries automatically, but only when the "
+            (soql.IsSearch
+                ? $"The SOSL search is {length:N0} characters long once URL-encoded, more than the {maxEncodedLength:N0} that fit in a Salesforce REST request. "
+                : $"The SOQL query is {text.Length:N0} characters long, more than the {MaxQueryLength:N0} Salesforce allows. ")
+            + "Select fewer fields (project the ones needed, also of the children: Include selects every field of an entity). Long Contains() "
+            + "lists are split into several queries automatically, but only when the "
             + "query has no OrderBy, Take/Skip or aggregates, and the Contains() filter is combined with other filters using &&. "
             + "Otherwise, split the list and run several queries."
             + (soql.Predicate != null && ContainsIncludes(soql.Predicate)

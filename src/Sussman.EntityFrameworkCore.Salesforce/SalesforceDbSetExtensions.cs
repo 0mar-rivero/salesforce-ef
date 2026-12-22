@@ -534,9 +534,16 @@ public static class SalesforceDbSetExtensions
                 continue;
             }
 
-            fields[fieldName] = reference.ForeignKey.PrincipalKey.Properties[0].GetGetter().GetClrValueUsingContainingEntity(parent) as string
-                                ?? throw new InvalidOperationException(
-                                    $"'{entityType.DisplayName()}.{reference.Name}' is a parent that isn't saved yet. Save parents before bulk inserting.");
+            var parentId = reference.ForeignKey.PrincipalKey.Properties[0].GetGetter().GetClrValueUsingContainingEntity(parent) as string
+                           ?? throw new InvalidOperationException(
+                               $"'{entityType.DisplayName()}.{reference.Name}' is a parent that isn't saved yet. Save parents before bulk inserting.");
+            fields[fieldName] = parentId;
+
+            // The entity isn't tracked, so EF Core doesn't set its foreign key from the navigation.
+            if (foreignKey.PropertyInfo is { CanWrite: true } property)
+            {
+                property.SetValue(entity, parentId);
+            }
         }
 
         return fields;

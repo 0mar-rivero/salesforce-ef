@@ -111,6 +111,7 @@ public class SalesforceBulkApiTests
         Assert.Equal(3, inserted);
         Assert.Equal(new SalesforceBulkJob("Contact", SalesforceBulkOperation.Insert), _jobs.Single().Job);
         Assert.Equal(new Dictionary<string, object?> { ["LastName"] = "Smith", ["AccountId"] = "001A" }, _jobs.Single().Records[0]);
+        Assert.Equal(["001A", null, "001A"], contacts.Select(c => c.AccountId)); // as saving sets it
         Assert.Equal("003NEW1", contacts[1].Id);
         Assert.Equal(["003NEW0", "003NEW2"], new[] { contacts[0].Id, contacts[2].Id }.Order());
         Assert.Empty(context.ChangeTracker.Entries());
