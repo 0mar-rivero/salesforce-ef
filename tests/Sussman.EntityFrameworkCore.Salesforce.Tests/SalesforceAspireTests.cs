@@ -21,7 +21,7 @@ public class SalesforceAspireTests
             ["ConnectionStrings:salesforce"] = "DomainUrl=https://acme.my.salesforce.com;ClientId=key;ClientSecret=secret"
         });
 
-        builder.AddSalesforceDbContext<CrmContext>("salesforce", configureSalesforce: s => s.UseBulkApi(5000));
+        builder.AddSalesforceDbContext<CrmContext>("salesforce", configureSalesforce: s => s.UseBulkApi(5000), configureDbContextOptions: TestContextOptions.IgnoreManyServiceProviders);
         using var host = builder.Build();
         using var scope = host.Services.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<CrmContext>();

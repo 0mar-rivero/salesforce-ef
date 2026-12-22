@@ -248,7 +248,9 @@ public class SalesforcePartialSaveTests
     [Fact]
     public async Task Other_providers_are_refused()
     {
-        await using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>().UseInMemoryDatabase(nameof(Other_providers_are_refused)).Options);
+        var inMemory = new DbContextOptionsBuilder<CrmContext>().UseInMemoryDatabase(nameof(Other_providers_are_refused));
+        TestContextOptions.IgnoreManyServiceProviders(inMemory);
+        await using var context = new CrmContext(inMemory.Options);
         context.Accounts.Add(new Account { Id = "1", Name = "Elsewhere" });
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesPartialAsync());

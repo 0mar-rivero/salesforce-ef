@@ -93,7 +93,7 @@ public class SalesforceKeyedConnectionTests
         });
 
         builder.AddSalesforceDbContext<UsContext>("us");
-        builder.AddKeyedSalesforceDbContext<EuContext>("eu");
+        builder.AddKeyedSalesforceDbContext<EuContext>("eu", configureDbContextOptions: TestContextOptions.IgnoreManyServiceProviders);
         using var host = builder.Build();
         using var scope = host.Services.CreateScope();
 
@@ -103,6 +103,37 @@ public class SalesforceKeyedConnectionTests
         Assert.Equal(["salesforce", "salesforce-eu"],
             host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckServiceOptions>>()
                 .Value.Registrations.Select(r => r.Name).Order());
+    }
+
+    [Fact]
+    public void Contexts_of_every_Aspire_connection_scope_and_host_share_one_service_provider()
+    {
+        // What ManyServiceProvidersCreatedWarning is about: EF Core's internal service provider isn't built per context,
+        // connection or host. The Aspire contexts here ignore the warning only for the suite's other contexts.
+        Microsoft.EntityFrameworkCore.Infrastructure.IModelSource? shared = null;
+        for (var h = 0; h < 5; h++)
+        {
+            var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+            builder.Configuration.AddInMemoryCollection(new[] { "us", "eu", "asia" }.Select(name =>
+                KeyValuePair.Create<string, string?>("ConnectionStrings:" + name, $"DomainUrl=https://{name}{h}.my.salesforce.com;ClientId=key;ClientSecret=secret")));
+            builder.AddSalesforceDbContext<UsContext>("us", configureDbContextOptions: TestContextOptions.IgnoreManyServiceProviders);
+            builder.AddKeyedSalesforceDbContext<EuContext>("eu", configureSalesforce: s => s.UseBulkApi(5000), configureDbContextOptions: TestContextOptions.IgnoreManyServiceProviders);
+            builder.AddKeyedSalesforceDbContext<OtherEuContext>("asia", configureDbContextOptions: TestContextOptions.IgnoreManyServiceProviders);
+            using var host = builder.Build();
+            for (var i = 0; i < 10; i++)
+            {
+                using var scope = host.Services.CreateScope();
+                foreach (var context in new DbContext[]
+                         {
+                             scope.ServiceProvider.GetRequiredService<UsContext>(), scope.ServiceProvider.GetRequiredService<EuContext>(),
+                             scope.ServiceProvider.GetRequiredService<OtherEuContext>()
+                         })
+                {
+                    var modelSource = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<Microsoft.EntityFrameworkCore.Infrastructure.IModelSource>(context);
+                    Assert.Same(shared ??= modelSource, modelSource);
+                }
+            }
+        }
     }
 
     [Fact]
@@ -144,9 +175,9 @@ public class SalesforceKeyedConnectionTests
         });
 
         builder.AddSalesforceDbContext<UsContext>("us");
-        builder.AddKeyedSalesforceDbContext<EuContext>("Eu");
+        builder.AddKeyedSalesforceDbContext<EuContext>("Eu", configureDbContextOptions: TestContextOptions.IgnoreManyServiceProviders);
         builder.Services.AddHealthChecks().AddSalesforce("Eu", "salesforce-Eu");
-        builder.AddKeyedSalesforceDbContext<OtherEuContext>("eu");
+        builder.AddKeyedSalesforceDbContext<OtherEuContext>("eu", configureDbContextOptions: TestContextOptions.IgnoreManyServiceProviders);
         using var host = builder.Build();
         using var scope = host.Services.CreateScope();
 

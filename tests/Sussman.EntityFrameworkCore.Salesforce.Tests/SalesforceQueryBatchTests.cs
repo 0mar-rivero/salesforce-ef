@@ -168,7 +168,9 @@ public class SalesforceQueryBatchTests
         Assert.Same(_client, context.Database.GetSalesforceClient());
 
         // Another provider: a clear error.
-        await using var other = new DbContext(new DbContextOptionsBuilder().UseInMemoryDatabase("x").Options);
+        var inMemory = new DbContextOptionsBuilder().UseInMemoryDatabase("x");
+        TestContextOptions.IgnoreManyServiceProviders(inMemory);
+        await using var other = new DbContext(inMemory.Options);
         var exception = Assert.Throws<InvalidOperationException>(() => other.Database.GetSalesforceClient());
         Assert.Contains("UseSalesforce", exception.Message);
     }
