@@ -5,23 +5,28 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 
 public class SalesforceTransactionManager : IDbContextTransactionManager
 {
+    private static NotSupportedException NotSupported()
+        => new("Salesforce provider does not support transactions: the REST API has none that span requests. One SaveChanges is "
+               + "all-or-nothing up to 500 operations, new parents with their children included, so make the changes in one SaveChanges "
+               + "instead of several; ExecuteUpdate, ExecuteDelete and Bulk API operations can't be undone.");
+
     public virtual IDbContextTransaction BeginTransaction()
-        => throw new NotSupportedException("Salesforce provider does not support transactions.");
+        => throw NotSupported();
 
     public virtual Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default)
-        => throw new NotSupportedException("Salesforce provider does not support transactions.");
+        => throw NotSupported();
 
     public virtual void CommitTransaction()
-        => throw new NotSupportedException("Salesforce provider does not support transactions.");
+        => throw NotSupported();
 
     public virtual Task CommitTransactionAsync(CancellationToken cancellationToken = default)
-        => throw new NotSupportedException("Salesforce provider does not support transactions.");
+        => throw NotSupported();
 
     public virtual void RollbackTransaction()
-        => throw new NotSupportedException("Salesforce provider does not support transactions.");
+        => throw NotSupported();
 
     public virtual Task RollbackTransactionAsync(CancellationToken cancellationToken = default)
-        => throw new NotSupportedException("Salesforce provider does not support transactions.");
+        => throw NotSupported();
 
     public virtual IDbContextTransaction? CurrentTransaction => null;
 

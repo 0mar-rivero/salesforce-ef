@@ -31,6 +31,9 @@ Salesforce stores some values differently from how they were sent. The provider 
 - **Ids** read back in 18 characters, also a lookup set to a 15-character Id.
 - **Other fields** may change with a save, by Salesforce's own logic or the org's automation (an opportunity's `Probability` follows its `StageName`), and children may be deleted with their parent ([model](model.md)): they aren't read back.
 
+- **Defaults:** a property left null is omitted from an insert, and Salesforce fills it (a case's `OwnerId`, `Status` and `Priority`), but the tracked entity keeps null, also when a later tracking query returns the record: reload it, or read it with `AsNoTracking()`.
+- **Read-only fields:** a change to a field that can't be updated (`IsClosed`, `CaseNumber`, a comment's `ParentId`) isn't sent, and `SaveChanges` doesn't fail, as EF Core does for store-generated and `AfterSaveBehavior.Ignore` properties.
+
 ## Partial saves
 
 `SaveChanges` is all or nothing for each request. For imports and sync jobs, where one bad record shouldn't hold back the rest, save what Salesforce accepts and get the rest back:
@@ -64,7 +67,7 @@ await context.SaveChangesAsync();   // PATCH sobjects/Product2/Sku__c/ABC-1
 
 The record with that external Id is updated, or created if there's none; the entity gets its Salesforce Id either way. Null properties aren't sent, so on update they leave existing values unchanged. Upserts aren't concurrency-checked, and are part of the same all-or-nothing composite request as other changes (children can reference an upserted parent). `ISalesforceClient.UpsertAsync` does the same outside EF Core.
 
-Salesforce errors surface as `DbUpdateException` whose inner exception is a `SalesforceApiException` carrying the error code (e.g. `REQUIRED_FIELD_MISSING`). Transactions (`BeginTransaction`) are not supported.
+Salesforce errors surface as `DbUpdateException` whose inner exception is a `SalesforceApiException` carrying the error code (e.g. `REQUIRED_FIELD_MISSING`). Transactions (`BeginTransaction`) are not supported, since the REST API has none that span requests: make changes that belong together in one `SaveChanges`.
 
 ## Optimistic concurrency
 

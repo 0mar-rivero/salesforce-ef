@@ -380,6 +380,34 @@ public class SoqlTranslator(
         return (foreignKey.GetSalesforceParentRelationshipName(), polymorphic.Types, entityType.Model);
     }
 
+    /// <summary>The lookup's Id (<c>t.WhoId</c>) of a polymorphic parent (<c>t.Who.Value</c>), or null for another expression.</summary>
+    private MemberExpression? PolymorphicKey(Expression expression)
+    {
+        if (ResolvePolymorphicValue(expression) == null)
+        {
+            return null;
+        }
+
+        var union = (MemberExpression)((MemberExpression)StripConvert(expression)).Expression!;
+        var entityType = (IEntityType)((StructuralTypeShaperExpression)StripConvert(union.Expression!)).StructuralType;
+        var name = Metadata.Internal.SalesforcePolymorphicProperty.For(entityType).First(p => p.Property.Name == union.Member.Name).ForeignKeyPropertyName;
+        return entityType.FindProperty(name)?.PropertyInfo is { } key ? Expression.Property(union.Expression!, key) : null;
+    }
+
+    /// <summary><c>t.Who.Value == null</c> is <c>WhoId = null</c>; an entity isn't compared (its type isn't known here).</summary>
+    private SoqlNode? ComparePolymorphicValue(MemberExpression key, Expression other, string op)
+    {
+        if (op is "=" or "!=" && StripConvert(other) is ConstantExpression { Value: null })
+        {
+            return TranslateComparison(key, Expression.Constant(null, typeof(string)), op);
+        }
+
+        reportError?.Invoke(
+            $"A polymorphic lookup's Value is compared only with null: compare its Id ('{key.Member.Name}') with the record's, or test the "
+            + "parent's object with 'is'.");
+        return null;
+    }
+
     /// <summary>The fields a translated condition reads.</summary>
     public static IEnumerable<SoqlField> Fields(SoqlNode node)
         => node switch
@@ -1217,6 +1245,17 @@ public class SoqlTranslator(
             return converted;
         }
 
+        // t.Who.Value == null: the lookup's Id.
+        if (PolymorphicKey(leftExpression) is { } leftKey)
+        {
+            return ComparePolymorphicValue(leftKey, rightExpression, op);
+        }
+
+        if (PolymorphicKey(rightExpression) is { } rightKey)
+        {
+            return ComparePolymorphicValue(rightKey, leftExpression, op);
+        }
+
         var left = Resolve(leftExpression);
         var right = Resolve(rightExpression);
 
@@ -1354,6 +1393,10 @@ public class SoqlTranslator(
             MethodCallExpression { Method.Name: nameof(string.ToUpper) or nameof(string.ToLower) or nameof(string.ToUpperInvariant) or nameof(string.ToLowerInvariant) } => null,
             MethodCallExpression { Method.DeclaringType: var type, Method.Name: var name } when type == typeof(string)
                 => $"SOQL can't apply string.{name}() to a field in a filter: {Instead} (or, for prefixes and parts, use StartsWith, EndsWith or Contains).",
+            MethodCallExpression { Method: { DeclaringType: var type, Name: var name } } when name.StartsWith("Add", StringComparison.Ordinal)
+                && (type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(DateOnly) || type == typeof(TimeOnly))
+                => $"SOQL filters can't compute with fields ({name} of a date): move the computation to the value the field is compared with "
+                   + "(c.CreatedDate < DateTime.UtcNow.AddHours(-4) instead of c.CreatedDate.AddHours(4) < DateTime.UtcNow), " + Instead + ".",
             MethodCallExpression { Method.DeclaringType: var type } when type == typeof(Math)
                 => $"SOQL has no math functions in filters: {Instead}.",
             BinaryExpression { NodeType: ExpressionType.Coalesce }
@@ -2061,10 +2104,13 @@ public class SoqlTranslator(
             return node;
         }
 
-        if (field.PolymorphicLeaf is not ("Id" or "Name"))
+        if (field.PolymorphicLeaf is not ("Id" or "Name") && !(type == "User" && UserNameFields.Contains(field.PolymorphicLeaf!)))
         {
             reportError?.Invoke(
-                $"SOQL can only filter a polymorphic relationship ('{field.PolymorphicPath}') by Id and Name, not '{field.PolymorphicLeaf}'.");
+                $"SOQL can only filter a polymorphic relationship ('{field.PolymorphicPath}') by Id and Name"
+                + (type == "User" ? $" (and a User by {string.Join(", ", UserNameFields)})" : "")
+                + $", not '{field.PolymorphicLeaf}'. Filter by a query of the parents instead: context.Set<Parent>().Where(p => ...).Select(p => p.Id)"
+                + ".Contains(x.LookupId), a semi-join.");
             return null;
         }
 
@@ -2072,6 +2118,13 @@ public class SoqlTranslator(
             ? new SoqlBinary("OR", PolymorphicTypeCheck(field.PolymorphicPath!, type, equal: false), node)
             : new SoqlBinary("AND", PolymorphicTypeCheck(field.PolymorphicPath!, type), node);
     }
+
+    /// <summary>
+    /// The fields of the Name object, which SOQL reads a polymorphic relationship as in a filter, that hold a user's values
+    /// (checked in an org). For other parents they can be blank where the record's own aren't: <c>Who.Email</c> was null for a contact
+    /// with an email.
+    /// </summary>
+    private static readonly string[] UserNameFields = ["Alias", "Email", "FirstName", "IsActive", "LastName", "ProfileId", "Username"];
 
     /// <summary>
     /// A comparison on a field of a polymorphic parent. For <c>=</c> and <c>!=</c>, whether a null field matches depends
@@ -2143,7 +2196,9 @@ public class SoqlTranslator(
                 && StripConvert(instance) is StructuralTypeShaperExpression { StructuralType: IEntityType entityType }
                 && entityType.FindProperty(node.Member) == null
                 && entityType.FindNavigation(node.Member) == null
-                && entityType.FindComplexProperty(node.Member) == null)
+                && entityType.FindComplexProperty(node.Member) == null
+                // Mapped, though not as a property of the model: the translation says what can be done with it.
+                && Metadata.Internal.SalesforcePolymorphicProperty.For(entityType).All(p => p.Property.Name != node.Member.Name))
             {
                 reportError(CoreStrings.QueryUnableToTranslateMember(node.Member.Name, entityType.DisplayName()));
             }
@@ -2219,6 +2274,21 @@ public class SoqlTranslator(
             return null;
         }
 
+        // Refused by Salesforce ("The inner and outer selects should not be on the same object type", "Entity 'Task' is not
+        // supported for semi join inner selects"): a count of the children is evaluated on the client instead.
+        var sameObject = string.Equals(child.ObjectName, soql.ObjectName, StringComparison.OrdinalIgnoreCase);
+        if (sameObject || NoSemiJoinObjects.Contains(child.ObjectName))
+        {
+            reportError?.Invoke(
+                $"Any() and All() over a query in a filter become a semi-join ({outer.Name} IN (SELECT {inner.Name} FROM {child.ObjectName} ...)), and "
+                + (sameObject
+                    ? $"SOQL's semi-joins can't query the same object as the outer query ({child.ObjectName})"
+                    : $"Salesforce doesn't allow {child.ObjectName} in a semi-join's inner query")
+                + ". Compare a count of the child relationship instead (x.Children.Count(...) > 0, or == 0), which reads the rows with their children and "
+                + $"filters them on the client, or query {child.ObjectName} for its '{inner.Name}' values first and filter by them with Contains.");
+            return null;
+        }
+
         // The subquery selects only the correlated field: Id IN (SELECT AccountId FROM Contact WHERE ...)
         return new SoqlSemiJoin(outer, child.WithProjection([inner], []), Negated: false);
     }
@@ -2235,10 +2305,10 @@ public class SoqlTranslator(
         return expression is EntityQueryRootExpression;
     }
 
-    // Objects Salesforce doesn't allow in a semi-join's inner query (verified against an org for Task).
+    // Objects Salesforce doesn't allow in a semi-join's inner query (verified against an org, but for EventAttendee).
     private static readonly HashSet<string> NoSemiJoinObjects = new(StringComparer.OrdinalIgnoreCase)
     {
-        "ActivityHistory", "Attachment", "Event", "EventAttendee", "Note", "OpenActivity", "Task"
+        "ActivityHistory", "Attachment", "ContentDocumentLink", "Event", "EventAttendee", "Note", "OpenActivity", "Task"
     };
 
     /// <summary>

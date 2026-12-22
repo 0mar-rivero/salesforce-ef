@@ -649,6 +649,15 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 return null;
             }
 
+            // OrderBy(c => c.Priority == "High" ? 0 : 1): SOQL has no CASE.
+            if (SoqlTranslator.StripConvert(key) is ConditionalExpression)
+            {
+                AddTranslationErrorDetails(
+                    "SOQL orders rows by fields, not by a ?: (it has no CASE). A picklist already sorts in the order of its values' definition, not "
+                    + "alphabetically (OrderBy(c => c.Priority)); for another order, order by a formula field that computes it, or on the client after AsEnumerable().");
+                return null;
+            }
+
             translator.ReportUnmappedMembers(key);
             return null;
         }
@@ -852,6 +861,14 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         {
             if (grouping.IsClientOnly)
             {
+                // GroupBy(c => 1).Select(g => new { ... }): the idiom for several aggregates of all the rows in one query.
+                if (ParameterValueExpression.IsQueryIndependent(grouping.KeySelector))
+                {
+                    AddTranslationErrorDetails(
+                        "SOQL can't group by a constant: compute each aggregate of all the rows with its own query (query.Count(), query.Max(c => c.CreatedDate)), "
+                        + "or group by a field with few values (GroupBy(c => c.IsClosed)) and combine the groups on the client.");
+                }
+
                 return null!;
             }
 
@@ -1010,15 +1027,33 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
                 return ServerValue(read.Type == node.Type ? read : Expression.Coalesce(read, Expression.Default(node.Type)));
             }
 
-            // What.Value left for the client: in a projection, the parent is never loaded (Include doesn't apply), so it'd be empty.
-            if (node is MemberExpression { Member.Name: "Value", Expression: { } polymorphicValue }
-                && Attribute.IsDefined(polymorphicValue.Type, typeof(SalesforcePolymorphicAttribute)))
+            // What, or What.Value, left for the client: in a projection, the parent is never loaded (Include doesn't apply), so it'd be empty.
+            if (PolymorphicLookup(node) is var (lookupOwner, union))
             {
+                var lookup = union.Property;
+                var alternatives = union.Types.Select(t => $"(x.{lookup.Name}.Value as {t.Name}).Name").Take(2).ToList();
                 visitor.AddTranslationErrorDetails(
-                    $"'{node}' can't be evaluated in a projection: the polymorphic parent isn't loaded there. Project its fields "
-                    + "((t.What.Value as Account).Name), its Id (t.WhatId), or load the entities with Include(t => t.What) and use What.Value afterwards.");
+                    $"The polymorphic lookup '{lookupOwner.DisplayName()}.{lookup.Name}' can't be read or tested in a projection: its parent isn't loaded there. "
+                    + $"Project the parent's fields ({string.Join(" ?? ", alternatives)}: null when the parent is of another type), its Id "
+                    + $"(x.{union.ForeignKeyPropertyName}), or load the entities with Include(x => x.{lookup.Name}) and use {lookup.Name}.Value afterwards.");
                 Failed = true;
                 return node;
+            }
+
+            // c.Account == null: the parent's Id, rather than every field of the parent.
+            if (node is BinaryExpression { NodeType: ExpressionType.Equal or ExpressionType.NotEqual } nullCheck
+                && (SoqlTranslator.StripConvert(nullCheck.Right) is ConstantExpression { Value: null } ? nullCheck.Left
+                    : SoqlTranslator.StripConvert(nullCheck.Left) is ConstantExpression { Value: null } ? nullCheck.Right : null) is { } tested
+                && SoqlTranslator.StripConvert(tested) is StructuralTypeShaperExpression { IsNullable: true, StructuralType: IEntityType parentType } parentShaper
+                && parentType.FindPrimaryKey()?.Properties is [{ PropertyInfo: { } keyInfo } keyProperty]
+                && !keyProperty.ClrType.IsValueType
+                && new SoqlTranslator(Soql).Resolve(Expression.Property(parentShaper, keyInfo))
+                    is { IsOuter: false, Index: >= 0, Field: { IsPlainField: true, RecordTypes: null, PolymorphicType: null } } parentKey)
+            {
+                return Expression.MakeBinary(
+                    nullCheck.NodeType,
+                    CreateRead(Soql, parentKey.Field, parentKey.Index, keyProperty.ClrType),
+                    Expression.Constant(null, keyProperty.ClrType));
             }
 
             // EF.Functions.Highlight(a.Name) in a search: Name, read from highlight.Name (WITH HIGHLIGHT)
@@ -1121,6 +1156,39 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
             }
 
             return PropagateNull(base.Visit(node)!);
+        }
+
+        /// <summary>
+        /// The polymorphic lookup an expression reads (<c>t.What</c>, <c>EF.Property(t, "What")</c>), whatever gives the entity
+        /// (<c>(c.Parent ?? c).Owner</c>): found by the entity's CLR type, not by the expression's kind.
+        /// </summary>
+        private (IEntityType Owner, Metadata.Internal.SalesforcePolymorphicProperty Union)? PolymorphicLookup(Expression node)
+        {
+            var (owner, name) = node switch
+            {
+                MemberExpression { Expression: { } instance, Member.Name: var member } => (instance, member),
+                MethodCallExpression call when call.TryGetEFPropertyArguments(out var instance, out var property) => (instance, property),
+                _ => (null, null)
+            };
+
+            if (owner == null || !Metadata.Internal.SalesforcePolymorphicProperty.IsUnionType(node.Type))
+            {
+                return null;
+            }
+
+            var entity = SoqlTranslator.StripConvert(owner);
+            var candidates = entity is StructuralTypeShaperExpression { StructuralType: IEntityType known }
+                ? [known]
+                : visitor.QueryCompilationContext.Model.GetEntityTypes().Where(e => entity.Type.IsAssignableFrom(e.ClrType));
+            foreach (var candidate in candidates)
+            {
+                if (Metadata.Internal.SalesforcePolymorphicProperty.For(candidate).FirstOrDefault(p => p.Property.Name == name) is { } union)
+                {
+                    return (candidate, union);
+                }
+            }
+
+            return null;
         }
 
         // Values read from the server (fields, and values computed from the children), and those computed from them on
@@ -2100,7 +2168,7 @@ public partial class SalesforceQueryableMethodTranslatingExpressionVisitor : Que
         {
             translator.Report(
                 $"SOQL can't group by a field of the polymorphic relationship '{reference.Field.PolymorphicPath}' (TYPEOF isn't allowed in GROUP BY). "
-                + "Group on the client after AsEnumerable(), or group by the parent's type and Id.");
+                + "Group by the lookup's Id (GroupBy(c => c.OwnerId)) and read the parents' names with another query, or group on the client after AsEnumerable().");
             return false;
         }
 

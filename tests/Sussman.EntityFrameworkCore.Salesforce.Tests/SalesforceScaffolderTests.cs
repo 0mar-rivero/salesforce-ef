@@ -122,6 +122,26 @@ public class SalesforceScaffolderTests
             PluralizeSets = pluralize
         });
 
+    [Fact]
+    public async Task A_child_that_needs_its_parent_and_is_deleted_with_it_is_required()
+    {
+        // CaseComment.ParentId isn't nillable or updateable: removing a comment from its case deletes it.
+        _client.DescribeAsync("Case", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription("Case",
+            [IdField, new("ParentId", "reference", RelationshipName: "Parent", ReferenceTo: ["Case"])],
+            [new("CaseComments", "CaseComment", "ParentId", CascadeDelete: true), new("Cases", "Case", "ParentId")]));
+        _client.DescribeAsync("CaseComment", Arg.Any<CancellationToken>()).Returns(new SalesforceObjectDescription("CaseComment",
+            [IdField, new("ParentId", "reference", Nillable: false, Createable: true, Updateable: false, RelationshipName: "Parent", ReferenceTo: ["Case"])]));
+
+        var files = await new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions
+        {
+            Objects = ["Case", "CaseComment"], Namespace = "Desk.Models", ContextName = "DeskContext"
+        });
+
+        var context = files.Single(f => f.FileName == "DeskContext.cs").Content;
+        Assert.Contains("b.HasOne(e => e.Parent).WithMany(p => p.CaseComments).HasForeignKey(e => e.ParentId).IsRequired().OnDelete(DeleteBehavior.Cascade);", context);
+        Assert.Contains("b.HasOne(e => e.Parent).WithMany(p => p.Cases).HasForeignKey(e => e.ParentId);", context);
+    }
+
     [Theory]
     [InlineData(false, false, false, false, false)]
     [InlineData(true, false, false, false, false)]

@@ -111,6 +111,11 @@ public sealed class SalesforcePolymorphicSaveInterceptor : SaveChangesIntercepto
 
                 if (ReferenceEquals(seen, value))
                 {
+                    if (value != null)
+                    {
+                        FollowForeignKey(context, entry, polymorphic, value, snapshot);
+                    }
+
                     continue;
                 }
 
@@ -142,5 +147,36 @@ public sealed class SalesforcePolymorphicSaveInterceptor : SaveChangesIntercepto
             // The parent's Id, or the temporary key a new parent's insert is referenced by.
             foreignKey.CurrentValue = parent.Property(key.Name).CurrentValue;
         }
+    }
+
+    /// <summary>
+    /// The foreign key was set to another parent (<c>task.WhatId = id</c>) while the union still holds the one it was loaded with:
+    /// the union follows it, as EF Core's fixup does for navigations: the tracked parent with that Id, or none. Left as it was,
+    /// assigning the old parent again wouldn't look like a change.
+    /// </summary>
+    private static void FollowForeignKey(
+        DbContext context, Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry, SalesforcePolymorphicProperty polymorphic, object value,
+        Dictionary<string, object?> snapshot)
+    {
+        var id = entry.Property(polymorphic.ForeignKeyPropertyName).CurrentValue as string;
+        if (SameId(id, KeyOf(context.Entry(value))))
+        {
+            return;
+        }
+
+        var parent = id == null
+            ? null
+            : context.ChangeTracker.Entries()
+                .FirstOrDefault(e => polymorphic.Types.Any(t => t.IsInstanceOfType(e.Entity)) && SameId(id, KeyOf(e)))?.Entity;
+        polymorphic.SetValue(entry.Entity, parent);
+        snapshot[polymorphic.Property.Name] = parent;
+
+        static string? KeyOf(Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry parent)
+            => parent.Property(parent.Metadata.FindPrimaryKey()!.Properties[0].Name).CurrentValue as string;
+
+        // An Id's 15 characters are the first of its 18.
+        static bool SameId(string? left, string? right)
+            => left == right
+               || left != null && right != null && (left.Length, right.Length) is (15, 18) or (18, 15) && string.CompareOrdinal(left, 0, right, 0, 15) == 0;
     }
 }

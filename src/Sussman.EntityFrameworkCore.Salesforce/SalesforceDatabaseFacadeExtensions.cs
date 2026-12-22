@@ -59,6 +59,14 @@ public static partial class SalesforceDatabaseFacadeExtensions
         var explanations = new List<SalesforceQueryExplanation>(statements.Count);
         foreach (var statement in statements)
         {
+            // Sent in the URL (a query that doesn't fit runs in the body of a Composite request).
+            if (Sussman.EntityFrameworkCore.Salesforce.Query.Internal.SalesforceQuerySqlGenerator.ExceedsUrl(statement.Soql))
+            {
+                throw new InvalidOperationException(
+                    $"The SOQL query is too long to explain ({statement.Soql.Length:N0} characters): Salesforce takes the query to explain in the URL. "
+                    + "Explain it with fewer fields (Select(x => x.Id)) or a shorter Contains() list; the plan depends on the filter.");
+            }
+
             SalesforceQueryExplanation explanation;
             try
             {

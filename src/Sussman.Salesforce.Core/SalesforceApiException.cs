@@ -181,6 +181,7 @@ public class SalesforceApiException : Exception
         ["INVALID_TYPE"] = "Check that the object exists in this org and that the user can see it.",
     };
 
+    // INVALID_TYPE: also an object the replication resources (updated, deleted) don't list.
     // REQUEST_LIMIT_EXCEEDED is two limits: the 24 hours' request allocation (TotalRequests), and the requests running 20
     // seconds or longer at once (ConcurrentPerOrgLongTxn), which clears as they finish.
     private static string? Hint(SalesforceError error)
@@ -189,6 +190,8 @@ public class SalesforceApiException : Exception
                 ? "Too many long-running requests (20 seconds or more) run in the org at once; retry shortly."
                 : "The org's API request allocation for the last 24 hours is used up; requests work again as it frees up "
                   + "(GetLimitsAsync shows the usage)."
+            : error.ErrorCode == "INVALID_TYPE" && error.Message?.Contains("not replicable", StringComparison.OrdinalIgnoreCase) == true
+                ? "Salesforce doesn't list this object's changes: query the records by SystemModstamp instead (with deleted ones, if the object keeps them)."
             : error.ErrorCode is { } code ? Hints.GetValueOrDefault(code) : null;
 
     private static string BuildMessage(HttpStatusCode statusCode, IReadOnlyList<SalesforceError> errors, string? rawBody)

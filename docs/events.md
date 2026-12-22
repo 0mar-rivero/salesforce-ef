@@ -62,7 +62,8 @@ foreach (var deleted in changes.Deleted) Remove(deleted.Id);    // Ids and delet
 lastSync = changes.LatestDateCovered;                           // resume from here next time
 ```
 
-- **Where to resume:** from `LatestDateCovered`, not from now. Salesforce may cover updates only up to an earlier time.
+- **Where to resume:** from `LatestDateCovered`, not from now. Salesforce may cover updates only up to an earlier time, hours behind in some orgs. It's never before the time you passed, but may be equal to it: the same changes are then listed again until Salesforce catches up.
+- **Objects that aren't replicable** (`ContentDocumentLink`) fail with `INVALID_TYPE`: query them by `SystemModstamp` instead.
 - **Granularity:** Salesforce counts whole minutes, so a record changed in the minute a sync resumes from is listed again. Apply changes idempotently.
 - **How far back:** at most 30 days for updates. Deletions are listed while the records are in the Recycle Bin, about 15 days.
 - **Without EF:** `ISalesforceClient.GetUpdatedAsync`/`GetDeletedAsync(object, start, end)` return the Ids.

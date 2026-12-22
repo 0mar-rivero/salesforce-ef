@@ -159,6 +159,17 @@ public class SalesforceRecordOperationTests
         Assert.Empty((await context.FindDuplicatesAsync(new Account { Name = "Acme" })).Rules);
     }
 
+    [Fact]
+    public async Task FindDuplicatesAsync_leaves_the_entity_as_it_is()
+    {
+        await using var context = CreateContext();
+        var contact = new Contact { LastName = "Doe", Account = new Account { Id = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" }) } };
+
+        await context.FindDuplicatesAsync(contact);
+
+        Assert.Null(contact.AccountId);
+    }
+
     private class CrmContext(DbContextOptions options) : DbContext(options)
     {
         public DbSet<Account> Accounts => Set<Account>();
@@ -177,6 +188,7 @@ public class SalesforceRecordOperationTests
         public string Id { get; set; } = null!;
         public string? LastName { get; set; }
         public string? AccountId { get; set; }
+        public Account? Account { get; set; }
     }
 
     private class Lead

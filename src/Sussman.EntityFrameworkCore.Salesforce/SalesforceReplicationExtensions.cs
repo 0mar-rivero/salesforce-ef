@@ -13,7 +13,7 @@ public static class SalesforceReplicationExtensions
     /// queried as entities (not tracked, so always as they are now, even in a context that tracks older copies), and
     /// the deleted ones' Ids and times. To keep a copy in
     /// sync, start the next call from <see cref="SalesforceChanges{TEntity}.LatestDateCovered"/>, which Salesforce may set
-    /// earlier than now: changes after it come in the next call.
+    /// earlier than now (never earlier than <paramref name="since"/>): changes after it are listed again by the next call.
     /// </summary>
     /// <remarks>
     /// Salesforce goes back at most 30 days (deletions while in the Recycle Bin, about 15) and lists up to 600,000
@@ -51,7 +51,10 @@ public static class SalesforceReplicationExtensions
             // A long Id list is sent as several queries (the provider splits a long Contains).
             : await set.AsNoTracking().Where(e => ids.Contains(EF.Property<string>(e, key.Name))).ToListAsync(cancellationToken).ConfigureAwait(false);
 
+        // Salesforce's date can be hours before the window's start (seen in an org, and different from one call to the next):
+        // everything until the start was covered already, so a sync that resumes from it must not go back.
         var latest = updated.LatestDateCovered < deleted.LatestDateCovered ? updated.LatestDateCovered : deleted.LatestDateCovered;
+        latest = latest < since ? since : latest;
         return new SalesforceChanges<TEntity>(entities, deleted.Records, latest);
     }
 

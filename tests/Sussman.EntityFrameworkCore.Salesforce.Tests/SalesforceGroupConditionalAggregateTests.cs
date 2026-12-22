@@ -400,6 +400,27 @@ public class SalesforceGroupConditionalAggregateTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task Queries_too_long_for_the_URL_are_sent_in_the_body(bool async)
+    {
+        var (client, composites) = HttpClient(TwoGroups, soql => (200, soql.Contains("IsWon = TRUE") ? """{"totalSize":1,"done":true,"records":[{"g0":"001A","a1":3}]}"""
+            : soql.Contains("Amount > 1000") ? """{"totalSize":1,"done":true,"records":[{"g0":"001B","a2":7}]}"""
+            : TwoGroups), sync: !async);
+        await using var context = CreateContext(client);
+        var ids = Enumerable.Range(0, 1200).Select(i => $"001{i:D15}").ToList();
+
+        var query = context.Opportunities.Where(o => ids.Contains(o.AccountId!)).GroupBy(o => o.AccountId)
+            .Select(g => new { g.Key, Won = g.Count(o => o.IsWon), Big = g.Count(o => o.Amount > 1000) });
+        var groups = async ? await query.ToListAsync() : query.ToList();
+
+        Assert.Equal([("001A", 3, 0), ("001B", 0, 7)], groups.Select(g => (g.Key!, g.Won, g.Big)));
+        // The groups' query, then the conditions' together: none in a URL, none split (a group's rows could be in several parts).
+        Assert.Equal([1, 2], composites.Select(c => c.Count));
+        Assert.All(composites.SelectMany(c => c), q => Assert.True(q.Length > 15_000));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task The_conditions_queries_are_sent_together_in_a_Composite_request(bool async)
     {
         var (client, composites) = HttpClient(TwoGroups, Counts, sync: !async);

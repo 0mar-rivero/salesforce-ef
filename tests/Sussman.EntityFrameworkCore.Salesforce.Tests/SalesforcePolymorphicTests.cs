@@ -162,7 +162,7 @@ public class SalesforcePolymorphicTests
             "can't apply MAX to a field of the polymorphic relationship 'What'");
         Fails(() => context.Tasks.Select(t => EF.Functions.ConvertCurrency(((Opportunity)t.What.Value!).Amount)).ToList(),
             "can't apply convertCurrency to a field of the polymorphic relationship 'What'");
-        Fails(() => context.Tasks.Select(t => t.What.Value is Account ? "account" : "other").ToList(), "the polymorphic parent isn't loaded there");
+        Fails(() => context.Tasks.Select(t => t.What.Value is Account ? "account" : "other").ToList(), "its parent isn't loaded there");
         Fails(() => context.Tasks.Select(t => new { Won = ((Opportunity)t.What.Value!).IsWon }).GroupBy(x => x.Won).Select(g => g.Key).ToList(),
             "can't group by a field of the polymorphic relationship 'What'");
         Assert.Empty(_executedSoql);
