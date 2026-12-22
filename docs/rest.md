@@ -1,6 +1,6 @@
 # REST API: org data and actions
 
-The `context` methods below come with `using Microsoft.EntityFrameworkCore;`. The client is an `ISalesforceClient` of `Sussman.Salesforce.Rest`, from the container or `context.Database.GetSalesforceClient()`: its methods for event logs, Flows and Apex actions need `using Sussman.Salesforce.Rest;`.
+The `context` methods below come with `using Microsoft.EntityFrameworkCore;`. The client is an `ISalesforceClient` of `Sussman.Salesforce.Rest`, from the container or `context.Database.GetSalesforceClient()`: its methods for event logs, Flows and Apex actions, and types such as `SalesforceApprovalRequest` and `SalesforcePicklistField`, need `using Sussman.Salesforce.Rest;`.
 
 ## Picklist values
 
@@ -31,9 +31,10 @@ var texasAndCo = picklists["BillingStateCode"].ValuesFor("US");
   - **Record types:** the Id of an entity type's record type (`HasSalesforceRecordType`) is still looked up once per context.
   - **Without EF:** `client.GetPicklistValuesAsync(object, recordTypeId, maxAge)`.
 - **Read-only results:** `GetPicklistValuesAsync` returns read-only values (a frozen dictionary, read-only lists), cached or not, so they can be shared. Code that cast them to `Dictionary<,>` or `List<>` to change them must copy them instead. This is a breaking change in 0.1.0-preview.2.
-- **Testing:** with an in-memory org, set them with `SetPicklist`. Each value has its API value, its label and, in a dependent picklist, the indexes of the controlling values it's valid for; then come the default value and the controlling values' indexes. For a picklist that isn't dependent, pass `[]` and an empty dictionary:
+- **Testing:** with an in-memory org, set them with `SetPicklist`. A plain picklist takes its values, which are their own labels. For labels, a default value or a dependent picklist, pass a `SalesforcePicklistField`: each value has its API value, its label and the indexes of the controlling values it's valid for (`[]` if the picklist isn't dependent); then come the default value and the controlling values' indexes (an empty dictionary if it isn't dependent):
 
   ```csharp
+  org.SetPicklist("Account", "Industry", "Banking", "Energy");
   org.SetPicklist("Account", new SalesforcePicklistField("BillingStateCode",
       [new("TX", "Texas", [0]), new("ON", "Ontario", [1])], null, new Dictionary<string, int> { ["US"] = 0, ["CA"] = 1 }));
   ```
@@ -106,7 +107,15 @@ await context.RejectAsync(opportunity, "Too much");
 - **Several approvers:** when a step has several approvers, each has a work item. Pass the one to act on (`workitemId`), from `GetPendingApprovalsAsync(entity)`.
 - **Errors:** a request Salesforce refuses fails with its error (a `SalesforceApiException`, e.g. `NO_APPLICABLE_PROCESS`). A record with nothing pending fails before any request.
 - **After acting:** submitting may lock the record or run field updates. Reload the entity to see them.
-- **On the client:** `GetApprovalProcessesAsync()` lists the active processes by object. Each one's `Name` is its label, which submissions don't accept: pass its developer name or its `Id`. `ProcessApprovalsAsync(requests)` sends several requests at once (`SalesforceApprovalRequest`: Submit, Approve, Reject).
+- **On the client:** `GetApprovalProcessesAsync()` lists the active processes by object. Each one's `Name` is its label, which submissions don't accept: pass its developer name or its `Id`. `ProcessApprovalsAsync(requests)` sends several requests at once (Submit, Approve, Reject):
+
+  ```csharp
+  await client.ProcessApprovalsAsync(
+  [
+      new SalesforceApprovalRequest { Action = SalesforceApprovalAction.Submit, ContextId = opportunityId, Comments = "Discount over 20%" },
+      new SalesforceApprovalRequest { Action = SalesforceApprovalAction.Approve, ContextId = workitemId }
+  ]);
+  ```
 
 ## Quick actions and page layouts
 

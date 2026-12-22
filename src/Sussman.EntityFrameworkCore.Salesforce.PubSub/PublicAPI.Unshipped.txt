@@ -12,14 +12,13 @@ Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.ChangeTyp
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.ChangeType.init -> void
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.ChangedProperties.get -> System.Collections.Generic.IReadOnlyList<string!>!
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.ChangedProperties.init -> void
-Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.Deconstruct(out Sussman.EntityFrameworkCore.Salesforce.SalesforceChangeType ChangeType, out System.Collections.Generic.IReadOnlyList<string!>! RecordIds, out TEntity! Entity, out System.Collections.Generic.IReadOnlyList<string!>! ChangedProperties, out Sussman.Salesforce.PubSub.SalesforceEvent! RawEvent, out System.Collections.Generic.IReadOnlyList<string!>! StaleProperties) -> void
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.Entity.get -> TEntity!
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.Entity.init -> void
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.RawEvent.get -> Sussman.Salesforce.PubSub.SalesforceEvent!
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.RawEvent.init -> void
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.RecordIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.RecordIds.init -> void
-Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.SalesforceEntityChange(Sussman.EntityFrameworkCore.Salesforce.SalesforceChangeType ChangeType, System.Collections.Generic.IReadOnlyList<string!>! RecordIds, TEntity! Entity, System.Collections.Generic.IReadOnlyList<string!>! ChangedProperties, Sussman.Salesforce.PubSub.SalesforceEvent! RawEvent, System.Collections.Generic.IReadOnlyList<string!>! StaleProperties) -> void
+Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.SalesforceEntityChange() -> void
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.StaleProperties.get -> System.Collections.Generic.IReadOnlyList<string!>!
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEntityChange<TEntity>.StaleProperties.init -> void
 Sussman.EntityFrameworkCore.Salesforce.SalesforceEventMessage<TEntity>

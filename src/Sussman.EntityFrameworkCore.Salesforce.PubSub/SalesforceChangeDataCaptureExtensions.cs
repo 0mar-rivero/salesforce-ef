@@ -227,7 +227,15 @@ public static class SalesforceChangeDataCaptureExtensions
             }
         }
 
-        return new SalesforceEntityChange<TEntity>(changeType, header.RecordIds, entity, changed, e, stale);
+        return new SalesforceEntityChange<TEntity>
+        {
+            ChangeType = changeType,
+            RecordIds = header.RecordIds,
+            Entity = entity,
+            ChangedProperties = changed,
+            StaleProperties = stale,
+            RawEvent = e
+        };
     }
 
     /// <summary>

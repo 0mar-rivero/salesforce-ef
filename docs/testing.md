@@ -19,6 +19,17 @@ Assert.Single(org.Records("Contact"));
 
 Queries cover filters, ordering and paging, projections (parent paths, child collections, aggregates and grouping, with `ROLLUP`/`CUBE` subtotals), `Include`, semi-joins, multi-select picklists, date literals (on the org's clock), record types and polymorphic parents. Saves cover composite requests (new parents with children), Composite Graphs, sObject Collections, upserts by external Id and binary content. The org's clock moves a second per write (from a fixed start, if you give one), so a record changed after it was read always fails a concurrency check. What needs an org (raw SOQL with `FromSoql`, SOSL search, the Bulk API, describe and `ValidateSalesforceModelAsync`, Apex, Flows) fails with a `NotSupportedException` saying so: test those against a sandbox. A few functions are approximated, since they depend on the org's settings: `EF.Functions.ToLabel` reads the API value (no translations), `ConvertCurrency` doesn't convert, `ConvertTimezone` stays in UTC, fiscal date parts are calendar ones, and validation rules are only those added with `AddValidationRule`.
 
+Code that reads picklist values (`GetPicklistAsync`) gets those the test sets:
+
+```csharp
+org.SetPicklist("Account", "Industry", "Banking", "Energy");   // each value is its label too
+
+// With labels, a default value, controlling values or a record type's own values (using Sussman.Salesforce.Rest):
+var partner = org.AddRecordType("Account", "Partner");
+org.SetPicklist("Account", new SalesforcePicklistField(
+    "Industry", [new("Energy", "Energy (partners)", [])], DefaultValue: "Energy", new Dictionary<string, int>()), partner);
+```
+
 ## Live tests
 
 Tests in `tests/Sussman.EntityFrameworkCore.Salesforce.Tests/Live` run against a real org and are skipped unless enabled. They create, update and delete `Account`, `Contact`, `Opportunity` (and other) records named `efcore-live-*` and clean them up afterwards. **Use a sandbox or developer org.**

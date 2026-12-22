@@ -61,13 +61,30 @@ public class SalesforceApprovalTests
 
         Assert.Equal(
         [
-            new SalesforceApprovalRequest(SalesforceApprovalAction.Submit, OpportunityId, "Discount over 20%", null, "Discounts", true),
-            new SalesforceApprovalRequest(SalesforceApprovalAction.Approve, "04i000000000001AAA", "OK"),
-            new SalesforceApprovalRequest(SalesforceApprovalAction.Reject, "04i000000000001AAA")
+            new SalesforceApprovalRequest
+            {
+                Action = SalesforceApprovalAction.Submit, ContextId = OpportunityId, Comments = "Discount over 20%",
+                ProcessDefinitionNameOrId = "Discounts", SkipEntryCriteria = true
+            },
+            new SalesforceApprovalRequest { Action = SalesforceApprovalAction.Approve, ContextId = "04i000000000001AAA", Comments = "OK" },
+            new SalesforceApprovalRequest { Action = SalesforceApprovalAction.Reject, ContextId = "04i000000000001AAA" }
         ], _requests);
         await _client.Received().ExecuteSoqlAsync(
             $"SELECT Id, ActorId, CreatedDate FROM ProcessInstanceWorkitem WHERE ProcessInstance.TargetObjectId = '{OpportunityId}' AND ProcessInstance.Status = 'Pending' ORDER BY CreatedDate, Id",
             Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task The_next_approvers_are_passed_on()
+    {
+        await using var context = CreateContext();
+        var opportunity = new Opportunity { Id = OpportunityId };
+        context.Attach(opportunity);
+
+        await context.SubmitForApprovalAsync(opportunity, nextApproverIds: ["005000000000002AAA"]);
+        await context.ApproveAsync(opportunity, nextApproverIds: ["005000000000003AAA"], workitemId: "04i000000000001AAA");
+
+        Assert.Equal([["005000000000002AAA"], ["005000000000003AAA"]], _requests.Select(r => r.NextApproverIds));
     }
 
     [Fact]

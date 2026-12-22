@@ -271,7 +271,7 @@ internal sealed partial class InMemorySalesforceClient(InMemorySalesforceOrg org
 
     private static DateTime Minute(DateTimeOffset value) => new(value.UtcTicks - value.UtcTicks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
 
-    /// <summary>The picklists set with <see cref="InMemorySalesforceOrg.SetPicklist"/>; a record type the org doesn't have fails, as in Salesforce.</summary>
+    /// <summary>The picklists set with <see cref="InMemorySalesforceOrg.SetPicklist(string, SalesforcePicklistField, string?)"/>; a record type the org doesn't have fails, as in Salesforce.</summary>
     public Task<IReadOnlyDictionary<string, SalesforcePicklistField>> GetPicklistValuesAsync(string objectName, string? recordTypeId = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objectName);

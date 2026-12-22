@@ -725,7 +725,7 @@ public sealed partial class SalesforceClient(HttpClient httpClient) : ISalesforc
 
             ArgumentException.ThrowIfNullOrWhiteSpace(r.ContextId, nameof(requests));
             return new ApprovalRequestDto(
-                r.Action.ToString(), r.ContextId, r.Comments, r.NextApproverIds, r.ProcessDefinitionNameOrId, r.SkipEntryCriteria);
+                r.Action.ToString(), r.ContextId, r.Comments, r.NextApproverIds is { Count: > 0 } approvers ? approvers : null, r.ProcessDefinitionNameOrId, r.SkipEntryCriteria);
         }).ToList());
 
         // A POST: never retried (a lost response may have submitted or approved already). Fields not given aren't sent.
