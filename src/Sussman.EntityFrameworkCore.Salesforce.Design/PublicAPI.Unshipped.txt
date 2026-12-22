@@ -1,0 +1,49 @@
+#nullable enable
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.<Clone>$() -> Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile!
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.Content.get -> string!
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.Content.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.Deconstruct(out string! FileName, out string! Content) -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.Equals(Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile? other) -> bool
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.FileName.get -> string!
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.FileName.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.SalesforceScaffoldedFile(string! FileName, string! Content) -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffolder
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffolder.SalesforceScaffolder(Sussman.Salesforce.Rest.ISalesforceClient! client) -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffolder.ScaffoldAsync(Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile!>!>!
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.AddressTypeName.get -> string!
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.AddressTypeName.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.AllCustomObjects.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.AllCustomObjects.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.ConcurrencyTokens.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.ConcurrencyTokens.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.ContextName.get -> string!
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.ContextName.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.ContextNamespace.get -> string?
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.ContextNamespace.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.FlattenAddresses.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.FlattenAddresses.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.IncludeDeprecatedFields.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.IncludeDeprecatedFields.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.Namespace.get -> string!
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.Namespace.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.Objects.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.Objects.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.PicklistsAsEnums.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.PicklistsAsEnums.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.PluralizeSets.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.PluralizeSets.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.RecordTypes.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.RecordTypes.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.SalesforceScaffoldingOptions() -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.UseApiNames.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.UseApiNames.init -> void
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.UseDataAnnotations.get -> bool
+Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions.UseDataAnnotations.init -> void
+override Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.Equals(object? obj) -> bool
+override Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.GetHashCode() -> int
+override Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.ToString() -> string!
+static Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.operator !=(Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile? left, Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile? right) -> bool
+static Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile.operator ==(Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile? left, Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile? right) -> bool
+static Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffolder.Generate(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Rest.SalesforceObjectDescription!>! descriptions, Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldingOptions! options) -> System.Collections.Generic.IReadOnlyList<Sussman.EntityFrameworkCore.Salesforce.Design.SalesforceScaffoldedFile!>!

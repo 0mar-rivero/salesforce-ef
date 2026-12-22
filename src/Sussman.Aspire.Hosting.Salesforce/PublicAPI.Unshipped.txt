@@ -1,0 +1,9 @@
+#nullable enable
+Aspire.Hosting.SalesforceResourceBuilderExtensions
+Sussman.Aspire.Hosting.Salesforce.SalesforceResource
+Sussman.Aspire.Hosting.Salesforce.SalesforceResource.ClientId.get -> Aspire.Hosting.ApplicationModel.ParameterResource!
+Sussman.Aspire.Hosting.Salesforce.SalesforceResource.ClientSecret.get -> Aspire.Hosting.ApplicationModel.ParameterResource!
+Sussman.Aspire.Hosting.Salesforce.SalesforceResource.ConnectionStringExpression.get -> Aspire.Hosting.ApplicationModel.ReferenceExpression!
+Sussman.Aspire.Hosting.Salesforce.SalesforceResource.DomainUrl.get -> Aspire.Hosting.ApplicationModel.ParameterResource!
+Sussman.Aspire.Hosting.Salesforce.SalesforceResource.SalesforceResource(string! name, Aspire.Hosting.ApplicationModel.ParameterResource! domainUrl, Aspire.Hosting.ApplicationModel.ParameterResource! clientId, Aspire.Hosting.ApplicationModel.ParameterResource! clientSecret) -> void
+static Aspire.Hosting.SalesforceResourceBuilderExtensions.AddSalesforce(this Aspire.Hosting.IDistributedApplicationBuilder! builder, string! name, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.ParameterResource!>? domainUrl = null, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.ParameterResource!>? clientId = null, Aspire.Hosting.ApplicationModel.IResourceBuilder<Aspire.Hosting.ApplicationModel.ParameterResource!>? clientSecret = null) -> Aspire.Hosting.ApplicationModel.IResourceBuilder<Sussman.Aspire.Hosting.Salesforce.SalesforceResource!>!

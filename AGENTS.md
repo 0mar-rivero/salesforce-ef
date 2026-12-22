@@ -87,4 +87,6 @@ dotnet test salesforce-ef.slnx
 
 - Do not commit `bin/`, `obj/`, local IDE state, secrets, or generated credentials.
 - Keep public APIs small until the provider shape is proven by tests.
+- After changing the public API of a library, and after rebasing such a change, run `python eng/update-public-api.py` and commit the `PublicAPI.Unshipped.txt` files: CI fails on an unrecorded change (`RS0016`, `RS0017`). See `docs/development.md`.
+- The packages depend on each other's exact version (`Directory.Build.targets`), so they're always released together.
 - Prefer source-compatible changes while the package surface is still emerging, but document intentional breaking changes in `CHANGELOG.md` (and on the affected page in `docs/`). User documentation lives in `docs/` (index: `docs/README.md`); the root `README.md` keeps the quick start, which `ReadmeExampleTests` checks, and the package table. It is also the NuGet package readme, so its links are absolute GitHub URLs.

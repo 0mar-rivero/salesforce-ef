@@ -53,3 +53,18 @@ builder.Services.AddDbContext<CrmContext>(o => o.UseSalesforce(s =>
 - **Timeouts:** 2 minutes per attempt and 5 minutes overall by default, times the number of queries for a Composite request of several. Past them, a call throws a `TimeoutException` (see [Errors](errors.md)).
 - **API limits:** the org's daily API usage from the `Sforce-Limit-Info` header is available from the `SalesforceApiLimits` service (`context.GetService<SalesforceApiLimits>()` when using `UseSalesforce(config)`). A warning is logged when usage crosses `ApiUsageWarningThreshold` (90% by default). `ISalesforceClient.GetLimitsAsync()` reads all of the org's limits.
 - **An API budget:** with `ApiUsageLimit` (e.g. `0.95`, off by default), the app stops sending requests once the org's daily usage reaches that share of the limit, leaving the rest to other integrations and users: requests then fail with a `SalesforceApiException` (`API_BUDGET_EXCEEDED`, `SalesforceErrorCodes.ApiBudgetExceeded`, without an HTTP status) without being sent, and `SaveChanges` with a `DbUpdateException`. Only requests that start work are refused: a query's next pages, a Bulk API job's upload, polls and results, and a save's read-back of what it wrote go on. Usage is read from responses, so while requests are refused, every `ApiUsageRecheckInterval` (5 minutes) it's read again from the `limits` resource (which isn't counted), and requests go on once it's below the limit. A warning is logged when requests start being refused, and an information message when they're sent again.
+
+## Your own clients of other Salesforce APIs
+
+`AddApiClient` registers a client of your own on the connection: its `HttpClient` has the org's address (`/services/data/v67.0/`), authentication, retries, timeouts and API limits.
+
+```csharp
+builder.Services.AddSalesforce()
+    .AddApiClient<ConnectClient>((http, sp) => new ConnectClient(http));
+```
+
+`SalesforceRequestOptions` tells the pipeline what it can't see. Set them on a request, e.g. `request.Options.Set(SalesforceRequestOptions.NotReplayable, true)`:
+
+- **`NotReplayable`:** the content is a stream that can be sent only once. Without it, a request rejected for an expired token is sent again with a new one, which fails with an `InvalidOperationException` if the stream can't be read again. With it, your client gets the 401 response, and the next request gets a new token: open the stream again and resend. The request's time limit is `UploadTimeout`.
+- **`NoRetry`:** a GET that has effects, so it isn't retried after a timeout or a transient error. Writes never are.
+- **`UserContext`:** the user the request acts for (`ISalesforceUserContext`).

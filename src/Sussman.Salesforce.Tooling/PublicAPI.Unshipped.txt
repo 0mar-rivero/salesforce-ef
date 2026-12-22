@@ -1,0 +1,364 @@
+#nullable enable
+Microsoft.Extensions.DependencyInjection.SalesforceToolingBuilderExtensions
+Sussman.Salesforce.Tooling.ISalesforceToolingClient
+Sussman.Salesforce.Tooling.ISalesforceToolingClient.CreateAsync(string! type, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! record, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Tooling.ISalesforceToolingClient.DeleteAsync(string! type, string! id, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Tooling.ISalesforceToolingClient.ExecuteAnonymousAsync(string! apex, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult!>!
+Sussman.Salesforce.Tooling.ISalesforceToolingClient.GetUserIdAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Tooling.ISalesforceToolingClient.QueryAsync(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>!>!
+Sussman.Salesforce.Tooling.ISalesforceToolingClient.RetrieveMetadataAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceMetadataComponent!>! components, Sussman.Salesforce.Tooling.SalesforceRetrieveOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Tooling.SalesforceRetrieveResult!>!
+Sussman.Salesforce.Tooling.ISalesforceToolingClient.SendDataAsync(System.Net.Http.HttpMethod! method, string! path, object? body = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Text.Json.JsonElement?>!
+Sussman.Salesforce.Tooling.ISalesforceToolingClient.UpdateAsync(string! type, string! id, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult!
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.Column.get -> int
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.Column.init -> void
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.CompileProblem.get -> string?
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.CompileProblem.init -> void
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.Compiled.get -> bool
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.Compiled.init -> void
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.Equals(Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.ExceptionMessage.get -> string?
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.ExceptionMessage.init -> void
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.ExceptionStackTrace.get -> string?
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.ExceptionStackTrace.init -> void
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.IsSuccess.get -> bool
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.IsSuccess.init -> void
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.Line.get -> int
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.Line.init -> void
+Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.SalesforceAnonymousApexResult() -> void
+Sussman.Salesforce.Tooling.SalesforceApexTestExtensions
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceCodeCoverage!
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.Deconstruct(out string! Name, out int LinesCovered, out int LinesUncovered) -> void
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.Equals(Sussman.Salesforce.Tooling.SalesforceCodeCoverage? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.LinesCovered.get -> int
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.LinesCovered.init -> void
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.LinesUncovered.get -> int
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.LinesUncovered.init -> void
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.Name.get -> string!
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.Name.init -> void
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.Percent.get -> double
+Sussman.Salesforce.Tooling.SalesforceCodeCoverage.SalesforceCodeCoverage(string! Name, int LinesCovered, int LinesUncovered) -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField
+Sussman.Salesforce.Tooling.SalesforceCustomField.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceCustomField!
+Sussman.Salesforce.Tooling.SalesforceCustomField.Deconstruct(out string! ObjectName, out string! FieldName, out string! Label, out string! Type) -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.DefaultValue.get -> string?
+Sussman.Salesforce.Tooling.SalesforceCustomField.DefaultValue.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.Description.get -> string?
+Sussman.Salesforce.Tooling.SalesforceCustomField.Description.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.Equals(Sussman.Salesforce.Tooling.SalesforceCustomField? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceCustomField.ExternalId.get -> bool
+Sussman.Salesforce.Tooling.SalesforceCustomField.ExternalId.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.FieldName.get -> string!
+Sussman.Salesforce.Tooling.SalesforceCustomField.FieldName.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.Label.get -> string!
+Sussman.Salesforce.Tooling.SalesforceCustomField.Label.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.Length.get -> int?
+Sussman.Salesforce.Tooling.SalesforceCustomField.Length.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.Metadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>?
+Sussman.Salesforce.Tooling.SalesforceCustomField.Metadata.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.ObjectName.get -> string!
+Sussman.Salesforce.Tooling.SalesforceCustomField.ObjectName.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.Precision.get -> int?
+Sussman.Salesforce.Tooling.SalesforceCustomField.Precision.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.Required.get -> bool
+Sussman.Salesforce.Tooling.SalesforceCustomField.Required.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.SalesforceCustomField(string! ObjectName, string! FieldName, string! Label, string! Type = "Text") -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.Scale.get -> int?
+Sussman.Salesforce.Tooling.SalesforceCustomField.Scale.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.Type.get -> string!
+Sussman.Salesforce.Tooling.SalesforceCustomField.Type.init -> void
+Sussman.Salesforce.Tooling.SalesforceCustomField.Unique.get -> bool
+Sussman.Salesforce.Tooling.SalesforceCustomField.Unique.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLevels
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceDebugLevels!
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.ApexCode.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.ApexCode.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.ApexProfiling.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.ApexProfiling.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Callout.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Callout.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Database.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Database.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Equals(Sussman.Salesforce.Tooling.SalesforceDebugLevels? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.SalesforceDebugLevels() -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.System.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.System.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Validation.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Validation.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Visualforce.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Visualforce.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Workflow.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDebugLevels.Workflow.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLog
+Sussman.Salesforce.Tooling.SalesforceDebugLog.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceDebugLog!
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Duration.get -> System.TimeSpan
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Duration.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Equals(Sussman.Salesforce.Tooling.SalesforceDebugLog? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Id.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Id.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Length.get -> long
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Length.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Operation.get -> string?
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Operation.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Request.get -> string?
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Request.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLog.SalesforceDebugLog() -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLog.StartTime.get -> System.DateTimeOffset
+Sussman.Salesforce.Tooling.SalesforceDebugLog.StartTime.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Status.get -> string?
+Sussman.Salesforce.Tooling.SalesforceDebugLog.Status.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLog.UserId.get -> string?
+Sussman.Salesforce.Tooling.SalesforceDebugLog.UserId.init -> void
+Sussman.Salesforce.Tooling.SalesforceDebugLogExtensions
+Sussman.Salesforce.Tooling.SalesforceDeployFailure
+Sussman.Salesforce.Tooling.SalesforceDeployFailure.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceDeployFailure!
+Sussman.Salesforce.Tooling.SalesforceDeployFailure.ComponentType.get -> string?
+Sussman.Salesforce.Tooling.SalesforceDeployFailure.ComponentType.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployFailure.Deconstruct(out string? ComponentType, out string? FullName, out string? Problem) -> void
+Sussman.Salesforce.Tooling.SalesforceDeployFailure.Equals(Sussman.Salesforce.Tooling.SalesforceDeployFailure? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceDeployFailure.FullName.get -> string?
+Sussman.Salesforce.Tooling.SalesforceDeployFailure.FullName.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployFailure.Problem.get -> string?
+Sussman.Salesforce.Tooling.SalesforceDeployFailure.Problem.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployFailure.SalesforceDeployFailure(string? ComponentType, string? FullName, string? Problem) -> void
+Sussman.Salesforce.Tooling.SalesforceDeployOptions
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceDeployOptions!
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.CheckOnly.get -> bool
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.CheckOnly.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.Equals(Sussman.Salesforce.Tooling.SalesforceDeployOptions? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.PollInterval.get -> System.TimeSpan
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.PollInterval.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.RollbackOnError.get -> bool
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.RollbackOnError.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.RunTests.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.RunTests.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.SalesforceDeployOptions() -> void
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.TestLevel.get -> string?
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.TestLevel.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.Timeout.get -> System.TimeSpan
+Sussman.Salesforce.Tooling.SalesforceDeployOptions.Timeout.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployResult
+Sussman.Salesforce.Tooling.SalesforceDeployResult.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceDeployResult!
+Sussman.Salesforce.Tooling.SalesforceDeployResult.Deconstruct(out string! Id, out string! Status, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceDeployFailure!>! Failures) -> void
+Sussman.Salesforce.Tooling.SalesforceDeployResult.Equals(Sussman.Salesforce.Tooling.SalesforceDeployResult? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceDeployResult.Failures.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceDeployFailure!>!
+Sussman.Salesforce.Tooling.SalesforceDeployResult.Failures.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployResult.Id.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDeployResult.Id.init -> void
+Sussman.Salesforce.Tooling.SalesforceDeployResult.IsSuccess.get -> bool
+Sussman.Salesforce.Tooling.SalesforceDeployResult.SalesforceDeployResult(string! Id, string! Status, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceDeployFailure!>! Failures) -> void
+Sussman.Salesforce.Tooling.SalesforceDeployResult.Status.get -> string!
+Sussman.Salesforce.Tooling.SalesforceDeployResult.Status.init -> void
+Sussman.Salesforce.Tooling.SalesforceMetadataComponent
+Sussman.Salesforce.Tooling.SalesforceMetadataComponent.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceMetadataComponent!
+Sussman.Salesforce.Tooling.SalesforceMetadataComponent.Deconstruct(out string! Type, out string! Name) -> void
+Sussman.Salesforce.Tooling.SalesforceMetadataComponent.Equals(Sussman.Salesforce.Tooling.SalesforceMetadataComponent? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceMetadataComponent.Name.get -> string!
+Sussman.Salesforce.Tooling.SalesforceMetadataComponent.Name.init -> void
+Sussman.Salesforce.Tooling.SalesforceMetadataComponent.SalesforceMetadataComponent(string! Type, string! Name) -> void
+Sussman.Salesforce.Tooling.SalesforceMetadataComponent.Type.get -> string!
+Sussman.Salesforce.Tooling.SalesforceMetadataComponent.Type.init -> void
+Sussman.Salesforce.Tooling.SalesforceMetadataDeployExtensions
+Sussman.Salesforce.Tooling.SalesforceRetrieveOptions
+Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceRetrieveOptions!
+Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.Equals(Sussman.Salesforce.Tooling.SalesforceRetrieveOptions? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.PollInterval.get -> System.TimeSpan
+Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.PollInterval.init -> void
+Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.SalesforceRetrieveOptions() -> void
+Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.Timeout.get -> System.TimeSpan
+Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.Timeout.init -> void
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceRetrieveResult!
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.Deconstruct(out string! Id, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceRetrievedFile!>! Files, out System.Collections.Generic.IReadOnlyList<string!>! Problems) -> void
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.Equals(Sussman.Salesforce.Tooling.SalesforceRetrieveResult? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.Files.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceRetrievedFile!>!
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.Files.init -> void
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.Id.get -> string!
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.Id.init -> void
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.Problems.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.Problems.init -> void
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.SalesforceRetrieveResult(string! Id, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceRetrievedFile!>! Files, System.Collections.Generic.IReadOnlyList<string!>! Problems) -> void
+Sussman.Salesforce.Tooling.SalesforceRetrieveResult.this[string! path].get -> Sussman.Salesforce.Tooling.SalesforceRetrievedFile?
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceRetrievedFile!
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.Content.get -> byte[]!
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.Content.init -> void
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.Deconstruct(out string! Path, out string? Type, out string? FullName, out byte[]! Content) -> void
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.Equals(Sussman.Salesforce.Tooling.SalesforceRetrievedFile? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.FullName.get -> string?
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.FullName.init -> void
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.Path.get -> string!
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.Path.init -> void
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.SalesforceRetrievedFile(string! Path, string? Type, string? FullName, byte[]! Content) -> void
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.Text.get -> string!
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.Type.get -> string?
+Sussman.Salesforce.Tooling.SalesforceRetrievedFile.Type.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestOutcome
+Sussman.Salesforce.Tooling.SalesforceTestOutcome.CompileFail = 2 -> Sussman.Salesforce.Tooling.SalesforceTestOutcome
+Sussman.Salesforce.Tooling.SalesforceTestOutcome.Fail = 1 -> Sussman.Salesforce.Tooling.SalesforceTestOutcome
+Sussman.Salesforce.Tooling.SalesforceTestOutcome.Pass = 0 -> Sussman.Salesforce.Tooling.SalesforceTestOutcome
+Sussman.Salesforce.Tooling.SalesforceTestOutcome.Skip = 3 -> Sussman.Salesforce.Tooling.SalesforceTestOutcome
+Sussman.Salesforce.Tooling.SalesforceTestResult
+Sussman.Salesforce.Tooling.SalesforceTestResult.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceTestResult!
+Sussman.Salesforce.Tooling.SalesforceTestResult.ClassName.get -> string!
+Sussman.Salesforce.Tooling.SalesforceTestResult.ClassName.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestResult.Equals(Sussman.Salesforce.Tooling.SalesforceTestResult? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceTestResult.Message.get -> string?
+Sussman.Salesforce.Tooling.SalesforceTestResult.Message.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestResult.MethodName.get -> string!
+Sussman.Salesforce.Tooling.SalesforceTestResult.MethodName.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestResult.Outcome.get -> Sussman.Salesforce.Tooling.SalesforceTestOutcome
+Sussman.Salesforce.Tooling.SalesforceTestResult.Outcome.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestResult.RunTime.get -> System.TimeSpan
+Sussman.Salesforce.Tooling.SalesforceTestResult.RunTime.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestResult.SalesforceTestResult() -> void
+Sussman.Salesforce.Tooling.SalesforceTestResult.StackTrace.get -> string?
+Sussman.Salesforce.Tooling.SalesforceTestResult.StackTrace.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestRunOptions
+Sussman.Salesforce.Tooling.SalesforceTestRunOptions.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceTestRunOptions!
+Sussman.Salesforce.Tooling.SalesforceTestRunOptions.Equals(Sussman.Salesforce.Tooling.SalesforceTestRunOptions? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceTestRunOptions.IncludeCoverage.get -> bool
+Sussman.Salesforce.Tooling.SalesforceTestRunOptions.IncludeCoverage.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestRunOptions.PollInterval.get -> System.TimeSpan
+Sussman.Salesforce.Tooling.SalesforceTestRunOptions.PollInterval.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestRunOptions.SalesforceTestRunOptions() -> void
+Sussman.Salesforce.Tooling.SalesforceTestRunOptions.Timeout.get -> System.TimeSpan
+Sussman.Salesforce.Tooling.SalesforceTestRunOptions.Timeout.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestRunResult
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceTestRunResult!
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.Coverage.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceCodeCoverage!>!
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.Coverage.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.Deconstruct(out string! JobId, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceTestResult!>! Results, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceCodeCoverage!>! Coverage, out System.Collections.Generic.IReadOnlyList<string!>! Errors) -> void
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.Equals(Sussman.Salesforce.Tooling.SalesforceTestRunResult? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.Errors.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.Errors.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.Failures.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceTestResult!>!
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.IsSuccess.get -> bool
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.JobId.get -> string!
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.JobId.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.Results.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceTestResult!>!
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.Results.init -> void
+Sussman.Salesforce.Tooling.SalesforceTestRunResult.SalesforceTestRunResult(string! JobId, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceTestResult!>! Results, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceCodeCoverage!>! Coverage, System.Collections.Generic.IReadOnlyList<string!>! Errors) -> void
+Sussman.Salesforce.Tooling.SalesforceToolingClient
+Sussman.Salesforce.Tooling.SalesforceToolingClient.CreateAsync(string! type, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! record, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Tooling.SalesforceToolingClient.DeleteAsync(string! type, string! id, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Tooling.SalesforceToolingClient.ExecuteAnonymousAsync(string! apex, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult!>!
+Sussman.Salesforce.Tooling.SalesforceToolingClient.GetUserIdAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+Sussman.Salesforce.Tooling.SalesforceToolingClient.QueryAsync(string! soql, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>!>!
+Sussman.Salesforce.Tooling.SalesforceToolingClient.RetrieveMetadataAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceMetadataComponent!>! components, Sussman.Salesforce.Tooling.SalesforceRetrieveOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Tooling.SalesforceRetrieveResult!>!
+Sussman.Salesforce.Tooling.SalesforceToolingClient.SendDataAsync(System.Net.Http.HttpMethod! method, string! path, object? body = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Text.Json.JsonElement?>!
+Sussman.Salesforce.Tooling.SalesforceToolingClient.UpdateAsync(string! type, string! id, System.Collections.Generic.IReadOnlyDictionary<string!, object?>! fields, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Sussman.Salesforce.Tooling.SalesforceToolingExtensions
+Sussman.Salesforce.Tooling.SalesforceTraceFlag
+Sussman.Salesforce.Tooling.SalesforceTraceFlag.<Clone>$() -> Sussman.Salesforce.Tooling.SalesforceTraceFlag!
+Sussman.Salesforce.Tooling.SalesforceTraceFlag.Deconstruct(out string! Id, out string! UserId, out System.DateTimeOffset ExpirationDate) -> void
+Sussman.Salesforce.Tooling.SalesforceTraceFlag.Equals(Sussman.Salesforce.Tooling.SalesforceTraceFlag? other) -> bool
+Sussman.Salesforce.Tooling.SalesforceTraceFlag.ExpirationDate.get -> System.DateTimeOffset
+Sussman.Salesforce.Tooling.SalesforceTraceFlag.ExpirationDate.init -> void
+Sussman.Salesforce.Tooling.SalesforceTraceFlag.Id.get -> string!
+Sussman.Salesforce.Tooling.SalesforceTraceFlag.Id.init -> void
+Sussman.Salesforce.Tooling.SalesforceTraceFlag.SalesforceTraceFlag(string! Id, string! UserId, System.DateTimeOffset ExpirationDate) -> void
+Sussman.Salesforce.Tooling.SalesforceTraceFlag.UserId.get -> string!
+Sussman.Salesforce.Tooling.SalesforceTraceFlag.UserId.init -> void
+[SFEXP001]static Sussman.Salesforce.Tooling.SalesforceToolingExtensions.CreateManagedEventSubscriptionAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string! developerName, string! topicName, bool fromEarliest = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+[SFEXP001]static Sussman.Salesforce.Tooling.SalesforceToolingExtensions.FindManagedEventSubscriptionAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string! developerName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string?>!
+override Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceCodeCoverage.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceCodeCoverage.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceCodeCoverage.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceCustomField.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceCustomField.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceCustomField.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceDebugLevels.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceDebugLevels.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceDebugLevels.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceDebugLog.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceDebugLog.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceDebugLog.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceDeployFailure.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceDeployFailure.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceDeployFailure.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceDeployOptions.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceDeployOptions.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceDeployOptions.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceDeployResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceDeployResult.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceDeployResult.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceMetadataComponent.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceMetadataComponent.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceMetadataComponent.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceRetrieveResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceRetrieveResult.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceRetrieveResult.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceRetrievedFile.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceRetrievedFile.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceRetrievedFile.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceTestResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceTestResult.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceTestResult.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceTestRunOptions.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceTestRunOptions.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceTestRunOptions.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceTestRunResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceTestRunResult.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceTestRunResult.ToString() -> string!
+override Sussman.Salesforce.Tooling.SalesforceTraceFlag.Equals(object? obj) -> bool
+override Sussman.Salesforce.Tooling.SalesforceTraceFlag.GetHashCode() -> int
+override Sussman.Salesforce.Tooling.SalesforceTraceFlag.ToString() -> string!
+static Microsoft.Extensions.DependencyInjection.SalesforceToolingBuilderExtensions.AddToolingClient(this Sussman.Salesforce.SalesforceBuilder! builder) -> Sussman.Salesforce.SalesforceBuilder!
+static Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.operator !=(Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult? left, Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult.operator ==(Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult? left, Sussman.Salesforce.Tooling.SalesforceAnonymousApexResult? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceApexTestExtensions.RunLocalTestsAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, Sussman.Salesforce.Tooling.SalesforceTestRunOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Tooling.SalesforceTestRunResult!>!
+static Sussman.Salesforce.Tooling.SalesforceApexTestExtensions.RunTestsAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, System.Collections.Generic.IReadOnlyList<string!>! testClasses, Sussman.Salesforce.Tooling.SalesforceTestRunOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Tooling.SalesforceTestRunResult!>!
+static Sussman.Salesforce.Tooling.SalesforceCodeCoverage.operator !=(Sussman.Salesforce.Tooling.SalesforceCodeCoverage? left, Sussman.Salesforce.Tooling.SalesforceCodeCoverage? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceCodeCoverage.operator ==(Sussman.Salesforce.Tooling.SalesforceCodeCoverage? left, Sussman.Salesforce.Tooling.SalesforceCodeCoverage? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceCustomField.operator !=(Sussman.Salesforce.Tooling.SalesforceCustomField? left, Sussman.Salesforce.Tooling.SalesforceCustomField? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceCustomField.operator ==(Sussman.Salesforce.Tooling.SalesforceCustomField? left, Sussman.Salesforce.Tooling.SalesforceCustomField? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceDebugLevels.operator !=(Sussman.Salesforce.Tooling.SalesforceDebugLevels? left, Sussman.Salesforce.Tooling.SalesforceDebugLevels? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceDebugLevels.operator ==(Sussman.Salesforce.Tooling.SalesforceDebugLevels? left, Sussman.Salesforce.Tooling.SalesforceDebugLevels? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceDebugLog.operator !=(Sussman.Salesforce.Tooling.SalesforceDebugLog? left, Sussman.Salesforce.Tooling.SalesforceDebugLog? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceDebugLog.operator ==(Sussman.Salesforce.Tooling.SalesforceDebugLog? left, Sussman.Salesforce.Tooling.SalesforceDebugLog? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceDebugLogExtensions.DeleteDebugLogsAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, System.Collections.Generic.IReadOnlyList<string!>! logIds, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Sussman.Salesforce.Tooling.SalesforceDebugLogExtensions.GetDebugLogsAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string? userId = null, System.DateTimeOffset? since = null, int limit = 20, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Tooling.SalesforceDebugLog!>!>!
+static Sussman.Salesforce.Tooling.SalesforceDebugLogExtensions.ReadDebugLogAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string! logId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+static Sussman.Salesforce.Tooling.SalesforceDebugLogExtensions.StartDebugLogsAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string? userId = null, System.TimeSpan? duration = null, Sussman.Salesforce.Tooling.SalesforceDebugLevels? levels = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Tooling.SalesforceTraceFlag!>!
+static Sussman.Salesforce.Tooling.SalesforceDebugLogExtensions.StopDebugLogsAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string? userId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Sussman.Salesforce.Tooling.SalesforceDeployFailure.operator !=(Sussman.Salesforce.Tooling.SalesforceDeployFailure? left, Sussman.Salesforce.Tooling.SalesforceDeployFailure? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceDeployFailure.operator ==(Sussman.Salesforce.Tooling.SalesforceDeployFailure? left, Sussman.Salesforce.Tooling.SalesforceDeployFailure? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceDeployOptions.operator !=(Sussman.Salesforce.Tooling.SalesforceDeployOptions? left, Sussman.Salesforce.Tooling.SalesforceDeployOptions? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceDeployOptions.operator ==(Sussman.Salesforce.Tooling.SalesforceDeployOptions? left, Sussman.Salesforce.Tooling.SalesforceDeployOptions? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceDeployResult.operator !=(Sussman.Salesforce.Tooling.SalesforceDeployResult? left, Sussman.Salesforce.Tooling.SalesforceDeployResult? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceDeployResult.operator ==(Sussman.Salesforce.Tooling.SalesforceDeployResult? left, Sussman.Salesforce.Tooling.SalesforceDeployResult? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceMetadataComponent.operator !=(Sussman.Salesforce.Tooling.SalesforceMetadataComponent? left, Sussman.Salesforce.Tooling.SalesforceMetadataComponent? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceMetadataComponent.operator ==(Sussman.Salesforce.Tooling.SalesforceMetadataComponent? left, Sussman.Salesforce.Tooling.SalesforceMetadataComponent? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceMetadataDeployExtensions.DeployMetadataAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, System.Collections.Generic.IReadOnlyDictionary<string!, string!>! files, Sussman.Salesforce.Tooling.SalesforceDeployOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Tooling.SalesforceDeployResult!>!
+static Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.operator !=(Sussman.Salesforce.Tooling.SalesforceRetrieveOptions? left, Sussman.Salesforce.Tooling.SalesforceRetrieveOptions? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceRetrieveOptions.operator ==(Sussman.Salesforce.Tooling.SalesforceRetrieveOptions? left, Sussman.Salesforce.Tooling.SalesforceRetrieveOptions? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceRetrieveResult.operator !=(Sussman.Salesforce.Tooling.SalesforceRetrieveResult? left, Sussman.Salesforce.Tooling.SalesforceRetrieveResult? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceRetrieveResult.operator ==(Sussman.Salesforce.Tooling.SalesforceRetrieveResult? left, Sussman.Salesforce.Tooling.SalesforceRetrieveResult? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceRetrievedFile.operator !=(Sussman.Salesforce.Tooling.SalesforceRetrievedFile? left, Sussman.Salesforce.Tooling.SalesforceRetrievedFile? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceRetrievedFile.operator ==(Sussman.Salesforce.Tooling.SalesforceRetrievedFile? left, Sussman.Salesforce.Tooling.SalesforceRetrievedFile? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceTestResult.operator !=(Sussman.Salesforce.Tooling.SalesforceTestResult? left, Sussman.Salesforce.Tooling.SalesforceTestResult? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceTestResult.operator ==(Sussman.Salesforce.Tooling.SalesforceTestResult? left, Sussman.Salesforce.Tooling.SalesforceTestResult? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceTestRunOptions.operator !=(Sussman.Salesforce.Tooling.SalesforceTestRunOptions? left, Sussman.Salesforce.Tooling.SalesforceTestRunOptions? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceTestRunOptions.operator ==(Sussman.Salesforce.Tooling.SalesforceTestRunOptions? left, Sussman.Salesforce.Tooling.SalesforceTestRunOptions? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceTestRunResult.operator !=(Sussman.Salesforce.Tooling.SalesforceTestRunResult? left, Sussman.Salesforce.Tooling.SalesforceTestRunResult? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceTestRunResult.operator ==(Sussman.Salesforce.Tooling.SalesforceTestRunResult? left, Sussman.Salesforce.Tooling.SalesforceTestRunResult? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceToolingExtensions.AssignPermissionSetAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string! permissionSetName, string? userId = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Sussman.Salesforce.Tooling.SalesforceToolingExtensions.CreateCustomFieldAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, Sussman.Salesforce.Tooling.SalesforceCustomField! field, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+static Sussman.Salesforce.Tooling.SalesforceToolingExtensions.DisableChangeDataCaptureAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string! objectName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Sussman.Salesforce.Tooling.SalesforceToolingExtensions.EnableChangeDataCaptureAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string! objectName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+static Sussman.Salesforce.Tooling.SalesforceToolingExtensions.FindCustomFieldAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string! objectName, string! fieldName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string?>!
+static Sussman.Salesforce.Tooling.SalesforceToolingExtensions.GrantFieldAccessAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string! permissionSetName, string! objectName, string! fieldName, bool edit = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Sussman.Salesforce.Tooling.SalesforceToolingExtensions.GrantObjectAccessAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string! permissionSetName, string! objectName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Sussman.Salesforce.Tooling.SalesforceToolingExtensions.IsChangeDataCaptureEnabledAsync(this Sussman.Salesforce.Tooling.ISalesforceToolingClient! tooling, string! objectName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+static Sussman.Salesforce.Tooling.SalesforceTraceFlag.operator !=(Sussman.Salesforce.Tooling.SalesforceTraceFlag? left, Sussman.Salesforce.Tooling.SalesforceTraceFlag? right) -> bool
+static Sussman.Salesforce.Tooling.SalesforceTraceFlag.operator ==(Sussman.Salesforce.Tooling.SalesforceTraceFlag? left, Sussman.Salesforce.Tooling.SalesforceTraceFlag? right) -> bool
+static readonly Sussman.Salesforce.Tooling.SalesforceDebugLogExtensions.MaxDuration -> System.TimeSpan

@@ -52,6 +52,7 @@ In the API clients and the Aspire integrations:
 
 Other changes:
 
+- The packages depend on each other's exact version (`[0.1.0]`, not `0.1.0` or later), as they share internals: a mix of versions fails or warns at restore, rather than failing at run time. Update all the `Sussman.*` packages together ([One version for all the packages](docs/getting-started.md#one-version-for-all-the-packages)).
 - What a minor version may change in the client interfaces and records is documented ([API compatibility](docs/compatibility.md)).
 - `.DayOfWeek` of dates and date/times translates to SOQL's `DAY_IN_WEEK` (in UTC for date/times, as the other date parts; `EF.Functions.ConvertTimezone(...)` for the user's time zone): compared with a day or its number (`c.CreatedDate.DayOfWeek == DayOfWeek.Monday`, `!=`, ranges, `(int)c.CreatedDate.DayOfWeek < 3`, on either side), of a nullable date (`.Value.DayOfWeek`) or a `??` of one, and as a `GroupBy` key; it failed translation. SOQL's 1 (Sunday) to 7 (Saturday) are converted from and to .NET's `DayOfWeek`.
 - **Behavior change:** a null `GroupBy` key of `.DayOfWeek` or `.Hour` (rows without a date, or the subtotals of `ROLLUP`/`CUBE`) read as non-nullable fails, saying to group by the nullable value (`(int?)c.ClosedAt.Value.Hour`): it would read as Sunday or as midnight's hour, a second group with a real key (`.Hour` did).

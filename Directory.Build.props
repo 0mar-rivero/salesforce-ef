@@ -17,6 +17,11 @@
     <!-- Deterministic packages from CI, with Source Link to the commit (sources not in the repository embedded). -->
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <!--
+      The released version whose API the packages are checked against at pack (package validation), e.g. 0.1.0. Empty until
+      a stable version is on NuGet.org; set after each stable release (docs/development.md, "Releasing").
+    -->
+    <PackageValidationBaselineVersion></PackageValidationBaselineVersion>
   </PropertyGroup>
 
   <!--

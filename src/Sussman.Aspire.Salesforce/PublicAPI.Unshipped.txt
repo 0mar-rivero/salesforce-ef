@@ -1,0 +1,14 @@
+#nullable enable
+Microsoft.Extensions.Hosting.SalesforceAspireExtensions
+Sussman.Aspire.Salesforce.SalesforceClientSettings
+Sussman.Aspire.Salesforce.SalesforceClientSettings.ConnectionString.get -> string?
+Sussman.Aspire.Salesforce.SalesforceClientSettings.ConnectionString.set -> void
+Sussman.Aspire.Salesforce.SalesforceClientSettings.DisableHealthChecks.get -> bool
+Sussman.Aspire.Salesforce.SalesforceClientSettings.DisableHealthChecks.set -> void
+Sussman.Aspire.Salesforce.SalesforceClientSettings.DisableMetrics.get -> bool
+Sussman.Aspire.Salesforce.SalesforceClientSettings.DisableMetrics.set -> void
+Sussman.Aspire.Salesforce.SalesforceClientSettings.DisableTracing.get -> bool
+Sussman.Aspire.Salesforce.SalesforceClientSettings.DisableTracing.set -> void
+Sussman.Aspire.Salesforce.SalesforceClientSettings.SalesforceClientSettings() -> void
+static Microsoft.Extensions.Hosting.SalesforceAspireExtensions.AddKeyedSalesforceClient(this Microsoft.Extensions.Hosting.IHostApplicationBuilder! builder, string! connectionName, System.Action<Sussman.Aspire.Salesforce.SalesforceClientSettings!>? configureSettings = null) -> Sussman.Salesforce.SalesforceBuilder!
+static Microsoft.Extensions.Hosting.SalesforceAspireExtensions.AddSalesforceClient(this Microsoft.Extensions.Hosting.IHostApplicationBuilder! builder, string! connectionName, System.Action<Sussman.Aspire.Salesforce.SalesforceClientSettings!>? configureSettings = null) -> Sussman.Salesforce.SalesforceBuilder!

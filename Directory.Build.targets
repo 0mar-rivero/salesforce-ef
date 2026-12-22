@@ -1,0 +1,33 @@
+<Project>
+  <!--
+    These packages use each other's internals (InternalsVisibleTo), so they only work with the version they were built
+    with. NuGet packs a ProjectReference as a minimum version (0.1.0: "0.1.0 or later"), and has no setting for it. This
+    makes it an exact one ([0.1.0]), so a mix of versions is reported at restore rather than failing at run time.
+    The target and item are NuGet's own (NuGet.Build.Tasks.Pack.targets) and could change with an SDK:
+    eng/check-package-versions.py checks the packed packages, in CI and before a release.
+  -->
+  <Target Name="PackExactProjectReferenceVersions" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions Update="@(_ProjectReferencesWithVersions)">
+        <ProjectVersion>[%(ProjectVersion)]</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
+
+  <!--
+    The public API guard: each library lists its public API in PublicAPI.Shipped.txt and PublicAPI.Unshipped.txt, and a
+    change that isn't recorded there is a warning (RS0016, RS0017), an error in CI. Record it with
+    "python eng/update-public-api.py" (docs/development.md). Every packable project is checked, new ones too.
+  -->
+  <PropertyGroup Condition="'$(IsPackable)' != 'false' and '$(PackAsTool)' != 'true'">
+    <TrackPublicApi>true</TrackPublicApi>
+    <!-- At pack: the .NET 11 build must have the .NET 10 build's API, and both PackageValidationBaselineVersion's, if set. -->
+    <EnablePackageValidation>true</EnablePackageValidation>
+    <WarningsAsErrors Condition="'$(ContinuousIntegrationBuild)' == 'true'">$(WarningsAsErrors);RS0016;RS0017;RS0022;RS0024;RS0025;RS0036;RS0037;RS0048;RS0050</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TrackPublicApi)' == 'true'">
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
+    <AdditionalFiles Include="$(MSBuildProjectDirectory)/PublicAPI.*.txt" />
+    <EditorConfigFiles Include="$(MSBuildThisFileDirectory)eng/PublicApi.globalconfig" />
+  </ItemGroup>
+</Project>

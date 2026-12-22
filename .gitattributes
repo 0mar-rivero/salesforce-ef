@@ -1,2 +1,4 @@
 *.yml text eol=lf
 *.yaml text eol=lf
+# The recorded public API: eng/update-public-api.py writes LF. A merge keeps both sides' lines; the build checks the result.
+PublicAPI.*.txt text eol=lf merge=union

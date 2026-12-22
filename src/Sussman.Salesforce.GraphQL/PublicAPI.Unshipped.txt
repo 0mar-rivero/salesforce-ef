@@ -1,0 +1,52 @@
+#nullable enable
+Microsoft.Extensions.DependencyInjection.SalesforceGraphQLBuilderExtensions
+Sussman.Salesforce.GraphQL.ISalesforceGraphQLClient
+Sussman.Salesforce.GraphQL.ISalesforceGraphQLClient.ExecuteAsync(string! query, object? variables = null, string? operationName = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.GraphQL.SalesforceGraphQLResponse!>!
+Sussman.Salesforce.GraphQL.SalesforceGraphQLClient
+Sussman.Salesforce.GraphQL.SalesforceGraphQLClient.ExecuteAsync(string! query, object? variables = null, string? operationName = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.GraphQL.SalesforceGraphQLResponse!>!
+Sussman.Salesforce.GraphQL.SalesforceGraphQLClient.SalesforceGraphQLClient(System.Net.Http.HttpClient! httpClient) -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLClient.UserContext.get -> Sussman.Salesforce.Authentication.ISalesforceUserContext?
+Sussman.Salesforce.GraphQL.SalesforceGraphQLClient.UserContext.init -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError.<Clone>$() -> Sussman.Salesforce.GraphQL.SalesforceGraphQLError!
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError.Deconstruct(out string! Message, out string? ErrorType, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation!>! Locations) -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError.Equals(Sussman.Salesforce.GraphQL.SalesforceGraphQLError? other) -> bool
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError.ErrorType.get -> string?
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError.ErrorType.init -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError.Locations.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation!>!
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError.Locations.init -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError.Message.get -> string!
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError.Message.init -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLError.SalesforceGraphQLError(string! Message, string? ErrorType, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation!>! Locations) -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLException
+Sussman.Salesforce.GraphQL.SalesforceGraphQLException.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.GraphQL.SalesforceGraphQLError!>!
+Sussman.Salesforce.GraphQL.SalesforceGraphQLException.ResponseData.get -> System.Text.Json.JsonElement
+Sussman.Salesforce.GraphQL.SalesforceGraphQLException.SalesforceGraphQLException(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.GraphQL.SalesforceGraphQLError!>! errors, System.Text.Json.JsonElement data) -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation
+Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.<Clone>$() -> Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation!
+Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.Column.get -> int
+Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.Column.init -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.Deconstruct(out int Line, out int Column) -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.Equals(Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation? other) -> bool
+Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.Line.get -> int
+Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.Line.init -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.SalesforceGraphQLLocation(int Line, int Column) -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLRecords
+Sussman.Salesforce.GraphQL.SalesforceGraphQLResponse
+Sussman.Salesforce.GraphQL.SalesforceGraphQLResponse.Data.get -> System.Text.Json.JsonElement
+Sussman.Salesforce.GraphQL.SalesforceGraphQLResponse.NextCursor(string! objectName, string? alias = null) -> string?
+Sussman.Salesforce.GraphQL.SalesforceGraphQLResponse.Records(string! objectName, string? alias = null) -> System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>!
+Sussman.Salesforce.GraphQL.SalesforceGraphQLResponse.SalesforceGraphQLResponse(System.Text.Json.JsonElement data) -> void
+Sussman.Salesforce.GraphQL.SalesforceGraphQLResponse.TotalCount(string! objectName, string? alias = null) -> long?
+override Sussman.Salesforce.GraphQL.SalesforceGraphQLError.Equals(object? obj) -> bool
+override Sussman.Salesforce.GraphQL.SalesforceGraphQLError.GetHashCode() -> int
+override Sussman.Salesforce.GraphQL.SalesforceGraphQLError.ToString() -> string!
+override Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.Equals(object? obj) -> bool
+override Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.GetHashCode() -> int
+override Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.ToString() -> string!
+static Microsoft.Extensions.DependencyInjection.SalesforceGraphQLBuilderExtensions.AddGraphQLClient(this Sussman.Salesforce.SalesforceBuilder! builder) -> Sussman.Salesforce.SalesforceBuilder!
+static Sussman.Salesforce.GraphQL.SalesforceGraphQLError.operator !=(Sussman.Salesforce.GraphQL.SalesforceGraphQLError? left, Sussman.Salesforce.GraphQL.SalesforceGraphQLError? right) -> bool
+static Sussman.Salesforce.GraphQL.SalesforceGraphQLError.operator ==(Sussman.Salesforce.GraphQL.SalesforceGraphQLError? left, Sussman.Salesforce.GraphQL.SalesforceGraphQLError? right) -> bool
+static Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.operator !=(Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation? left, Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation? right) -> bool
+static Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation.operator ==(Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation? left, Sussman.Salesforce.GraphQL.SalesforceGraphQLLocation? right) -> bool
+static Sussman.Salesforce.GraphQL.SalesforceGraphQLRecords.Flatten(System.Text.Json.JsonElement node) -> System.Text.Json.JsonElement

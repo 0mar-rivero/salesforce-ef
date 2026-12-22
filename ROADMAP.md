@@ -46,7 +46,7 @@ Left from the exceptions' review ([Errors](docs/errors.md)):
 - `PublishAsync` and `GetTopicAsync` of the Pub/Sub client don't sign in again when the token is rejected (`Unauthenticated`), as subscriptions do.
 
 ### The public API before 0.1.0
-Left from the API review, each breaking after 0.1.0: exact versions for the dependencies between the packages, which use each other's internals; and an API guard (PublicApiAnalyzers, package validation).
+At the 0.1.0 release: move the recorded API to the shipped files, and set `PackageValidationBaselineVersion` once it's on NuGet.org ([Releasing](docs/development.md#releasing)).
 
 ## Follow-ups from the 0.1.0-preview.2 features
 

@@ -1,0 +1,107 @@
+#nullable enable
+Microsoft.Extensions.DependencyInjection.SalesforceBulkBuilderExtensions
+Sussman.Salesforce.Bulk.ISalesforceBulkClient
+Sussman.Salesforce.Bulk.ISalesforceBulkClient.QueryAsync(string! soql, Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<System.Collections.Generic.IReadOnlyDictionary<string!, string?>!>!
+Sussman.Salesforce.Bulk.ISalesforceBulkClient.RunBulkJobAsync(Sussman.Salesforce.Bulk.SalesforceBulkJob! job, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! records, Sussman.Salesforce.Bulk.SalesforceBulkOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Bulk.SalesforceBulkResult!>!
+Sussman.Salesforce.Bulk.SalesforceBulkClient
+Sussman.Salesforce.Bulk.SalesforceBulkClient.QueryAsync(string! soql, Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<System.Collections.Generic.IReadOnlyDictionary<string!, string?>!>!
+Sussman.Salesforce.Bulk.SalesforceBulkClient.RunBulkJobAsync(Sussman.Salesforce.Bulk.SalesforceBulkJob! job, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! records, Sussman.Salesforce.Bulk.SalesforceBulkOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Sussman.Salesforce.Bulk.SalesforceBulkResult!>!
+Sussman.Salesforce.Bulk.SalesforceBulkClient.SalesforceBulkClient(System.Net.Http.HttpClient! httpClient) -> void
+Sussman.Salesforce.Bulk.SalesforceBulkClient.UserContext.get -> Sussman.Salesforce.Authentication.ISalesforceUserContext?
+Sussman.Salesforce.Bulk.SalesforceBulkClient.UserContext.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkException
+Sussman.Salesforce.Bulk.SalesforceBulkException.PartialResult.get -> Sussman.Salesforce.Bulk.SalesforceBulkResult!
+Sussman.Salesforce.Bulk.SalesforceBulkException.SalesforceBulkException(string! message, Sussman.Salesforce.Bulk.SalesforceBulkResult! partialResult, System.Exception! innerException) -> void
+Sussman.Salesforce.Bulk.SalesforceBulkJob
+Sussman.Salesforce.Bulk.SalesforceBulkJob.<Clone>$() -> Sussman.Salesforce.Bulk.SalesforceBulkJob!
+Sussman.Salesforce.Bulk.SalesforceBulkJob.Deconstruct(out string! ObjectName, out Sussman.Salesforce.Bulk.SalesforceBulkOperation Operation, out string? ExternalIdFieldName) -> void
+Sussman.Salesforce.Bulk.SalesforceBulkJob.Equals(Sussman.Salesforce.Bulk.SalesforceBulkJob? other) -> bool
+Sussman.Salesforce.Bulk.SalesforceBulkJob.ExternalIdFieldName.get -> string?
+Sussman.Salesforce.Bulk.SalesforceBulkJob.ExternalIdFieldName.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkJob.ObjectName.get -> string!
+Sussman.Salesforce.Bulk.SalesforceBulkJob.ObjectName.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkJob.Operation.get -> Sussman.Salesforce.Bulk.SalesforceBulkOperation
+Sussman.Salesforce.Bulk.SalesforceBulkJob.Operation.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkJob.SalesforceBulkJob(string! ObjectName, Sussman.Salesforce.Bulk.SalesforceBulkOperation Operation, string? ExternalIdFieldName = null) -> void
+Sussman.Salesforce.Bulk.SalesforceBulkOperation
+Sussman.Salesforce.Bulk.SalesforceBulkOperation.Delete = 3 -> Sussman.Salesforce.Bulk.SalesforceBulkOperation
+Sussman.Salesforce.Bulk.SalesforceBulkOperation.HardDelete = 4 -> Sussman.Salesforce.Bulk.SalesforceBulkOperation
+Sussman.Salesforce.Bulk.SalesforceBulkOperation.Insert = 0 -> Sussman.Salesforce.Bulk.SalesforceBulkOperation
+Sussman.Salesforce.Bulk.SalesforceBulkOperation.Update = 1 -> Sussman.Salesforce.Bulk.SalesforceBulkOperation
+Sussman.Salesforce.Bulk.SalesforceBulkOperation.Upsert = 2 -> Sussman.Salesforce.Bulk.SalesforceBulkOperation
+Sussman.Salesforce.Bulk.SalesforceBulkOptions
+Sussman.Salesforce.Bulk.SalesforceBulkOptions.<Clone>$() -> Sussman.Salesforce.Bulk.SalesforceBulkOptions!
+Sussman.Salesforce.Bulk.SalesforceBulkOptions.Equals(Sussman.Salesforce.Bulk.SalesforceBulkOptions? other) -> bool
+Sussman.Salesforce.Bulk.SalesforceBulkOptions.MaxParallelDownloads.get -> int
+Sussman.Salesforce.Bulk.SalesforceBulkOptions.MaxParallelDownloads.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkOptions.PollInterval.get -> System.TimeSpan
+Sussman.Salesforce.Bulk.SalesforceBulkOptions.PollInterval.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkOptions.SalesforceBulkOptions() -> void
+Sussman.Salesforce.Bulk.SalesforceBulkOptions.Timeout.get -> System.TimeSpan
+Sussman.Salesforce.Bulk.SalesforceBulkOptions.Timeout.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.<Clone>$() -> Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions!
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.Equals(Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions? other) -> bool
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.IncludeDeleted.get -> bool
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.IncludeDeleted.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.MaxParallelDownloads.get -> int
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.MaxParallelDownloads.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.PageSize.get -> int
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.PageSize.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.PollInterval.get -> System.TimeSpan
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.PollInterval.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.SalesforceBulkQueryOptions() -> void
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.Timeout.get -> System.TimeSpan
+Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.Timeout.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkRecord
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.<Clone>$() -> Sussman.Salesforce.Bulk.SalesforceBulkRecord!
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.Created.get -> bool
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.Created.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.Deconstruct(out string? Id, out bool Created, out string? Error, out System.Collections.Generic.IReadOnlyDictionary<string!, string!>! Fields) -> void
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.Equals(Sussman.Salesforce.Bulk.SalesforceBulkRecord? other) -> bool
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.Error.get -> string?
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.Error.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.Fields.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>!
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.Fields.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.Id.get -> string?
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.Id.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkRecord.SalesforceBulkRecord(string? Id, bool Created, string? Error, System.Collections.Generic.IReadOnlyDictionary<string!, string!>! Fields) -> void
+Sussman.Salesforce.Bulk.SalesforceBulkResult
+Sussman.Salesforce.Bulk.SalesforceBulkResult.<Clone>$() -> Sussman.Salesforce.Bulk.SalesforceBulkResult!
+Sussman.Salesforce.Bulk.SalesforceBulkResult.Deconstruct(out System.Collections.Generic.IReadOnlyList<string!>! JobIds, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Bulk.SalesforceBulkRecord!>! Successful, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Bulk.SalesforceBulkRecord!>! Failed, out int Unprocessed) -> void
+Sussman.Salesforce.Bulk.SalesforceBulkResult.Equals(Sussman.Salesforce.Bulk.SalesforceBulkResult? other) -> bool
+Sussman.Salesforce.Bulk.SalesforceBulkResult.Failed.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Bulk.SalesforceBulkRecord!>!
+Sussman.Salesforce.Bulk.SalesforceBulkResult.Failed.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkResult.JobIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Bulk.SalesforceBulkResult.JobIds.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkResult.SalesforceBulkResult(System.Collections.Generic.IReadOnlyList<string!>! JobIds, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Bulk.SalesforceBulkRecord!>! Successful, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Bulk.SalesforceBulkRecord!>! Failed, int Unprocessed) -> void
+Sussman.Salesforce.Bulk.SalesforceBulkResult.Successful.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Bulk.SalesforceBulkRecord!>!
+Sussman.Salesforce.Bulk.SalesforceBulkResult.Successful.init -> void
+Sussman.Salesforce.Bulk.SalesforceBulkResult.Unprocessed.get -> int
+Sussman.Salesforce.Bulk.SalesforceBulkResult.Unprocessed.init -> void
+override Sussman.Salesforce.Bulk.SalesforceBulkJob.Equals(object? obj) -> bool
+override Sussman.Salesforce.Bulk.SalesforceBulkJob.GetHashCode() -> int
+override Sussman.Salesforce.Bulk.SalesforceBulkJob.ToString() -> string!
+override Sussman.Salesforce.Bulk.SalesforceBulkOptions.Equals(object? obj) -> bool
+override Sussman.Salesforce.Bulk.SalesforceBulkOptions.GetHashCode() -> int
+override Sussman.Salesforce.Bulk.SalesforceBulkOptions.ToString() -> string!
+override Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.Equals(object? obj) -> bool
+override Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.GetHashCode() -> int
+override Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.ToString() -> string!
+override Sussman.Salesforce.Bulk.SalesforceBulkRecord.Equals(object? obj) -> bool
+override Sussman.Salesforce.Bulk.SalesforceBulkRecord.GetHashCode() -> int
+override Sussman.Salesforce.Bulk.SalesforceBulkRecord.ToString() -> string!
+override Sussman.Salesforce.Bulk.SalesforceBulkResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Bulk.SalesforceBulkResult.GetHashCode() -> int
+override Sussman.Salesforce.Bulk.SalesforceBulkResult.ToString() -> string!
+static Microsoft.Extensions.DependencyInjection.SalesforceBulkBuilderExtensions.AddBulkClient(this Sussman.Salesforce.SalesforceBuilder! builder) -> Sussman.Salesforce.SalesforceBuilder!
+static Sussman.Salesforce.Bulk.SalesforceBulkJob.operator !=(Sussman.Salesforce.Bulk.SalesforceBulkJob? left, Sussman.Salesforce.Bulk.SalesforceBulkJob? right) -> bool
+static Sussman.Salesforce.Bulk.SalesforceBulkJob.operator ==(Sussman.Salesforce.Bulk.SalesforceBulkJob? left, Sussman.Salesforce.Bulk.SalesforceBulkJob? right) -> bool
+static Sussman.Salesforce.Bulk.SalesforceBulkOptions.operator !=(Sussman.Salesforce.Bulk.SalesforceBulkOptions? left, Sussman.Salesforce.Bulk.SalesforceBulkOptions? right) -> bool
+static Sussman.Salesforce.Bulk.SalesforceBulkOptions.operator ==(Sussman.Salesforce.Bulk.SalesforceBulkOptions? left, Sussman.Salesforce.Bulk.SalesforceBulkOptions? right) -> bool
+static Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.operator !=(Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions? left, Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions? right) -> bool
+static Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions.operator ==(Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions? left, Sussman.Salesforce.Bulk.SalesforceBulkQueryOptions? right) -> bool
+static Sussman.Salesforce.Bulk.SalesforceBulkRecord.operator !=(Sussman.Salesforce.Bulk.SalesforceBulkRecord? left, Sussman.Salesforce.Bulk.SalesforceBulkRecord? right) -> bool
+static Sussman.Salesforce.Bulk.SalesforceBulkRecord.operator ==(Sussman.Salesforce.Bulk.SalesforceBulkRecord? left, Sussman.Salesforce.Bulk.SalesforceBulkRecord? right) -> bool
+static Sussman.Salesforce.Bulk.SalesforceBulkResult.operator !=(Sussman.Salesforce.Bulk.SalesforceBulkResult? left, Sussman.Salesforce.Bulk.SalesforceBulkResult? right) -> bool
+static Sussman.Salesforce.Bulk.SalesforceBulkResult.operator ==(Sussman.Salesforce.Bulk.SalesforceBulkResult? left, Sussman.Salesforce.Bulk.SalesforceBulkResult? right) -> bool

@@ -1,0 +1,174 @@
+#nullable enable
+Microsoft.Extensions.DependencyInjection.SalesforceSoapBuilderExtensions
+Sussman.Salesforce.Soap.ISalesforceSoapClient
+Sussman.Salesforce.Soap.ISalesforceSoapClient.ConvertLeadsAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceLeadConvert!>! leads, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceLeadConvertResult!>!>!
+Sussman.Salesforce.Soap.ISalesforceSoapClient.FindDuplicatesAsync(string! objectName, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! records, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateResult!>!>!
+Sussman.Salesforce.Soap.ISalesforceSoapClient.FindDuplicatesByIdsAsync(System.Collections.Generic.IReadOnlyList<string!>! ids, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateResult!>!>!
+Sussman.Salesforce.Soap.ISalesforceSoapClient.MergeAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceMerge!>! merges, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceMergeResult!>!>!
+Sussman.Salesforce.Soap.ISalesforceSoapClient.UndeleteAsync(System.Collections.Generic.IReadOnlyList<string!>! ids, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceUndeleteResult!>!>!
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.<Clone>$() -> Sussman.Salesforce.Soap.SalesforceDuplicateMatch!
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.Confidence.get -> double?
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.Confidence.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.Deconstruct(out string! Id, out string? ObjectName, out string? MatchingRule, out double? Confidence) -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.Equals(Sussman.Salesforce.Soap.SalesforceDuplicateMatch? other) -> bool
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.Id.get -> string!
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.Id.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.MatchingRule.get -> string?
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.MatchingRule.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.ObjectName.get -> string?
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.ObjectName.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateMatch.SalesforceDuplicateMatch(string! Id, string? ObjectName, string? MatchingRule, double? Confidence) -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateResult
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.<Clone>$() -> Sussman.Salesforce.Soap.SalesforceDuplicateResult!
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.Deconstruct(out bool IsSuccess, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateRule!>! Rules, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! Errors) -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.Equals(Sussman.Salesforce.Soap.SalesforceDuplicateResult? other) -> bool
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.Errors.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.IsSuccess.get -> bool
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.IsSuccess.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.Matches.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateMatch!>!
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.Rules.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateRule!>!
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.Rules.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateResult.SalesforceDuplicateResult(bool IsSuccess, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateRule!>! Rules, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! Errors) -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateRule
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.<Clone>$() -> Sussman.Salesforce.Soap.SalesforceDuplicateRule!
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.AllowSave.get -> bool
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.AllowSave.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.Deconstruct(out string! Name, out string? ObjectName, out bool AllowSave, out string? Message, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateMatch!>! Matches) -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.Equals(Sussman.Salesforce.Soap.SalesforceDuplicateRule? other) -> bool
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.Matches.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateMatch!>!
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.Matches.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.Message.get -> string?
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.Message.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.Name.get -> string!
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.Name.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.ObjectName.get -> string?
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.ObjectName.init -> void
+Sussman.Salesforce.Soap.SalesforceDuplicateRule.SalesforceDuplicateRule(string! Name, string? ObjectName, bool AllowSave, string? Message, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateMatch!>! Matches) -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert
+Sussman.Salesforce.Soap.SalesforceLeadConvert.<Clone>$() -> Sussman.Salesforce.Soap.SalesforceLeadConvert!
+Sussman.Salesforce.Soap.SalesforceLeadConvert.AccountId.get -> string?
+Sussman.Salesforce.Soap.SalesforceLeadConvert.AccountId.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert.ContactId.get -> string?
+Sussman.Salesforce.Soap.SalesforceLeadConvert.ContactId.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert.ConvertedStatus.get -> string?
+Sussman.Salesforce.Soap.SalesforceLeadConvert.ConvertedStatus.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert.CreateOpportunity.get -> bool
+Sussman.Salesforce.Soap.SalesforceLeadConvert.CreateOpportunity.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert.Deconstruct(out string! LeadId) -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert.Equals(Sussman.Salesforce.Soap.SalesforceLeadConvert? other) -> bool
+Sussman.Salesforce.Soap.SalesforceLeadConvert.LeadId.get -> string!
+Sussman.Salesforce.Soap.SalesforceLeadConvert.LeadId.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert.OpportunityName.get -> string?
+Sussman.Salesforce.Soap.SalesforceLeadConvert.OpportunityName.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert.OverwriteLeadSource.get -> bool
+Sussman.Salesforce.Soap.SalesforceLeadConvert.OverwriteLeadSource.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert.OwnerId.get -> string?
+Sussman.Salesforce.Soap.SalesforceLeadConvert.OwnerId.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert.SalesforceLeadConvert(string! LeadId) -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvert.SendNotificationEmail.get -> bool
+Sussman.Salesforce.Soap.SalesforceLeadConvert.SendNotificationEmail.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.<Clone>$() -> Sussman.Salesforce.Soap.SalesforceLeadConvertResult!
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.AccountId.get -> string?
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.AccountId.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.ContactId.get -> string?
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.ContactId.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.Equals(Sussman.Salesforce.Soap.SalesforceLeadConvertResult? other) -> bool
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.Errors.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.IsSuccess.get -> bool
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.IsSuccess.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.LeadId.get -> string!
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.LeadId.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.OpportunityId.get -> string?
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.OpportunityId.init -> void
+Sussman.Salesforce.Soap.SalesforceLeadConvertResult.SalesforceLeadConvertResult() -> void
+Sussman.Salesforce.Soap.SalesforceMerge
+Sussman.Salesforce.Soap.SalesforceMerge.<Clone>$() -> Sussman.Salesforce.Soap.SalesforceMerge!
+Sussman.Salesforce.Soap.SalesforceMerge.Deconstruct(out string! ObjectName, out string! MasterId, out System.Collections.Generic.IReadOnlyList<string!>! DuplicateIds) -> void
+Sussman.Salesforce.Soap.SalesforceMerge.DuplicateIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Soap.SalesforceMerge.DuplicateIds.init -> void
+Sussman.Salesforce.Soap.SalesforceMerge.Equals(Sussman.Salesforce.Soap.SalesforceMerge? other) -> bool
+Sussman.Salesforce.Soap.SalesforceMerge.MasterId.get -> string!
+Sussman.Salesforce.Soap.SalesforceMerge.MasterId.init -> void
+Sussman.Salesforce.Soap.SalesforceMerge.ObjectName.get -> string!
+Sussman.Salesforce.Soap.SalesforceMerge.ObjectName.init -> void
+Sussman.Salesforce.Soap.SalesforceMerge.SalesforceMerge(string! ObjectName, string! MasterId, System.Collections.Generic.IReadOnlyList<string!>! DuplicateIds) -> void
+Sussman.Salesforce.Soap.SalesforceMergeResult
+Sussman.Salesforce.Soap.SalesforceMergeResult.<Clone>$() -> Sussman.Salesforce.Soap.SalesforceMergeResult!
+Sussman.Salesforce.Soap.SalesforceMergeResult.Deconstruct(out string! MasterId, out bool IsSuccess, out System.Collections.Generic.IReadOnlyList<string!>! MergedIds, out System.Collections.Generic.IReadOnlyList<string!>! UpdatedRelatedIds, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! Errors) -> void
+Sussman.Salesforce.Soap.SalesforceMergeResult.Equals(Sussman.Salesforce.Soap.SalesforceMergeResult? other) -> bool
+Sussman.Salesforce.Soap.SalesforceMergeResult.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
+Sussman.Salesforce.Soap.SalesforceMergeResult.Errors.init -> void
+Sussman.Salesforce.Soap.SalesforceMergeResult.IsSuccess.get -> bool
+Sussman.Salesforce.Soap.SalesforceMergeResult.IsSuccess.init -> void
+Sussman.Salesforce.Soap.SalesforceMergeResult.MasterId.get -> string!
+Sussman.Salesforce.Soap.SalesforceMergeResult.MasterId.init -> void
+Sussman.Salesforce.Soap.SalesforceMergeResult.MergedIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Soap.SalesforceMergeResult.MergedIds.init -> void
+Sussman.Salesforce.Soap.SalesforceMergeResult.SalesforceMergeResult(string! MasterId, bool IsSuccess, System.Collections.Generic.IReadOnlyList<string!>! MergedIds, System.Collections.Generic.IReadOnlyList<string!>! UpdatedRelatedIds, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! Errors) -> void
+Sussman.Salesforce.Soap.SalesforceMergeResult.UpdatedRelatedIds.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Sussman.Salesforce.Soap.SalesforceMergeResult.UpdatedRelatedIds.init -> void
+Sussman.Salesforce.Soap.SalesforceSoapClient
+Sussman.Salesforce.Soap.SalesforceSoapClient.ConvertLeadsAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceLeadConvert!>! leads, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceLeadConvertResult!>!>!
+Sussman.Salesforce.Soap.SalesforceSoapClient.FindDuplicatesAsync(string! objectName, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<string!, object?>!>! records, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateResult!>!>!
+Sussman.Salesforce.Soap.SalesforceSoapClient.FindDuplicatesByIdsAsync(System.Collections.Generic.IReadOnlyList<string!>! ids, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceDuplicateResult!>!>!
+Sussman.Salesforce.Soap.SalesforceSoapClient.MergeAsync(System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceMerge!>! merges, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceMergeResult!>!>!
+Sussman.Salesforce.Soap.SalesforceSoapClient.UndeleteAsync(System.Collections.Generic.IReadOnlyList<string!>! ids, bool allOrNone = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.Soap.SalesforceUndeleteResult!>!>!
+Sussman.Salesforce.Soap.SalesforceUndeleteResult
+Sussman.Salesforce.Soap.SalesforceUndeleteResult.<Clone>$() -> Sussman.Salesforce.Soap.SalesforceUndeleteResult!
+Sussman.Salesforce.Soap.SalesforceUndeleteResult.Deconstruct(out string! Id, out bool IsSuccess, out System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! Errors) -> void
+Sussman.Salesforce.Soap.SalesforceUndeleteResult.Equals(Sussman.Salesforce.Soap.SalesforceUndeleteResult? other) -> bool
+Sussman.Salesforce.Soap.SalesforceUndeleteResult.Errors.get -> System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>!
+Sussman.Salesforce.Soap.SalesforceUndeleteResult.Errors.init -> void
+Sussman.Salesforce.Soap.SalesforceUndeleteResult.Id.get -> string!
+Sussman.Salesforce.Soap.SalesforceUndeleteResult.Id.init -> void
+Sussman.Salesforce.Soap.SalesforceUndeleteResult.IsSuccess.get -> bool
+Sussman.Salesforce.Soap.SalesforceUndeleteResult.IsSuccess.init -> void
+Sussman.Salesforce.Soap.SalesforceUndeleteResult.SalesforceUndeleteResult(string! Id, bool IsSuccess, System.Collections.Generic.IReadOnlyList<Sussman.Salesforce.SalesforceError!>! Errors) -> void
+const Sussman.Salesforce.Soap.SalesforceSoapClient.MaxDuplicateChecks = 50 -> int
+const Sussman.Salesforce.Soap.SalesforceSoapClient.MaxMergeDuplicates = 2 -> int
+const Sussman.Salesforce.Soap.SalesforceSoapClient.MaxRecords = 200 -> int
+override Sussman.Salesforce.Soap.SalesforceDuplicateMatch.Equals(object? obj) -> bool
+override Sussman.Salesforce.Soap.SalesforceDuplicateMatch.GetHashCode() -> int
+override Sussman.Salesforce.Soap.SalesforceDuplicateMatch.ToString() -> string!
+override Sussman.Salesforce.Soap.SalesforceDuplicateResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Soap.SalesforceDuplicateResult.GetHashCode() -> int
+override Sussman.Salesforce.Soap.SalesforceDuplicateResult.ToString() -> string!
+override Sussman.Salesforce.Soap.SalesforceDuplicateRule.Equals(object? obj) -> bool
+override Sussman.Salesforce.Soap.SalesforceDuplicateRule.GetHashCode() -> int
+override Sussman.Salesforce.Soap.SalesforceDuplicateRule.ToString() -> string!
+override Sussman.Salesforce.Soap.SalesforceLeadConvert.Equals(object? obj) -> bool
+override Sussman.Salesforce.Soap.SalesforceLeadConvert.GetHashCode() -> int
+override Sussman.Salesforce.Soap.SalesforceLeadConvert.ToString() -> string!
+override Sussman.Salesforce.Soap.SalesforceLeadConvertResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Soap.SalesforceLeadConvertResult.GetHashCode() -> int
+override Sussman.Salesforce.Soap.SalesforceLeadConvertResult.ToString() -> string!
+override Sussman.Salesforce.Soap.SalesforceMerge.Equals(object? obj) -> bool
+override Sussman.Salesforce.Soap.SalesforceMerge.GetHashCode() -> int
+override Sussman.Salesforce.Soap.SalesforceMerge.ToString() -> string!
+override Sussman.Salesforce.Soap.SalesforceMergeResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Soap.SalesforceMergeResult.GetHashCode() -> int
+override Sussman.Salesforce.Soap.SalesforceMergeResult.ToString() -> string!
+override Sussman.Salesforce.Soap.SalesforceUndeleteResult.Equals(object? obj) -> bool
+override Sussman.Salesforce.Soap.SalesforceUndeleteResult.GetHashCode() -> int
+override Sussman.Salesforce.Soap.SalesforceUndeleteResult.ToString() -> string!
+static Microsoft.Extensions.DependencyInjection.SalesforceSoapBuilderExtensions.AddSoapClient(this Sussman.Salesforce.SalesforceBuilder! builder) -> Sussman.Salesforce.SalesforceBuilder!
+static Sussman.Salesforce.Soap.SalesforceDuplicateMatch.operator !=(Sussman.Salesforce.Soap.SalesforceDuplicateMatch? left, Sussman.Salesforce.Soap.SalesforceDuplicateMatch? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceDuplicateMatch.operator ==(Sussman.Salesforce.Soap.SalesforceDuplicateMatch? left, Sussman.Salesforce.Soap.SalesforceDuplicateMatch? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceDuplicateResult.operator !=(Sussman.Salesforce.Soap.SalesforceDuplicateResult? left, Sussman.Salesforce.Soap.SalesforceDuplicateResult? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceDuplicateResult.operator ==(Sussman.Salesforce.Soap.SalesforceDuplicateResult? left, Sussman.Salesforce.Soap.SalesforceDuplicateResult? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceDuplicateRule.operator !=(Sussman.Salesforce.Soap.SalesforceDuplicateRule? left, Sussman.Salesforce.Soap.SalesforceDuplicateRule? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceDuplicateRule.operator ==(Sussman.Salesforce.Soap.SalesforceDuplicateRule? left, Sussman.Salesforce.Soap.SalesforceDuplicateRule? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceLeadConvert.operator !=(Sussman.Salesforce.Soap.SalesforceLeadConvert? left, Sussman.Salesforce.Soap.SalesforceLeadConvert? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceLeadConvert.operator ==(Sussman.Salesforce.Soap.SalesforceLeadConvert? left, Sussman.Salesforce.Soap.SalesforceLeadConvert? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceLeadConvertResult.operator !=(Sussman.Salesforce.Soap.SalesforceLeadConvertResult? left, Sussman.Salesforce.Soap.SalesforceLeadConvertResult? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceLeadConvertResult.operator ==(Sussman.Salesforce.Soap.SalesforceLeadConvertResult? left, Sussman.Salesforce.Soap.SalesforceLeadConvertResult? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceMerge.operator !=(Sussman.Salesforce.Soap.SalesforceMerge? left, Sussman.Salesforce.Soap.SalesforceMerge? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceMerge.operator ==(Sussman.Salesforce.Soap.SalesforceMerge? left, Sussman.Salesforce.Soap.SalesforceMerge? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceMergeResult.operator !=(Sussman.Salesforce.Soap.SalesforceMergeResult? left, Sussman.Salesforce.Soap.SalesforceMergeResult? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceMergeResult.operator ==(Sussman.Salesforce.Soap.SalesforceMergeResult? left, Sussman.Salesforce.Soap.SalesforceMergeResult? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceUndeleteResult.operator !=(Sussman.Salesforce.Soap.SalesforceUndeleteResult? left, Sussman.Salesforce.Soap.SalesforceUndeleteResult? right) -> bool
+static Sussman.Salesforce.Soap.SalesforceUndeleteResult.operator ==(Sussman.Salesforce.Soap.SalesforceUndeleteResult? left, Sussman.Salesforce.Soap.SalesforceUndeleteResult? right) -> bool

@@ -9,7 +9,11 @@ public static class SalesforceRequestOptions
     /// <summary>The user the request acts for (see <see cref="ISalesforceUserContext"/>); without it, the configured user.</summary>
     public static readonly HttpRequestOptionsKey<ISalesforceUserContext> UserContext = new("Sussman.Salesforce.UserContext");
 
-    /// <summary>The request's content can only be sent once (a stream): it isn't resent after a 401.</summary>
+    /// <summary>
+    /// The request's content can only be sent once (a stream): after a 401 it isn't sent again with a new token, but the
+    /// response is returned, and the next request gets a new token. Its time limit is
+    /// <see cref="Configuration.SalesforceResilienceConfig.UploadTimeout"/>.
+    /// </summary>
     public static readonly HttpRequestOptionsKey<bool> NotReplayable = new("Sussman.Salesforce.NotReplayable");
 
     /// <summary>
