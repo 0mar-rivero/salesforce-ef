@@ -75,6 +75,21 @@ public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Pro
     /// </summary>
     public SoqlNode? Condition { get; init; }
 
+    /// <summary>
+    /// Whether this is <c>DAY_IN_WEEK</c>, whose values, 1 (Sunday) to 7 (Saturday), are read as and compared with .NET's
+    /// <see cref="DayOfWeek"/>, 0 to 6.
+    /// </summary>
+    public bool IsDayInWeek => Function == "DAY_IN_WEEK";
+
+    /// <summary>
+    /// For a function, the type the values compared with it are written as (<see cref="SoqlValue.TargetType"/>). A
+    /// <see cref="DayOfWeek"/> only for <c>DAY_IN_WEEK</c>, not for an aggregate of a picklist mapped to that enum.
+    /// </summary>
+    public Type? ComparedAs
+        => Function == null || (!IsDayInWeek && (Nullable.GetUnderlyingType(ProviderClrType) ?? ProviderClrType) == typeof(DayOfWeek))
+            ? null
+            : ProviderClrType;
+
     public bool IsPlainField => Function == null && Subquery == null;
 
     /// <summary>Name of the property holding the value in a JSON record.</summary>
@@ -90,7 +105,7 @@ public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Pro
 /// </summary>
 public sealed record SoqlValue(Expression Value, IProperty? Property) : SoqlNode
 {
-    /// <summary>Type the value must be rendered as, when it differs from the CLR value (e.g. a date for DAY_ONLY).</summary>
+    /// <summary>Type the value must be rendered as, when it differs from the CLR value (e.g. a date for DAY_ONLY, a <see cref="DayOfWeek"/> for DAY_IN_WEEK).</summary>
     public Type? TargetType { get; init; }
 }
 

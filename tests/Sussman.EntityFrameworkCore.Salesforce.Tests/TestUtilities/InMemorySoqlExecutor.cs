@@ -189,7 +189,7 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
         /// <summary>A comparison of text (or a picklist), whose ranges put a null first instead of being unknown.</summary>
         private bool IsText(SoqlField field, SoqlNode value)
             => (Nullable.GetUnderlyingType(field.ProviderClrType) ?? field.ProviderClrType) is var type
-               && (type == typeof(string) || type.IsEnum || type == typeof(char) || type == typeof(Guid) || Operand(value) is string or Enum);
+               && (type == typeof(string) || (type.IsEnum && !field.IsDayInWeek) || type == typeof(char) || type == typeof(Guid) || Operand(value) is string or Enum);
 
         private static bool? Compare(string op, object? left, object? right, bool isText)
         {
@@ -353,6 +353,7 @@ public class InMemorySoqlExecutor(ISetSource data) : ISalesforceQueryExecutor
                 "CALENDAR_MONTH" => DatePart(value, d => d.Month),
                 "DAY_IN_MONTH" => DatePart(value, d => d.Day),
                 "DAY_IN_YEAR" => DatePart(value, d => d.DayOfYear),
+                "DAY_IN_WEEK" => DatePart(value, d => (int)d.DayOfWeek + 1),
                 "HOUR_IN_DAY" => DatePart(value, d => d.Hour),
                 "DAY_ONLY" => value is DateTime dt ? DateOnly.FromDateTime(dt) : value is DateTimeOffset dto ? DateOnly.FromDateTime(dto.UtcDateTime) : value,
                 _ => throw new NotSupportedException(field.Function)

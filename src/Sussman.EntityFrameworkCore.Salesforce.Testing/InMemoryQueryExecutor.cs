@@ -315,7 +315,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         /// <summary>A comparison of text (or a picklist), whose ranges put a null first instead of being unknown.</summary>
         private bool IsText(SoqlField field, SoqlNode value)
             => (Nullable.GetUnderlyingType(field.ProviderClrType) ?? field.ProviderClrType) is var type
-               && (type == typeof(string) || type.IsEnum || type == typeof(char) || type == typeof(Guid)
+               && (type == typeof(string) || (type.IsEnum && !field.IsDayInWeek) || type == typeof(char) || type == typeof(Guid)
                    || (value is SoqlValue soqlValue && Operand(soqlValue) is string));
 
         private static bool? Compare(string op, object? left, object? right, bool isText)

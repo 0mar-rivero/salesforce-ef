@@ -76,7 +76,10 @@ public static partial class SalesforceValueReader
 
         try
         {
-            return ReadValue(current, field.ProviderClrType);
+            // DAY_IN_WEEK is 1 (Sunday) to 7 (Saturday), .NET's DayOfWeek 0 to 6.
+            return field.IsDayInWeek
+                ? ReadValue(current, typeof(int?)) is int day ? (DayOfWeek)(day - 1) : null
+                : ReadValue(current, field.ProviderClrType);
         }
         catch (Exception e) when (e is FormatException or InvalidOperationException or JsonException or OverflowException)
         {

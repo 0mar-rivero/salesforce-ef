@@ -986,14 +986,14 @@ public class SalesforceQuerySqlGenerator
     /// <summary>The provider values of a collection parameter used with Contains().</summary>
     public static IReadOnlyList<object?> ResolveCollection(SoqlInParameter inParameter, IReadOnlyDictionary<string, object?> parameterValues)
         => ResolveRawValue(inParameter.Collection.Value, parameterValues) is IEnumerable enumerable and not string
-            ? enumerable.Cast<object?>().Select(v => ConvertToProvider(v, inParameter.Field.Property, null)).ToList()
+            ? enumerable.Cast<object?>().Select(v => ConvertToProvider(v, inParameter.Field.Property, inParameter.Collection.TargetType)).ToList()
             : throw new InvalidOperationException($"The collection used in Contains() for field '{inParameter.Field.Name}' is not enumerable.");
 
     private static IReadOnlyList<string> FormatCollection(SoqlInParameter inParameter, IReadOnlyDictionary<string, object?> parameterValues)
     {
         var collection = ResolveRawValue(inParameter.Collection.Value, parameterValues);
         return collection is IEnumerable enumerable and not string
-            ? enumerable.Cast<object?>().Select(v => FormatLiteral(ConvertToProvider(v, inParameter.Field.Property, null))).ToList()
+            ? enumerable.Cast<object?>().Select(v => FormatLiteral(ConvertToProvider(v, inParameter.Field.Property, inParameter.Collection.TargetType))).ToList()
             : throw new InvalidOperationException($"The collection used in Contains() for field '{inParameter.Field.Name}' is not enumerable.");
     }
 
@@ -1098,6 +1098,15 @@ public class SalesforceQuerySqlGenerator
                 DateTimeOffset dto => DateOnly.FromDateTime(dto.UtcDateTime),
                 _ => value
             };
+        }
+
+        // DAY_IN_WEEK(CreatedDate) is 1 (Sunday) to 7 (Saturday), .NET's DayOfWeek 0 to 6. The value is the enum, or a number
+        // compared with it cast to one ((int)c.CreatedDate.DayOfWeek < 3), sent as a whole number when it is one: SOQL takes
+        // no other (checked in an org), as for the other parts of dates.
+        if (value != null && targetType != null && (Nullable.GetUnderlyingType(targetType) ?? targetType) == typeof(DayOfWeek))
+        {
+            var day = Convert.ToDecimal(value is Enum ? Convert.ToInt64(value, CultureInfo.InvariantCulture) : value, CultureInfo.InvariantCulture) + 1;
+            return day == Math.Truncate(day) && day is >= long.MinValue and <= long.MaxValue ? (long)day : day;
         }
 
         // EF Core compiles enum comparisons to their underlying integer type.

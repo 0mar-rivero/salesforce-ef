@@ -2,6 +2,11 @@
 
 The packages follow [Semantic Versioning](https://semver.org); while they're `0.x` previews, a minor or preview version may change the public API, and every such change is listed here.
 
+## Unreleased
+
+- `.DayOfWeek` of dates and date/times translates to SOQL's `DAY_IN_WEEK` (in UTC for date/times, as the other date parts; `EF.Functions.ConvertTimezone(...)` for the user's time zone): compared with a day or its number (`c.CreatedDate.DayOfWeek == DayOfWeek.Monday`, `!=`, ranges, `(int)c.CreatedDate.DayOfWeek < 3`, on either side), of a nullable date (`.Value.DayOfWeek`) or a `??` of one, and as a `GroupBy` key; it failed translation. SOQL's 1 (Sunday) to 7 (Saturday) are converted from and to .NET's `DayOfWeek`.
+- `Contains` of a part of a date in a list translates (`weekend.Contains(o.CreatedDate.DayOfWeek)`, `years.Contains(o.CloseDate.Year)`, `days.Contains(o.CreatedDate.Date)`), as `CALENDAR_YEAR(CloseDate) IN (...)`; it failed translation.
+
 ## 0.1.0-preview.11
 
 - A member of a `??` of a field compared with a value translates (`c.Birthdate.GetValueOrDefault().Year > 1990`, `(c.Birthdate ?? cutoff).Month == 1`, the `Year`, `Month`, `Day`, `DayOfYear`, `Hour` and `Date` of dates and date/times, on either side, negated, in child subqueries and semi-joins); it failed translation, saying to write it with `|| == null`. It's the field's member compared and the nulls when the fallback's member matches, as a `??` compared with a value is: `CALENDAR_YEAR(Birthdate) > 1990` (`default(DateOnly)` is the year 1), `(c.Birthdate ?? new DateOnly(2000, 1, 1)).Year > 1990` `(CALENDAR_YEAR(Birthdate) > 1990) OR (Birthdate = null)`, decided when the query runs for a variable fallback (a nullable one that's null leaves the null fields compared as their member is, as `.Value` of a nullable field is in a condition). An org showed that a date function of a null field is left out of `=` and the ranges and kept in `!=`, as the field is, and that a date/time's functions take its UTC parts (`LiveCoalesceMemberTests`). A `??` or a member of one as a `GroupBy` key, an ordering by a member of one, and a member the provider doesn't translate (`.DayOfWeek`) now fail with messages saying why and what to write instead (they failed with EF Core's generic error). See docs/querying.md.
