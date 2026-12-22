@@ -4,7 +4,6 @@
       <ProjectReference Include="..\Sussman.Salesforce.Rest\Sussman.Salesforce.Rest.csproj" />
       <ProjectReference Include="..\Sussman.Salesforce.Bulk\Sussman.Salesforce.Bulk.csproj" />
       <ProjectReference Include="..\Sussman.Salesforce.Soap\Sussman.Salesforce.Soap.csproj" />
-      <ProjectReference Include="..\Sussman.Salesforce.Tooling\Sussman.Salesforce.Tooling.csproj" />
       <!--
         The source generator for [SalesforcePolymorphic] structs and the query analyzer, and the analyzer's code fixes:
         built first, packed as analyzers for apps.

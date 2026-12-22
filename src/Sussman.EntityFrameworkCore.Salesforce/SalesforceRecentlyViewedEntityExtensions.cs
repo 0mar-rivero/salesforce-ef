@@ -8,13 +8,13 @@ public static class SalesforceRecentlyViewedEntityExtensions
 {
     /// <summary>
     /// The records of <typeparamref name="TEntity"/>'s object the API user viewed most recently, last viewed first, as
-    /// entities (tracked), e.g. for a "recent accounts" list: <c>await context.Accounts.RecentlyViewedAsync(10)</c>.
+    /// entities (tracked), e.g. for a "recent accounts" list: <c>await context.Accounts.GetRecentlyViewedAsync(10)</c>.
     /// </summary>
     /// <remarks>
     /// Two queries: the recent items (<c>RecentlyViewed</c>), then the entities, to which the query filters apply. For an
     /// entity type of a record type, the object's recent items (up to 200) are read, then those of its type kept.
     /// </remarks>
-    public static async Task<IReadOnlyList<TEntity>> RecentlyViewedAsync<TEntity>(this DbSet<TEntity> set, int limit = 25, CancellationToken cancellationToken = default)
+    public static async Task<IReadOnlyList<TEntity>> GetRecentlyViewedAsync<TEntity>(this DbSet<TEntity> set, int limit = 25, CancellationToken cancellationToken = default)
         where TEntity : class
     {
         ArgumentNullException.ThrowIfNull(set);

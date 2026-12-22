@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(SalesforceTargetFrameworks)</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Sussman.EntityFrameworkCore.Salesforce.Schema</PackageId>
+    <Description>Creates the custom objects and fields a Sussman.EntityFrameworkCore.Salesforce model maps in a sandbox or developer org: context.Database.EnsureSalesforceSchemaAsync(tooling).</Description>
+    <!-- Shipped with the provider, version for version: it reads the model's mapping as the provider does. -->
+    <NoWarn>$(NoWarn);EF1001</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sussman.EntityFrameworkCore.Salesforce\Sussman.EntityFrameworkCore.Salesforce.csproj" />
+    <ProjectReference Include="..\Sussman.Salesforce.Tooling\Sussman.Salesforce.Tooling.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sussman.EntityFrameworkCore.Salesforce.Tests" />
+  </ItemGroup>
+
+</Project>

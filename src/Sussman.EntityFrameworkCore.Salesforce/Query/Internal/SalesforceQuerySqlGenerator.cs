@@ -4,7 +4,7 @@ using System.Linq.Expressions;
 using System.Text;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 using Sussman.Salesforce;
 using Microsoft.EntityFrameworkCore;

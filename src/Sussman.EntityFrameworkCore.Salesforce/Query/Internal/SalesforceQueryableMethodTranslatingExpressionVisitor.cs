@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Storage;
 using Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Metadata.Internal;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 

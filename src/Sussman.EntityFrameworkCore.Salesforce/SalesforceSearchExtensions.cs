@@ -2,7 +2,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Sussman.EntityFrameworkCore.Salesforce.Diagnostics.Internal;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce;
 using Sussman.Salesforce.Bulk;
@@ -24,14 +24,14 @@ public static class SalesforceSearchExtensions
     /// The queries must use the same terms and scope, and different objects (SOSL returns each object once). Nothing is
     /// sent to Salesforce until all of them are checked.
     /// </remarks>
-    public static async Task<SalesforceSearchResults> SearchAsync(
+    public static async Task<SalesforceQueryResults> SearchAsync(
         this DbContext context, IReadOnlyList<IQueryable> queries, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(queries);
         if (queries.Count == 0)
         {
-            return new SalesforceSearchResults([], []);
+            return new SalesforceQueryResults([], []);
         }
 
         var batch = context.GetService<SalesforceSearchBatch>();
@@ -112,16 +112,12 @@ public static class SalesforceSearchExtensions
             }
         }
 
-        return new SalesforceSearchResults(lists, queries.Select(q => q.ElementType).ToList());
+        return new SalesforceQueryResults(lists, queries.Select(q => q.ElementType).ToList());
     }
 
     /// <inheritdoc cref="SearchAsync(DbContext, IReadOnlyList{IQueryable}, CancellationToken)" />
-    public static Task<SalesforceSearchResults> SearchAsync(this DbContext context, params IQueryable[] queries)
+    public static Task<SalesforceQueryResults> SearchAsync(this DbContext context, params IQueryable[] queries)
         => SearchAsync(context, (IReadOnlyList<IQueryable>)queries);
-
-    /// <inheritdoc cref="SearchAsync(DbContext, IReadOnlyList{IQueryable}, CancellationToken)" />
-    public static Task<SalesforceSearchResults> SearchAsync(this DbContext context, CancellationToken cancellationToken, params IQueryable[] queries)
-        => SearchAsync(context, (IReadOnlyList<IQueryable>)queries, cancellationToken);
 
     internal static async Task<IReadOnlyList<object>> ToListAsync(IQueryable query, CancellationToken cancellationToken)
     {

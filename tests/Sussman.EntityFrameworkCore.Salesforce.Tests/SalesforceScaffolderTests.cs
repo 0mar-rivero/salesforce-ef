@@ -107,7 +107,7 @@ public class SalesforceScaffolderTests
         }
     }
 
-    private Task<IReadOnlyList<ScaffoldedFile>> ScaffoldAsync(
+    private Task<IReadOnlyList<SalesforceScaffoldedFile>> ScaffoldAsync(
         bool enums = false, bool recordTypes = false, bool flatAddresses = false, bool dataAnnotations = false, bool apiNames = false, bool pluralize = true)
         => new SalesforceScaffolder(_client).ScaffoldAsync(new SalesforceScaffoldingOptions
         {
@@ -460,7 +460,7 @@ public class SalesforceScaffolderTests
     private static readonly SalesforceObjectDescription Payment = new("Payment__c",
         [IdField, .. SystemFields, new("Name", "string", Nillable: false), new("Paid_On__c", "date", Custom: true)]);
 
-    private static IReadOnlyList<ScaffoldedFile> Billing(bool changed)
+    private static IReadOnlyList<SalesforceScaffoldedFile> Billing(bool changed)
         => SalesforceScaffolder.Generate(changed ? [Invoice(true), Customer, Payment] : [Invoice(false), Customer],
             new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true, ContextName = "BillingContext", Namespace = "Billing" });
 
@@ -511,7 +511,7 @@ public class SalesforceScaffolderTests
 
             // Still edited (not overwritten by the next run without merge), and it compiles into a working model.
             Assert.Equal((true, true), SalesforceScaffoldedFiles.Inspect(invoice));
-            var merged = Directory.GetFiles(directory).Select(f => new ScaffoldedFile(Path.GetFileName(f), File.ReadAllText(f))).ToList();
+            var merged = Directory.GetFiles(directory).Select(f => new SalesforceScaffoldedFile(Path.GetFileName(f), File.ReadAllText(f))).ToList();
             await using var compiled = CreateContext(Compile(merged), "Billing.BillingContext");
             var invoices = (IQueryable<object>)compiled.GetType().GetProperty("Invoices")!.GetValue(compiled)!;
             var soql = invoices.Include("Customer").ToQueryString();
@@ -532,7 +532,7 @@ public class SalesforceScaffolderTests
     [Fact]
     public async Task Merged_flags_values_get_bits_of_their_own()
     {
-        IReadOnlyList<ScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
+        IReadOnlyList<SalesforceScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
             [new SalesforceObjectDescription("Lead", [IdField, new("Regions__c", "multipicklist", Custom: true, PicklistValues: values.Select(v => new SalesforcePicklistValue(v)).ToList())])],
             new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true, ContextName = "LeadsContext" });
         var directory = Path.Combine(Path.GetTempPath(), "efcore-scaffold-" + Guid.NewGuid().ToString("N"));
@@ -562,7 +562,7 @@ public class SalesforceScaffolderTests
         // Salesforce sorts a picklist by its values' order in the field's definition (the describe's order), not
         // alphabetically, and the in-memory org and client-side orderings sort an enum picklist in the enum's order.
         // Merging (--merge) appends new values, keeping the existing members' values.
-        IReadOnlyList<ScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
+        IReadOnlyList<SalesforceScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
             [new SalesforceObjectDescription("Opportunity", [IdField, new("StageName", "picklist", PicklistValues: values.Select(v => new SalesforcePicklistValue(v)).ToList())])],
             new SalesforceScaffoldingOptions { Objects = [], PicklistsAsEnums = true, ContextName = "SalesContext" });
         static int[] Positions(string code, params string[] members) => members.Select(m => code.IndexOf($"    {m},", StringComparison.Ordinal)).ToArray();
@@ -604,7 +604,7 @@ public class SalesforceScaffolderTests
     {
         // Salesforce sorts a picklist in its values' order (the describe's), which the in-memory org and client-side
         // orderings follow when the model lists them. Merging (--merge) writes the marker's values in the field's order.
-        IReadOnlyList<ScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
+        IReadOnlyList<SalesforceScaffoldedFile> Generate(params string[] values) => SalesforceScaffolder.Generate(
             [new SalesforceObjectDescription("Opportunity",
             [
                 IdField,
@@ -613,7 +613,7 @@ public class SalesforceScaffolderTests
                 new("Region__c", "picklist", Custom: true, PicklistValues: [new("AL"), new("AK"), new("AL")])
             ])],
             new SalesforceScaffoldingOptions { Objects = [], ContextName = "SalesContext", Namespace = "Sales", UseDataAnnotations = dataAnnotations });
-        string Code(IReadOnlyList<ScaffoldedFile> files) => files.Single(f => f.FileName == (dataAnnotations ? "Opportunity.cs" : "SalesContext.cs")).Content;
+        string Code(IReadOnlyList<SalesforceScaffoldedFile> files) => files.Single(f => f.FileName == (dataAnnotations ? "Opportunity.cs" : "SalesContext.cs")).Content;
 
         var generated = Code(Generate("Prospecting", "Needs Analysis", "Closed Won"));
         Assert.Contains(dataAnnotations
@@ -676,7 +676,7 @@ public class SalesforceScaffolderTests
             }
 
             // Still a model that builds.
-            var files = Directory.GetFiles(directory).Select(f => new ScaffoldedFile(Path.GetFileName(f), File.ReadAllText(f))).ToList();
+            var files = Directory.GetFiles(directory).Select(f => new SalesforceScaffoldedFile(Path.GetFileName(f), File.ReadAllText(f))).ToList();
             await using var compiled = CreateContext(Compile(files), "Sales.SalesContext");
             Assert.Equal(["Prospecting", "Closed Won"],
                 compiled.Model.GetEntityTypes().Single().FindProperty("StageName")!.GetSalesforcePicklistValues());
@@ -735,7 +735,7 @@ public class SalesforceScaffolderTests
 
             Assert.DoesNotContain("Invoice.DueDate", results["Invoice.cs"].Added);
             Assert.Contains("Invoice.CustomerId", results["Invoice.cs"].Added);
-            var merged = Directory.GetFiles(directory).Select(f => new ScaffoldedFile(Path.GetFileName(f), File.ReadAllText(f))).ToList();
+            var merged = Directory.GetFiles(directory).Select(f => new SalesforceScaffoldedFile(Path.GetFileName(f), File.ReadAllText(f))).ToList();
             await using var compiled = CreateContext(Compile(merged), "Billing.BillingContext");
             var invoices = (IQueryable<object>)compiled.GetType().GetProperty("Invoices")!.GetValue(compiled)!;
             Assert.Contains("Due_Date__c", invoices.ToQueryString());
@@ -1194,7 +1194,7 @@ public class SalesforceScaffolderTests
         return (DbContext)Activator.CreateInstance(contextType, optionsBuilder.Options)!;
     }
 
-    internal static Assembly Compile(IReadOnlyList<ScaffoldedFile> files)
+    internal static Assembly Compile(IReadOnlyList<SalesforceScaffoldedFile> files)
     {
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)

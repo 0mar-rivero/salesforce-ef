@@ -18,7 +18,7 @@ public static class SalesforceSuggestionExtensions
     /// of the object and keeps the first <paramref name="limit"/> of its type. Unlike <c>Search()</c>, recently created
     /// records are suggested at once.
     /// </remarks>
-    public static async Task<List<TEntity>> SuggestAsync<TEntity>(
+    public static async Task<IReadOnlyList<TEntity>> SuggestAsync<TEntity>(
         this DbSet<TEntity> set, string text, int? limit = null, CancellationToken cancellationToken = default)
         where TEntity : class
     {

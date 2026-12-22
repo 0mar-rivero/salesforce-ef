@@ -2,9 +2,11 @@
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.EntityFrameworkCore.Design.Internal;
 using Microsoft.EntityFrameworkCore.Scaffolding;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Sussman.Salesforce.Configuration;
 using Sussman.EntityFrameworkCore.Salesforce.Design;
+using Sussman.EntityFrameworkCore.Salesforce.Design.Internal;
 using Sussman.Salesforce.Rest;
 using Sussman.Salesforce;
 
@@ -54,6 +56,37 @@ public class SalesforceDotnetEfScaffoldingTests
                 ContextName = "CrmContext", ModelNamespace = "Crm.Models", ContextDir = contextDir, ContextNamespace = contextNamespace,
                 UseDataAnnotations = dataAnnotations
             });
+
+    [Fact]
+    public void The_type_the_package_names_to_the_EF_Core_tools_registers_the_scaffolder()
+    {
+        // The package's build targets name it as text, in the attribute the EF Core tools read (they load it with
+        // Type.GetType, and create it): a rename the targets don't follow would only fail in "dotnet ef".
+        var targets = System.Xml.Linq.XDocument.Load(TargetsPath()).Descendants("AssemblyAttribute").Single();
+        var type = Type.GetType(targets.Element("_Parameter1")!.Value, throwOnError: true)!;
+
+        var services = new ServiceCollection().AddSingleton(_reporter).AddSingleton(_resolver);
+        ((IDesignTimeServices)Activator.CreateInstance(type)!).ConfigureDesignTimeServices(services);
+
+        Assert.IsType<SalesforceReverseEngineerScaffolder>(services.BuildServiceProvider().GetRequiredService<IReverseEngineerScaffolder>());
+        Assert.Equal(typeof(SalesforceCompositeGraphUsage).Assembly.GetName().Name, targets.Element("_Parameter2")!.Value);
+
+        static string TargetsPath()
+        {
+            const string relative = "src/Sussman.EntityFrameworkCore.Salesforce.Design/build/Sussman.EntityFrameworkCore.Salesforce.Design.targets";
+
+            // From the build output: CI's deterministic builds replace the sources' paths.
+            for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
+            {
+                if (File.Exists(Path.Combine(directory.FullName, relative)))
+                {
+                    return Path.Combine(directory.FullName, relative);
+                }
+            }
+
+            throw new FileNotFoundException(relative);
+        }
+    }
 
     [Fact]
     public void The_tables_are_the_objects_and_the_connection_string_the_org()

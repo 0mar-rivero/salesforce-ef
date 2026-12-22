@@ -4,6 +4,25 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 
 ## Unreleased
 
+**Breaking changes** (the public API cleaned up before 0.1.0; old -> new). In the EF Core provider and its packages:
+
+- `context.Database.EnsureSalesforceSchemaAsync(...)`, `SalesforceSchemaOptions` and `SalesforceSchemaResult` -> the new package `Sussman.EntityFrameworkCore.Salesforce.Schema` (same namespaces: add the package). The provider no longer brings `Sussman.Salesforce.Tooling`: reference it if you use its client.
+- `UseCompositeGraphForLargeSaves()` -> `UseCompositeGraphs(SalesforceCompositeGraphUsage.Always)`; `UseCompositeGraphForLargeSaves(false)` -> `UseCompositeGraphs(SalesforceCompositeGraphUsage.Never)`. `WhenSaveFits` is the default, as before.
+- `UseSObjectCollectionsForLargeSaves(...)` -> `UseSObjectCollections(...)`.
+- `context.MergeAsync(master, first, second)` -> `context.MergeAsync(master, [first, second])`. One duplicate is passed as before, now with a token after it: `MergeAsync(master, duplicate, cancellationToken)` took the token for a second duplicate, and failed.
+- `context.Accounts.RecentlyViewedAsync(...)` -> `GetRecentlyViewedAsync(...)`.
+- `context.Accounts.SuggestAsync(...)` returns `IReadOnlyList<TEntity>`, not `List<TEntity>`.
+- `context.QueryBatchAsync(cancellationToken, a, b)` -> `QueryBatchAsync([a, b], cancellationToken)`; `context.SearchAsync(cancellationToken, a, b)` -> `SearchAsync([a, b], cancellationToken)`.
+- `SalesforceSearchResults` -> `SalesforceQueryResults`, which `context.SearchAsync(...)` returns, as `QueryBatchAsync` does.
+- `SalesforceEventMessage<T>`: `Event` -> `Entity`, `Raw` -> `RawEvent`. `SalesforceEntityChange<T>`: `Event` -> `RawEvent`.
+- `SubscribeManagedAsync`/`SubscribeManagedChangesAsync` of a `DbSet`: the parameter `managedSubscription` -> `subscription`, as on the client (only for named arguments).
+- `new InMemorySalesforceOrg(DateTime?)` and its `Now` -> `DateTimeOffset?` and `DateTimeOffset` (UTC). A `DateTime` argument still converts.
+- `ScaffoldedFile` (Design) -> `SalesforceScaffoldedFile`.
+- Moved to `.Internal` namespaces, which may change in any release: `Sussman.EntityFrameworkCore.Salesforce.Query.Expressions` -> `...Query.Expressions.Internal`; `...Salesforce.ValueGeneration` -> `...ValueGeneration.Internal`; `SalesforceAnnotationNames` -> `...Salesforce.Metadata.Internal`; `SalesforceDotnetEfDesignTimeServices` and `SalesforceReverseEngineerScaffolder` -> `...Salesforce.Design.Internal` (`dotnet ef dbcontext scaffold` works as before).
+- No longer public, without a replacement: `SalesforceScaffoldedFiles`, `ScaffoldedFileOutcome` and `SalesforceScaffolder.SelectObjects` (Design; write the files `ScaffoldAsync` returns, or use the `salesforce-ef` tool); `IsValidCurrencyCode` and `IsValidDateLiteral`; the query tags `IncludeDeletedTag`, `BulkApiTag` and `UserModeTag` (use `IncludeDeleted()`, `WithBulkApi()` and `WithUserMode()`); `ChangeTopic` and `EventTopic`; and the constructors of `SalesforceSaveResult`, `SalesforceSaveFailure`, `SalesforceModelValidationResult`, `SalesforceSchemaResult` and `SalesforceQueryResults` (now sealed).
+
+Other changes:
+
 - `.DayOfWeek` of dates and date/times translates to SOQL's `DAY_IN_WEEK` (in UTC for date/times, as the other date parts; `EF.Functions.ConvertTimezone(...)` for the user's time zone): compared with a day or its number (`c.CreatedDate.DayOfWeek == DayOfWeek.Monday`, `!=`, ranges, `(int)c.CreatedDate.DayOfWeek < 3`, on either side), of a nullable date (`.Value.DayOfWeek`) or a `??` of one, and as a `GroupBy` key; it failed translation. SOQL's 1 (Sunday) to 7 (Saturday) are converted from and to .NET's `DayOfWeek`.
 - **Behavior change:** a null `GroupBy` key of `.DayOfWeek` or `.Hour` (rows without a date, or the subtotals of `ROLLUP`/`CUBE`) read as non-nullable fails, saying to group by the nullable value (`(int?)c.ClosedAt.Value.Hour`): it would read as Sunday or as midnight's hour, a second group with a real key (`.Hour` did).
 - **Behavior change:** `o.CreatedDate.Date` compared with a value that has a time of day (`== DateTime.Now`) compares as in LINQ: `==` never matches, `!=` always does, and `<` includes the value's day (`>=` doesn't). The time was dropped, so `== DateTime.Now` matched today's records: compare with `DateTime.UtcNow.Date`.

@@ -4,11 +4,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 using Sussman.Salesforce.Rest;
 using Record = Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.Record;
+using Sussman.EntityFrameworkCore.Salesforce.Metadata.Internal;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Testing;
 
@@ -438,7 +439,7 @@ internal sealed class InMemoryQueryExecutor(ISalesforceClient client) : ISalesfo
         {
             var text = (string)SalesforceQuerySqlGenerator.ResolveValue(new SoqlValue(literal.Literal, null), parameters)!;
             var parts = text.ToUpperInvariant().Split(':');
-            var today = DateTime.SpecifyKind(org.Now.Date, DateTimeKind.Utc);
+            var today = org.Now.UtcDateTime.Date;
             var n = parts.Length > 1 ? int.Parse(parts[1], CultureInfo.InvariantCulture) : 0;
             var week = today.AddDays(-(int)today.DayOfWeek);
             var month = new DateTime(today.Year, today.Month, 1, 0, 0, 0, DateTimeKind.Utc);

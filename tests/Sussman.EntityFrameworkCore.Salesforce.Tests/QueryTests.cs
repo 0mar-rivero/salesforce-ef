@@ -5,7 +5,7 @@ using NSubstitute;
 using Sussman.Salesforce.Bulk;
 using Sussman.Salesforce.Rest;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.Salesforce;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Tests;

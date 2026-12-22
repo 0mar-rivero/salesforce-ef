@@ -21,14 +21,14 @@ public class SalesforceRecentlyViewedTests
         _org.Add("Case", new Dictionary<string, object?> { ["Subject"] = "Broken", ["LastViewedDate"] = 42 });                     // not one: skipped
         await using var context = CreateContext();
 
-        var accounts = await context.Accounts.RecentlyViewedAsync();
+        var accounts = await context.Accounts.GetRecentlyViewedAsync();
         var any = await context.Database.GetSalesforceClient().GetRecentlyViewedAsync(limit: 2);
 
         Assert.Equal([newer, older], accounts.Select(a => a.Id));
         Assert.All(accounts, a => Assert.Equal(EntityState.Unchanged, context.Entry(a).State));
         Assert.Equal([("Contact", "Doe"), ("Account", "Newer")], any.Select(r => (r.ObjectName, r.Name)));
         Assert.Equal(new DateTimeOffset(2026, 12, 15, 10, 0, 0, TimeSpan.Zero), any[0].LastViewedDate);
-        Assert.Single(await context.Accounts.RecentlyViewedAsync(limit: 1));
+        Assert.Single(await context.Accounts.GetRecentlyViewedAsync(limit: 1));
         await Assert.ThrowsAsync<ArgumentException>(() => context.Database.GetSalesforceClient().GetRecentlyViewedAsync("Account' OR"));
     }
 
@@ -46,8 +46,8 @@ public class SalesforceRecentlyViewedTests
 
         await using var context = CreateContext();
 
-        Assert.Equal(partner, Assert.Single(await context.Partners.RecentlyViewedAsync(1)).Id);
-        Assert.Equal(4, (await context.Accounts.RecentlyViewedAsync(10)).Count);
+        Assert.Equal(partner, Assert.Single(await context.Partners.GetRecentlyViewedAsync(1)).Id);
+        Assert.Equal(4, (await context.Accounts.GetRecentlyViewedAsync(10)).Count);
     }
 
     [Fact]
@@ -55,7 +55,7 @@ public class SalesforceRecentlyViewedTests
     {
         await using var context = new KeyedContext(new DbContextOptionsBuilder<KeyedContext>().UseSalesforceInMemory(_org).Options);
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Products.RecentlyViewedAsync());
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => context.Products.GetRecentlyViewedAsync());
         Assert.Contains("mapped to Id", exception.Message);
     }
 

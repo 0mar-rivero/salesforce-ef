@@ -93,9 +93,8 @@ public class SalesforceMultiSearchTests
         var changing = new ChangingValue();
 
         // The parameter's value (so the SOSL text) differs between the capture and the replay.
-        var results = await context.SearchAsync(cancellation.Token,
-            context.Accounts.Search("acme").Where(a => a.Name != changing.Next),
-            context.Contacts.Search("acme"));
+        var results = await context.SearchAsync(
+            [context.Accounts.Search("acme").Where(a => a.Name != changing.Next), context.Contacts.Search("acme")], cancellation.Token);
 
         Assert.Equal(2, results.Of<Account>().Count);
         Assert.Single(results.Of<Contact>());

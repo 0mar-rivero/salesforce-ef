@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore.Query;
 using Sussman.Salesforce;
 using Microsoft.EntityFrameworkCore;
 
-namespace Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+namespace Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 
 /// <summary>Base type of the translated SOQL predicate tree.</summary>
 public abstract record SoqlNode;
@@ -71,7 +71,7 @@ public sealed record SoqlField(string Name, Type ProviderClrType, IProperty? Pro
     /// <summary>
     /// For an aggregate of a group's rows that match a condition (<c>g.Count(o =&gt; o.IsWon)</c>): the condition. SOQL's
     /// aggregates take none, so the field isn't selected by its own query: it's read from another query of the groups,
-    /// whose <c>WHERE</c> adds the condition, and joined with its group by the key (see <see cref="Internal.SoqlConditionalAggregates"/>).
+    /// whose <c>WHERE</c> adds the condition, and joined with its group by the key (see <see cref="Query.Internal.SoqlConditionalAggregates"/>).
     /// </summary>
     public SoqlNode? Condition { get; init; }
 
@@ -198,15 +198,15 @@ public sealed record SoqlOrdering(SoqlField Field, bool IsAscending)
 
     /// <summary>
     /// An ordering by <c>Field ?? Fallback</c> (a constant or a query parameter) sorted on the client, because where the
-    /// fallback sorts among the field's values isn't known: never sent as SOQL (see <see cref="Internal.SoqlClientSort"/>).
+    /// fallback sorts among the field's values isn't known: never sent as SOQL (see <see cref="Query.Internal.SoqlClientSort"/>).
     /// </summary>
     public System.Linq.Expressions.Expression? Fallback { get; init; }
 
     /// <summary>
     /// A child subquery's ordering by <see cref="Fallback"/> whose children are sorted on the client
-    /// (<see cref="Internal.SoqlClientOrdering.OfCoalesces"/>): sent when the query runs as the field's ordering with its
+    /// (<see cref="Query.Internal.SoqlClientOrdering.OfCoalesces"/>): sent when the query runs as the field's ordering with its
     /// nulls first or last if the fallback's value is below or above every value the field can hold, and otherwise left out
-    /// of the subquery, with its <c>LIMIT</c> (<see cref="Internal.SalesforceQuerySqlGenerator.AsSent"/>).
+    /// of the subquery, with its <c>LIMIT</c> (<see cref="Query.Internal.SalesforceQuerySqlGenerator.AsSent"/>).
     /// </summary>
     public bool SortedOnClient { get; init; }
 }
@@ -615,7 +615,7 @@ public class SoqlExpression : Expression
     protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
 
     public override string ToString()
-        => new Internal.SalesforceQuerySqlGenerator().Generate(this);
+        => new Query.Internal.SalesforceQuerySqlGenerator().Generate(this);
 }
 
 public enum SoqlClientOperationKind
@@ -678,7 +678,7 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
     /// <summary>
     /// For <c>DefaultIfEmpty</c> followed by a <c>Where</c>: its condition, which the query's rows are filtered by in SOQL
     /// and the default row is tested with, as a record whose fields are all null (see
-    /// <see cref="Internal.SoqlClientFilter.HoldsForNulls"/>); the default row is returned when it holds and
+    /// <see cref="Query.Internal.SoqlClientFilter.HoldsForNulls"/>); the default row is returned when it holds and
     /// <see cref="ExistsQuery"/> reads no row.
     /// </summary>
     public SoqlNode? Condition { get; init; }
@@ -690,7 +690,7 @@ public sealed record SoqlClientOperation(SoqlClientOperationKind Kind)
     /// For <c>Count</c>/<c>Any</c>/<c>All</c> with a condition, after <c>Skip</c>/<c>Take</c> of distinct values or groups
     /// (which have no Ids): the condition, evaluated on the client over the page's rows as Salesforce evaluates it.
     /// </summary>
-    public Internal.SoqlClientFilter? ClientFilter { get; init; }
+    public Query.Internal.SoqlClientFilter? ClientFilter { get; init; }
 
     /// <summary>
     /// For <c>Groups</c>: what's computed from the groups on the client (<c>groups =&gt; groups.Where(...).Take(5)</c>), a
@@ -768,7 +768,7 @@ public sealed class SoqlClientGroupsExpression(ShapedQueryExpression rows, SoqlG
     public LambdaExpression Result { get; } = result;
 
     public override ExpressionType NodeType => ExpressionType.Extension;
-    public override Type Type { get; } = Internal.SalesforceClientGroups.ElementType(result.ReturnType);
+    public override Type Type { get; } = Query.Internal.SalesforceClientGroups.ElementType(result.ReturnType);
 
     protected override Expression VisitChildren(ExpressionVisitor visitor) => this;
 }
@@ -824,9 +824,9 @@ public sealed class SoqlCollectionShaperExpression(
     Type type,
     Expression? clientOffset = null,
     Expression? clientLimit = null,
-    Internal.SoqlClientFilter? clientFilter = null,
+    Query.Internal.SoqlClientFilter? clientFilter = null,
     bool isReversed = false,
-    Internal.SoqlClientOrdering? clientOrdering = null) : Expression
+    Query.Internal.SoqlClientOrdering? clientOrdering = null) : Expression
 {
     public int ColumnIndex { get; } = columnIndex;
     public Expression ChildShaper { get; } = childShaper;
@@ -844,7 +844,7 @@ public sealed class SoqlCollectionShaperExpression(
     /// The read's own filter, applied to the rows of a subquery merged with reads that filter differently (it reads the
     /// rows any of them reads), or null.
     /// </summary>
-    public Internal.SoqlClientFilter? ClientFilter { get; } = clientFilter;
+    public Query.Internal.SoqlClientFilter? ClientFilter { get; } = clientFilter;
 
     /// <summary>
     /// The rows are read from the last: the read orders the children the opposite way of the merged subquery
@@ -855,7 +855,7 @@ public sealed class SoqlCollectionShaperExpression(
     /// <summary>
     /// The read's own order, applied to the rows of a subquery merged with reads that order them differently, or null.
     /// </summary>
-    public Internal.SoqlClientOrdering? ClientOrdering { get; } = clientOrdering;
+    public Query.Internal.SoqlClientOrdering? ClientOrdering { get; } = clientOrdering;
 
     public override ExpressionType NodeType => ExpressionType.Extension;
     public override Type Type { get; } = type;
@@ -866,7 +866,7 @@ public sealed class SoqlCollectionShaperExpression(
     public SoqlCollectionShaperExpression Update(int columnIndex, Expression childShaper, SoqlExpression childQuery)
         => new(columnIndex, childShaper, childQuery, Navigation, ElementType, Type, ClientOffset, ClientLimit, ClientFilter, IsReversed, ClientOrdering);
 
-    public SoqlCollectionShaperExpression WithMergedRows(Internal.SoqlClientFilter? clientFilter, bool isReversed, Internal.SoqlClientOrdering? clientOrdering = null)
+    public SoqlCollectionShaperExpression WithMergedRows(Query.Internal.SoqlClientFilter? clientFilter, bool isReversed, Query.Internal.SoqlClientOrdering? clientOrdering = null)
         => new(ColumnIndex, ChildShaper, ChildQuery, Navigation, ElementType, Type, ClientOffset, ClientLimit, clientFilter, isReversed, clientOrdering);
 
     protected override Expression VisitChildren(ExpressionVisitor visitor) => this;

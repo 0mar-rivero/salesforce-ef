@@ -13,7 +13,7 @@ using Sussman.EntityFrameworkCore.Salesforce.Diagnostics.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Metadata.Conventions;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
-using Sussman.EntityFrameworkCore.Salesforce.ValueGeneration;
+using Sussman.EntityFrameworkCore.Salesforce.ValueGeneration.Internal;
 using Sussman.Salesforce;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal;
@@ -34,7 +34,7 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
     {
         Config = copyFrom.Config;
         Client = copyFrom.Client;
-        UseCompositeGraph = copyFrom.UseCompositeGraph;
+        CompositeGraphUsage = copyFrom.CompositeGraphUsage;
         UseSObjectCollections = copyFrom.UseSObjectCollections;
         BulkApiThreshold = copyFrom.BulkApiThreshold;
         BulkOptions = copyFrom.BulkOptions;
@@ -147,11 +147,8 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
 
     public ISalesforceClient? Client { get; private set; }
 
-    /// <summary>
-    /// Save changes that don't fit one composite request as all-or-nothing composite graphs: <c>true</c> always, <c>false</c>
-    /// never, <c>null</c> (the default) when they fit one graph.
-    /// </summary>
-    public bool? UseCompositeGraph { get; private set; }
+    /// <summary>When saves that don't fit one composite request are sent as all-or-nothing composite graphs.</summary>
+    public SalesforceCompositeGraphUsage CompositeGraphUsage { get; private set; }
 
     /// <summary>Save inserts, and updates and deletes without concurrency checks, of large saves 200 records per call.</summary>
     public bool UseSObjectCollections { get; private set; } = true;
@@ -159,8 +156,8 @@ public class SalesforceOptionsExtension : IDbContextOptionsExtension
     public SalesforceOptionsExtension WithSObjectCollections(bool enabled)
         => new SalesforceOptionsExtension(this) { UseSObjectCollections = enabled };
 
-    public SalesforceOptionsExtension WithCompositeGraph(bool enabled)
-        => new SalesforceOptionsExtension(this) { UseCompositeGraph = enabled };
+    public SalesforceOptionsExtension WithCompositeGraphs(SalesforceCompositeGraphUsage usage)
+        => new SalesforceOptionsExtension(this) { CompositeGraphUsage = usage };
 
     public DbContextOptionsExtensionInfo Info => _info ??= new ExtensionInfo(this);
 

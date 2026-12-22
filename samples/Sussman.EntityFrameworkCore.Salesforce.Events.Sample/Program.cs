@@ -131,7 +131,7 @@ internal sealed class MessagesWorker(IServiceScopeFactory scopes, SampleOptions 
         {
             await foreach (var message in context.Messages.SubscribeAsync(cancellationToken: stoppingToken))
             {
-                Console.WriteLine($"[{SampleMessage.EventName}] {message.Event.Text} (#{message.Event.Count}, replay id {message.ReplayId})");
+                Console.WriteLine($"[{SampleMessage.EventName}] {message.Entity.Text} (#{message.Entity.Count}, replay id {message.ReplayId})");
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

@@ -9,7 +9,7 @@ using Sussman.Salesforce.Configuration;
 using Sussman.Salesforce.Rest;
 using Sussman.Salesforce;
 
-namespace Sussman.EntityFrameworkCore.Salesforce.Design;
+namespace Sussman.EntityFrameworkCore.Salesforce.Design.Internal;
 
 /// <summary>
 /// Makes <c>dotnet ef dbcontext scaffold</c> scaffold from a Salesforce org (with the provider assembly
@@ -159,7 +159,7 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
         };
 
         var (client, owner) = _createClient(config);
-        IReadOnlyList<ScaffoldedFile> files;
+        IReadOnlyList<SalesforceScaffoldedFile> files;
         try
         {
             files = new SalesforceScaffolder(client).ScaffoldAsync(options).GetAwaiter().GetResult();
@@ -197,7 +197,7 @@ public sealed class SalesforceReverseEngineerScaffolder : IReverseEngineerScaffo
         // One pass over every file (the context's folder included): one kept file holds back all of them.
         var directory = Path.GetFullPath(outputDir);
         var files = new[] { scaffoldedModel.ContextFile! }.Concat(scaffoldedModel.AdditionalFiles)
-            .Select(f => new ScaffoldedFile(f.Path, f.Code))
+            .Select(f => new SalesforceScaffoldedFile(f.Path, f.Code))
             .ToList();
         IReadOnlyList<ScaffoldedFileResult> results;
         try

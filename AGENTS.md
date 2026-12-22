@@ -7,7 +7,7 @@ This repository is intended to become an Entity Framework Core provider for Sale
 ## Current State
 
 - Solution file: `salesforce-ef.slnx`
-- Projects: the API clients `Sussman.Salesforce.*`, the provider `Sussman.EntityFrameworkCore.Salesforce` (and `.Design`, `.Tool`, `.PubSub`, `.Testing`), the Aspire integrations `Sussman.Aspire.*.Salesforce`, the tests `Sussman.Salesforce.Tests` and `Sussman.EntityFrameworkCore.Salesforce.Tests`. Package IDs, assemblies and namespaces match; extension methods on EF Core, DI and hosting types go in the conventional `Microsoft.*` (and `Aspire.Hosting`) namespaces.
+- Projects: the API clients `Sussman.Salesforce.*`, the provider `Sussman.EntityFrameworkCore.Salesforce` (and `.Design`, `.Tool`, `.PubSub`, `.Schema`, `.Testing`), the Aspire integrations `Sussman.Aspire.*.Salesforce`, the tests `Sussman.Salesforce.Tests` and `Sussman.EntityFrameworkCore.Salesforce.Tests`. Package IDs, assemblies and namespaces match; extension methods on EF Core, DI and hosting types go in the conventional `Microsoft.*` (and `Aspire.Hosting`) namespaces.
 - Target framework: `net10.0`
 - Nullable reference types and implicit usings are enabled.
 

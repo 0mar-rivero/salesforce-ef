@@ -14,9 +14,9 @@ Saves over 500 operations are split into several requests instead, and so are la
 - inserts, by dependency level: parents in one request, then their children with the parents' new Ids
 - updates and deletes of entities without a concurrency token
 
-Store-generated values are read back afterwards, 200 records per request. Upserts, concurrency-checked changes and replaced records go through composite requests. Turn collections off with `o => o.UseSObjectCollectionsForLargeSaves(false)`.
+Store-generated values are read back afterwards, 200 records per request. Upserts, concurrency-checked changes and replaced records go through composite requests. Turn collections off with `o => o.UseSObjectCollections(false)`.
 
-`o => o.UseCompositeGraphForLargeSaves()` sends saves over 500 operations as several graphs too (each atomic, not together), and fails a large save checked for concurrency up front, before sending anything; `UseCompositeGraphForLargeSaves(false)` never uses graphs. If a later request fails, the entities saved by earlier requests are marked as saved (with their new Ids), so calling `SaveChanges` again only retries the rest.
+`o => o.UseCompositeGraphs(SalesforceCompositeGraphUsage.Always)` sends saves over 500 operations as several graphs too (each atomic, not together), and fails a large save checked for concurrency up front, before sending anything; `UseCompositeGraphs(SalesforceCompositeGraphUsage.Never)` never uses graphs. If a later request fails, the entities saved by earlier requests are marked as saved (with their new Ids), so calling `SaveChanges` again only retries the rest.
 
 Removing an entity and adding a new instance with the same `Id` updates the record, replacing every writable field.
 

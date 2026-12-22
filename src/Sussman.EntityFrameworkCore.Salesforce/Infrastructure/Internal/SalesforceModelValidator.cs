@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Sussman.EntityFrameworkCore.Salesforce.Metadata.Internal;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal;
 

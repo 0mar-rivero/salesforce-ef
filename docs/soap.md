@@ -6,7 +6,7 @@ The REST API can't convert leads, merge records, restore them from the Recycle B
 var converted = await context.ConvertLeadAsync(lead);              // a new account, contact and opportunity
 await context.ConvertLeadAsync(other, accountId: existing.Id, createOpportunity: false);
 
-await context.MergeAsync(account, duplicate);                      // up to two duplicates: deleted, their related records moved
+await context.MergeAsync(account, duplicate);                      // deleted, its related records moved ([first, second] merges two)
 
 var restored = await context.Accounts.UndeleteAsync([deletedId]);  // from the Recycle Bin, all or nothing; returned tracked
 

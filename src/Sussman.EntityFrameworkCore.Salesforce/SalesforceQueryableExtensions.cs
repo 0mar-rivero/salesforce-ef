@@ -1,6 +1,6 @@
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce;
 using System.Linq.Expressions;
 using System.Text.RegularExpressions;
@@ -11,7 +11,7 @@ namespace Microsoft.EntityFrameworkCore;
 public static class SalesforceQueryableExtensions
 {
     /// <summary>Query tag that makes the provider execute the query through <c>queryAll</c>.</summary>
-    public const string IncludeDeletedTag = "Salesforce:queryAll";
+    internal const string IncludeDeletedTag = "Salesforce:queryAll";
 
     /// <summary>
     /// Also returns deleted (Recycle Bin) and archived records, by executing the query through the <c>queryAll</c>
@@ -21,7 +21,7 @@ public static class SalesforceQueryableExtensions
         => source.TagWith(IncludeDeletedTag);
 
     /// <summary>Query tag that makes <c>ExecuteUpdate</c>/<c>ExecuteDelete</c> use the Bulk API.</summary>
-    public const string BulkApiTag = "Salesforce:BulkApi";
+    internal const string BulkApiTag = "Salesforce:BulkApi";
 
     /// <summary>
     /// Runs the <c>ExecuteUpdate</c>/<c>ExecuteDelete</c> that follows as a Bulk API 2.0 job, whatever the number of
@@ -32,7 +32,7 @@ public static class SalesforceQueryableExtensions
         => source.TagWith(BulkApiTag);
 
     /// <summary>Query tag that makes the provider add <c>WITH USER_MODE</c> to the query.</summary>
-    public const string UserModeTag = "Salesforce:USER_MODE";
+    internal const string UserModeTag = "Salesforce:USER_MODE";
 
     /// <summary>
     /// Adds <c>WITH USER_MODE</c>: Salesforce explicitly checks the running user's object and field permissions and sharing

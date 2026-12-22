@@ -2,7 +2,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 
-namespace Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+namespace Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 
 /// <summary>
 /// Query root for <c>Search</c>: the records of the entity's object that a SOSL search finds. <see cref="Terms"/> is

@@ -2,7 +2,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 
-namespace Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+namespace Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 
 /// <summary>
 /// Query root for <c>FromSoql</c>: a hand-written SOQL query whose rows are materialized as the entity type.

@@ -94,8 +94,4 @@ public static class SalesforceQueryBatchExtensions
     /// <inheritdoc cref="QueryBatchAsync(DbContext, IReadOnlyList{IQueryable}, CancellationToken)" />
     public static Task<SalesforceQueryResults> QueryBatchAsync(this DbContext context, params IQueryable[] queries)
         => QueryBatchAsync(context, (IReadOnlyList<IQueryable>)queries);
-
-    /// <inheritdoc cref="QueryBatchAsync(DbContext, IReadOnlyList{IQueryable}, CancellationToken)" />
-    public static Task<SalesforceQueryResults> QueryBatchAsync(this DbContext context, CancellationToken cancellationToken, params IQueryable[] queries)
-        => QueryBatchAsync(context, (IReadOnlyList<IQueryable>)queries, cancellationToken);
 }

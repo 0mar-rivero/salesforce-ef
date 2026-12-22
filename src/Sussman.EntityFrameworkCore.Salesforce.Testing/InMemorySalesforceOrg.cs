@@ -37,13 +37,13 @@ public sealed class InMemorySalesforceOrg
     private DateTime _now;
 
     /// <param name="now">
-    /// The org's clock at the start (UTC): it then moves only a second per write, so timestamps are predictable. By default,
+    /// The org's clock at the start: it then moves only a second per write, so timestamps are predictable. By default,
     /// the current time, followed as it passes.
     /// </param>
-    public InMemorySalesforceOrg(DateTime? now = null)
+    public InMemorySalesforceOrg(DateTimeOffset? now = null)
     {
         _realTime = now == null;
-        _now = Truncate((now ?? DateTime.UtcNow).ToUniversalTime());
+        _now = Truncate((now ?? DateTimeOffset.UtcNow).UtcDateTime);
         Client = new InMemorySalesforceClient(this);
     }
 
@@ -54,13 +54,13 @@ public sealed class InMemorySalesforceOrg
     /// The org's clock (UTC, whole seconds): the current time (or the last write's, if later), or for a fixed start, the
     /// last write's. Date literals (<c>TODAY</c>, <c>THIS_MONTH</c>) are evaluated on it.
     /// </summary>
-    public DateTime Now
+    public DateTimeOffset Now
     {
         get
         {
             lock (_lock)
             {
-                return _realTime && Truncate(DateTime.UtcNow) is var now && now > _now ? now : _now;
+                return new DateTimeOffset(_realTime && Truncate(DateTime.UtcNow) is var now && now > _now ? now : _now, TimeSpan.Zero);
             }
         }
     }

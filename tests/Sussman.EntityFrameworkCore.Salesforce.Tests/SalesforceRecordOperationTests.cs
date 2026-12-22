@@ -80,6 +80,70 @@ public class SalesforceRecordOperationTests
     }
 
     [Fact]
+    public async Task Two_duplicates_are_merged_as_a_list()
+    {
+        foreach (var name in new[] { "Acme", "ACME Inc", "Acme Ltd" })
+        {
+            _org.Add("Account", new Dictionary<string, object?> { ["Name"] = name });
+        }
+
+        await using var context = CreateContext();
+        var accounts = await context.Accounts.OrderBy(a => a.Name).ToListAsync();
+        var master = accounts.Single(a => a.Name == "Acme");
+
+        // A List<Account> (and a collection expression) binds to the list overload, not to a single duplicate.
+        List<Account> duplicates = accounts.Where(a => a != master).ToList();
+        var merged = await context.MergeAsync(master, duplicates, CancellationToken.None);
+
+        Assert.Equal(duplicates.Select(d => d.Id).Order(), merged.MergedIds!.Order());
+        Assert.Equal("Acme", Assert.Single(_org.Records("Account"))["Name"]);
+        Assert.All(duplicates, d => Assert.Equal(EntityState.Detached, context.Entry(d).State));
+    }
+
+    [Fact]
+    public async Task A_merge_takes_a_token_after_the_duplicate_and_refuses_one_instead_of_it()
+    {
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Duplicate" });
+        await using var context = CreateContext();
+        var accounts = await context.Accounts.OrderBy(a => a.Name).ToListAsync();
+        using var cancellation = new CancellationTokenSource();
+
+        // Each binds to the overload of one duplicate, whose parameter takes any object.
+        var token = await Assert.ThrowsAsync<ArgumentException>(() => context.MergeAsync(accounts[0], cancellation.Token));
+        Assert.Contains("CancellationToken was passed as the duplicate", token.Message);
+        var query = await Assert.ThrowsAsync<ArgumentException>(() => context.MergeAsync(accounts[0], accounts.Skip(1).Where(a => a.Id != "")));
+        Assert.Contains("pass the duplicates as a list", query.Message);
+        var set = await Assert.ThrowsAsync<ArgumentException>(() => context.MergeAsync(accounts[0], (object)accounts));
+        Assert.Contains("pass the duplicates as a list", set.Message);
+        await Assert.ThrowsAsync<ArgumentNullException>(() => context.MergeAsync(accounts[0], (object)null!));
+        Assert.Equal(2, _org.Records("Account").Count);
+
+        var merged = await context.MergeAsync(accounts[0], accounts[1], cancellation.Token);
+        Assert.Equal([accounts[1].Id], merged.MergedIds!);
+    }
+
+    [Fact]
+    public async Task A_property_bag_entity_is_merged_as_a_duplicate_though_it_is_a_sequence()
+    {
+        var masterId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
+        var duplicateId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Duplicate" });
+        await using var context = new BagContext(new DbContextOptionsBuilder<BagContext>().UseSalesforceInMemory(_org).Options);
+        var accounts = await context.Set<Dictionary<string, object>>("Account").ToListAsync();
+        var master = accounts.Single(a => (string)a["Id"] == masterId);
+        var duplicate = accounts.Single(a => (string)a["Id"] == duplicateId);
+
+        // Another sequence is still refused.
+        Assert.Contains("pass the duplicates as a list",
+            (await Assert.ThrowsAsync<ArgumentException>(() => context.MergeAsync(master, new[] { duplicate }.Where(_ => true)))).Message);
+
+        var merged = await context.MergeAsync(master, duplicate);
+
+        Assert.Equal([duplicateId], merged.MergedIds!);
+        Assert.Null(_org.Find(duplicateId));
+    }
+
+    [Fact]
     public async Task The_in_memory_org_refuses_what_Salesforce_refuses()
     {
         var accountId = _org.Add("Account", new Dictionary<string, object?> { ["Name"] = "Acme" });
@@ -101,7 +165,7 @@ public class SalesforceRecordOperationTests
             [new SalesforceLeadConvert(leadId) { ContactId = contactId }, new SalesforceLeadConvert(leadId) { ContactId = contactId, AccountId = accountId }]);
         Assert.All(converts, c => Assert.False(c.IsSuccess));
         Assert.Equal(2, _org.Records("Account").Count);
-        Assert.Contains("duplicates", (await Assert.ThrowsAsync<ArgumentException>(() => context.MergeAsync(context.Find<Account>(accountId)!, new object(), new object(), new object()))).ParamName);
+        Assert.Contains("duplicates", (await Assert.ThrowsAsync<ArgumentException>(() => context.MergeAsync(context.Find<Account>(accountId)!, [new object(), new object(), new object()]))).ParamName);
     }
 
     [Fact]
@@ -168,6 +232,18 @@ public class SalesforceRecordOperationTests
         await context.FindDuplicatesAsync(contact);
 
         Assert.Null(contact.AccountId);
+    }
+
+    private class BagContext(DbContextOptions options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.SharedTypeEntity<Dictionary<string, object>>("Account", b =>
+            {
+                b.ToSalesforceObject("Account");
+                b.IndexerProperty<string>("Id");
+                b.IndexerProperty<string>("Name");
+                b.HasKey("Id");
+            });
     }
 
     private class CrmContext(DbContextOptions options) : DbContext(options)

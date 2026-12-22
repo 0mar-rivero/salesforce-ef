@@ -37,17 +37,17 @@ public static class SalesforcePlatformEventExtensions
     /// </summary>
     public static IAsyncEnumerable<SalesforceEventMessage<TEntity>> SubscribeManagedAsync<TEntity>(
         this DbSet<TEntity> set,
-        string managedSubscription,
+        string subscription,
         SalesforceManagedSubscribeOptions? options = null,
         CancellationToken cancellationToken = default)
         where TEntity : class
     {
         ArgumentNullException.ThrowIfNull(set);
-        ArgumentException.ThrowIfNullOrWhiteSpace(managedSubscription);
+        ArgumentException.ThrowIfNullOrWhiteSpace(subscription);
         var objectName = EventTopic(set.EntityType)["/event/".Length..];
         SalesforceChangeDataCaptureExtensions.CheckConstructible(set.EntityType);
         return Subscribe(set, (pubSub, ct) => SalesforceChangeDataCaptureExtensions.OfEvent(
-            pubSub.SubscribeManagedAsync(managedSubscription, options, ct), managedSubscription, objectName, set.EntityType), cancellationToken);
+            pubSub.SubscribeManagedAsync(subscription, options, ct), subscription, objectName, set.EntityType), cancellationToken);
     }
 
     private static IAsyncEnumerable<SalesforceEventMessage<TEntity>> Subscribe<TEntity>(
@@ -99,7 +99,7 @@ public static class SalesforcePlatformEventExtensions
     }
 
     /// <summary>A Platform Event's topic: <c>/event/Order_Shipped__e</c>.</summary>
-    public static string EventTopic(IReadOnlyEntityType entityType)
+    internal static string EventTopic(IReadOnlyEntityType entityType)
     {
         ArgumentNullException.ThrowIfNull(entityType);
         var objectName = entityType.GetSalesforceObjectName();

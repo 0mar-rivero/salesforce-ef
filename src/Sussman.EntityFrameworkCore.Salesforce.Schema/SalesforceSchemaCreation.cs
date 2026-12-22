@@ -1,19 +1,6 @@
-using System.Globalization;
-using System.Net;
-using System.Text.Json;
-using System.Text.RegularExpressions;
-using System.Xml.Linq;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Metadata;
-using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
-using Sussman.Salesforce.Rest;
-using Sussman.Salesforce.Tooling;
-using Sussman.Salesforce;
-
 namespace Sussman.EntityFrameworkCore.Salesforce;
 
-/// <summary>Options of <see cref="SalesforceDatabaseFacadeExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
+/// <summary>Options of <see cref="SalesforceSchemaExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
 public sealed record SalesforceSchemaOptions
 {
     /// <summary>
@@ -29,20 +16,27 @@ public sealed record SalesforceSchemaOptions
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(10);
 }
 
-/// <summary>The outcome of <see cref="SalesforceDatabaseFacadeExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
-public sealed class SalesforceSchemaResult(
-    IReadOnlyList<string> createdObjects, IReadOnlyList<string> createdFields, IReadOnlyList<SalesforceModelIssue> skipped, bool checkOnly)
+/// <summary>The outcome of <see cref="SalesforceSchemaExtensions.EnsureSalesforceSchemaAsync"/>.</summary>
+public sealed class SalesforceSchemaResult
 {
+    internal SalesforceSchemaResult(IReadOnlyList<string> createdObjects, IReadOnlyList<string> createdFields, IReadOnlyList<SalesforceModelIssue> skipped, bool checkOnly)
+    {
+        CreatedObjects = createdObjects;
+        CreatedFields = createdFields;
+        Skipped = skipped;
+        CheckOnly = checkOnly;
+    }
+
     /// <summary>The custom objects created (or, with <see cref="SalesforceSchemaOptions.CheckOnly"/>, that would be).</summary>
-    public IReadOnlyList<string> CreatedObjects { get; } = createdObjects;
+    public IReadOnlyList<string> CreatedObjects { get; }
 
     /// <summary>The custom fields created, as <c>Object.Field__c</c> (or that would be).</summary>
-    public IReadOnlyList<string> CreatedFields { get; } = createdFields;
+    public IReadOnlyList<string> CreatedFields { get; }
 
     /// <summary>What the model needs but can't be created from it (e.g. a missing standard field, a formula): set it up in the org.</summary>
-    public IReadOnlyList<SalesforceModelIssue> Skipped { get; } = skipped;
+    public IReadOnlyList<SalesforceModelIssue> Skipped { get; }
 
-    public bool CheckOnly { get; } = checkOnly;
+    public bool CheckOnly { get; }
 
     public override string ToString()
         => string.Join(Environment.NewLine,

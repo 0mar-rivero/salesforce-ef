@@ -135,7 +135,7 @@ services.AddSalesforceClient(config =>
 
 await using var provider = services.BuildServiceProvider();
 
-IReadOnlyList<ScaffoldedFile> files;
+IReadOnlyList<SalesforceScaffoldedFile> files;
 try
 {
     files = await new SalesforceScaffolder(provider.GetRequiredService<ISalesforceClient>()).ScaffoldAsync(options);

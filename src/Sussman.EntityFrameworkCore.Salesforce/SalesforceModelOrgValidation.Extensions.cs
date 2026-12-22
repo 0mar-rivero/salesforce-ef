@@ -8,6 +8,7 @@ using Sussman.Salesforce.Bulk;
 using Sussman.Salesforce.Rest;
 using Sussman.Salesforce;
 using System.Net;
+using Sussman.EntityFrameworkCore.Salesforce.Metadata.Internal;
 
 namespace Microsoft.EntityFrameworkCore;
 

@@ -29,7 +29,7 @@ Long text fields that Salesforce sends as a diff aren't set on the entity; they'
 ```csharp
 await foreach (var message in context.Shipments.SubscribeAsync(new SalesforceSubscribeOptions { ReplayAfter = lastReplayId }, ct))
 {
-    Console.WriteLine($"{message.Event.OrderNumber} shipped by {message.Event.Carrier}");
+    Console.WriteLine($"{message.Entity.OrderNumber} shipped by {message.Entity.Carrier}");
     lastReplayId = message.ReplayId;
 }
 

@@ -1,7 +1,7 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Metadata;
 
-namespace Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+namespace Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 
 public enum SoqlBulkOperationKind
 {

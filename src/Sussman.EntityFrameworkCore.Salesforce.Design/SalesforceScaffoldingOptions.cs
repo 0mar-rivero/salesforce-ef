@@ -74,4 +74,4 @@ public sealed class SalesforceScaffoldingOptions
 }
 
 /// <summary>A generated source file.</summary>
-public sealed record ScaffoldedFile(string FileName, string Content);
+public sealed record SalesforceScaffoldedFile(string FileName, string Content);

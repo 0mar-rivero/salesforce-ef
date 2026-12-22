@@ -131,7 +131,7 @@ public static class DifferentialSaveCatalogue
 
             yield return new("Insert: 3 accounts with 10 contacts each, graphs off (sObject Collections, parents first)", async s =>
             {
-                await using var context = s.Context(o => o.UseCompositeGraphForLargeSaves(false));
+                await using var context = s.Context(o => o.UseCompositeGraphs(SalesforceCompositeGraphUsage.Never));
                 var accounts = Enumerable.Range(0, 3).Select(i => new SaveAccount
                 {
                     Name = s.Name($"a{i}"), Industry = "Energy",
@@ -263,7 +263,7 @@ public static class DifferentialSaveCatalogue
             yield return new("Update and delete 30 contacts, graphs off (sObject Collections)", async s =>
             {
                 await AddRangeAsync(s, Enumerable.Range(0, 30).Select(i => new SaveContact { LastName = s.Name($"c{i:00}"), Department = "before" }));
-                await using var context = s.Context(o => o.UseCompositeGraphForLargeSaves(false));
+                await using var context = s.Context(o => o.UseCompositeGraphs(SalesforceCompositeGraphUsage.Never));
                 var contacts = await context.Contacts.Where(c => c.LastName.StartsWith(s.Marker)).OrderBy(c => c.LastName).ToListAsync();
                 s.Calls.Clear();
                 foreach (var contact in contacts.Take(15))

@@ -3,7 +3,7 @@ using System.Linq.Expressions;
 using System.Runtime.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Testing;
 
@@ -12,9 +12,18 @@ namespace Sussman.EntityFrameworkCore.Salesforce.Tests;
 /// <summary>The in-memory org (Sussman.EntityFrameworkCore.Salesforce.Testing): queries and saves without an org.</summary>
 public class InMemoryOrgTests
 {
-    private readonly InMemorySalesforceOrg _org = new(new DateTime(2026, 6, 15, 12, 0, 0, DateTimeKind.Utc));
+    private readonly InMemorySalesforceOrg _org = new(new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero));
 
     private CrmContext CreateContext() => new(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(_org).Options);
+
+    [Fact]
+    public void The_clock_is_in_UTC_whatever_the_offset_it_started_with()
+    {
+        var org = new InMemorySalesforceOrg(new DateTimeOffset(2026, 6, 15, 1, 0, 0, TimeSpan.FromHours(5)));
+
+        Assert.Equal(new DateTime(2026, 6, 14, 20, 0, 0), org.Now.DateTime);
+        Assert.Equal(TimeSpan.Zero, org.Now.Offset);
+    }
 
     [Fact]
     public async Task Seeded_records_are_queried_with_SOQL_semantics()
