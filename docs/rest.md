@@ -34,7 +34,7 @@ var texasAndCo = picklists["BillingStateCode"].ValuesFor("US");
 ## Recently viewed records and record counts
 
 ```csharp
-var recent = await context.Accounts.RecentlyViewedAsync(10);           // the API user's, last viewed first (tracked)
+var recent = await context.Accounts.GetRecentlyViewedAsync(10);        // the API user's, last viewed first (tracked)
 var counts = await client.GetRecordCountsAsync(["Account", "Contact"]); // approximate counts, by object
 ```
 

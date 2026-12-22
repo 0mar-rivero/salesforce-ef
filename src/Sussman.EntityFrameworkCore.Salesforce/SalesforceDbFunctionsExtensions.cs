@@ -131,11 +131,11 @@ public static partial class SalesforceDbFunctionsExtensions
             $"{nameof(Currency)} can only be used in a LINQ query translated by the Salesforce provider.");
 
     /// <summary>Whether <paramref name="isoCode"/> has the form of an ISO 4217 currency code (three capital letters).</summary>
-    public static bool IsValidCurrencyCode(string? isoCode)
+    internal static bool IsValidCurrencyCode(string? isoCode)
         => isoCode is { Length: 3 } && isoCode.All(char.IsAsciiLetterUpper);
 
     /// <summary>Whether <paramref name="literal"/> is a valid SOQL date literal.</summary>
-    public static bool IsValidDateLiteral(string? literal)
+    internal static bool IsValidDateLiteral(string? literal)
         => literal != null && DateLiteralPattern().IsMatch(literal);
 
     [GeneratedRegex(

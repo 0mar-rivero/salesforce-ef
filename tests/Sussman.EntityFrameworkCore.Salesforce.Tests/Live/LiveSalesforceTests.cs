@@ -763,7 +763,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             subscribed.SetResult();
             while (await next)
             {
-                received.Enqueue(stream.Current.Event);
+                received.Enqueue(stream.Current.Entity);
                 next = stream.MoveNextAsync();
             }
         });
@@ -846,8 +846,8 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
             {
                 await foreach (var e in context.Events.SubscribeManagedAsync(ManagedSubscription, new SalesforceManagedSubscribeOptions { MaxReconnectAttempts = 8 }, stop.Token))
                 {
-                    seen.Add(e.Event.Message);
-                    if (e.Event.Message == message)
+                    seen.Add(e.Entity.Message);
+                    if (e.Entity.Message == message)
                     {
                         stop.CancelAfter(TimeSpan.FromSeconds(3));
                     }
@@ -2760,7 +2760,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
 
         // Viewed through the API (FOR VIEW updates LastViewedDate, as opening it would).
         await context.Accounts.FromSoql($"SELECT Id, Name, Description, CreatedDate, LastModifiedDate FROM Account WHERE Id = {created.Id} FOR VIEW").ToListAsync();
-        var recent = await context.Accounts.RecentlyViewedAsync(5);
+        var recent = await context.Accounts.GetRecentlyViewedAsync(5);
         var counts = await client.GetRecordCountsAsync(["Account", "Contact"]);
 
         output.WriteLine($"recent: {string.Join(", ", recent.Select(a => a.Name))}; counts: {string.Join(", ", counts.Select(c => $"{c.Key}={c.Value}"))}");

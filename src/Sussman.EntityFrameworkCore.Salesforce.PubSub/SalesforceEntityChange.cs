@@ -32,7 +32,7 @@ public enum SalesforceChangeType
 /// delete or a gap, only the Id. Not tracked.
 /// </param>
 /// <param name="ChangedProperties">The entity properties the change set (for a create, every non-null one).</param>
-/// <param name="Event">The underlying event, with its replay id (store it to resume after this change).</param>
+/// <param name="RawEvent">The underlying event, with its replay id (store it to resume after this change).</param>
 /// <param name="StaleProperties">
 /// Properties that changed but whose new value the event doesn't carry (long text fields Salesforce sends as a diff):
 /// not set on <paramref name="Entity"/>; re-read them.
@@ -42,7 +42,7 @@ public sealed record SalesforceEntityChange<TEntity>(
     IReadOnlyList<string> RecordIds,
     TEntity Entity,
     IReadOnlyList<string> ChangedProperties,
-    SalesforceEvent Event,
+    SalesforceEvent RawEvent,
     IReadOnlyList<string> StaleProperties)
     where TEntity : class;
 

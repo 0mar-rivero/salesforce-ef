@@ -38,17 +38,17 @@ public static class SalesforceChangeDataCaptureExtensions
     /// </summary>
     public static IAsyncEnumerable<SalesforceEntityChange<TEntity>> SubscribeManagedChangesAsync<TEntity>(
         this DbSet<TEntity> set,
-        string managedSubscription,
+        string subscription,
         SalesforceManagedSubscribeOptions? options = null,
         CancellationToken cancellationToken = default)
         where TEntity : class
     {
         ArgumentNullException.ThrowIfNull(set);
-        ArgumentException.ThrowIfNullOrWhiteSpace(managedSubscription);
+        ArgumentException.ThrowIfNullOrWhiteSpace(subscription);
         CheckConstructible(set.EntityType);
         var eventName = ChangeTopic(set.EntityType)["/data/".Length..];
         return SubscribeChanges(set, (pubSub, ct) => OfEvent(
-            pubSub.SubscribeManagedAsync(managedSubscription, options, ct), managedSubscription, eventName, set.EntityType), cancellationToken);
+            pubSub.SubscribeManagedAsync(subscription, options, ct), subscription, eventName, set.EntityType), cancellationToken);
     }
 
     /// <summary>
@@ -153,7 +153,7 @@ public static class SalesforceChangeDataCaptureExtensions
     }
 
     /// <summary>The Change Data Capture topic of an entity's object: <c>/data/AccountChangeEvent</c>, <c>/data/Invoice__ChangeEvent</c>.</summary>
-    public static string ChangeTopic(IReadOnlyEntityType entityType)
+    internal static string ChangeTopic(IReadOnlyEntityType entityType)
     {
         var objectName = entityType.GetSalesforceObjectName();
         return "/data/" + (objectName.EndsWith("__c", StringComparison.OrdinalIgnoreCase) ? objectName[..^1] : objectName) + "ChangeEvent";

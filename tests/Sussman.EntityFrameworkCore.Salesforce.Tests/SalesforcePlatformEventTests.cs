@@ -45,11 +45,11 @@ public class SalesforcePlatformEventTests
         var message = await context.Shipments.SubscribeAsync().SingleAsync();
 
         Assert.Equal("AAAB", message.ReplayId);
-        Assert.Equal("42", message.Event.OrderNumber);
-        Assert.Equal(12.5m, message.Event.Amount);
-        Assert.Equal(DateOnly.FromDayNumber(DateOnly.FromDateTime(DateTime.UnixEpoch).DayNumber + 20_000), message.Event.ShipDate);
-        Assert.Equal(at.UtcDateTime, message.Event.ShippedAt);
-        Assert.Equal(Carrier.FastFreight, message.Event.Carrier);
+        Assert.Equal("42", message.Entity.OrderNumber);
+        Assert.Equal(12.5m, message.Entity.Amount);
+        Assert.Equal(DateOnly.FromDayNumber(DateOnly.FromDateTime(DateTime.UnixEpoch).DayNumber + 20_000), message.Entity.ShipDate);
+        Assert.Equal(at.UtcDateTime, message.Entity.ShippedAt);
+        Assert.Equal(Carrier.FastFreight, message.Entity.Carrier);
     }
 
     [Fact]
@@ -87,7 +87,7 @@ public class SalesforcePlatformEventTests
 
         var message = await context.Shipments.SubscribeManagedAsync("Shipments_Sync").SingleAsync();
 
-        Assert.Equal("7", message.Event.OrderNumber);
+        Assert.Equal("7", message.Entity.OrderNumber);
         Assert.Equal("AAAD", message.ReplayId);
         _ = _pubSub.DidNotReceiveWithAnyArgs().SubscribeAsync(default!);
     }

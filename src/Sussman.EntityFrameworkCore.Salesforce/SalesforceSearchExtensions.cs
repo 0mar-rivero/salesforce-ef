@@ -119,10 +119,6 @@ public static class SalesforceSearchExtensions
     public static Task<SalesforceSearchResults> SearchAsync(this DbContext context, params IQueryable[] queries)
         => SearchAsync(context, (IReadOnlyList<IQueryable>)queries);
 
-    /// <inheritdoc cref="SearchAsync(DbContext, IReadOnlyList{IQueryable}, CancellationToken)" />
-    public static Task<SalesforceSearchResults> SearchAsync(this DbContext context, CancellationToken cancellationToken, params IQueryable[] queries)
-        => SearchAsync(context, (IReadOnlyList<IQueryable>)queries, cancellationToken);
-
     internal static async Task<IReadOnlyList<object>> ToListAsync(IQueryable query, CancellationToken cancellationToken)
     {
         if (query.ElementType.IsValueType || query is not IAsyncEnumerable<object> enumerable)
