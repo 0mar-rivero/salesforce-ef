@@ -11,5 +11,10 @@ using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 namespace Sussman.EntityFrameworkCore.Salesforce;
 
 /// <summary>The results of <c>context.SearchAsync(...)</c>: one list per query, in order.</summary>
-public sealed class SalesforceSearchResults(IReadOnlyList<IReadOnlyList<object>> results, IReadOnlyList<Type> elementTypes)
-    : SalesforceQueryResults(results, elementTypes);
+public sealed class SalesforceSearchResults : SalesforceQueryResults
+{
+    internal SalesforceSearchResults(IReadOnlyList<IReadOnlyList<object>> results, IReadOnlyList<Type> elementTypes)
+        : base(results, elementTypes)
+    {
+    }
+}

@@ -30,9 +30,14 @@ public sealed record SalesforceModelIssue(
 }
 
 /// <summary>The result of <see cref="SalesforceDatabaseFacadeExtensions.ValidateSalesforceModelAsync"/>.</summary>
-public sealed class SalesforceModelValidationResult(IReadOnlyList<SalesforceModelIssue> issues)
+public sealed class SalesforceModelValidationResult
 {
-    public IReadOnlyList<SalesforceModelIssue> Issues { get; } = issues;
+    internal SalesforceModelValidationResult(IReadOnlyList<SalesforceModelIssue> issues)
+    {
+        Issues = issues;
+    }
+
+    public IReadOnlyList<SalesforceModelIssue> Issues { get; }
 
     public bool HasErrors => Issues.Any(i => i.Severity == SalesforceModelIssueSeverity.Error);
 
