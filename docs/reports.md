@@ -1,6 +1,6 @@
 # Running reports (Reports API)
 
-`Sussman.Salesforce.Analytics` runs the org's reports, so numbers match what users see in Salesforce:
+`Sussman.Salesforce.Reports` runs the org's reports, so numbers match what users see in Salesforce:
 
 ```csharp
 var reports = services.GetRequiredService<ISalesforceReportsClient>();

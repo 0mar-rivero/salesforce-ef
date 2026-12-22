@@ -23,7 +23,7 @@
     <InternalsVisibleTo Include="Sussman.Salesforce.Bulk" />
     <InternalsVisibleTo Include="Sussman.Salesforce.Tooling" />
     <InternalsVisibleTo Include="Sussman.Salesforce.GraphQL" />
-    <InternalsVisibleTo Include="Sussman.Salesforce.Analytics" />
+    <InternalsVisibleTo Include="Sussman.Salesforce.Reports" />
     <InternalsVisibleTo Include="Sussman.Salesforce.PubSub" />
     <InternalsVisibleTo Include="Sussman.Salesforce.Soap" />
     <InternalsVisibleTo Include="Sussman.Aspire.Salesforce" />

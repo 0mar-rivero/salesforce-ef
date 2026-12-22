@@ -18,7 +18,7 @@
   <Project Path="src/Sussman.Salesforce.PubSub/Sussman.Salesforce.PubSub.csproj" />
   <Project Path="src/Sussman.Salesforce.Tooling/Sussman.Salesforce.Tooling.csproj" />
   <Project Path="src/Sussman.Salesforce.GraphQL/Sussman.Salesforce.GraphQL.csproj" />
-  <Project Path="src/Sussman.Salesforce.Analytics/Sussman.Salesforce.Analytics.csproj" />
+  <Project Path="src/Sussman.Salesforce.Reports/Sussman.Salesforce.Reports.csproj" />
   <Project Path="src/Sussman.Aspire.Salesforce/Sussman.Aspire.Salesforce.csproj" />
   <Project Path="src/Sussman.Aspire.Hosting.Salesforce/Sussman.Aspire.Hosting.Salesforce.csproj" />
   <Project Path="src/Sussman.Aspire.EntityFrameworkCore.Salesforce/Sussman.Aspire.EntityFrameworkCore.Salesforce.csproj" />

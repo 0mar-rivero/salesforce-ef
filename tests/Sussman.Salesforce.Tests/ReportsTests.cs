@@ -2,7 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
-using Sussman.Salesforce.Analytics;
+using Sussman.Salesforce.Reports;
 
 namespace Sussman.Salesforce.Tests;
 

@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Sussman.Salesforce.Authentication;
 
-namespace Sussman.Salesforce.Analytics;
+namespace Sussman.Salesforce.Reports;
 
 /// <summary>A report of the org (<c>analytics/reports</c>).</summary>
 public sealed record SalesforceReportSummary(
@@ -540,8 +540,8 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
     public ISalesforceUserContext? UserContext { get; init; }
 
     // Source-generated metadata (trimmed and Native AOT apps); bodies as written (Analytics names are camelCase already).
-    private static readonly JsonSerializerOptions AsWritten = SalesforceJson.Options(AnalyticsJsonContext.Default);
-    internal static readonly JsonSerializerOptions Read = SalesforceJson.Options(AnalyticsJsonContext.Default, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    private static readonly JsonSerializerOptions AsWritten = SalesforceJson.Options(ReportsJsonContext.Default);
+    internal static readonly JsonSerializerOptions Read = SalesforceJson.Options(ReportsJsonContext.Default, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
     [JsonSerializable(typeof(List<SalesforceReportSummary>))]
     [JsonSerializable(typeof(List<SalesforceDashboardSummary>))]
@@ -554,7 +554,7 @@ public sealed partial class SalesforceReportsClient(HttpClient httpClient) : ISa
     [JsonSerializable(typeof(List<Dictionary<string, int>>))]
     [JsonSerializable(typeof(List<Dictionary<string, string>>))]
     [JsonSerializable(typeof(List<Dictionary<string, object?>>))]
-    private sealed partial class AnalyticsJsonContext : JsonSerializerContext;
+    private sealed partial class ReportsJsonContext : JsonSerializerContext;
 
     private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken, bool noRetry = false)
     {

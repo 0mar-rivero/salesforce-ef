@@ -5,7 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Sussman.Salesforce.Bulk;
 using Sussman.Salesforce.PubSub;
-using Sussman.Salesforce.Analytics;
+using Sussman.Salesforce.Reports;
 using Sussman.Salesforce.Tooling;
 using Sussman.Salesforce.GraphQL;
 using Sussman.Salesforce.Rest;

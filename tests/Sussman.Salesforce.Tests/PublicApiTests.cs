@@ -1,8 +1,8 @@
 using System.Reflection;
-using Sussman.Salesforce.Analytics;
 using Sussman.Salesforce.Bulk;
 using Sussman.Salesforce.GraphQL;
 using Sussman.Salesforce.PubSub;
+using Sussman.Salesforce.Reports;
 using Sussman.Salesforce.Rest;
 using Sussman.Salesforce.Soap;
 using Sussman.Salesforce.Tooling;

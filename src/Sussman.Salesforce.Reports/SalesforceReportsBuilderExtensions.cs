@@ -1,5 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
-using Sussman.Salesforce.Analytics;
+using Sussman.Salesforce.Reports;
 using Sussman.Salesforce.Authentication;
 using System.Globalization;
 using System.Net.Http.Json;
@@ -11,7 +11,7 @@ using Sussman.Salesforce;
 namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>Registers <see cref="ISalesforceReportsClient"/>.</summary>
-public static class SalesforceAnalyticsBuilderExtensions
+public static class SalesforceReportsBuilderExtensions
 {
     /// <summary>Adds <see cref="ISalesforceReportsClient"/> (the Reports and Dashboards API) to the Salesforce connection.</summary>
     public static SalesforceBuilder AddReportsClient(this SalesforceBuilder builder)

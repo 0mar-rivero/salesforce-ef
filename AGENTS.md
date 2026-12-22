@@ -15,7 +15,7 @@ This repository is intended to become an Entity Framework Core provider for Sale
 
 Use separate projects for the Salesforce transport/client layer, the EF Core provider layer, and their tests:
 
-- `Sussman.Salesforce.Core`, `Sussman.Salesforce.Rest`, `Sussman.Salesforce.Bulk`, `Sussman.Salesforce.PubSub`, `Sussman.Salesforce.Tooling`, `Sussman.Salesforce.Analytics` (and one package per further Salesforce API)
+- `Sussman.Salesforce.Core`, `Sussman.Salesforce.Rest`, `Sussman.Salesforce.Bulk`, `Sussman.Salesforce.PubSub`, `Sussman.Salesforce.Tooling`, `Sussman.Salesforce.Reports` (and one package per further Salesforce API)
   - Core owns configuration, authentication, the HTTP pipeline (API versioning, retries, limits, telemetry) and error mapping; each API package owns one Salesforce API (REST, Bulk API 2.0, Pub/Sub, ...) and registers its client on `services.AddSalesforce()`.
   - Should not reference EF Core.
 - `Sussman.EntityFrameworkCore.Salesforce`

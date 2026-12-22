@@ -1,6 +1,6 @@
 # Trimming and Native AOT
 
-The API clients (`Sussman.Salesforce.*`: Core, REST, Bulk, SOAP, Pub/Sub, Tooling, GraphQL, Analytics) are trimming- and Native AOT-compatible (`IsAotCompatible`). Their JSON comes from source-generated metadata, so a trimmed or AOT app (a worker, a function) can use them without reflection. The EF Core provider isn't, as EF Core itself isn't.
+The API clients (`Sussman.Salesforce.*`: Core, REST, Bulk, SOAP, Pub/Sub, Tooling, GraphQL, Reports) are trimming- and Native AOT-compatible (`IsAotCompatible`). Their JSON comes from source-generated metadata, so a trimmed or AOT app (a worker, a function) can use them without reflection. The EF Core provider isn't, as EF Core itself isn't.
 
 - **Your own types:** where the clients take or return your types, they use reflection only where it's enabled (not in a trimmed or AOT app). This covers:
   - an Apex REST body or result (`CallApexAsync<T>`)

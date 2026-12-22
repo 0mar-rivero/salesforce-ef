@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Sussman.Salesforce.Analytics;
+namespace Sussman.Salesforce.Reports;
 
 /// <summary>A dashboard of the org (<c>analytics/dashboards</c>).</summary>
 public sealed record SalesforceDashboardSummary(
