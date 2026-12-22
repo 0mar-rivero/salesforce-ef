@@ -6,6 +6,7 @@ using Sussman.Salesforce.Configuration;
 namespace Sussman.Salesforce.Authentication;
 
 /// <summary>Access tokens for calls to Salesforce, for API clients that don't go through the HTTP pipeline (e.g. gRPC).</summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceTokenProvider
 {
     /// <summary>

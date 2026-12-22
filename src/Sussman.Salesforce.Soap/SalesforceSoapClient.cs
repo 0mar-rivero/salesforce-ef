@@ -14,6 +14,7 @@ namespace Sussman.Salesforce.Soap;
 /// returns one result per input, in order: inputs Salesforce refuses don't throw (check their <c>IsSuccess</c>); a failure
 /// of the request itself (sign-in, limits) does.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceSoapClient
 {
     /// <summary>Converts up to 200 leads into accounts, contacts and (by default) opportunities (<c>convertLead</c>).</summary>

@@ -496,6 +496,7 @@ internal static class SalesforceReportValues
 /// The Reports and Dashboards API (<c>analytics/</c>): list, describe, create and run reports. Results have up to 2,000
 /// detail rows; for more, query the data with SOQL or the Bulk API.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceReportsClient
 {
     /// <summary>The reports the user recently viewed (the API's list).</summary>

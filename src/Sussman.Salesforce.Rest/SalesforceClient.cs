@@ -6,6 +6,7 @@ using Sussman.Salesforce.Authentication;
 
 namespace Sussman.Salesforce.Rest;
 
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceClient
 {
     /// <summary>Executes a SOQL query and returns the first batch of results.</summary>

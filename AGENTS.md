@@ -53,6 +53,7 @@ After 0.1.0 the public API only grows, so its shape has to allow growing:
 - A positional list never changes after 0.1.0: adding, removing or reordering a parameter breaks the constructor and `Deconstruct`. Add an `init` property in the record's body instead.
 - A property added after 0.1.0 is never `required`. In a type read from JSON, only what every response has is `required`: the deserializer throws without it.
 - Source-generated JSON ignores an `init` property's initializer (`= true`) when the JSON leaves the property out. Give such a type an internal `[JsonConstructor]` with those defaults, as `SalesforceFieldDescription` does (its parameters are named as the properties).
+- Client interfaces (`ISalesforceClient`, ...) may get members in a minor version, with a default body that throws `NotSupportedException` (see `docs/compatibility.md`).
 - No tuples in public signatures: use a small named record.
 - Results say `IsSuccess`, and their `Errors` list is never null. `PublicApiTests` checks this and the tuples.
 - A type that holds a secret doesn't print it in `ToString()` (`SalesforceSecret.Redact`).

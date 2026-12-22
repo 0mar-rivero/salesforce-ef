@@ -11,6 +11,7 @@ namespace Sussman.Salesforce.Tooling;
 /// Change Data Capture channel members), tooling queries, and anonymous Apex. Setup helpers are extensions in
 /// <see cref="SalesforceToolingExtensions"/>.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceToolingClient
 {
     /// <summary>Runs a tooling SOQL query (e.g. over <c>CustomField</c>, <c>ApexClass</c>) and returns every record.</summary>
@@ -45,8 +46,7 @@ public interface ISalesforceToolingClient
     /// that don't exist) are in the result's <c>Problems</c>, not thrown.
     /// </summary>
     Task<SalesforceRetrieveResult> RetrieveMetadataAsync(
-        IReadOnlyList<SalesforceMetadataComponent> components, SalesforceRetrieveOptions? options = null, CancellationToken cancellationToken = default)
-        => throw new NotSupportedException($"{GetType().Name} doesn't retrieve metadata: SalesforceToolingClient does.");
+        IReadOnlyList<SalesforceMetadataComponent> components, SalesforceRetrieveOptions? options = null, CancellationToken cancellationToken = default);
 }
 
 /// <summary>The outcome of anonymous Apex.</summary>

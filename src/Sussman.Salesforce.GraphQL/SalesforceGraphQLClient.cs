@@ -14,6 +14,7 @@ namespace Sussman.Salesforce.GraphQL;
 /// security and sharing apply). Record queries go under <c>uiapi { query { ... } }</c>, aggregates under
 /// <c>uiapi { aggregate { ... } }</c>. Requests are POSTs, so they aren't retried on transient failures.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceGraphQLClient
 {
     /// <summary>

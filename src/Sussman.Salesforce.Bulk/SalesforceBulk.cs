@@ -124,6 +124,7 @@ public sealed record SalesforceBulkQueryOptions
 /// call per 200 records, and reads millions of records with query jobs. Ingest jobs aren't atomic: each record succeeds
 /// or fails on its own.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforceBulkClient
 {
     /// <summary>

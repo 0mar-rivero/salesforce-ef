@@ -173,6 +173,10 @@ public class SalesforceSchemaCreationTests
         public List<string> Grants { get; } = [];
         public HashSet<string> ExistingObjects { get; } = new(StringComparer.OrdinalIgnoreCase) { "Account" };
 
+        public Task<SalesforceRetrieveResult> RetrieveMetadataAsync(
+            IReadOnlyList<SalesforceMetadataComponent> components, SalesforceRetrieveOptions? options = null, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
         public Task<JsonElement?> SendDataAsync(HttpMethod method, string path, object? body = null, CancellationToken cancellationToken = default)
         {
             string json;

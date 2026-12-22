@@ -18,6 +18,7 @@ namespace Sussman.Salesforce.PubSub;
 /// The Salesforce Pub/Sub API (gRPC): subscribe to Change Data Capture events (<c>/data/AccountChangeEvent</c>,
 /// <c>/data/ChangeEvents</c>) and Platform Events (<c>/event/Order_Shipped__e</c>), and publish Platform Events.
 /// </summary>
+/// <remarks>Implemented by this library. Minor versions may add members; mock it rather than implementing it.</remarks>
 public interface ISalesforcePubSubClient
 {
     /// <summary>
