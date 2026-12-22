@@ -162,6 +162,9 @@ public sealed class LiveOrgSetupFactAttribute : FactAttribute
 public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
 {
     private readonly List<string> _createdIds = [];
+
+    /// <summary>Records of other objects, deleted before the accounts (which delete their contacts and opportunities).</summary>
+    private readonly List<(string Object, string Id)> _createdRecords = [];
     private readonly string _runName = LiveSettings.RecordPrefix + Guid.NewGuid().ToString("N")[..12];
 
     private LiveContext CreateContext()
@@ -182,7 +185,7 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
 
     private async Task CleanupAsync()
     {
-        if (_createdIds.Count == 0)
+        if (_createdIds.Count == 0 && _createdRecords.Count == 0)
         {
             return;
         }
@@ -190,18 +193,18 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         await using var context = CreateContext();
         var client = context.GetInfrastructure().GetRequiredService<ISalesforceClient>();
 
-        foreach (var id in _createdIds)
+        foreach (var (objectName, id) in _createdRecords.Concat(_createdIds.Select(id => ("Account", id))))
         {
             try
             {
-                await client.DeleteAsync("Account", id);
+                await client.DeleteAsync(objectName, id);
             }
             catch (SalesforceApiException e) when (e.ErrorCode is "ENTITY_IS_DELETED" or "NOT_FOUND")
             {
             }
             catch (Exception e)
             {
-                output.WriteLine($"Cleanup of Account {id} failed: {e.Message}");
+                output.WriteLine($"Cleanup of {objectName} {id} failed: {e.Message}");
             }
         }
     }
@@ -2604,12 +2607,14 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
 
         // A lead converted without an opportunity (by Id: the live model has no Lead entity).
         var leadId = await client.CreateAsync("Lead", new Dictionary<string, object?> { ["LastName"] = $"{_runName}-lead", ["Company"] = $"{_runName}-company" });
+        _createdRecords.Add(("Lead", leadId));
         var converted = (await soap.ConvertLeadsAsync([new Sussman.Salesforce.Soap.SalesforceLeadConvert(leadId) { CreateOpportunity = false }]))[0];
         output.WriteLine($"converted: {converted.IsSuccess} {converted.AccountId} {converted.ContactId} {string.Join("; ", converted.Errors.Select(e => e.Message))}");
+        TrackConverted(converted);
         Assert.True(converted.IsSuccess);
-        _createdIds.Add(converted.AccountId!);
         Assert.Null(converted.OpportunityId);
         var again = (await soap.ConvertLeadsAsync([new Sussman.Salesforce.Soap.SalesforceLeadConvert(leadId)]))[0];
+        TrackConverted(again);
         Assert.Equal("CANNOT_UPDATE_CONVERTED_LEAD", again.Errors.Single().ErrorCode);
 
         // A duplicate account, with a contact, merged into the converted one: the contact moves.
@@ -2632,6 +2637,18 @@ public class LiveSalesforceTests(ITestOutputHelper output) : IAsyncLifetime
         var duplicates = await context.FindDuplicatesAsync(new LiveAccount { Name = master.Name });
         output.WriteLine($"duplicate rules: {string.Join(", ", duplicates.Rules.Select(r => $"{r.Name} ({r.Matches.Count} matches)"))}");
         Assert.True(duplicates.IsSuccess);
+
+        // What a conversion created, deleted with the test's records whatever fails (the lead itself is, above: deleting
+        // the account doesn't delete it).
+        void TrackConverted(Sussman.Salesforce.Soap.SalesforceLeadConvertResult result)
+        {
+            _createdRecords.AddRange(new[] { ("Opportunity", result.OpportunityId), ("Contact", result.ContactId) }
+                .Where(r => r.Item2 != null).Select(r => (r.Item1, r.Item2!)));
+            if (result.AccountId is { } accountId)
+            {
+                _createdIds.Add(accountId);
+            }
+        }
     }
 
     [LiveOrgSetupFact]
