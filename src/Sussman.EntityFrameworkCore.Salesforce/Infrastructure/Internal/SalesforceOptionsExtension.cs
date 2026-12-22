@@ -13,7 +13,7 @@ using Sussman.EntityFrameworkCore.Salesforce.Diagnostics.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Metadata.Conventions;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
-using Sussman.EntityFrameworkCore.Salesforce.ValueGeneration;
+using Sussman.EntityFrameworkCore.Salesforce.ValueGeneration.Internal;
 using Sussman.Salesforce;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Infrastructure.Internal;

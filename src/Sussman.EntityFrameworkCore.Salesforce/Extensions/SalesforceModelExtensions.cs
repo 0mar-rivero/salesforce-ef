@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore;
 using Sussman.EntityFrameworkCore.Salesforce;
 using Sussman.Salesforce;
+using Sussman.EntityFrameworkCore.Salesforce.Metadata.Internal;
 
 namespace Microsoft.EntityFrameworkCore;
 

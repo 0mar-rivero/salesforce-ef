@@ -3,7 +3,7 @@ using System.Linq.Expressions;
 using System.Runtime.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Testing;
 

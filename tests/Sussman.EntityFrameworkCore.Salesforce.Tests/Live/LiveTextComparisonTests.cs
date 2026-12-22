@@ -1,7 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.Salesforce;
 using Sussman.Salesforce.Rest;

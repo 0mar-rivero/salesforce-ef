@@ -1,6 +1,6 @@
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce;
 using System.Linq.Expressions;
 using System.Text.RegularExpressions;

@@ -1,9 +1,4 @@
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Metadata;
-using Microsoft.EntityFrameworkCore.Metadata.Builders;
-
-// ReSharper disable once CheckNamespace
-namespace Sussman.EntityFrameworkCore.Salesforce;
+namespace Sussman.EntityFrameworkCore.Salesforce.Metadata.Internal;
 
 /// <summary>
 /// Annotation names used by the Salesforce provider.

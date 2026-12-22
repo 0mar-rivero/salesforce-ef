@@ -2,7 +2,7 @@ using System.Collections;
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;

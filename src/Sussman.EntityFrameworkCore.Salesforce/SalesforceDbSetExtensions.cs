@@ -269,7 +269,7 @@ public static class SalesforceDbSetExtensions
         {
             if (record.TryGetProperty(field.GetSalesforceFieldName(), out _))
             {
-                var read = Sussman.EntityFrameworkCore.Salesforce.Storage.Internal.SalesforceValueReader.ReadField(record, Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.SoqlExpression.CreateField(field));
+                var read = Sussman.EntityFrameworkCore.Salesforce.Storage.Internal.SalesforceValueReader.ReadField(record, Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal.SoqlExpression.CreateField(field));
                 if (read != null && field.GetTypeMapping().Converter is { } converter)
                 {
                     read = converter.ConvertFromProvider(read);

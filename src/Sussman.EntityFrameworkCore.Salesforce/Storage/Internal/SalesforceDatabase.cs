@@ -11,7 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Sussman.Salesforce.Bulk;
 using Sussman.Salesforce.Rest;
 using Sussman.EntityFrameworkCore.Salesforce.Diagnostics.Internal;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.Salesforce;
 

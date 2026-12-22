@@ -2,7 +2,7 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.ValueGeneration;
 
-namespace Sussman.EntityFrameworkCore.Salesforce.ValueGeneration;
+namespace Sussman.EntityFrameworkCore.Salesforce.ValueGeneration.Internal;
 
 public class SalesforceValueGeneratorSelector(ValueGeneratorSelectorDependencies dependencies)
     : ValueGeneratorSelector(dependencies)

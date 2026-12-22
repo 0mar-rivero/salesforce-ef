@@ -342,31 +342,31 @@ public class SalesforceMergedChildReadsTests
     {
         // As checked in an org: neither Birthdate > x nor NOT (Birthdate > x) holds for a null Birthdate, while
         // Birthdate != x does, and NOT (Birthdate = x).
-        var field = new Query.Expressions.SoqlField("Birthdate", typeof(DateOnly), null);
-        var value = new Query.Expressions.SoqlValue(System.Linq.Expressions.Expression.Constant(Cutoff), null);
-        Query.Expressions.SoqlNode Greater() => new Query.Expressions.SoqlBinary(">", field, value);
-        Query.Expressions.SoqlNode Equal() => new Query.Expressions.SoqlBinary("=", field, value);
-        var always = new Query.Expressions.SoqlBool(true);
-        var never = new Query.Expressions.SoqlBool(false);
+        var field = new Query.Expressions.Internal.SoqlField("Birthdate", typeof(DateOnly), null);
+        var value = new Query.Expressions.Internal.SoqlValue(System.Linq.Expressions.Expression.Constant(Cutoff), null);
+        Query.Expressions.Internal.SoqlNode Greater() => new Query.Expressions.Internal.SoqlBinary(">", field, value);
+        Query.Expressions.Internal.SoqlNode Equal() => new Query.Expressions.Internal.SoqlBinary("=", field, value);
+        var always = new Query.Expressions.Internal.SoqlBool(true);
+        var never = new Query.Expressions.Internal.SoqlBool(false);
         var nullRow = new Microsoft.EntityFrameworkCore.Storage.ValueBuffer([null]);
         var laterRow = new Microsoft.EntityFrameworkCore.Storage.ValueBuffer([new DateOnly(1990, 1, 1)]);
 
-        bool Keeps(Query.Expressions.SoqlNode condition, Microsoft.EntityFrameworkCore.Storage.ValueBuffer row)
+        bool Keeps(Query.Expressions.Internal.SoqlNode condition, Microsoft.EntityFrameworkCore.Storage.ValueBuffer row)
         {
             Assert.True(SoqlClientFilter.CanEvaluate(condition));
             return new SoqlClientFilter(condition).Bind([field]).Filter([row], new Dictionary<string, object?>())!.Count == 1;
         }
 
         Assert.False(Keeps(Greater(), nullRow));
-        Assert.False(Keeps(new Query.Expressions.SoqlNot(Greater()), nullRow));
-        Assert.True(Keeps(new Query.Expressions.SoqlBinary("!=", field, value), nullRow));
-        Assert.True(Keeps(new Query.Expressions.SoqlNot(Equal()), nullRow));
-        Assert.False(Keeps(new Query.Expressions.SoqlNot(new Query.Expressions.SoqlBinary("AND", Greater(), always)), nullRow));
-        Assert.True(Keeps(new Query.Expressions.SoqlNot(new Query.Expressions.SoqlBinary("AND", Greater(), never)), nullRow));
-        Assert.False(Keeps(new Query.Expressions.SoqlNot(new Query.Expressions.SoqlBinary("OR", Greater(), never)), nullRow));
-        Assert.True(Keeps(new Query.Expressions.SoqlBinary("OR", Greater(), always), nullRow));
+        Assert.False(Keeps(new Query.Expressions.Internal.SoqlNot(Greater()), nullRow));
+        Assert.True(Keeps(new Query.Expressions.Internal.SoqlBinary("!=", field, value), nullRow));
+        Assert.True(Keeps(new Query.Expressions.Internal.SoqlNot(Equal()), nullRow));
+        Assert.False(Keeps(new Query.Expressions.Internal.SoqlNot(new Query.Expressions.Internal.SoqlBinary("AND", Greater(), always)), nullRow));
+        Assert.True(Keeps(new Query.Expressions.Internal.SoqlNot(new Query.Expressions.Internal.SoqlBinary("AND", Greater(), never)), nullRow));
+        Assert.False(Keeps(new Query.Expressions.Internal.SoqlNot(new Query.Expressions.Internal.SoqlBinary("OR", Greater(), never)), nullRow));
+        Assert.True(Keeps(new Query.Expressions.Internal.SoqlBinary("OR", Greater(), always), nullRow));
         Assert.True(Keeps(Greater(), laterRow));
-        Assert.False(Keeps(new Query.Expressions.SoqlNot(Greater()), laterRow));
+        Assert.False(Keeps(new Query.Expressions.Internal.SoqlNot(Greater()), laterRow));
     }
 
     private sealed class SpecExecutor() : InMemorySoqlExecutor(new SpecData());

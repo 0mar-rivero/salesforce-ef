@@ -910,9 +910,9 @@ internal static class SoqlCorrelatedChildren
                 {
                     var kind = node.Method.Name switch
                     {
-                        nameof(string.StartsWith) => Expressions.SoqlLikeKind.StartsWith,
-                        nameof(string.EndsWith) => Expressions.SoqlLikeKind.EndsWith,
-                        _ => Expressions.SoqlLikeKind.Contains
+                        nameof(string.StartsWith) => Expressions.Internal.SoqlLikeKind.StartsWith,
+                        nameof(string.EndsWith) => Expressions.Internal.SoqlLikeKind.EndsWith,
+                        _ => Expressions.Internal.SoqlLikeKind.Contains
                     };
                     // A field's null value is false, as LIKE of a null; a variable's fails, as the query does.
                     var pattern = node.Arguments[0];

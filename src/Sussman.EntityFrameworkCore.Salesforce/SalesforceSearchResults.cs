@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Sussman.Salesforce.Bulk;
 using Sussman.Salesforce.Rest;
 using Sussman.EntityFrameworkCore.Salesforce.Diagnostics.Internal;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 
 namespace Sussman.EntityFrameworkCore.Salesforce;

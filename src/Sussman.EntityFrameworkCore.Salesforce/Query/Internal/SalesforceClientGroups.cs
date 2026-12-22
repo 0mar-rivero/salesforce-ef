@@ -9,7 +9,7 @@ using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 namespace Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 
 /// <summary>
-/// The operators composed onto the groups of a final <c>GroupBy</c> (see <see cref="Expressions.SoqlClientGroupsExpression"/>),
+/// The operators composed onto the groups of a final <c>GroupBy</c> (see <see cref="Expressions.Internal.SoqlClientGroupsExpression"/>),
 /// built as LINQ to Objects over the groups the client makes from the rows.
 /// </summary>
 public static class SalesforceClientGroups
@@ -506,9 +506,9 @@ public static class SalesforceClientGroups
             {
                 var kind = node.Method.Name switch
                 {
-                    nameof(string.StartsWith) => Expressions.SoqlLikeKind.StartsWith,
-                    nameof(string.EndsWith) => Expressions.SoqlLikeKind.EndsWith,
-                    _ => Expressions.SoqlLikeKind.Contains
+                    nameof(string.StartsWith) => Expressions.Internal.SoqlLikeKind.StartsWith,
+                    nameof(string.EndsWith) => Expressions.Internal.SoqlLikeKind.EndsWith,
+                    _ => Expressions.Internal.SoqlLikeKind.Contains
                 };
                 var like = Expression.Call(SalesforceClientText.IsLikeMethod, Visit(text), Visit(pattern), Expression.Constant(kind));
                 return WithoutComparison(node) && SoqlTranslator.CaseConversion(text) is (_, var lower, _)

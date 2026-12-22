@@ -4,11 +4,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
-using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions;
+using Sussman.EntityFrameworkCore.Salesforce.Query.Expressions.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Query.Internal;
 using Sussman.EntityFrameworkCore.Salesforce.Storage.Internal;
 using Sussman.Salesforce.Rest;
 using Record = Sussman.EntityFrameworkCore.Salesforce.Testing.InMemorySalesforceOrg.Record;
+using Sussman.EntityFrameworkCore.Salesforce.Metadata.Internal;
 
 namespace Sussman.EntityFrameworkCore.Salesforce.Testing;
 
