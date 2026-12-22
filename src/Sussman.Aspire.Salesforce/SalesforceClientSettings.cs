@@ -17,9 +17,9 @@ public sealed class SalesforceClientSettings
     /// <summary>Don't register the Salesforce health check (<c>salesforce</c>, which signs in and reads the org's limits).</summary>
     public bool DisableHealthChecks { get; set; }
 
-    /// <summary>Don't add the clients' traces (the <c>Salesforce</c> activity source) to OpenTelemetry.</summary>
+    /// <summary>Don't add the clients' traces (the <c>Sussman.Salesforce</c> activity source) to OpenTelemetry.</summary>
     public bool DisableTracing { get; set; }
 
-    /// <summary>Don't add the clients' metrics (the <c>Salesforce</c> meter) to OpenTelemetry.</summary>
+    /// <summary>Don't add the clients' metrics (the <c>Sussman.Salesforce</c> meter) to OpenTelemetry.</summary>
     public bool DisableMetrics { get; set; }
 }

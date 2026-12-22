@@ -26,8 +26,8 @@ namespace Sussman.Salesforce;
 /// </remarks>
 public static class SalesforceTelemetry
 {
-    public const string ActivitySourceName = "Salesforce";
-    public const string MeterName = "Salesforce";
+    public const string ActivitySourceName = "Sussman.Salesforce";
+    public const string MeterName = "Sussman.Salesforce";
 
     internal static readonly ActivitySource ActivitySource = new(ActivitySourceName, typeof(SalesforceTelemetry).Assembly.GetName().Version?.ToString());
 
