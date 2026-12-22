@@ -55,6 +55,25 @@ public class ToolingTests
         Assert.Equal("/services/data/v67.0/tooling/query?q=SELECT%20Id%20FROM%20ApexClass", _requests[0].Url);
     }
 
+    [ReflectionFact]
+    public async Task An_app_s_own_types_in_a_record_are_serialized_after_many_requests()
+    {
+        // See SalesforceClientTests.An_app_s_own_types_are_serialized_after_many_requests.
+        _respond = request => request.Method == HttpMethod.Post ? Json("""{"id":"00N1","success":true}""") : new HttpResponseMessage(HttpStatusCode.NoContent);
+        var tooling = CreateClient();
+
+        for (var i = 0; i < 40; i++)
+        {
+            var record = new Dictionary<string, object?> { ["FullName"] = "Account.F__c", ["Metadata"] = new { label = "F" + i } };
+            await tooling.CreateAsync("CustomField", record);
+            await tooling.UpdateAsync("CustomField", "00N1", record);
+            await tooling.SendDataAsync(HttpMethod.Post, "sobjects/PermissionSet", new List<Dictionary<string, object?>> { record });
+        }
+
+        const string sent = """{"FullName":"Account.F__c","Metadata":{"label":"F39"}}""";
+        Assert.Equal([sent, sent, $"[{sent}]"], _requests.TakeLast(3).Select(r => r.Body));
+    }
+
     [Fact]
     public async Task Records_are_created_updated_and_deleted_under_tooling_sobjects()
     {

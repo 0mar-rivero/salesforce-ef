@@ -26,9 +26,18 @@ internal static class SalesforceJson
             ? JsonTypeInfoResolver.Combine(context, CoreJsonContext.Default, new DefaultJsonTypeInfoResolver())
 #pragma warning restore IL2026, IL3050
             : JsonTypeInfoResolver.Combine(context, CoreJsonContext.Default);
+        options.TypeInfoResolver = options.TypeInfoResolver.WithAddedModifier(UseMetadataOnly);
         options.MakeReadOnly();
         return options;
     }
+
+    /// <summary>
+    /// Turns off the contexts' generated serialization code, leaving their metadata. System.Text.Json switches to that code
+    /// after several small bodies, and it resolves nested values from its own context alone, not from the options: a value of
+    /// an app's own type (<c>new { Name = "Acme" }</c> in a record) failed from then on. A type's metadata that was modified,
+    /// even with the value it had, isn't written by it.
+    /// </summary>
+    private static void UseMetadataOnly(JsonTypeInfo info) => info.NumberHandling = info.NumberHandling;
 
     /// <summary>The metadata of <typeparamref name="T"/> in <paramref name="options"/>.</summary>
     public static JsonTypeInfo<T> Info<T>(this JsonSerializerOptions options) => (JsonTypeInfo<T>)options.GetTypeInfo(typeof(T));

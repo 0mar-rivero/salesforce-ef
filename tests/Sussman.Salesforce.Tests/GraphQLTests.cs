@@ -67,6 +67,22 @@ public class GraphQLTests
         Assert.Empty(response.Records("Contact"));
     }
 
+    [ReflectionFact]
+    public async Task An_app_s_own_types_as_variables_are_serialized_after_many_requests()
+    {
+        // See SalesforceClientTests.An_app_s_own_types_are_serialized_after_many_requests.
+        await using var services = BuildServices("""{"data":{},"errors":[]}""");
+        var graphql = services.GetRequiredService<ISalesforceGraphQLClient>();
+
+        for (var i = 0; i < 40; i++)
+        {
+            await graphql.ExecuteAsync("query q", new { First = i });
+            Assert.Equal($$$"""{"query":"query q","variables":{"First":{{{i}}}}}""", _body);
+            await graphql.ExecuteAsync("query q", new Dictionary<string, object?> { ["Where"] = new List<Dictionary<string, object?>> { new() { ["Name"] = new { eq = i } } } });
+            Assert.Equal($$$"""{"query":"query q","variables":{"Where":[{"Name":{"eq":{{{i}}}}}]}}""", _body);
+        }
+    }
+
     [Fact]
     public async Task Errors_throw_with_their_decoded_messages()
     {
