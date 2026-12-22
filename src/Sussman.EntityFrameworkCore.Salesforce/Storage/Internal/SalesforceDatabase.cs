@@ -1814,7 +1814,7 @@ public class SalesforceDatabase(
 
     private static string EarlierChangesNote(int savedBefore)
         => savedBefore > 0
-            ? $" {savedBefore} earlier change(s) in this SaveChanges call were saved by a previous composite request and can't be "
+            ? $" {savedBefore} earlier change(s) in this SaveChanges call were saved by an earlier request and can't be "
               + "rolled back; they're now marked as saved, so calling SaveChanges again only retries the remaining changes."
             : "";
 

@@ -262,7 +262,7 @@ public class SalesforceBulkSaveTests
         var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
 
         Assert.Contains("through the Bulk API failed: ", exception.Message);
-        Assert.Contains("INVALIDENTITY: Entity type not supported. 3 earlier change(s)", exception.Message);
+        Assert.Contains("INVALIDENTITY: Entity type not supported. 3 earlier change(s) in this SaveChanges call were saved by an earlier request", exception.Message);
     }
 
     [Fact]

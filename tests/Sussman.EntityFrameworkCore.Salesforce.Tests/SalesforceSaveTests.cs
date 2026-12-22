@@ -231,7 +231,7 @@ public class SalesforceSaveTests
         context.Invoices.AddRange(invoices);
 
         var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
-        Assert.Contains("25 earlier change(s)", exception.Message);
+        Assert.Contains("25 earlier change(s) in this SaveChanges call were saved by an earlier request", exception.Message);
 
         // The first request's 25 inserts were committed: they keep their Salesforce Ids and are no longer pending.
         Assert.All(invoices.Take(25), i => Assert.Equal(EntityState.Unchanged, context.Entry(i).State));
@@ -823,7 +823,7 @@ public class SalesforceSaveTests
         var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
 
         Assert.Contains("FIELD_CUSTOM_VALIDATION_EXCEPTION", exception.Message);
-        Assert.Contains("200 earlier change(s)", exception.Message);
+        Assert.Contains("200 earlier change(s) in this SaveChanges call were saved by an earlier request", exception.Message);
         Assert.Same(invoices[210], exception.Entries.Single().Entity);
         Assert.All(invoices.Take(200), i => Assert.Equal(EntityState.Unchanged, context.Entry(i).State));
         Assert.All(invoices.Skip(200), i => Assert.Equal(EntityState.Added, context.Entry(i).State));
