@@ -7,7 +7,17 @@ using Sussman.Salesforce.Rest;
 
 namespace Sussman.Salesforce.Tests;
 
+/// <summary>
+/// The classes that run Bulk API ingest jobs of several records, one after another: some of their tests change
+/// <see cref="SalesforceBulkClient.MaxBulkJobBytes"/>, which is static, so another's records would be split into other jobs.
+/// </summary>
+public static class BulkJobCollection
+{
+    public const string Name = "Bulk API jobs";
+}
+
 /// <summary>Bulk API 2.0 ingest jobs: create, upload CSV, close, poll, read results.</summary>
+[Collection(BulkJobCollection.Name)]
 public class BulkApiTests
 {
     private readonly List<(HttpMethod Method, string Path, string? Body)> _requests = [];
