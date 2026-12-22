@@ -14,4 +14,10 @@ public static class SalesforceRequestOptions
     /// a transient error, since Salesforce may have run it already.
     /// </summary>
     public static readonly HttpRequestOptionsKey<bool> NoRetry = new("Sussman.Salesforce.NoRetry");
+
+    /// <summary>
+    /// The request has no effects although its method isn't safe, since it only runs this many queries (a Composite POST
+    /// of GET queries): it's retried as a query is, and its timeouts are those of that many queries.
+    /// </summary>
+    internal static readonly HttpRequestOptionsKey<int> Queries = new("Sussman.Salesforce.Queries");
 }

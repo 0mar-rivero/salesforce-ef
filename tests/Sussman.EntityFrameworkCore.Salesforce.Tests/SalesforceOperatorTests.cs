@@ -251,7 +251,7 @@ public class SalesforceOperatorTests
     public void Date_parts_use_date_functions()
     {
         using var context = CreateContext();
-        var day = new DateTime(2024, 1, 15, 13, 0, 0, DateTimeKind.Utc);
+        var day = new DateTime(2024, 1, 15, 0, 0, 0, DateTimeKind.Utc);
 
         Assert.EndsWith("WHERE ((CALENDAR_YEAR(CreatedDate) = 2024) AND (CALENDAR_MONTH(CreatedDate) >= 6))",
             context.Opportunities.Where(o => o.CreatedDate.Year == 2024 && o.CreatedDate.Month >= 6).ToQueryString());

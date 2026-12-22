@@ -298,7 +298,7 @@ public class SalesforceNullableValueTests
 
         // A member of a coalesce SOQL has no function for, in an ordering or a group key; a fallback of another field, a
         // date literal.
-        var member = Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(c => c.Birthdate.GetValueOrDefault().DayOfWeek == DayOfWeek.Monday).ToQueryString());
+        var member = Assert.Throws<InvalidOperationException>(() => context.Contacts.Where(c => c.Birthdate.GetValueOrDefault().DayNumber == 5).ToQueryString());
         Assert.Contains("a member of a ?? of a field", member.Message);
         Assert.Contains("Year, Month, Day", member.Message);
         Assert.Contains("the provider sends as SOQL date functions", member.Message);

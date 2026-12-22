@@ -592,7 +592,7 @@ public class SalesforceQuerySqlGenerator
         {
             var (field, literals) = conjunct switch
             {
-                SoqlIn @in => (@in.Field, @in.Values.Select(v => GenerateValue(v, parameterValues)).ToList()),
+                SoqlIn @in => (@in.Field, ListValues(@in, parameterValues).Select(v => GenerateValue(v, parameterValues)).ToList()),
                 SoqlInParameter inParameter => (inParameter.Field, FormatCollection(inParameter, parameterValues)),
                 _ => ((SoqlField?)null, (IReadOnlyList<string>?)null)
             };
@@ -725,6 +725,9 @@ public class SalesforceQuerySqlGenerator
             SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field, Right: SoqlValue value } range
                 when (parameterValues != null || value.Value is ConstantExpression) && ResolveValue(value, parameterValues) == null
                 => GeneratePredicate(NullRange(range.Operator, field), parameterValues),
+            // CreatedDate.Date compared with a value that has a time.
+            SoqlBinary { Left: SoqlField, Right: SoqlValue } dated when WithinDay(dated, parameterValues) is { } comparison
+                => GeneratePredicate(comparison, parameterValues),
             SoqlBinary binary =>
                 $"({GeneratePredicate(binary.Left, parameterValues)} {binary.Operator} {GeneratePredicate(binary.Right, parameterValues)})",
             SoqlNot not => $"(NOT {GeneratePredicate(not.Operand, parameterValues)})",
@@ -741,7 +744,7 @@ public class SalesforceQuerySqlGenerator
             SoqlDateLiteral literal => GenerateDateLiteral(literal, parameterValues),
             SoqlCurrencyLiteral currency => GenerateCurrencyLiteral(currency, parameterValues),
             SoqlLike like => GenerateLike(like, parameterValues),
-            SoqlIn @in => GenerateIn(@in.Field, @in.Values.Select(v => GenerateValue(v, parameterValues)).ToList()),
+            SoqlIn @in => GenerateIn(@in.Field, ListValues(@in, parameterValues).Select(v => GenerateValue(v, parameterValues)).ToList()),
             SoqlInParameter inParameter => parameterValues == null
                 ? $"{inParameter.Field.Expression} IN :{((QueryParameterExpression)inParameter.Collection.Value).Name}"
                 : GenerateIn(inParameter.Field, FormatCollection(inParameter, parameterValues)),
@@ -842,6 +845,7 @@ public class SalesforceQuerySqlGenerator
             SoqlBinary { Operator: "<" or "<=" or ">" or ">=", Left: SoqlField field, Right: SoqlValue value } range
                 when (parameterValues != null || value.Value is ConstantExpression) && ResolveValue(value, parameterValues) == null
                 => NullRange(range.Operator, field),
+            SoqlBinary { Left: SoqlField, Right: SoqlValue } dated when WithinDay(dated, parameterValues) is { } comparison => comparison,
             SoqlBinary { Operator: "AND" or "OR" } logical => (DecideHaving(logical.Left, parameterValues), DecideHaving(logical.Right, parameterValues)) switch
             {
                 (SoqlBool l, var r) => l.Value == (logical.Operator == "AND") ? r : l,
@@ -986,14 +990,14 @@ public class SalesforceQuerySqlGenerator
     /// <summary>The provider values of a collection parameter used with Contains().</summary>
     public static IReadOnlyList<object?> ResolveCollection(SoqlInParameter inParameter, IReadOnlyDictionary<string, object?> parameterValues)
         => ResolveRawValue(inParameter.Collection.Value, parameterValues) is IEnumerable enumerable and not string
-            ? enumerable.Cast<object?>().Select(v => ConvertToProvider(v, inParameter.Field.Property, null)).ToList()
+            ? enumerable.Cast<object?>().Where(v => !HasTime(v, inParameter.Collection.TargetType)).Select(v => ConvertToProvider(v, inParameter.Field.Property, inParameter.Collection.TargetType)).ToList()
             : throw new InvalidOperationException($"The collection used in Contains() for field '{inParameter.Field.Name}' is not enumerable.");
 
     private static IReadOnlyList<string> FormatCollection(SoqlInParameter inParameter, IReadOnlyDictionary<string, object?> parameterValues)
     {
         var collection = ResolveRawValue(inParameter.Collection.Value, parameterValues);
         return collection is IEnumerable enumerable and not string
-            ? enumerable.Cast<object?>().Select(v => FormatLiteral(ConvertToProvider(v, inParameter.Field.Property, null))).ToList()
+            ? enumerable.Cast<object?>().Where(v => !HasTime(v, inParameter.Collection.TargetType)).Select(v => FormatLiteral(ConvertToProvider(v, inParameter.Field.Property, inParameter.Collection.TargetType))).ToList()
             : throw new InvalidOperationException($"The collection used in Contains() for field '{inParameter.Field.Name}' is not enumerable.");
     }
 
@@ -1053,10 +1057,64 @@ public class SalesforceQuerySqlGenerator
     }
 
     private static string GenerateIn(SoqlField field, IReadOnlyList<string> literals)
+    {
         // SOQL rejects "IN ()". No record has a null Id, so this is an always-false condition.
-        => literals.Count == 0
-            ? "(Id = null)"
-            : $"{field.Expression} IN ({string.Join(", ", literals)})";
+        if (literals.Count == 0)
+        {
+            return "(Id = null)";
+        }
+
+        // A null in the list of a date function: checked in an org, DAY_ONLY(CreatedDate) IN (2030-06-02, null) finds only
+        // the nulls and HOUR_IN_DAY(CreatedDate) IN (10, null) fails (UNKNOWN_EXCEPTION), so it's compared apart.
+        if (field is { Function: not null, IsAggregate: false } && literals.Contains("null"))
+        {
+            var isNull = $"{field.Expression} = null";
+            var others = literals.Where(l => l != "null").ToList();
+            return others.Count == 0 ? $"({isNull})" : $"({field.Expression} IN ({string.Join(", ", others)}) OR {isNull})";
+        }
+
+        return $"{field.Expression} IN ({string.Join(", ", literals)})";
+    }
+
+    /// <summary>The values of an IN list a field can be equal to: for a date (<c>CreatedDate.Date</c>), those without a time.</summary>
+    public static IEnumerable<SoqlValue> ListValues(SoqlIn @in, IReadOnlyDictionary<string, object?>? parameterValues)
+        => @in.Values.Where(v => !HasTime(v, parameterValues));
+
+    /// <summary>
+    /// <c>CreatedDate.Date op value</c> as a comparison of dates when the value has a time of day, which <c>DAY_ONLY</c>'s
+    /// can't have: it's never equal to the date, and the date is before the value when it's that day or an earlier one.
+    /// Null for any other comparison.
+    /// </summary>
+    public static SoqlNode? WithinDay(SoqlBinary comparison, IReadOnlyDictionary<string, object?>? parameterValues)
+        => comparison is { Right: SoqlValue value } && HasTime(value, parameterValues)
+            ? comparison.Operator switch
+            {
+                "=" => new SoqlBool(false),
+                "!=" => new SoqlBool(true),
+                var op => comparison with
+                {
+                    Operator = op is "<" or "<=" ? "<=" : ">",
+                    Right = value with { Value = System.Linq.Expressions.Expression.Constant(ResolveValue(value, parameterValues)) }
+                }
+            }
+            : null;
+
+    private static bool HasTime(SoqlValue value, IReadOnlyDictionary<string, object?>? parameterValues)
+        => IsDate(value.TargetType)
+           && (parameterValues != null || value.Value is ConstantExpression)
+           && HasTime(ResolveRawValue(value.Value, parameterValues), value.TargetType);
+
+    private static bool HasTime(object? value, Type? targetType)
+        => IsDate(targetType)
+           && value switch
+           {
+               DateTime dateTime => dateTime.TimeOfDay != TimeSpan.Zero,
+               DateTimeOffset dateTimeOffset => dateTimeOffset.TimeOfDay != TimeSpan.Zero,
+               _ => false
+           };
+
+    private static bool IsDate(Type? type)
+        => type != null && (Nullable.GetUnderlyingType(type) ?? type) == typeof(DateOnly);
 
     private static string GenerateInteger(Expression expression, IReadOnlyDictionary<string, object?>? parameterValues)
     {
@@ -1090,7 +1148,7 @@ public class SalesforceQuerySqlGenerator
     private static object? ConvertToProvider(object? value, IProperty? property, Type? targetType)
     {
         // DAY_ONLY(CreatedDate) is compared with a date literal.
-        if (targetType != null && (Nullable.GetUnderlyingType(targetType) ?? targetType) == typeof(DateOnly))
+        if (IsDate(targetType))
         {
             value = value switch
             {
@@ -1098,6 +1156,15 @@ public class SalesforceQuerySqlGenerator
                 DateTimeOffset dto => DateOnly.FromDateTime(dto.UtcDateTime),
                 _ => value
             };
+        }
+
+        // DAY_IN_WEEK(CreatedDate) is 1 (Sunday) to 7 (Saturday), .NET's DayOfWeek 0 to 6. The value is the enum, or a number
+        // compared with it cast to one ((int)c.CreatedDate.DayOfWeek < 3), sent as a whole number when it is one: SOQL takes
+        // no other (checked in an org), as for the other parts of dates.
+        if (value != null && targetType != null && (Nullable.GetUnderlyingType(targetType) ?? targetType) == typeof(DayOfWeek))
+        {
+            var day = Convert.ToDecimal(value is Enum ? Convert.ToInt64(value, CultureInfo.InvariantCulture) : value, CultureInfo.InvariantCulture) + 1;
+            return day == Math.Truncate(day) && day is >= long.MinValue and <= long.MaxValue ? (long)day : day;
         }
 
         // EF Core compiles enum comparisons to their underlying integer type.

@@ -15,6 +15,7 @@ public static class SalesforceShaperMethods
 {
     public static readonly MethodInfo ReadValueMethod = GetMethod(nameof(ReadValue));
     public static readonly MethodInfo ReadRequiredAggregateMethod = GetMethod(nameof(ReadRequiredAggregate));
+    public static readonly MethodInfo ReadRequiredKeyMethod = GetMethod(nameof(ReadRequiredKey));
     public static readonly MethodInfo SliceMethod = GetMethod(nameof(Slice));
     public static readonly MethodInfo IncludeReferenceMethod = GetMethod(nameof(IncludeReference));
     public static readonly MethodInfo IncludeCollectionMethod = GetMethod(nameof(IncludeCollection));
@@ -163,6 +164,20 @@ public static class SalesforceShaperMethods
     /// <summary>Reads an aggregate (MIN/MAX/AVG) into a non-nullable type; null means the input was empty.</summary>
     public static T ReadRequiredAggregate<T>(ValueBuffer valueBuffer, int index)
         => valueBuffer[index] is T value ? value : throw new InvalidOperationException("Sequence contains no elements.");
+
+    /// <summary>
+    /// A group's key read into a non-nullable type whose default is also a real key (Sunday, midnight's hour): a null
+    /// key fails instead of reading as another group's.
+    /// </summary>
+    public static T ReadRequiredKey<T>(T? key, string expression)
+        where T : struct
+        => key ?? throw new InvalidOperationException(
+            $"A group's key {expression} is null (the rows without a date, or a subtotal of ROLLUP or CUBE), and reading it as "
+            + $"{typeof(T).Name} would make it the group of '{default(T)}'. Group by the nullable value, e.g. "
+            + (typeof(T) == typeof(DayOfWeek)
+                ? "GroupBy(c => (DayOfWeek?)c.Birthdate.Value.DayOfWeek)"
+                : $"GroupBy(c => ({(typeof(T) == typeof(int) ? "int" : typeof(T).Name)}?)c.ClosedAt.Value.Hour)")
+            + ", or filter out the rows without a date before grouping.");
 
     /// <summary>The values of a joined entity, which start at <paramref name="offset"/>.</summary>
     public static ValueBuffer Slice(ValueBuffer valueBuffer, int offset)

@@ -213,6 +213,11 @@ public class SoqlTranslator(
                     ? FromShaper(efShaper, (efShaper.StructuralType as IEntityType)?.FindProperty(name))
                     : null;
 
+            // A group's key that fails when it's null (x.Key after a Select): the key.
+            case MethodCallExpression { Method.IsGenericMethod: true } key
+                when key.Method.GetGenericMethodDefinition() == SalesforceShaperMethods.ReadRequiredKeyMethod:
+                return Resolve(key.Arguments[0]);
+
             case MethodCallExpression { Method.IsGenericMethod: true } call
                 when call.Method.GetGenericMethodDefinition() == SalesforceShaperMethods.ReadValueMethod
                      && call.Arguments[0] is ProjectionBindingExpression { QueryExpression: SoqlExpression owner }
@@ -681,7 +686,7 @@ public class SoqlTranslator(
                || type == typeof(uint) || type == typeof(ulong) || type == typeof(ushort)
                || type == typeof(decimal) || type == typeof(double) || type == typeof(float)
                || type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(DateOnly)
-               || type == typeof(TimeOnly) || type == typeof(TimeSpan));
+               || type == typeof(TimeOnly) || type == typeof(TimeSpan) || field.IsDayInWeek);
 
     /// <summary>
     /// Whether a field of <paramref name="query"/> can read as null: anything but the key and a non-nullable value-type
@@ -1177,7 +1182,7 @@ public class SoqlTranslator(
             var isNotNull = TranslateComparison(coalesce.Left, Expression.Constant(null, coalesce.Left.Type), "!=");
             if (fallbackMatches == null || direct == null || isNull == null || isNotNull == null)
             {
-                // A member the provider doesn't send as a date function ((c.Birthdate ?? cutoff).DayOfWeek); not when the
+                // A member the provider doesn't send as a date function ((c.Birthdate ?? cutoff).DayNumber); not when the
                 // field's comparison failed for another reason, which it reported. (string.Length says why itself.)
                 var untranslatedMember = StripConvert(leftExpression) is MemberExpression { Member: var memberInfo, Expression.Type: var memberOf }
                                          && DatePartFunction(memberInfo) == null
@@ -1359,7 +1364,7 @@ public class SoqlTranslator(
             MemberExpression { Expression: { } coalesced } when CoalesceOf(coalesced) != null
                 => "SOQL has no fallback for a null field, so a member of a ?? of a field (or of GetValueOrDefault(), e.g. c.Birthdate.GetValueOrDefault().Year) "
                    + "translates only compared with a value (a constant or a variable: c.Birthdate.GetValueOrDefault().Year > 1990), and only for the members the "
-                   + "provider sends as SOQL date functions (a date's Year, Month, Day, DayOfYear, Hour and Date; not others, such as DayOfWeek): compare such a "
+                   + "provider sends as SOQL date functions (a date's Year, Month, Day, DayOfYear, DayOfWeek, Hour and Date; not others, such as Minute or DayNumber): compare such a "
                    + "member with a value, or evaluate it on the client after AsEnumerable().",
             _ => null
         };
@@ -1982,7 +1987,8 @@ public class SoqlTranslator(
                     : null;
             }
 
-            if (collection != null && item != null && TranslateField(item) is { IsPlainField: true } inField)
+            // A date's part too: days.Contains(a.CreatedDate.DayOfWeek) => DAY_IN_WEEK(CreatedDate) IN (1, 7)
+            if (collection != null && item != null && TranslateField(item) is { } inField && (inField.IsPlainField || IsDatePart(inField)))
             {
                 // context.Contacts.Select(c => c.AccountId).Contains(a.Id) => Id IN (SELECT AccountId FROM Contact)
                 if (IsQuery(StripSpanConversion(collection)))
@@ -2325,11 +2331,11 @@ public class SoqlTranslator(
         switch (collection)
         {
             case QueryParameterExpression parameter:
-                return new SoqlInParameter(field, new SoqlValue(parameter, field.Property));
+                return new SoqlInParameter(field, new SoqlValue(parameter, field.Property) { TargetType = field.ComparedAs });
 
             case ConstantExpression { Value: IEnumerable values and not string }:
                 return new SoqlIn(field, values.Cast<object?>()
-                    .Select(v => new SoqlValue(Expression.Constant(v), field.Property))
+                    .Select(v => new SoqlValue(Expression.Constant(v), field.Property) { TargetType = field.ComparedAs })
                     .ToList());
 
             case NewArrayExpression { NodeType: ExpressionType.NewArrayInit } array:
@@ -2384,7 +2390,7 @@ public class SoqlTranslator(
         return stripped is ConstantExpression or QueryParameterExpression || ParameterValueExpression.IsComputedValue(stripped)
             ? new SoqlValue(stripped, comparedTo?.Property)
             {
-                TargetType = comparedTo is { Function: not null } ? comparedTo.ProviderClrType : null
+                TargetType = comparedTo?.ComparedAs
             }
             : null;
     }
@@ -2430,10 +2436,15 @@ public class SoqlTranslator(
             nameof(DateTime.Month) => ("CALENDAR_MONTH", typeof(int)),
             nameof(DateTime.Day) => ("DAY_IN_MONTH", typeof(int)),
             nameof(DateTime.DayOfYear) => ("DAY_IN_YEAR", typeof(int)),
+            // 1 (Sunday) to 7 (Saturday), .NET's 0 to 6: converted as values are written and read (SoqlField.IsDayInWeek).
+            nameof(DateTime.DayOfWeek) => ("DAY_IN_WEEK", typeof(DayOfWeek)),
             nameof(DateTime.Hour) => ("HOUR_IN_DAY", typeof(int)),
             nameof(DateTime.Date) => ("DAY_ONLY", typeof(DateOnly)),
             _ => null
         };
+
+    private static bool IsDatePart(SoqlField field)
+        => field.Function is "CALENDAR_YEAR" or "CALENDAR_MONTH" or "DAY_IN_MONTH" or "DAY_IN_YEAR" or "DAY_IN_WEEK" or "HOUR_IN_DAY" or "DAY_ONLY";
 
     private static bool IsDateType(Type type)
         => Unwrap(type) is var t && (t == typeof(DateTime) || t == typeof(DateTimeOffset) || t == typeof(DateOnly));

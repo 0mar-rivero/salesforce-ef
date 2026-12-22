@@ -393,6 +393,93 @@ public class SalesforceClientTests
             ? Json(HttpStatusCode.OK, """{"access_token":"t","instance_url":"https://example.my.salesforce.com","id":"i","token_type":"Bearer","issued_at":"0","signature":"s"}""")
             : null;
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Composite_requests_of_queries_are_retried_and_others_are_not(bool async)
+    {
+        var bodies = new List<string>();
+        string? Fail(HttpRequestMessage request)
+        {
+            using var body = new MemoryStream();
+            request.Content!.CopyTo(body, null, default);
+            bodies.Add(Encoding.UTF8.GetString(body.ToArray()));
+            return bodies.Count switch { 1 => "status", 2 => "network", _ => null };
+        }
+
+        var handler = new SyncStubHandler(request => TokenResponse(request) ?? Fail(request) switch
+        {
+            "status" => Json(HttpStatusCode.ServiceUnavailable, """[{"errorCode":"SERVER_UNAVAILABLE","message":"try later"}]"""),
+            "network" => throw new HttpRequestException("Connection reset"),
+            _ => Json(HttpStatusCode.OK, """{"compositeResponse":[{"body":{"totalSize":0,"done":true,"records":[]},"httpHeaders":{},"httpStatusCode":200,"referenceId":"q0"}]}""")
+        });
+        await using var services = BuildServices(handler);
+        var client = services.GetRequiredService<ISalesforceClient>();
+        Task<IReadOnlyList<SalesforceCompositeSubresponse>> Send(params SalesforceCompositeSubrequest[] subrequests)
+            => async
+                ? client.ExecuteCompositeAsync(subrequests, allOrNone: false)
+                : Task.FromResult(((ISalesforceSyncClient)client).ExecuteComposite(subrequests, allOrNone: false));
+
+        var query = new SalesforceCompositeSubrequest("GET", "query?q=SELECT+Id+FROM+Account", "q0");
+        Assert.True(Assert.Single(await Send(query, query with { Url = "queryAll?q=SELECT+Id+FROM+Account", ReferenceId = "q1" })).IsSuccess);
+        Assert.Equal(3, bodies.Count);
+        Assert.Single(bodies.Distinct()); // sent whole each time
+
+        // With a write, never sent twice.
+        bodies.Clear();
+        await Assert.ThrowsAsync<SalesforceApiException>(() => Send(query, new SalesforceCompositeSubrequest("DELETE", "sobjects/Account/001", "r1")));
+        Assert.Single(bodies);
+    }
+
+    [Fact]
+    public async Task A_Composite_request_of_queries_has_the_time_of_each()
+    {
+        await using var services = new ServiceCollection()
+            .AddSalesforceClient(c =>
+            {
+                c.DomainUrl = "https://example.my.salesforce.com";
+                c.Authentication = new SalesforceAuthenticationConfig { ClientId = "id", ClientSecret = "secret" };
+                c.Resilience.MaxRetryAttempts = 0;
+                c.Resilience.AttemptTimeout = c.Resilience.TotalTimeout = TimeSpan.FromSeconds(1);
+            }).Services
+            .ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => new DelayedHandler(TimeSpan.FromSeconds(1.5))))
+            .BuildServiceProvider();
+        var client = services.GetRequiredService<ISalesforceClient>();
+        var queries = Enumerable.Range(0, 5).Select(i => new SalesforceCompositeSubrequest("GET", "query?q=SELECT+Id+FROM+Account", "q" + i)).ToList();
+
+        // 5 queries: 5 seconds; one, and a request that isn't only queries: 1 second.
+        Assert.Empty(await client.ExecuteCompositeAsync(queries, allOrNone: false));
+        await Assert.ThrowsAnyAsync<Exception>(() => client.ExecuteCompositeAsync([queries[0]], allOrNone: false));
+        await Assert.ThrowsAnyAsync<Exception>(() => client.ExecuteCompositeAsync([.. queries.Take(4), new("DELETE", "sobjects/Account/001", "r")], allOrNone: false));
+    }
+
+    private sealed class DelayedHandler(TimeSpan delay) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (TokenResponse(request) is { } token)
+            {
+                return token;
+            }
+
+            await Task.Delay(delay, cancellationToken);
+            return Json(HttpStatusCode.OK, """{"compositeResponse":[]}""");
+        }
+    }
+
+    private sealed class SyncStubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = respond(request);
+            response.RequestMessage = request;
+            return response;
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(Send(request, cancellationToken));
+    }
+
     [Fact]
     public async Task Composite_request_has_versioned_urls_headers_and_allOrNone()
     {
@@ -1089,6 +1176,21 @@ public class SalesforceClientTests
 
         Assert.Contains("\"body\":{\"Name\":\"Acme\",\"NumberOfEmployees\":12}", handler.Bodies[0]);
         Assert.Equal("""{"accountId":"001A","amount":12.5}""", handler.Bodies[1]);
+    }
+
+    [ReflectionFact]
+    public async Task An_app_s_own_types_are_serialized_after_many_requests()
+    {
+        // After about ten small bodies, System.Text.Json writes the next ones with the source-generated code, if there's any,
+        // which knows only the context's types.
+        var (client, handler) = CreateClient(_ => Json(HttpStatusCode.OK, """{"compositeResponse":[]}"""));
+
+        for (var i = 0; i < 40; i++)
+        {
+            await client.ExecuteCompositeAsync([new SalesforceCompositeSubrequest("POST", "sobjects/Account", "a", new { Name = "Acme " + i })]);
+        }
+
+        Assert.Contains("\"body\":{\"Name\":\"Acme 39\"}", handler.Bodies[39]);
     }
 
     [Fact]

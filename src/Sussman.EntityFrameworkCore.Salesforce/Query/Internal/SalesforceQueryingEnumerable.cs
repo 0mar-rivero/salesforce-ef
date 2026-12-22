@@ -32,6 +32,12 @@ public class SalesforceQueryingEnumerable<T>(
     private readonly bool _standAloneStateManager = standAloneStateManager;
     private readonly bool _threadSafetyChecksEnabled = threadSafetyChecksEnabled;
 
+    /// <summary>
+    /// For a count that only tests whether a row matches (<c>Any</c>, and <c>All</c> as a count of the rows that don't): of the
+    /// queries a long <c>IN</c> list is split into, those after the first with a match aren't sent.
+    /// </summary>
+    internal bool StopsAtFirstMatch { get; init; }
+
     public IEnumerator<T> GetEnumerator() => new Enumerator(this, CancellationToken.None);
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
@@ -127,6 +133,10 @@ public class SalesforceQueryingEnumerable<T>(
                     foreach (var batch in batches)
                     {
                         total += (await ExecuteAsync(batch, async).ConfigureAwait(false)).TotalSize;
+                        if (total > 0 && enumerable.StopsAtFirstMatch)
+                        {
+                            break;
+                        }
                     }
 
                     _rows = Enumerable.Repeat(new ValueBuffer([total]), 1).GetEnumerator();
@@ -185,8 +195,9 @@ public class SalesforceQueryingEnumerable<T>(
         }
 
         /// <summary>
-        /// The groups of a query with conditional aggregates (see <see cref="SoqlConditionalAggregates"/>): each condition's
-        /// query, then the groups', joined by the key, and filtered, sorted and paged on the client when they're by those.
+        /// The groups of a query with conditional aggregates (see <see cref="SoqlConditionalAggregates"/>): the groups' query,
+        /// then the conditions' (together, in Composite requests, when there are several), joined by the key, and filtered,
+        /// sorted and paged on the client when they're by those.
         /// </summary>
         private async Task<IEnumerable<ValueBuffer>> ReadConditionalGroupsAsync(bool async)
         {
@@ -196,31 +207,43 @@ public class SalesforceQueryingEnumerable<T>(
             // The groups filtered or paged in SOQL: their conditions' queries restricted to those groups' keys. In a batch of
             // queries (or a query plan) the requests can't depend on the groups read: every group's.
             var independent = _queryContext.SearchBatch.IsBatching || SalesforceExplainScope.Current != null;
-            var results = new List<IReadOnlyList<ValueBuffer>>();
-            foreach (var query in queries)
+            var results = queries.Select(_ => new List<ValueBuffer>()).ToList();
+            var parts = new List<(int Query, SoqlExpression Soql)>();
+            for (var i = 0; i < queries.Count; i++)
             {
-                var rows = new List<ValueBuffer>();
-                IEnumerable<SoqlExpression> parts = independent || !SoqlConditionalAggregates.IsRestricted(_soql)
-                    ? [query.Query]
-                    : groups.Count == 0 ? [] : SoqlConditionalAggregates.Restricted(_soql, query, groups);
-                foreach (var part in parts)
+                IEnumerable<SoqlExpression> restricted = independent || !SoqlConditionalAggregates.IsRestricted(_soql)
+                    ? [queries[i].Query]
+                    : groups.Count == 0 ? [] : SoqlConditionalAggregates.Restricted(_soql, queries[i], groups);
+                parts.AddRange(restricted.Select(soql => (i, soql)));
+            }
+
+            try
+            {
+                if (independent || parts.Count == 1)
                 {
-                    try
+                    foreach (var (query, soql) in parts)
                     {
-                        rows.AddRange(await ReadAllAsync(part, async).ConfigureAwait(false));
-                    }
-                    catch (Sussman.Salesforce.SalesforceApiException exception) when (exception.ErrorCode == "EXCEEDED_ID_LIMIT")
-                    {
-                        throw new InvalidOperationException(
-                            $"A query of the groups' rows that match a conditional aggregate's condition ({new SalesforceQuerySqlGenerator().Generate(part)}) "
-                            + "returned more groups than an aggregate query can (over 2,000: Salesforce doesn't page aggregate queries), so the conditional "
-                            + "aggregates can't be read. Filter the rows before GroupBy, group by fewer values, or page the groups (Take) after an ordering by "
-                            + "the key or another aggregate, which restricts the conditions' queries to the page's groups.",
-                            exception);
+                        results[query].AddRange(await ReadAllAsync(soql, async).ConfigureAwait(false));
                     }
                 }
-
-                results.Add(rows);
+                else if (parts.Count > 1)
+                {
+                    var rows = await ReadTogetherAsync(parts.Select(p => p.Soql).ToList(), async).ConfigureAwait(false);
+                    for (var i = 0; i < parts.Count; i++)
+                    {
+                        results[parts[i].Query].AddRange(rows[i]);
+                    }
+                }
+            }
+            catch (Sussman.Salesforce.SalesforceApiException exception) when (exception.ErrorCode == "EXCEEDED_ID_LIMIT")
+            {
+                var conditions = string.Join("; ", queries.Select(q => new SalesforceQuerySqlGenerator().Generate(q.Query)));
+                throw new InvalidOperationException(
+                    $"A query of the groups' rows that match a conditional aggregate's condition ({(queries.Count > 1 ? "one of: " : "")}{conditions}) "
+                    + "returned more groups than an aggregate query can (over 2,000: Salesforce doesn't page aggregate queries), so the conditional "
+                    + "aggregates can't be read. Filter the rows before GroupBy, group by fewer values, or page the groups (Take) after an ordering by "
+                    + "the key or another aggregate, which restricts the conditions' queries to the page's groups.",
+                    exception);
             }
 
             var filled = SoqlConditionalAggregates.Fill(_soql, queries, results, groups);
@@ -229,25 +252,59 @@ public class SalesforceQueryingEnumerable<T>(
                 : filled;
         }
 
+        /// <summary>Every row of each query, sent together (<see cref="ISalesforceQueryExecutor.ExecuteBatchAsync"/>: up to 5 per Composite request).</summary>
+        private async Task<IReadOnlyList<List<ValueBuffer>>> ReadTogetherAsync(IReadOnlyList<SoqlExpression> queries, bool async)
+        {
+            var batches = queries
+                .SelectMany((q, i) => new SalesforceQuerySqlGenerator().GenerateBatches(q, _queryContext.Parameters).Select(b => (Query: i, Batch: b)))
+                .ToList();
+            var requests = batches.Select(b => (b.Batch, (IReadOnlyDictionary<string, object?>)_queryContext.Parameters)).ToList();
+
+            var stopwatch = Stopwatch.StartNew();
+            var pages = async
+                ? await _queryContext.QueryExecutor.ExecuteBatchAsync(requests, cancellationToken).ConfigureAwait(false)
+                : _queryContext.QueryExecutor.ExecuteBatch(requests, cancellationToken);
+            var logger = _queryContext.CommandLogger;
+            foreach (var (_, batch) in batches)
+            {
+                logger.ExecutedQuery(
+                    $"(batch of {batches.Count}) " + (logger.ShouldLogSensitiveData() ? batch.Text : new SalesforceQuerySqlGenerator().Generate(batch.Query)),
+                    stopwatch.Elapsed);
+            }
+
+            var rows = queries.Select(_ => new List<ValueBuffer>()).ToList();
+            for (var i = 0; i < batches.Count; i++)
+            {
+                await ReadPagesAsync(pages[i], queries[batches[i].Query], rows[batches[i].Query], async).ConfigureAwait(false);
+            }
+
+            return rows;
+        }
+
         /// <summary>Every row of a query: its batches, and their further pages.</summary>
         private async Task<List<ValueBuffer>> ReadAllAsync(SoqlExpression soql, bool async)
         {
             var rows = new List<ValueBuffer>();
             foreach (var batch in new SalesforceQuerySqlGenerator().GenerateBatches(soql, _queryContext.Parameters))
             {
-                var page = await ExecuteAsync(batch, async).ConfigureAwait(false);
-                rows.AddRange(await ReadRowsAsync(page.Records, soql, async).ConfigureAwait(false));
-                while (page is { Done: false, NextRecordsUrl: { Length: > 0 } next })
-                {
-                    var stopwatch = Stopwatch.StartNew();
-                    page = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(next, ct), (s, ct) => s.GetNextRecords(next, ct), async)
-                        .ConfigureAwait(false);
-                    _queryContext.CommandLogger.ExecutedNextRecords(page.Records.Count, stopwatch.Elapsed);
-                    rows.AddRange(await ReadRowsAsync(page.Records, soql, async).ConfigureAwait(false));
-                }
+                await ReadPagesAsync(await ExecuteAsync(batch, async).ConfigureAwait(false), soql, rows, async).ConfigureAwait(false);
             }
 
             return rows;
+        }
+
+        /// <summary>Adds a page's rows, and those of the pages after it.</summary>
+        private async Task ReadPagesAsync(SalesforceQueryResult page, SoqlExpression soql, List<ValueBuffer> rows, bool async)
+        {
+            rows.AddRange(await ReadRowsAsync(page.Records, soql, async).ConfigureAwait(false));
+            while (page is { Done: false, NextRecordsUrl: { Length: > 0 } next })
+            {
+                var stopwatch = Stopwatch.StartNew();
+                page = await RunAsync(ct => _queryContext.SalesforceClient.GetNextRecordsAsync(next, ct), (s, ct) => s.GetNextRecords(next, ct), async)
+                    .ConfigureAwait(false);
+                _queryContext.CommandLogger.ExecutedNextRecords(page.Records.Count, stopwatch.Elapsed);
+                rows.AddRange(await ReadRowsAsync(page.Records, soql, async).ConfigureAwait(false));
+            }
         }
 
         /// <summary>
