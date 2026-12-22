@@ -103,10 +103,11 @@ public sealed class SalesforceBuilder(IServiceCollection services)
         {
             var resilience = context.ServiceProvider.GetRequiredService<IOptions<SalesforceConfig>>().Value.Resilience;
 
-            // Streamed uploads (large files) are sent within the request: they get UploadTimeout instead.
+            // Streamed uploads (large files) are sent within the request: they get UploadTimeout instead. A request of
+            // several queries gets the time each would have had on its own.
             pipeline.AddTimeout(new TimeoutStrategyOptions
             {
-                TimeoutGenerator = args => ValueTask.FromResult(IsUpload(args.Context) ? resilience.UploadTimeout : resilience.TotalTimeout)
+                TimeoutGenerator = args => ValueTask.FromResult(GetTimeout(args.Context, resilience, resilience.TotalTimeout))
             });
 
             if (resilience.MaxRetryAttempts > 0)
@@ -120,19 +121,22 @@ public sealed class SalesforceBuilder(IServiceCollection services)
                 };
 
                 // POST/PATCH/DELETE may have been applied even if the response was lost; never resend them, nor requests
-                // marked NoRetry (a GET with effects).
+                // marked NoRetry (a GET with effects). A POST that only runs queries has none.
+                var isTransient = retry.ShouldHandle;
                 retry.DisableForUnsafeHttpMethods();
                 var shouldHandle = retry.ShouldHandle;
                 retry.ShouldHandle = args => args.Context.GetRequestMessage() is { } request
                                              && request.Options.TryGetValue(SalesforceRequestOptions.NoRetry, out var noRetry) && noRetry
                     ? PredicateResult.False()
-                    : shouldHandle(args);
+                    : QueryCount(args.Context) > 0
+                        ? isTransient(args)
+                        : shouldHandle(args);
                 pipeline.AddRetry(retry);
             }
 
             pipeline.AddTimeout(new TimeoutStrategyOptions
             {
-                TimeoutGenerator = args => ValueTask.FromResult(IsUpload(args.Context) ? resilience.UploadTimeout : resilience.AttemptTimeout)
+                TimeoutGenerator = args => ValueTask.FromResult(GetTimeout(args.Context, resilience, resilience.AttemptTimeout))
             });
         });
 
@@ -145,6 +149,13 @@ public sealed class SalesforceBuilder(IServiceCollection services)
 
     /// <summary>Marks an API client type as registered.</summary>
     private sealed class ApiClientRegistration<TClient>;
+
+    private static TimeSpan GetTimeout(ResilienceContext context, SalesforceResilienceConfig resilience, TimeSpan timeout)
+        => IsUpload(context) ? resilience.UploadTimeout : timeout * Math.Max(1, QueryCount(context));
+
+    /// <summary>The number of queries of a request that only runs queries (<see cref="SalesforceRequestOptions.Queries"/>), or 0.</summary>
+    private static int QueryCount(ResilienceContext context)
+        => context.GetRequestMessage() is { } request && request.Options.TryGetValue(SalesforceRequestOptions.Queries, out var queries) ? queries : 0;
 
     private static bool IsUpload(ResilienceContext context)
         => context.GetRequestMessage() is { } request

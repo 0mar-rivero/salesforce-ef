@@ -108,6 +108,18 @@ public class SalesforceQueryExecutor(ISalesforceClient client) : ISalesforceQuer
             {
                 var response = responses.FirstOrDefault(r => r.ReferenceId == "q" + i)
                                ?? throw new InvalidOperationException($"The Composite response has no result for query {start + i + 1}.");
+
+                // A transient failure of one query, which the pipeline can't see in the response: sent on its own, with
+                // the retries and timeouts of any query.
+                if (response.HttpStatusCode is 408 or 429 or >= 500)
+                {
+                    var (batch, parameters) = batches[start + i];
+                    results.Add(async
+                        ? await ExecuteAsync(batch, parameters, cancellationToken).ConfigureAwait(false)
+                        : Execute(batch, parameters, cancellationToken));
+                    continue;
+                }
+
                 if (!response.IsSuccess)
                 {
                     throw Diagnostics.Internal.SalesforceModelMismatch.WithHint(

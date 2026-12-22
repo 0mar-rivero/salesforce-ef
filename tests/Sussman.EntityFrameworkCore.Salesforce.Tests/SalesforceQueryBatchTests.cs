@@ -80,6 +80,36 @@ public class SalesforceQueryBatchTests
         Assert.Contains("'a11'", Soql(_composites[2][1]));
     }
 
+    [Theory]
+    [InlineData(503, "SERVER_UNAVAILABLE")]
+    [InlineData(429, "TOO_MANY_REQUESTS")]
+    public async Task A_query_that_fails_transiently_is_sent_again_on_its_own(int status, string code)
+    {
+        _respond = r => Soql(r).Contains("'b'")
+            ? (status, $$"""[{"errorCode":"{{code}}","message":"try later"}]""")
+            : (200, """{"totalSize":1,"done":true,"records":[{"attributes":{"type":"Account"},"Id":"001A","Name":"other"}]}""");
+        _client.ExecuteSoqlAsync(Arg.Is<string>(s => s.Contains("'b'")), Arg.Any<CancellationToken>()).Returns(
+            JsonSerializer.Deserialize<SalesforceQueryResult>("""{"totalSize":1,"done":true,"records":[{"attributes":{"type":"Account"},"Id":"001B","Name":"b"}]}""")!);
+        await using var context = CreateContext();
+
+        var results = await context.QueryBatchAsync(new[] { "a", "b", "c" }.Select(n => (IQueryable)context.Accounts.AsNoTracking().Where(a => a.Name == n)).ToList());
+
+        Assert.Equal(["001A", "001B", "001A"], Enumerable.Range(0, 3).Select(i => ((Account)results[i][0]!).Id));
+        Assert.Single(_composites);
+        await _client.ReceivedWithAnyArgs(1).ExecuteSoqlAsync(default!, default);
+    }
+
+    [Fact]
+    public async Task A_query_that_s_rejected_isn_t_sent_again()
+    {
+        _respond = _ => (400, """[{"errorCode":"MALFORMED_QUERY","message":"no"}]""");
+        await using var context = CreateContext();
+
+        await Assert.ThrowsAsync<SalesforceApiException>(() => context.QueryBatchAsync(context.Accounts, context.Contacts));
+
+        await _client.DidNotReceiveWithAnyArgs().ExecuteSoqlAsync(default!, default);
+    }
+
     [Fact]
     public async Task Results_are_replayed_in_order_even_when_the_text_changes()
     {

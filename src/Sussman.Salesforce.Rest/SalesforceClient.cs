@@ -1283,6 +1283,12 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
             Content = JsonContent.Create(payload, CompositeSerializerOptions.GetTypeInfo(payload.GetType()))
         };
 
+        // Only queries: nothing is applied twice if it's retried, and each needs its time.
+        if (subrequests.All(IsQuery))
+        {
+            request.Options.Set(SalesforceRequestOptions.Queries, subrequests.Count);
+        }
+
         using var response = await SendAsync(request, sync, cancellationToken).ConfigureAwait(false);
 
         var result = await ReadJsonAsync<CompositeResponseDto>(response, sync, cancellationToken).ConfigureAwait(false)
@@ -1290,6 +1296,13 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
 
         return result.CompositeResponse;
     }
+
+    private static bool IsQuery(SalesforceCompositeSubrequest subrequest)
+        => string.Equals(subrequest.Method, "GET", StringComparison.OrdinalIgnoreCase)
+           && subrequest.Url.TrimStart('/') is var url
+           && (url.StartsWith("query?", StringComparison.OrdinalIgnoreCase)
+               || url.StartsWith("queryAll?", StringComparison.OrdinalIgnoreCase)
+               || url.StartsWith("search?", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Subrequest URLs must be server-relative, including the version: /services/data/v67.0/sobjects/...</summary>
     private List<CompositeSubrequestDto> ToDtos(IReadOnlyList<SalesforceCompositeSubrequest> subrequests)
@@ -1406,6 +1419,9 @@ public partial class SalesforceClient(HttpClient httpClient) : ISalesforceClient
     [JsonSerializable(typeof(TimeOnly))]
     [JsonSerializable(typeof(Guid))]
     [JsonSerializable(typeof(byte[]))]
+    // Metadata only: the generated serialization code, which System.Text.Json switches to after several small
+    // bodies, would write values with this context alone, failing for an app's own types.
+    [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
     private sealed partial class RestJsonContext : JsonSerializerContext;
 
     private static string EscapeSegment(string segment) => SalesforceHttp.EscapeSegment(segment);

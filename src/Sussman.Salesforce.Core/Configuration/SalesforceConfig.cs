@@ -58,8 +58,9 @@ public enum AuthenticationFlowType
 }
 
 /// <summary>
-/// Retry and timeout settings. Only safe (GET) requests are retried, so creates, updates, deletes and composite
-/// saves are never sent twice.
+/// Retry and timeout settings. Only safe requests (GET, and Composite requests made only of queries) are retried, so
+/// creates, updates, deletes and composite saves are never sent twice. A Composite request of several queries has the
+/// timeouts of that many requests.
 /// </summary>
 public record SalesforceResilienceConfig
 {
