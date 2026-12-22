@@ -23,7 +23,7 @@ Or with the EF Core tools, in a project that references the provider (`Sussman.E
 dotnet tool install --global dotnet-ef
 dotnet add package Sussman.EntityFrameworkCore.Salesforce --prerelease
 dotnet add package Sussman.EntityFrameworkCore.Salesforce.Design --prerelease
-dotnet add package Microsoft.EntityFrameworkCore.Design
+dotnet add package Microsoft.EntityFrameworkCore.Design --version "10.0.*"   # "11.0.*" in a .NET 11 app
 dotnet ef dbcontext scaffold "DomainUrl=https://acme.my.salesforce.com;ClientId=..." Sussman.EntityFrameworkCore.Salesforce `
     --table Account --table Contact --table "Invoice*__c" -o Models -c CrmContext --namespace Crm.Models
 ```

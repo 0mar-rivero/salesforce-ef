@@ -45,7 +45,7 @@ builder.Services.AddSalesforce()      // the "Salesforce" configuration section:
     .AddReportsClient();              // ISalesforceReportsClient    Sussman.Salesforce.Reports
 ```
 
-Each client's types are in the namespace named like its package. So are many of its methods, which are extension methods: without `using Sussman.Salesforce.Tooling;`, `tooling.RunTestsAsync(...)` doesn't compile. The snippets on the other pages leave these usings out.
+Each client's types are in the namespace named like its package. So are many of its methods, which are extension methods: without `using Sussman.Salesforce.Tooling;`, `tooling.RunTestsAsync(...)` doesn't compile. Most snippets on the other pages leave these usings out.
 
 ## Create an External Client App / Connected App
 
