@@ -15,7 +15,7 @@ The packages follow [Semantic Versioning](https://semver.org); while they're `0.
 
 Found writing a support desk with a background sync against a scaffolded model (`LiveSupportDeskTests`):
 
-- A query too long for a request's URL that can't be split (a long `Contains()` with an `OrderBy`, a page including several collections of scaffolded entities) is sent in the body of a Composite request; it failed. Only SOQL's own limit of 100,000 characters remains.
+- A query too long for a request's URL that can't be split (a long `Contains()` with an `OrderBy`, a page including several collections of scaffolded entities) is sent in the body of a Composite request, retried as other queries are; it failed. Only SOQL's own limit of 100,000 characters remains.
 - `Any()`, `!Any()` and `All()` over children of the same object (`c.Cases.Any(...)` of a case) or of an object Salesforce doesn't allow in a semi-join (`Task`, `Event`, `ContentDocumentLink`, ...) fail translation, saying to compare a count instead; they were sent, and Salesforce rejected them (`MALFORMED_QUERY`).
 - Polymorphic lookups: `t.Who.Value == null` (and `!= null`) translates; a `User` parent can be filtered by `Email`, `Username`, `FirstName`, `LastName`, `Alias`, `IsActive` and `ProfileId`; and the errors for other fields suggest a semi-join.
 - **Behavior change:** projecting a polymorphic lookup itself (`Select(t => new { t.Subject, t.What })`) fails translation; it returned an empty lookup for every row and read all the entity's fields.
