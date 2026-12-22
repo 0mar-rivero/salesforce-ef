@@ -391,10 +391,18 @@ public static class SalesforceDbSetExtensions
                 fields[externalId.GetSalesforceFieldName()] = SalesforceDatabase.ToSalesforceValue(externalId, externalIdValue);
             }
 
-            if (!fields.Keys.Any(f => string.Equals(f, "RecordTypeId", StringComparison.OrdinalIgnoreCase))
-                && await resolver.FindIdAsync(entityType, async: true, cancellationToken).ConfigureAwait(false) is { } recordTypeId)
+            try
             {
-                fields["RecordTypeId"] = recordTypeId;
+                if (!fields.Keys.Any(f => string.Equals(f, "RecordTypeId", StringComparison.OrdinalIgnoreCase))
+                    && await resolver.FindIdAsync(entityType, async: true, cancellationToken).ConfigureAwait(false) is { } recordTypeId)
+                {
+                    fields["RecordTypeId"] = recordTypeId;
+                }
+            }
+            catch (Exception e) when (Sussman.EntityFrameworkCore.Salesforce.Storage.Internal.SalesforceRequestFailure.Is(e))
+            {
+                throw new DbUpdateException(
+                    $"Bulk {verb}ing records failed while reading the record type of '{entityType.DisplayName()}': {e.Message} No records were {verb}ed.", e);
             }
 
             records.Add((entity, key, fields));

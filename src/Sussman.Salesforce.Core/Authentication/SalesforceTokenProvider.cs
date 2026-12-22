@@ -40,9 +40,9 @@ internal sealed class SalesforceTokenProvider(IOptions<SalesforceConfig> options
         {
             return await GetTokenCoreAsync(user, forceRefresh, cancellationToken).ConfigureAwait(false);
         }
-        catch (Polly.Timeout.TimeoutRejectedException e)
+        catch (Exception e) when (SalesforceTimeouts.Is(e, cancellationToken))
         {
-            // Of a resilience handler the app added to every HttpClient. Not translated within the HTTP pipeline, which retries it.
+            // Not translated within the HTTP pipeline, whose retries look for the originals.
             throw SalesforceTimeouts.SignIn(e);
         }
     }

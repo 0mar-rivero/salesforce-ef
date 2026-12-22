@@ -52,7 +52,7 @@ foreach (var failure in result.Failures)
   - the records a refused delete would have deleted with it
 - **Concurrency conflicts** are reported per record (`IsConcurrencyConflict`): reload the record before saving it again.
 - **How it's sent:** requests go out with `allOrNone: false` (Composite and sObject Collections, not Composite Graphs or Bulk API jobs). Only this context's save is partial; other contexts saved meanwhile save as usual.
-- **Request failures:** a failure of a whole request (signing in, the org's limits, the network) still throws a `DbUpdateException`. If records were refused before it, it's a `SalesforcePartialSaveException` with them in `Failures`, and the request's own exception inside.
+- **Request failures:** a failure of a whole request (signing in, the org's limits, the network) still throws a `DbUpdateException`. If records were refused before it, it's a `SalesforcePartialSaveException` with them in `Failures`, and the cause inside as usual.
 
 ## Upsert by external Id
 

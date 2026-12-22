@@ -1745,7 +1745,8 @@ public class SalesforceDatabase(
     /// the org's limits or the network, which fail a partial save as they fail any.
     /// </summary>
     private static bool IsRecordRefusal(SalesforceApiException exception)
-        => (int?)exception.StatusCode is >= 400 and < 500
+        => !SalesforceUnsent.Contains(exception)
+           && (int?)exception.StatusCode is >= 400 and < 500
            && exception.StatusCode is not (HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout)
            && !exception.Errors.Any(e => e.ErrorCode is "REQUEST_LIMIT_EXCEEDED" or "INVALID_SESSION_ID" or "API_DISABLED_FOR_ORG" or "API_CURRENTLY_DISABLED");
 

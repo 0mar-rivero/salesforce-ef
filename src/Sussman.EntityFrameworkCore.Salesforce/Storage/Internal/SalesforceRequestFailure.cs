@@ -10,10 +10,11 @@ internal static class SalesforceRequestFailure
 
     /// <summary>
     /// Whether the request may have been applied: no answer came, or not one that says. Not when Salesforce refused it, nor when
-    /// it was never sent (no connection).
+    /// it was never sent (no connection, or signing in for it failed).
     /// </summary>
     public static bool MayHaveBeenApplied(Exception exception) => exception switch
     {
+        _ when SalesforceUnsent.Contains(exception) => false,
         // An error without Salesforce's reasons is a gateway's, which may have lost Salesforce's answer.
         SalesforceApiException api => api.Errors.Count == 0 && (int?)api.StatusCode is 408 or >= 500,
         HttpRequestException network => network.HttpRequestError

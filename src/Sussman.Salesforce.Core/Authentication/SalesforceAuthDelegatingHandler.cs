@@ -31,6 +31,7 @@ internal sealed class SalesforceAuthDelegatingHandler(
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        SalesforceUnsent.SetSigningIn(request, true);
         var source = await GetTokenSourceAsync(request, cancellationToken).ConfigureAwait(false);
         var token = source.Token ?? await cache.GetOrCreateAsync(
             source.CacheKey!,
@@ -40,6 +41,7 @@ internal sealed class SalesforceAuthDelegatingHandler(
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
         Authorize(request, token);
+        SalesforceUnsent.SetSigningIn(request, false);
 
         var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
@@ -58,6 +60,7 @@ internal sealed class SalesforceAuthDelegatingHandler(
 
         // The cached token was most likely revoked or expired early; refresh it and retry once.
         response.Dispose();
+        SalesforceUnsent.SetSigningIn(request, true);
 
         token = await source.Fetch(cancellationToken).ConfigureAwait(false);
         await cache.SetAsync(source.CacheKey!, token, _cacheOptions, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -65,6 +68,7 @@ internal sealed class SalesforceAuthDelegatingHandler(
         // A request message can only be sent once, so the retry needs a copy.
         var retry = CloneRequest(request);
         Authorize(retry, token);
+        SalesforceUnsent.SetSigningIn(request, false);
 
         return await base.SendAsync(retry, cancellationToken).ConfigureAwait(false);
     }
@@ -78,6 +82,7 @@ internal sealed class SalesforceAuthDelegatingHandler(
         // Started on the thread pool, so continuations of a token request (whose code may not use ConfigureAwait(false))
         // never need this thread's synchronization context. On a cache hit this completes immediately. Without a user
         // context, the token source is known without any asynchronous work.
+        SalesforceUnsent.SetSigningIn(request, true);
         var source = request.Options.TryGetValue(SalesforceRequestOptions.UserContext, out _)
             ? Wait(() => GetTokenSourceAsync(request, cancellationToken).AsTask(), cancellationToken)
             : GetDefaultTokenSource();
@@ -89,6 +94,7 @@ internal sealed class SalesforceAuthDelegatingHandler(
             cancellationToken: cancellationToken).AsTask(), cancellationToken);
 
         Authorize(request, token);
+        SalesforceUnsent.SetSigningIn(request, false);
 
         var response = base.Send(request, cancellationToken);
         if (response.StatusCode is not HttpStatusCode.Unauthorized || source.Fetch == null)
@@ -103,12 +109,14 @@ internal sealed class SalesforceAuthDelegatingHandler(
         }
 
         response.Dispose();
+        SalesforceUnsent.SetSigningIn(request, true);
 
         token = Wait(() => source.Fetch(cancellationToken), cancellationToken);
         Wait(() => cache.SetAsync(source.CacheKey!, token, _cacheOptions, cancellationToken: cancellationToken).AsTask(), cancellationToken);
 
         var retry = CloneRequest(request);
         Authorize(retry, token);
+        SalesforceUnsent.SetSigningIn(request, false);
 
         return base.Send(retry, cancellationToken);
     }

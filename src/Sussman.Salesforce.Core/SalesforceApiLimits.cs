@@ -193,6 +193,8 @@ internal sealed partial class SalesforceLimitInfoHandler(
             }
         }
         catch (Exception e) when (e is HttpRequestException or System.Text.Json.JsonException or TimeoutException
+                                      // Signing in for the check: refused, or answered with something else.
+                                      or SalesforceException
                                       || (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             // No new reading: the last one stands until the next recheck.

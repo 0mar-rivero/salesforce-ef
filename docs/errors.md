@@ -23,8 +23,9 @@ Exception
 | Call | Failures |
 |---|---|
 | The API clients (`ISalesforceClient`, `ISalesforceToolingClient`, `ISalesforceReportsClient`, ...), and queries of a context | the exceptions as they are: `SalesforceException`, `TimeoutException`, `HttpRequestException` |
-| `SaveChanges`, `ExecuteUpdate`/`ExecuteDelete` | `DbUpdateException`, with one of those inside |
-| `BulkInsertAsync`, `BulkUpsertAsync` | `DbUpdateException` once the job is sent; before that (looking up a record type), the exceptions as they are |
+| `SaveChanges` | `DbUpdateException`, with one of those inside |
+| `ExecuteUpdate`/`ExecuteDelete` | `DbUpdateException`, with one of those inside, also when reading the matching records fails (they're all read before anything is written) |
+| `BulkInsertAsync`, `BulkUpsertAsync` | `DbUpdateException`, with one of those inside |
 | `SaveChangesPartialAsync` | what Salesforce refuses is in the result, not thrown; a request that fails throws `DbUpdateException`, or `SalesforcePartialSaveException` if records were refused before it |
 | `ISalesforceBulkClient.RunBulkJobAsync` | `SalesforceBulkException` once a job was created; before that, the exceptions as they are |
 | `ISalesforcePubSubClient`, a context's subscriptions and `PublishAsync` | `SalesforcePubSubException` (after a subscription's own reconnects), or `SalesforceException` for an event that can't be decoded |
@@ -53,7 +54,7 @@ static bool IsTransient(Exception? exception) => exception switch
 
 ## When a save times out
 
-`SaveChanges` throws a `DbUpdateException` with the `TimeoutException` inside, as other EF Core providers do for a command timeout: the relational ones and Cosmos wrap every failure of a save but a cancellation. Unlike with a database, no transaction is rolled back, so Salesforce may have applied the request, or may still be applying it. The message says so ("may or may not have been saved"), also when the connection broke while waiting for the answer, or the answer was a gateway's error or unreadable.
+`SaveChanges` throws a `DbUpdateException` with the `TimeoutException` inside, as other EF Core providers do for a command timeout: the relational ones and Cosmos wrap every failure of a save but a cancellation. Unlike with a database, no transaction is rolled back, so Salesforce may have applied the request, or may still be applying it. The message says so ("may or may not have been saved"), also when the connection broke while waiting for the answer, or the answer was a gateway's error or unreadable. It doesn't when the request wasn't sent, because signing in failed or Salesforce couldn't be reached.
 
 - `Entries` are the entities of that request. They keep their state (`Added`, `Modified`, `Deleted`). Entities saved by earlier requests of the same `SaveChanges` are already accepted.
 - Updates can be saved again; with a [concurrency token](saving.md#optimistic-concurrency), one that was applied then fails as a conflict: reload the entity. For new records, look in Salesforce first, or save them as [upserts by an external Id](saving.md#upsert-by-external-id), which can be repeated without duplicates.
@@ -73,11 +74,14 @@ catch (DbUpdateException e) when (e.InnerException is SalesforceApiException { E
 {
     // A validation rule: show refused.Errors.
 }
-catch (DbUpdateException e) when (e.InnerException is TimeoutException or HttpRequestException)
+catch (DbUpdateException e) when (e.InnerException is TimeoutException or HttpRequestException
+                                      or SalesforceBulkException { InnerException: TimeoutException or HttpRequestException })
 {
-    // Not known whether it was saved: check e.Entries in Salesforce.
+    // No answer. If e.Message says the changes may have been saved, check e.Entries in Salesforce before saving again.
 }
 ```
+
+The last filter is the same for every write: `SaveChanges`, a partial save (whose `SalesforcePartialSaveException` has the cause in its `InnerException` too), `ExecuteUpdate`/`ExecuteDelete` and the bulk methods. A Bulk API job's cause is inside its `SalesforceBulkException`, which has what was already applied. Don't use `GetBaseException()`: it returns the innermost exception, such as Polly's.
 
 ## Work that goes on after a timeout
 

@@ -36,10 +36,21 @@ public static class SalesforceBulkOperations
 
         // The records themselves only when values are computed from them; otherwise just their Ids. A record can show up
         // twice (paging over records that change), but is changed once.
-        var matches = (await QueryRecordsAsync(queryContext, operation.IdQuery, keepRecords: computed.Count > 0, async, cancellationToken)
-                .ConfigureAwait(false))
-            .DistinctBy(m => m.Id, StringComparer.Ordinal)
-            .ToList();
+        List<(string Id, System.Text.Json.JsonElement Record)> matches;
+        try
+        {
+            matches = (await QueryRecordsAsync(queryContext, operation.IdQuery, keepRecords: computed.Count > 0, async, cancellationToken)
+                    .ConfigureAwait(false))
+                .DistinctBy(m => m.Id, StringComparer.Ordinal)
+                .ToList();
+        }
+        catch (Exception e) when (SalesforceRequestFailure.Is(e))
+        {
+            // Every page is read before anything is written.
+            throw new DbUpdateException(
+                $"{(operation.Kind == SoqlBulkOperationKind.Delete ? "Deleting" : "Updating")} {operation.IdQuery.ObjectName} records failed "
+                + $"while reading which ones match: {e.Message} No records were changed.", e);
+        }
         var ids = matches.Select(m => m.Id).ToList();
 
         var objectName = operation.IdQuery.ObjectName;

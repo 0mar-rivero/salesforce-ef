@@ -91,6 +91,32 @@ public class ExceptionTests
         Assert.Equal(cancellation.Token, exception.CancellationToken);
     }
 
+    /// <summary>
+    /// The check of the org's usage before refusing a request signs in too: when that fails there's no new reading, and the
+    /// request is refused as over budget.
+    /// </summary>
+    [Theory]
+    [InlineData("<html/>", 200, true)]
+    [InlineData("<html/>", 200, false)]
+    [InlineData("{}", 200, true)]
+    [InlineData("busy", 503, true)]
+    [InlineData(null, 0, true)]
+    [InlineData(null, 0, false)]
+    public async Task A_budget_check_that_can_t_sign_in_still_refuses_over_budget(string? answer, int status, bool async)
+    {
+        _signIn = () => answer == null ? null : new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(answer, Encoding.UTF8, "application/json") };
+        await using var services = BuildServices(answer == null ? Short : null,
+            configure: s => s.Configure<SalesforceConfig>(c => c.Resilience.ApiUsageLimit = 0.9));
+        services.GetRequiredService<SalesforceApiLimits>().Update(950, 1000, DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+        var client = services.GetRequiredService<ISalesforceClient>();
+
+        var exception = await Assert.ThrowsAsync<SalesforceApiException>(async () =>
+            _ = async ? await client.ExecuteSoqlAsync(Query) : ((ISalesforceSyncClient)client).ExecuteSoql(Query));
+
+        Assert.Equal(SalesforceErrorCodes.ApiBudgetExceeded, exception.ErrorCode);
+        Assert.Empty(_requests);
+    }
+
     private sealed class OwnClient(HttpClient http)
     {
         public Task<string> GetAsync() => http.GetStringAsync("own/resource");

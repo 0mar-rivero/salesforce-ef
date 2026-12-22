@@ -1,6 +1,5 @@
 using System.Net.Http.Json;
 using System.Text.Json;
-using Polly.Timeout;
 using Sussman.Salesforce.Authentication;
 
 namespace Sussman.Salesforce;
@@ -36,10 +35,16 @@ internal static class SalesforceHttp
                 ? httpClient.Send(request, completionOption, cancellationToken)
                 : await httpClient.SendAsync(request, completionOption, cancellationToken).ConfigureAwait(false);
         }
-        catch (TimeoutRejectedException e)
+        catch (Exception e) when (SalesforceTimeouts.Is(e, cancellationToken))
         {
             // Of a resilience handler the app added around the client's own (for every HttpClient, as Aspire's service defaults do).
-            throw SalesforceTimeouts.Translate(request, e);
+            var timeout = SalesforceTimeouts.Translate(request, e);
+            SalesforceUnsent.Note(request, timeout);
+            throw timeout;
+        }
+        catch (Exception e) when (SalesforceUnsent.Note(request, e))
+        {
+            throw;
         }
 
         if (!response.IsSuccessStatusCode)

@@ -17,6 +17,9 @@ public class SalesforceRequestFailureTests
     /// <summary>Answers a request, or null to never answer (until it's canceled).</summary>
     private Func<HttpRequestMessage, HttpResponseMessage?> _respond = _ => null;
     private readonly List<string> _requests = [];
+    private Func<HttpResponseMessage?> _signIn = Token;
+
+    private static HttpResponseMessage Token() => Json("""{"access_token":"t","instance_url":"https://acme.my.salesforce.com"}""");
 
     private ServiceProvider BuildServices(int? bulkThreshold = null, TimeSpan? timeout = null, bool collections = false)
         => new ServiceCollection()
@@ -163,6 +166,7 @@ public class SalesforceRequestFailureTests
             context.Accounts.AddRange(new Account { Name = "A" }, new Account { Name = "B" });
             var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
             Assert.Contains("unknown outcome", exception.Message);
+            Assert.Equal("unanswered", await DocumentedErrorHandlingTests.HandleAsync(() => throw exception));
             Assert.Contains("outcome is unknown", (await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync())).Message);
         }
     }
@@ -220,10 +224,11 @@ public class SalesforceRequestFailureTests
 
         var failure = Assert.Single(exception.Failures);
         Assert.Contains("Name is missing", failure.Message);
-        var request = Assert.IsType<DbUpdateException>(exception.InnerException);
-        Assert.IsType<TimeoutException>(request.InnerException);
+        // The cause, where any save's exception has it.
+        Assert.IsType<TimeoutException>(exception.InnerException);
+        Assert.Contains("may or may not have been saved", exception.Message);
+        Assert.Equal("unanswered", await DocumentedErrorHandlingTests.HandleAsync(() => throw exception));
         Assert.Equal(50, exception.Entries.Count);
-        Assert.Equal(request.Entries, exception.Entries);
         Assert.Equal(51, context.ChangeTracker.Entries().Count(e => e.State == EntityState.Added));
 
         // Without refusals, the request's own exception.
@@ -237,12 +242,12 @@ public class SalesforceRequestFailureTests
     {
         await using var context = new CrmContext(new DbContextOptionsBuilder<CrmContext>().UseSalesforceInMemory(new InMemorySalesforceOrg()).Options);
         var entry = context.Add(new Account { Name = "A" });
-        var cause = new DbUpdateException("failed", new TimeoutException());
+        var cause = new TimeoutException();
 
-        var exception = new SalesforcePartialSaveException("failed", [new SalesforceSaveFailure(entry, [new SalesforceError("DUPLICATE_VALUE", "dup")])], cause);
+        var exception = new SalesforcePartialSaveException("failed", [new SalesforceSaveFailure(entry, [new SalesforceError("DUPLICATE_VALUE", "dup")])], [entry], cause);
 
         Assert.Equal(("DUPLICATE_VALUE: dup", cause), (exception.Failures.Single().Message, exception.InnerException));
-        Assert.Throws<ArgumentNullException>(() => new SalesforcePartialSaveException("failed", [], null!));
+        Assert.Same(entry, exception.Entries.Single());
     }
 
     [Fact]
@@ -263,6 +268,143 @@ public class SalesforceRequestFailureTests
         Assert.Null(Assert.IsType<SalesforceApiException>(exception.InnerException).StatusCode);
     }
 
+    /// <summary>How signing in fails: no answer, a server error, or something that isn't a token.</summary>
+    private static Func<HttpResponseMessage?> SignInFailure(string how) => how switch
+    {
+        "timeout" => () => null,
+        "503" => () => Json("Service Unavailable", HttpStatusCode.ServiceUnavailable),
+        "malformed" => () => Json("<html>Maintenance</html>"),
+        "refused" => () => Json("""{"error":"invalid_grant","error_description":"expired"}""", HttpStatusCode.BadRequest),
+        _ => throw new HttpRequestException(HttpRequestError.ResponseEnded, "network")
+    };
+
+    public static TheoryData<string, bool> SignInFailures()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var how in new[] { "timeout", "503", "malformed", "refused", "network" })
+        {
+            data.Add(how, true);
+            data.Add(how, false);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(SignInFailures))]
+    public async Task A_save_that_couldn_t_sign_in_was_not_applied(string how, bool async)
+    {
+        _signIn = how == "network" ? () => SignInFailure(how)() : SignInFailure(how);
+        await using var services = BuildServices(timeout: how == "timeout" ? null : TimeSpan.FromMinutes(1));
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+        context.Accounts.Add(new Account { Name = "A" });
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => SaveAsync(context, async));
+
+        Assert.True(exception.InnerException is SalesforceException or TimeoutException or HttpRequestException);
+        Assert.DoesNotContain("may or may not have been saved", exception.Message);
+        Assert.DoesNotContain("may still have been applied", exception.Message);
+        Assert.Empty(_requests);
+    }
+
+    /// <summary>
+    /// The first request is saved; the second is rejected with a 401, and signing in again fails: it wasn't applied either, but
+    /// the first one's records are.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SignInFailures))]
+    public async Task A_later_request_that_couldn_t_sign_in_again_still_says_what_was_saved_before(string how, bool async)
+    {
+        var saves = 0;
+        _respond = r =>
+        {
+            if (r.Method == HttpMethod.Get)
+            {
+                return Json("[]");
+            }
+
+            if (saves++ > 0)
+            {
+                _signIn = () => SignInFailure(how)();
+                return Json("""[{"errorCode":"INVALID_SESSION_ID","message":"expired"}]""", HttpStatusCode.Unauthorized);
+            }
+
+            using var sent = System.Text.Json.JsonDocument.Parse(r.Content!.ReadAsStringAsync().Result);
+            return Json("[" + string.Join(",", sent.RootElement.GetProperty("records").EnumerateArray()
+                .Select((_, i) => $$"""{"id":"001000000000{{i:D3}}AAA","success":true,"errors":[]}""")) + "]");
+        };
+        await using var services = BuildServices(timeout: how == "timeout" ? null : TimeSpan.FromMinutes(1), collections: true);
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+        context.Accounts.AddRange(Enumerable.Range(0, 250).Select(i => new Account { Name = "A" + i }));
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => SaveAsync(context, async));
+
+        Assert.DoesNotContain("may or may not have been saved", exception.Message);
+        Assert.Contains("200", exception.Message);
+        Assert.DoesNotContain("No changes were saved", exception.Message);
+        Assert.Equal(50, exception.Entries.Count);
+        Assert.Equal(50, context.ChangeTracker.Entries().Count(e => e.State == EntityState.Added));
+    }
+
+    [Theory]
+    [InlineData("first", true)]
+    [InlineData("first", false)]
+    [InlineData("next", true)]
+    [InlineData("next", false)]
+    public async Task An_ExecuteDelete_whose_records_can_t_be_read_changed_nothing(string fails, bool async)
+    {
+        const string page = """{"totalSize":2,"done":false,"nextRecordsUrl":"/services/data/v67.0/query/01g-1","records":[{"attributes":{"type":"Account"},"Id":"001000000000001AAA"}]}""";
+        await using var services = BuildServices();
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+
+        foreach (var (failure, type) in new (Func<HttpResponseMessage?>, Type)[]
+                 {
+                     (() => null, typeof(TimeoutException)),
+                     (() => throw new HttpRequestException(HttpRequestError.ResponseEnded, "network"), typeof(HttpRequestException)),
+                     (() => Json("<html/>"), typeof(SalesforceException)),
+                     (() => Json("""[{"errorCode":"INVALID_FIELD","message":"no such column"}]""", HttpStatusCode.BadRequest), typeof(SalesforceApiException))
+                 })
+        {
+            _requests.Clear();
+            _respond = r => fails == "first" || r.RequestUri!.AbsolutePath.Contains("/query/01g") ? failure() : Json(page);
+
+            var exception = await Assert.ThrowsAsync<DbUpdateException>(async () => _ = async
+                ? await context.Accounts.ExecuteDeleteAsync()
+                : context.Accounts.ExecuteDelete());
+
+            Assert.IsType(type, exception.InnerException);
+            Assert.Contains("No records were changed", exception.Message);
+            Assert.DoesNotContain("may or may not", exception.Message);
+            Assert.Equal(fails == "first" ? 1 : 2, _requests.Count);
+        }
+    }
+
+    [Fact]
+    public async Task An_ExecuteUpdate_that_couldn_t_sign_in_again_changed_nothing()
+    {
+        _respond = r =>
+        {
+            if (r.Method == HttpMethod.Get)
+            {
+                return Json("""{"totalSize":1,"done":true,"records":[{"attributes":{"type":"Account"},"Id":"001000000000001AAA"}]}""");
+            }
+
+            _signIn = () => null;
+            return Json("[]", HttpStatusCode.Unauthorized);
+        };
+        await using var services = BuildServices();
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<CrmContext>();
+
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.Accounts.ExecuteUpdateAsync(s => s.SetProperty(a => a.Name, "x")));
+
+        Assert.Contains("No records were changed", exception.Message);
+        Assert.DoesNotContain("may or may not", exception.Message);
+    }
+
     private static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK)
         => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
@@ -272,7 +414,7 @@ public class SalesforceRequestFailureTests
         {
             if (request.RequestUri!.AbsolutePath == "/services/oauth2/token")
             {
-                return Json("""{"access_token":"t","instance_url":"https://acme.my.salesforce.com"}""");
+                return test._signIn();
             }
 
             lock (test._requests)

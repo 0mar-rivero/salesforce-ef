@@ -27,11 +27,6 @@ internal static class SalesforceTokenEndpoint
                 e,
                 e.StatusCode);
         }
-        catch (OperationCanceledException e) when (e.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested)
-        {
-            // HttpClient.Timeout: nobody canceled.
-            throw SalesforceTimeouts.SignIn(e);
-        }
 
         using var _ = response;
 

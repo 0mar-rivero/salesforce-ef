@@ -15,7 +15,7 @@ internal sealed class SalesforceTimeoutHandler : DelegatingHandler
         {
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
-        catch (TimeoutRejectedException e)
+        catch (Exception e) when (SalesforceTimeouts.Is(e, cancellationToken))
         {
             throw SalesforceTimeouts.Translate(request, e);
         }
@@ -27,7 +27,7 @@ internal sealed class SalesforceTimeoutHandler : DelegatingHandler
         {
             return base.Send(request, cancellationToken);
         }
-        catch (TimeoutRejectedException e)
+        catch (Exception e) when (SalesforceTimeouts.Is(e, cancellationToken))
         {
             throw SalesforceTimeouts.Translate(request, e);
         }
@@ -36,9 +36,19 @@ internal sealed class SalesforceTimeoutHandler : DelegatingHandler
 
 internal static class SalesforceTimeouts
 {
+    /// <summary>Polly's timeout, or an <see cref="HttpClient"/>'s own (of the request, or of connecting), when nobody canceled.</summary>
+    public static bool Is(Exception exception, CancellationToken cancellationToken)
+        => exception is TimeoutRejectedException
+           || exception is OperationCanceledException { InnerException: TimeoutException } && !cancellationToken.IsCancellationRequested;
+
     /// <summary>A request's timeout. Names its operation and object, not its URL, which can hold a query's values.</summary>
-    public static TimeoutException Translate(HttpRequestMessage request, TimeoutRejectedException exception)
+    public static TimeoutException Translate(HttpRequestMessage request, Exception exception)
     {
+        if (SalesforceUnsent.IsSigningIn(request))
+        {
+            return SignIn(exception);
+        }
+
         var (operation, objectName) = SalesforceTelemetry.Describe(request.RequestUri);
         var options = request.Options;
         var setting = options.TryGetValue(SalesforceRequestOptions.NotReplayable, out var upload) && upload
@@ -47,8 +57,8 @@ internal static class SalesforceTimeouts
         var hasEffects = request.Method != HttpMethod.Get && !options.TryGetValue(SalesforceRequestOptions.Queries, out _)
                          || options.TryGetValue(SalesforceRequestOptions.NoRetry, out var noRetry) && noRetry;
         return new TimeoutException(
-            $"Salesforce didn't answer the request ({request.Method} {operation}{(objectName == null ? "" : " " + objectName)}) within {exception.Timeout} "
-            + $"(see Resilience: {setting})."
+            $"Salesforce didn't answer the request ({request.Method} {operation}{(objectName == null ? "" : " " + objectName)}) "
+            + (exception is TimeoutRejectedException { Timeout: var timeout } ? $"within {timeout} (see Resilience: {setting})." : "in time.")
             + (hasEffects ? " It may still have been applied: check before sending it again." : ""),
             exception);
     }
